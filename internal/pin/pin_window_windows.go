@@ -50,7 +50,7 @@ type pinBarHit struct {
 }
 
 // PinWindow is one GPU-composited floating pin window with default accent highlight
-// border, right-click highlight cancellation, real DWM shadow, and an independent
+// border (toggled from the top item of the right-click menu), real DWM shadow, and an independent
 // external floating vector-icon annotation bar.
 type PinWindow struct {
 	mgr *Manager
@@ -88,7 +88,7 @@ type PinWindow struct {
 	liveMirror *liveWindowMirror
 
 	// Visual & Interactive states
-	highlighted  bool // Default true on new pin; right-click cancels cleanly!
+	highlighted  bool // Default true on new pin; toggled via the first item of the right-click menu!
 	hovered      bool
 	prevZoom     float64
 	prevOpacity  float64
@@ -1231,8 +1231,8 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			if ev.Mods.Alt || ev.Mods.Shift {
 				return
 			}
-			// 4-Level Right-Click Cancellation on Pin Windows:
-			// 1. Annotating -> cancel active stroke -> deselect active tool -> close external annotation toolbar
+			// In annotation mode, right-click cancels active stroke -> deselects drawing tool -> closes external toolbar.
+			// Outside annotation mode, right-click ALWAYS opens the context menu immediately (where item 0 toggles highlight border!).
 			if p.annotating {
 				if p.annotDraw {
 					p.annotDraw = false
@@ -1254,22 +1254,6 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				}
 				return
 			}
-			// 2. Locked -> unlock cleanly
-			if p.rec.Locked {
-				p.rec.Locked = false
-				p.syncWindowChrome()
-				_ = p.mgr.store.SavePin(p.rec)
-				p.showHUD("已解锁")
-				return
-			}
-			// 3. Default / Active Highlight -> right-click cancels the highlight border cleanly!
-			if p.highlighted || p.mgr.selectedIDs[p.rec.ID] {
-				p.highlighted = false
-				delete(p.mgr.selectedIDs, p.rec.ID)
-				p.win.Invalidate()
-				return
-			}
-			// 4. Already un-highlighted -> open rich Fluent Context Menu!
 			p.showContextMenu(ev.X, ev.Y)
 		}
 
@@ -1784,7 +1768,7 @@ func (p *PinWindow) decodeQRAndCopy() {
 	}
 }
 
-func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
+func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 	var items []widget.MenuItem
 	add := func(lbl, sc string, ic icons.ID, fn func()) {
 		items = append(items, widget.MenuItem{Text: lbl, Shortcut: sc, Icon: ic, OnClick: fn})
@@ -1796,6 +1780,19 @@ func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
 		return lbl
 	}
 	sep := func() { items = append(items, widget.MenuItem{Separator: true}) }
+
+	// Topmost item: permanent highlight border toggle (default checked on new pins)
+	isHi := p.highlighted || p.mgr.selectedIDs[p.rec.ID]
+	add(checkLbl(isHi, "高亮边框"), "", icons.Rect, func() {
+		if p.highlighted || p.mgr.selectedIDs[p.rec.ID] {
+			p.highlighted = false
+			delete(p.mgr.selectedIDs, p.rec.ID)
+		} else {
+			p.highlighted = true
+		}
+		p.win.Invalidate()
+	})
+	sep()
 
 	switch p.rec.Kind {
 	case KindColor:
@@ -1929,7 +1926,6 @@ func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
 		sep()
 	}
 
-	add(checkLbl(p.highlighted, "高亮边框"), "右键取消", icons.Rect, func() { p.highlighted = !p.highlighted; p.win.Invalidate() })
 	add(checkLbl(p.rec.Shadow, "窗口阴影"), "W", icons.ShadowEffect, func() { p.handleKeyDown(host.Event{VK: 'W'}) })
 	add(checkLbl(p.rec.TopMost, "窗口置顶"), "T", icons.Topmost, func() { p.handleKeyDown(host.Event{VK: 'T'}) })
 	add(checkLbl(p.rec.Locked, "锁定贴图"), "L", icons.Lock, func() { p.handleKeyDown(host.Event{VK: 'L'}) })
@@ -1942,7 +1938,11 @@ func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
 	sep()
 	add("关闭贴图 (可恢复)", "Esc", icons.Close, func() { p.CloseToHistory() })
 	items = append(items, widget.MenuItem{Text: "永久销毁", Shortcut: "Ctrl+D", Icon: icons.Trash, Danger: true, OnClick: func() { p.Destroy() }})
+	return items
+}
 
+func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
+	items := p.buildContextMenuItems()
 	b := p.win.BoundsPx()
 	scale := float32(p.win.DPI()) / 96.0
 	sx := b.Min.X + int(xDIP*scale)

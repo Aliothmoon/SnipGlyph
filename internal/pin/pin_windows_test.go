@@ -91,14 +91,14 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 					return
 				}
 
-				// 1. Verify direct right-click on a fresh Pin cancels default #0485F7 highlight cleanly,
-				//    and verify right-click step-down when external vector-icon annotBar is open!
+				// 1. Verify annotation mode right-click step-down (deselect tool -> close external annotBar)
+				//    AND verify right-click menu item 0 ("✓ 高亮边框") toggles the permanent highlight border cleanly!
 				imgPin.setAnnotating(true)
 				if !imgPin.annotating || imgPin.annotBar == nil {
 					verifyErr = fmt.Errorf("expected setAnnotating(true) to spawn external annotBar")
 					return
 				}
-				// Step A: 1st right-click deselects active drawing tool while keeping annotBar open
+				// Step A: 1st right-click in annotation mode deselects active drawing tool
 				imgPin.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonRight, X: 20, Y: 20})
 				imgPin.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonRight, X: 20, Y: 20})
 				if !imgPin.annotating || imgPin.annotTool != 0 {
@@ -106,7 +106,7 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 						imgPin.annotating, imgPin.annotTool)
 					return
 				}
-				// Step B: 2nd right-click closes external annotBar while keeping highlighted=true
+				// Step B: 2nd right-click closes external annotBar while keeping permanent highlighted=true
 				imgPin.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonRight, X: 20, Y: 20})
 				imgPin.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonRight, X: 20, Y: 20})
 				if imgPin.annotating || imgPin.annotBar != nil || !imgPin.highlighted {
@@ -114,11 +114,20 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 						imgPin.annotating, imgPin.annotBar != nil, imgPin.highlighted)
 					return
 				}
-				// Step C: 3rd right-click cancels default #0485F7 highlight border cleanly!
-				imgPin.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonRight, X: 20, Y: 20})
-				imgPin.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonRight, X: 20, Y: 20})
-				if imgPin.highlighted {
-					verifyErr = fmt.Errorf("expected right-click to cancel default highlight border")
+				// Step C: Context menu item[0] is "✓ 高亮边框" and toggles permanent highlight off & back on!
+				menuItems := imgPin.buildContextMenuItems()
+				if len(menuItems) == 0 || menuItems[0].Text != "✓ 高亮边框" {
+					verifyErr = fmt.Errorf("expected menu item 0 to be '✓ 高亮边框', got %+v", menuItems)
+					return
+				}
+				menuItems[0].OnClick()
+				if imgPin.highlighted || imgPin.buildContextMenuItems()[0].Text != "高亮边框" {
+					verifyErr = fmt.Errorf("expected menu item 0 click to disable highlight border")
+					return
+				}
+				imgPin.buildContextMenuItems()[0].OnClick()
+				if !imgPin.highlighted {
+					verifyErr = fmt.Errorf("expected menu item 0 second click to re-enable highlight border")
 					return
 				}
 
