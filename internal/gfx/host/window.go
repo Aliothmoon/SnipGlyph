@@ -130,10 +130,12 @@ type WindowConfig struct {
 	Resizable    bool
 	Maximizable  bool
 	Frameless    bool
-	ToolWindow   bool
-	TopMost      bool
-	NoActivate   bool
-	PopupStyle   bool // WS_POPUP without WS_CAPTION (for floating flyouts/menus/toasts)
+	ToolWindow         bool
+	OwnedHidden        bool // owned by hidden host window: off taskbar while keeping Win11 DWM transitions
+	DisableTransitions bool // set DWMWA_TRANSITIONS_FORCEDISABLED (for snappy popup menus)
+	TopMost            bool
+	NoActivate         bool
+	PopupStyle         bool // WS_POPUP without WS_CAPTION (for floating flyouts/menus/toasts)
 	Backdrop     BackdropMode
 	Dark         bool
 	Round        RoundMode
@@ -293,13 +295,17 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 		opaqueBg: cfg.OpaqueBg,
 	}
 
+	var owner uintptr
+	if cfg.OwnedHidden && rt.msgHwnd != 0 {
+		owner = rt.msgHwnd
+	}
 	hwnd, _, err := procCreateWindowExW.Call(
 		exStyle,
 		uintptr(unsafe.Pointer(clsPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
 		style,
 		0, 0, uintptr(w.widthPx), uintptr(w.heightPx),
-		0, 0, moduleHandle(), 0,
+		owner, 0, moduleHandle(), 0,
 	)
 	if hwnd == 0 {
 		return nil, fmt.Errorf("CreateWindowExW: %w", err)
@@ -312,6 +318,9 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 	w.heightPx = max(1, cfg.HeightDIP*w.dpi/96)
 	procSetWindowPos.Call(hwnd, 0, 0, 0, uintptr(w.widthPx), uintptr(w.heightPx), swpNoMove|swpNoZOrder|swpNoActivate)
 
+	if cfg.DisableTransitions {
+		SetTransitionsDisabled(hwnd, true)
+	}
 	w.transparent = ApplyChrome(hwnd, cfg.Dark, cfg.Backdrop, cfg.Round, false)
 	// Force WM_NCCALCSIZE to apply frameless client dimensions before Surface creation.
 	procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpFrameChanged|swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate)
@@ -524,9 +533,15 @@ func (w *Window) Show(activate bool) {
 	if w == nil || w.closed {
 		return
 	}
+	wasVisible := w.visible
 	w.visible = true
 	w.minimized = false
 	w.RenderNow()
+	if !wasVisible {
+		// Wait for DWM to latch the freshly committed DirectComposition frame
+		// before ShowWindow starts the Windows 11 transition (zero blank-frame flash).
+		procDwmFlush.Call()
+	}
 	if activate && !w.cfg.NoActivate {
 		procShowWindow.Call(w.hwnd, swShow)
 		procSetForegroundWindow.Call(w.hwnd)
@@ -587,21 +602,23 @@ func (w *Window) BeginDrag() {
 }
 
 func (w *Window) Close() {
-	if w.closed {
+	if w == nil || w.closed {
 		return
 	}
 	w.closed = true
 	w.visible = false
 	w.animating = false
 	hwnd := w.hwnd
+	w.hwnd = 0
+	delete(rt.windows, hwnd)
+	// Destroy the HWND BEFORE closing the DirectComposition surface so DWM
+	// snapshots the complete rendered UI rather than an empty Mica backdrop.
+	if hwnd != 0 {
+		procDestroyWindow.Call(hwnd)
+	}
 	if w.surf != nil {
 		w.surf.Close()
 		w.surf = nil
-	}
-	delete(rt.windows, hwnd)
-	if hwnd != 0 {
-		procDestroyWindow.Call(hwnd)
-		w.hwnd = 0
 	}
 }
 

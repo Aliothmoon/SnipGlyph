@@ -138,7 +138,6 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 		onClose: onClose,
 		reveal:  motion.NewFloatTween(0),
 	}
-	m.reveal.To(1, 110*time.Millisecond, motion.FluentDecel, th.ReducedMotion)
 
 	// Position inside monitor work area (flip left/up if near screen edges).
 	wPx := int(wDIP * scale)
@@ -154,6 +153,14 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 	}
 	xPx = max(work.Min.X+4, min(xPx, work.Max.X-wPx-4))
 	yPx = max(work.Min.Y+4, min(yPx, work.Max.Y-hPx-4))
+	if !th.ReducedMotion {
+		start := float32(-6)
+		if m.openUp {
+			start = 6
+		}
+		m.reveal.SetImmediate(start)
+		m.reveal.To(0, 95*time.Millisecond, motion.FluentDecel, false)
+	}
 
 	backdrop := host.BackdropAcrylic
 	if th.HostBackdrop == host.BackdropOpaque {
@@ -163,10 +170,11 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 		Title:      "SnipGlyph Menu",
 		WidthDIP:   int(wDIP),
 		HeightDIP:  int(hDIP),
-		PopupStyle: true,
-		Frameless:  true,
-		ToolWindow: true,
-		TopMost:    true,
+		PopupStyle:         true,
+		Frameless:          true,
+		ToolWindow:         true,
+		DisableTransitions: true,
+		TopMost:            true,
 		Backdrop:   backdrop,
 		Dark:       th.Dark,
 		Round:      host.RoundDefault,
@@ -328,23 +336,20 @@ func (m *PopupMenu) hitItem(x, y float32) int {
 func (m *PopupMenu) render(c *gfx.Canvas, now time.Time, leftSlot float32, hasIcon bool) bool {
 	th := theme.Current()
 	pal := th.Palette
-	prog, anim := m.reveal.Sample(now)
+	slideY, anim := m.reveal.Sample(now)
 
 	bounds := c.Bounds()
-	// Directional clip-reveal: unfolds upward smoothly when opening above the taskbar
-	visH := bounds.H * max(0.05, prog)
-	clipR := gfx.Rect{X: 0, Y: 0, W: bounds.W, H: visH}
-	if m.openUp {
-		clipR.Y = bounds.H - visH
-	}
-	c.PushClip(clipR)
-
 	bg := pal.Flyout
 	if th.Transparent {
 		bg = pal.Flyout.WithAlpha(0.80)
 	}
 	c.FillRect(bounds, bg)
 	c.StrokeRoundedRect(bounds.Inset(0.5, 0.5), theme.RadiusWindow, pal.StrokeStrong, 1)
+
+	c.PushClip(bounds.Inset(1, 2))
+	if slideY != 0 {
+		c.PushTransform(com.MatrixTranslation(0, slideY))
+	}
 
 	const padX float32 = 5
 	const itemH float32 = 30
@@ -428,6 +433,9 @@ func (m *PopupMenu) render(c *gfx.Canvas, now time.Time, leftSlot float32, hasIc
 			Ellipsis: true,
 		}, fg)
 		y += itemH
+	}
+	if slideY != 0 {
+		c.PopTransform()
 	}
 	c.PopClip()
 	return anim

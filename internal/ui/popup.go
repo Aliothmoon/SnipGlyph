@@ -53,7 +53,6 @@ type Popup struct {
 	engineDD *widget.Dropdown
 	tooltip  widget.Tooltip
 
-	presence      motion.Presence
 	heightAnim    motion.FloatTween
 	shimmerStart  time.Time
 	pinned        bool
@@ -83,7 +82,6 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 
 	p := &Popup{
 		opts:          opts,
-		presence:      motion.NewPresence(),
 		heightAnim:    motion.NewFloatTween(popupMinHeight),
 		directionText: tr.PopupResult,
 		hintText:      tr.PopupHint,
@@ -174,7 +172,7 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 		MinHeightDIP: 180,
 		Resizable:    true,
 		Frameless:    true,
-		ToolWindow:   true,
+		OwnedHidden:  true,
 		TopMost:      true,
 		Backdrop:     th.HostBackdrop,
 		Dark:         th.Dark,
@@ -210,7 +208,6 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 	b := centerIn(work, wPx, hPx)
 	p.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
 
-	p.presence.Show(th.ReducedMotion)
 	p.win.Show(true)
 	return p, nil
 }
@@ -232,22 +229,15 @@ func (p *Popup) setPinned(on bool) {
 }
 
 func (p *Popup) closeAnimated() {
-	if p.disposed {
-		return
-	}
-	th := theme.Current()
-	if p.closing {
+	if p.disposed || p.closing {
 		return
 	}
 	p.closing = true
 	p.source.Focus(p.win, false, true)
 	p.result.Focus(p.win, false, true)
-	if th.ReducedMotion || p.win == nil || !p.win.Visible() {
-		p.finishClose()
-		return
-	}
-	p.presence.Hide(false)
-	p.win.Invalidate()
+	// Destroy while swapchain still holds the full rendered frame so Windows 11
+	// DWM animates the whole Mica popup smoothly without flashing an empty box.
+	p.finishClose()
 }
 
 func (p *Popup) finishClose() {
@@ -637,25 +627,6 @@ func (p *Popup) render(c *gfx.Canvas, now time.Time) bool {
 
 	bounds := c.Bounds()
 	p.layout(bounds.W, bounds.H)
-
-	scale, op, presActive, finishedExit := p.presence.Sample(now)
-	if finishedExit {
-		p.finishClose()
-		return false
-	}
-	if presActive {
-		keep = true
-	}
-
-	if op < 0.999 || scale < 0.999 {
-		cx, cy := bounds.W*0.5, bounds.H*0.5
-		c.PushTransform(com.MatrixScaleAround(scale, scale, cx, cy))
-		c.PushOpacity(bounds, op)
-		defer func() {
-			c.PopOpacity()
-			c.PopTransform()
-		}()
-	}
 
 	if !p.win.Transparent() {
 		c.StrokeRoundedRect(bounds, theme.RadiusWindow, pal.StrokeStrong, 1)

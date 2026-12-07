@@ -43,7 +43,8 @@ var (
 )
 
 const (
-	dwmwaUseImmersiveDarkMode   = 20
+	dwmwaTransitionsForceDisabled = 3
+	dwmwaUseImmersiveDarkMode     = 20
 	dwmwaWindowCornerPreference = 33
 	dwmwaBorderColor            = 34
 	dwmwaSystemBackdropType     = 38
@@ -203,6 +204,15 @@ func WheelScrollLines() int {
 		return 3
 	}
 	return int(lines)
+}
+
+// SetTransitionsDisabled toggles Windows DWM native open/close transitions on hwnd.
+func SetTransitionsDisabled(hwnd uintptr, disabled bool) {
+	var v uint32
+	if disabled {
+		v = 1
+	}
+	procDwmSetWindowAttribute.Call(hwnd, dwmwaTransitionsForceDisabled, uintptr(unsafe.Pointer(&v)), 4)
 }
 
 // ApplyChrome configures DWM dark mode, rounded corners, and Mica/Acrylic

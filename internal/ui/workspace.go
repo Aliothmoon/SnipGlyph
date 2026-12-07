@@ -96,7 +96,6 @@ type Workspace struct {
 	setP   *settingsPage
 
 	// Shell motion & mode state
-	presence     motion.Presence
 	navWidthAnim motion.FloatTween
 	pageSlide    motion.FloatTween
 	navCollapsed bool
@@ -121,7 +120,6 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 
 	ws := &Workspace{
 		opts:         opts,
-		presence:     motion.NewPresence(),
 		navWidthAnim: motion.NewFloatTween(navWidthExpanded),
 		pageSlide:    motion.NewFloatTween(0),
 		confirm:      widget.NewConfirmDialog(),
@@ -222,7 +220,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 }
 
 func (ws *Workspace) Visible() bool {
-	return !ws.disposed && ws.win != nil && ws.win.Visible() && !ws.presence.Exiting()
+	return !ws.disposed && ws.win != nil && ws.win.Visible()
 }
 
 func (ws *Workspace) ActivePage() Page { return ws.page }
@@ -336,7 +334,10 @@ func (ws *Workspace) OpenQuickClip() {
 		}
 		b := centerIn(work, wPx, hPx)
 		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
-		ws.presence.Show(th.ReducedMotion)
+		if !th.ReducedMotion {
+			ws.pageSlide.SetImmediate(8)
+			ws.pageSlide.To(0, 180*time.Millisecond, motion.FluentDecel, false)
+		}
 	}
 	ws.search.Focus(ws.win, true, th.ReducedMotion)
 	ws.win.Activate()
@@ -362,9 +363,12 @@ func (ws *Workspace) OpenPage(p Page) {
 		}
 		b := centerIn(work, wPx, hPx)
 		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
-		ws.presence.Show(th.ReducedMotion)
 	}
 	ws.SelectPage(p)
+	if !wasVisible && !th.ReducedMotion {
+		ws.pageSlide.SetImmediate(8)
+		ws.pageSlide.To(0, 180*time.Millisecond, motion.FluentDecel, false)
+	}
 	ws.win.Activate()
 }
 
@@ -400,15 +404,11 @@ func (ws *Workspace) hideMode(immediate bool) {
 	ws.clipP.trResultEd.Focus(ws.win, false, true)
 	ws.transP.source.Focus(ws.win, false, true)
 	ws.quickMode = false
-
-	th := theme.Current()
-	if immediate || th.ReducedMotion {
-		ws.presence.Hide(true)
-		ws.win.Hide()
-		return
-	}
-	ws.presence.Hide(false)
-	ws.invalidate()
+	_ = immediate
+	// Hide immediately while the swapchain still holds the complete UI frame so
+	// Windows 11 DWM animates the Mica backdrop, border, shadow, and content
+	// together atomically with zero empty-frame flash.
+	ws.win.Hide()
 }
 
 func (ws *Workspace) RefreshClipboard() {
@@ -717,25 +717,6 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 
 	bounds := c.Bounds()
 	ws.layout(bounds.W, bounds.H)
-
-	scale, op, presActive, finishedExit := ws.presence.Sample(now)
-	if finishedExit {
-		ws.win.Hide()
-		return false
-	}
-	if presActive {
-		keep = true
-	}
-
-	if op < 0.999 || scale < 0.999 {
-		cx, cy := bounds.W*0.5, bounds.H*0.5
-		c.PushTransform(com.MatrixScaleAround(scale, scale, cx, cy))
-		c.PushOpacity(bounds, op)
-		defer func() {
-			c.PopOpacity()
-			c.PopTransform()
-		}()
-	}
 
 	if !ws.win.Transparent() {
 		c.StrokeRoundedRect(bounds, theme.RadiusWindow, pal.StrokeStrong, 1)
