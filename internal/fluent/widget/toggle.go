@@ -104,6 +104,11 @@ func (t *Toggle) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	pp, pra := t.pressAnim.Sample(now)
 	keep := pa || ha || pra
 
+	alpha := float32(1)
+	if t.Disabled {
+		alpha = 0.42
+	}
+
 	trackW, trackH := float32(40), float32(20)
 	tr := gfx.Rect{
 		X: t.Bounds.X + (t.Bounds.W-trackW)*0.5,
@@ -114,12 +119,12 @@ func (t *Toggle) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 	offBg := gfx.Color{}.Lerp(pal.Hover, hp)
 	onBg := pal.Accent.Lerp(pal.AccentHover, hp)
-	trackBg := offBg.Lerp(onBg, p)
+	trackBg := offBg.Lerp(onBg, p).MulAlpha(alpha)
 	if trackBg.A > 0.005 {
 		c.FillRoundedRect(tr, trackH*0.5, trackBg)
 	}
 	if p < 0.99 {
-		strokeCol := pal.Ink2.WithAlpha(0.65 * (1 - p))
+		strokeCol := pal.Ink2.WithAlpha(0.65 * (1 - p) * alpha)
 		c.StrokeRoundedRect(tr, trackH*0.5, strokeCol, 1.2)
 	}
 
@@ -130,7 +135,7 @@ func (t *Toggle) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	maxX := tr.Right() - 4 - thumbW
 	tx := minX + (maxX-minX)*p
 	ty := tr.Y + (trackH-thumbH)*0.5
-	thumbCol := pal.Ink2.Lerp(pal.OnAccent, p)
+	thumbCol := pal.Ink2.Lerp(pal.OnAccent, p).MulAlpha(alpha)
 	c.FillRoundedRect(gfx.Rect{X: tx, Y: ty, W: thumbW, H: thumbH}, thumbH*0.5, thumbCol)
 
 	return keep

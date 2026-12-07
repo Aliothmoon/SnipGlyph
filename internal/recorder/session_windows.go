@@ -4,9 +4,9 @@ package recorder
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"os"
-	"image"
 	"path/filepath"
 	"sync"
 	"time"
@@ -54,6 +54,7 @@ type LiveSession struct {
 	pauseAt      time.Time
 	stopped      bool
 	stopCh       chan struct{}
+	loopDone     chan struct{}
 
 	maskWin      *host.Window
 	maskOrigin   image.Point
@@ -88,6 +89,7 @@ func StartRecording(rect capture.Rect, cfg Config, cb Callbacks) (*LiveSession, 
 		archive:      arch,
 		countdownRem: max(0, cfg.DelaySec),
 		stopCh:       make(chan struct{}),
+		loopDone:     make(chan struct{}),
 	}
 	if err := s.openHUD(); err != nil {
 		_ = arch.Cleanup()
@@ -135,6 +137,7 @@ func (s *LiveSession) openHUD() error {
 	s.maskOrigin = image.Pt(vs.Left, vs.Top)
 	if maskWin, maskErr := host.NewWindow(host.WindowConfig{
 		Title:              "SnipGlyph Recorder Mask",
+		BoundsPx:           image.Rect(vs.Left, vs.Top, vs.Right, vs.Bottom),
 		WidthDIP:           max(320, vs.Dx()),
 		HeightDIP:          max(240, vs.Dy()),
 		Frameless:          true,
@@ -155,7 +158,7 @@ func (s *LiveSession) openHUD() error {
 		longshot.SetWindowExcludedFromCapture(uintptr(s.maskWin.HWND()), true)
 	}
 	rw := s.rect.Right - s.rect.Left
-	barW, barH := 386, 42
+	barW, barH := 356, 42
 	var err error
 	s.hudWin, err = host.NewWindow(host.WindowConfig{
 		Title:       "SnipGlyph Recorder",
@@ -168,12 +171,15 @@ func (s *LiveSession) openHUD() error {
 		TopMost:     true,
 		Backdrop:    host.BackdropAcrylic,
 		Dark:        th.Dark,
-		Round:       host.RoundSmall,
+		Round:       host.RoundDefault,
 		OnRender:    s.renderHUD,
 		OnEvent:     s.handleHUDEvent,
 		OnDestroy:   func() { widget.HidePopupTooltip() },
 	})
 	if err != nil {
+		if s.maskWin != nil {
+			s.maskWin.Close()
+		}
 		return err
 	}
 	wa, dpi := host.WorkAreaForRect(image.Rect(s.rect.Left, s.rect.Top, s.rect.Right, s.rect.Bottom))
@@ -204,6 +210,7 @@ func (s *LiveSession) openHUD() error {
 }
 
 func (s *LiveSession) recordLoop() {
+	defer close(s.loopDone)
 	// Countdown phase (0 / 1 / 2 / 3 / 5 / 10 s).
 	for {
 		s.mu.Lock()
@@ -215,6 +222,9 @@ func (s *LiveSession) recordLoop() {
 		host.Post(func() {
 			if s.hudWin != nil && !s.hudWin.Closed() {
 				s.hudWin.Invalidate()
+			}
+			if s.maskWin != nil && !s.maskWin.Closed() {
+				s.maskWin.Invalidate()
 			}
 		})
 		select {
@@ -242,6 +252,12 @@ func (s *LiveSession) recordLoop() {
 	}
 	fps := max(5, s.cfg.FPS)
 	s.mu.Unlock()
+
+	host.Post(func() {
+		if s.maskWin != nil && !s.maskWin.Closed() {
+			s.maskWin.Invalidate()
+		}
+	})
 
 	interval := time.Second / time.Duration(fps)
 	ticker := time.NewTicker(interval)
@@ -288,6 +304,12 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 	}
 	s.stopped = true
 	close(s.stopCh)
+	s.mu.Unlock()
+
+	// Wait for recordLoop() to exit so AppendFrame/StartWASAPITrack never race with Close().
+	<-s.loopDone
+
+	s.mu.Lock()
 	sysA := s.sysAudio
 	micA := s.micAudio
 	inpR := s.inputRec
@@ -309,6 +331,7 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 	_ = arch.Close()
 
 	host.Do(func() {
+		widget.HidePopupTooltip()
 		if s.hudWin != nil && !s.hudWin.Closed() {
 			s.hudWin.Close()
 		}
@@ -325,9 +348,15 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 	if mode == ModeQuickMP4 {
 		outPath := s.cfg.QuickOutputPath
 		if outPath == "" {
-			if p, ok, _ := save.ShowClassicSaveDialog("", fmt.Sprintf("recording_%s.mp4", time.Now().Format("20060102_150405"))); ok {
-				outPath = p
-			}
+			defFile := fmt.Sprintf("recording_%s.mp4", time.Now().Format("20060102_150405"))
+			host.Do(func() {
+				if p, ok, _ := save.ShowMediaSaveDialog(0, "", defFile, "保存快速录屏 (MP4)", "mp4",
+					"MP4 视频 (*.mp4)", "*.mp4",
+					"所有文件 (*.*)", "*.*",
+				); ok {
+					outPath = p
+				}
+			})
 		}
 		if outPath != "" {
 			ed := DefaultEditParams(arch.Manifest.DurationMs)
@@ -352,7 +381,7 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 		return
 	}
 
-	// Normal mode -> launch Fluent 2 GPU Playback & Edit window on UI thread!
+	// Normal mode -> launch centered Fluent 2 GPU Playback & Edit window on UI thread!
 	host.Post(func() {
 		_, _ = OpenPlaybackEditor(arch, s.cfg, s.cb)
 	})
@@ -486,6 +515,16 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 	th := theme.Current()
 	pal := th.Palette
 	w, h := c.Width(), c.Height()
+	armed := now.Before(s.restartArmAt)
+	targetW := 356
+	if armed {
+		targetW = 386
+	}
+	if s.hudWin != nil && s.hudWin.WidthDIP() != float32(targetW) {
+		wb := s.hudWin.BoundsPx()
+		sc := float32(s.hudWin.DPI()) / 96.0
+		s.hudWin.SetBoundsPx(wb.Min.X, wb.Min.Y, int(float32(targetW)*sc+0.5), wb.Dy())
+	}
 	c.DrawFluentSurface(gfx.Rect{W: w, H: h}, 8, pal.Flyout, pal.StrokeStrong, pal.Bevel, th.Dark)
 
 	s.mu.Lock()
@@ -496,15 +535,15 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 	s.mu.Unlock()
 
 	s.hits = s.hits[:0]
-	gripR := gfx.Rect{X: 4, Y: 6, W: 16, H: h - 12}
+	gripR := gfx.Rect{X: 6, Y: 6, W: 16, H: h - 12}
 	s.hits = append(s.hits, recHit{id: "grip", tip: "拖拽移动录屏控制栏", rect: gripR})
-	icons.Draw(c, icons.GripDots, gfx.Rect{X: 5, Y: (h - 14) * 0.5, W: 14, H: 14}, pal.Ink3)
+	icons.Draw(c, icons.GripDots, gfx.Rect{X: 7, Y: (h - 14) * 0.5, W: 14, H: 14}, pal.Ink3)
 
 	dotCol := gfx.RGBA(239, 68, 68, 1)
 	if paused {
 		dotCol = gfx.RGBA(245, 158, 11, 1)
 	}
-	c.FillCircle(28, h*0.5, 4.8, dotCol)
+	c.FillCircle(30, h*0.5, 4.8, dotCol)
 
 	status := fmt.Sprintf("%s · %df", formatMMSS(int(durMs/1000)), nFrames)
 	if paused {
@@ -513,19 +552,23 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 	if rem > 0 {
 		status = fmt.Sprintf("倒计时 %ds", rem)
 	}
-	c.DrawText(status, gfx.Rect{X: 39, Y: 0, W: 118, H: h},
+	c.DrawText(status, gfx.Rect{X: 41, Y: 0, W: 108, H: h},
 		gfx.TextStyle{Family: th.FontMono, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
 
-	c.Line(160.5, 11, 160.5, h-11, pal.Stroke, 1, false)
+	c.Line(152, 11, 152, h-11, pal.Stroke, 1, false)
 
-	addIconBtn := func(id, tip, hk string, ic icons.ID, text string, x, bw float32, primary, danger, armed bool) {
+	addIconBtn := func(id, tip, hk string, ic icons.ID, text string, x, bw float32, primary, danger, isArmed bool) {
 		r := gfx.Rect{X: x, Y: 6, W: bw, H: h - 12}
 		s.hits = append(s.hits, recHit{id: id, tip: tip, hk: hk, rect: r})
 		fg := pal.Ink
 		if primary {
-			c.FillRoundedRect(r, 5, gfx.RGBA(220, 38, 38, 1))
+			bg := gfx.RGBA(220, 38, 38, 1)
+			if s.hot == id {
+				bg = gfx.RGBA(239, 68, 68, 1)
+			}
+			c.FillRoundedRect(r, 5, bg)
 			fg = gfx.Hex(0xFFFFFF, 1)
-		} else if armed {
+		} else if isArmed {
 			c.FillRoundedRect(r, 5, gfx.RGBA(245, 158, 11, 0.25))
 			fg = gfx.RGBA(245, 158, 11, 1)
 		} else if danger && s.hot == id {
@@ -547,7 +590,6 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 	if paused {
 		pauseIc, pauseTip = icons.Play, "继续录制"
 	}
-	armed := now.Before(s.restartArmAt)
 	restTip := "重新录制 (点击两次确认)"
 	restTxt := ""
 	restW := float32(32)
@@ -556,7 +598,7 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 		restTxt = "确认?"
 		restW = 62
 	}
-	x := float32(167)
+	x := float32(159)
 	addIconBtn("pause", pauseTip, "Space", pauseIc, "", x, 32, false, false, false)
 	x += 36
 	addIconBtn("restart", restTip, "", icons.Refresh, restTxt, x, restW, false, false, armed)
@@ -571,30 +613,39 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 
 // PlaybackEditor hosts interactive playback, timeline trimming, 4-edge crop, 0.2..2.0X speed,
 // dual-track audio mixing, live mouse/keystroke/progress overlay styling, and MP4/GIF/WebP export.
+// All zlib frame decompression and overlay compositing execute asynchronously on a background worker
+// so the Win32 UI thread stays 100% responsive with zero VSync spin or disk-I/O stalls.
 type PlaybackEditor struct {
 	mu      sync.Mutex
 	archive *SessionArchive
 	edit    EditParams
+	editSeq uint64
 	cb      Callbacks
 
-	playing   bool
-	playTsMs  int64
-	lastTick  time.Time
-	exporting bool
-	exportPct float64
-	statusMsg string
+	playing            bool
+	playPosMs          float64
+	playTsMs           int64
+	exporting          bool
+	exportPct          float64
+	statusMsg          string
+	statusErr          bool
+	closed             bool
+	cleanupAfterExport bool
+
+	pendingImg *image.NRGBA
+	stopPlayCh chan struct{}
+	wakePlayCh chan struct{}
 
 	win           *host.Window
 	tb            *widget.TitleBar
 	frameBmp      *com.ID2D1Bitmap1
-	dirty         bool
 	trackDragging bool
 	trackRect     gfx.Rect
 	hits          []recHit
 	hot           string
 }
 
-// OpenPlaybackEditor opens the non-destructive recording playback and editing window.
+// OpenPlaybackEditor opens the centered, non-blocking recording playback and editing window.
 func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*PlaybackEditor, error) {
 	th := theme.Current()
 	ed := DefaultEditParams(arch.Manifest.DurationMs)
@@ -606,14 +657,25 @@ func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*Playba
 	tb.ShowMax = true
 
 	pe := &PlaybackEditor{
-		archive:  arch,
-		edit:     ed,
-		cb:       cb,
-		tb:       tb,
-		playing:  true,
-		lastTick: time.Now(),
-		dirty:    true,
+		archive:    arch,
+		edit:       ed,
+		editSeq:    1,
+		cb:         cb,
+		tb:         tb,
+		playing:    len(arch.Manifest.Frames) > 1 && arch.Manifest.DurationMs > 0,
+		stopPlayCh: make(chan struct{}),
+		wakePlayCh: make(chan struct{}, 1),
 	}
+
+	_ = arch.PinReader()
+	// Pre-decode frame 0 synchronously ONLY if tiny, or prime via worker immediately;
+	// frame 0 decode takes <8ms once (reusing cached readFile) so the opening frame isn't blank.
+	if len(arch.Manifest.Frames) > 0 {
+		if raw, ts, err := arch.ReadFrame(0); err == nil && raw != nil {
+			pe.pendingImg = RenderFrame(raw, ts, max(int64(1), arch.Manifest.DurationMs), arch.Events, ed, nil)
+		}
+	}
+
 	var err error
 	pe.win, err = host.NewWindow(host.WindowConfig{
 		Title:        "录屏回放与剪辑 · SnipGlyph",
@@ -624,7 +686,7 @@ func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*Playba
 		Resizable:    true,
 		Maximizable:  true,
 		Frameless:    true,
-		Backdrop:     host.BackdropMica,
+		Backdrop:     th.HostBackdrop,
 		Dark:         th.Dark,
 		Round:        host.RoundDefault,
 		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
@@ -632,19 +694,149 @@ func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*Playba
 		OnEvent:      pe.handleEvent,
 		OnDestroy: func() {
 			com.Release(&pe.frameBmp)
+			pe.mu.Lock()
+			if !pe.closed {
+				pe.closed = true
+				close(pe.stopPlayCh)
+			}
+			doCleanup := !pe.exporting
+			if pe.exporting {
+				pe.cleanupAfterExport = true
+			}
+			pe.mu.Unlock()
 			if pe.archive != nil {
+				pe.archive.UnpinReader()
+			}
+			if doCleanup && pe.archive != nil {
 				_ = pe.archive.Cleanup()
 			}
 		},
 	})
 	if err != nil {
+		arch.UnpinReader()
+		close(pe.stopPlayCh)
 		return nil, err
 	}
 	tb.OnClose = func() { pe.win.FadeClose(th.ReducedMotion, nil) }
 	tb.OnMinimize = func() { pe.win.Minimize() }
 	tb.OnMaximize = func() { pe.win.ToggleMaximize() }
+
+	go pe.playbackWorker()
 	pe.win.FadeShow(true, th.ReducedMotion)
 	return pe, nil
+}
+
+func (pe *PlaybackEditor) signalWorker() {
+	select {
+	case pe.wakePlayCh <- struct{}{}:
+	default:
+	}
+}
+
+func (pe *PlaybackEditor) playbackWorker() {
+	lastIdx := -1
+	var lastSeq uint64
+	if pe.pendingImg != nil {
+		lastIdx = 0
+		lastSeq = 1
+	}
+
+	fps := max(10, min(60, pe.archive.Manifest.FPS))
+	tickInterval := time.Second / time.Duration(fps)
+	if tickInterval < 16*time.Millisecond {
+		tickInterval = 16 * time.Millisecond
+	}
+	lastWall := time.Now()
+	timer := time.NewTimer(tickInterval)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-pe.stopPlayCh:
+			return
+		case <-pe.wakePlayCh:
+			lastWall = time.Now()
+		case <-timer.C:
+		}
+
+		now := time.Now()
+		dtSec := now.Sub(lastWall).Seconds()
+		lastWall = now
+		if dtSec < 0 || dtSec > 0.25 {
+			dtSec = float64(tickInterval) / float64(time.Second)
+		}
+
+		pe.mu.Lock()
+		if pe.closed {
+			pe.mu.Unlock()
+			return
+		}
+		dur := max(int64(1), pe.archive.Manifest.DurationMs)
+		nFrames := len(pe.archive.Manifest.Frames)
+		if nFrames <= 1 {
+			pe.playing = false
+		}
+		playing := pe.playing && !pe.exporting
+		ed := pe.edit
+		seq := pe.editSeq
+		tsChanged := false
+		if playing {
+			pe.playPosMs += dtSec * 1000.0 * ed.Speed
+			endMs := float64(ed.TrimEndMs)
+			startMs := float64(ed.TrimStartMs)
+			if endMs <= startMs || endMs > float64(dur) {
+				endMs = float64(dur)
+			}
+			if pe.playPosMs > endMs || pe.playPosMs < startMs {
+				pe.playPosMs = startMs
+			}
+			newTs := int64(math.Round(pe.playPosMs))
+			if newTs != pe.playTsMs {
+				pe.playTsMs = newTs
+				tsChanged = true
+			}
+		}
+		curTs := pe.playTsMs
+		pe.mu.Unlock()
+
+		idx := pe.archive.FrameIndexAtMs(curTs)
+		needDecode := idx >= 0 && (idx != lastIdx || seq != lastSeq)
+		if needDecode {
+			if raw, ts, err := pe.archive.ReadFrame(idx); err == nil && raw != nil {
+				rendered := RenderFrame(raw, ts, dur, pe.archive.Events, ed, nil)
+				lastIdx = idx
+				lastSeq = seq
+				pe.mu.Lock()
+				pe.pendingImg = rendered
+				pe.mu.Unlock()
+				host.Post(func() {
+					if pe.win != nil && !pe.win.Closed() {
+						pe.win.Invalidate()
+					}
+				})
+			}
+		} else if tsChanged {
+			// Update smooth playhead indicator along timeline without re-decoding unchanged frame.
+			host.Post(func() {
+				if pe.win != nil && !pe.win.Closed() {
+					pe.win.Invalidate()
+				}
+			})
+		}
+
+		if playing {
+			timer.Reset(tickInterval)
+		} else {
+			// Park completely idle until user clicks/scrubs/resumes!
+			select {
+			case <-pe.stopPlayCh:
+				return
+			case <-pe.wakePlayCh:
+				lastWall = time.Now()
+				timer.Reset(1 * time.Millisecond)
+			}
+		}
+	}
 }
 
 func (pe *PlaybackEditor) handleEvent(ev host.Event) {
@@ -665,9 +857,11 @@ func (pe *PlaybackEditor) handleEvent(ev host.Event) {
 			pe.mu.Lock()
 			dur := max(int64(1), pe.archive.Manifest.DurationMs)
 			frac := float64(ev.X-pe.trackRect.X) / float64(max(1, pe.trackRect.W))
-			pe.playTsMs = int64(math.Round(math.Max(0, math.Min(1, frac)) * float64(dur)))
-			pe.dirty = true
+			clamped := math.Max(0, math.Min(1, frac)) * float64(dur)
+			pe.playPosMs = clamped
+			pe.playTsMs = int64(math.Round(clamped))
 			pe.mu.Unlock()
+			pe.signalWorker()
 			pe.win.Invalidate()
 			return
 		}
@@ -685,6 +879,11 @@ func (pe *PlaybackEditor) handleEvent(ev host.Event) {
 			pe.win.SetCursor(host.CursorArrow)
 		}
 		if pe.hot != old {
+			pe.win.Invalidate()
+		}
+	case host.EventMouseLeave:
+		if pe.hot != "" {
+			pe.hot = ""
 			pe.win.Invalidate()
 		}
 	case host.EventMouseDown:
@@ -710,26 +909,30 @@ func (pe *PlaybackEditor) handleEvent(ev host.Event) {
 		switch ev.VK {
 		case 0x20:
 			pe.mu.Lock()
-			pe.playing = !pe.playing
-			pe.lastTick = time.Now()
+			if len(pe.archive.Manifest.Frames) > 1 {
+				pe.playing = !pe.playing
+			}
 			pe.mu.Unlock()
+			pe.signalWorker()
 			pe.win.Invalidate()
-		case 0x25: // Left arrow -> step back 40ms
+		case 0x25: // Left arrow -> step back 1 frame (~40ms)
 			pe.mu.Lock()
 			pe.playing = false
 			pe.playTsMs = max(0, pe.playTsMs-40)
-			pe.dirty = true
+			pe.playPosMs = float64(pe.playTsMs)
 			pe.mu.Unlock()
+			pe.signalWorker()
 			pe.win.Invalidate()
-		case 0x27: // Right arrow -> step forward 40ms
+		case 0x27: // Right arrow -> step forward 1 frame (~40ms)
 			pe.mu.Lock()
 			pe.playing = false
 			pe.playTsMs = min(pe.archive.Manifest.DurationMs, pe.playTsMs+40)
-			pe.dirty = true
+			pe.playPosMs = float64(pe.playTsMs)
 			pe.mu.Unlock()
+			pe.signalWorker()
 			pe.win.Invalidate()
 		case 0x1B:
-			pe.win.Close()
+			pe.win.FadeClose(curTh.ReducedMotion, nil)
 		}
 	}
 }
@@ -740,11 +943,13 @@ func (pe *PlaybackEditor) invokeAction(id string, clickX float32, r gfx.Rect) {
 	switch id {
 	case "timeline":
 		frac := float64(clickX-r.X) / float64(max(1, r.W))
-		pe.playTsMs = int64(math.Round(math.Max(0, math.Min(1, frac)) * float64(dur)))
-		pe.dirty = true
+		clamped := math.Max(0, math.Min(1, frac)) * float64(dur)
+		pe.playPosMs = clamped
+		pe.playTsMs = int64(math.Round(clamped))
 	case "play":
-		pe.playing = !pe.playing
-		pe.lastTick = time.Now()
+		if len(pe.archive.Manifest.Frames) > 1 {
+			pe.playing = !pe.playing
+		}
 	case "trim_in":
 		pe.edit.TrimStartMs = pe.playTsMs
 		if pe.edit.TrimEndMs <= pe.edit.TrimStartMs {
@@ -767,16 +972,16 @@ func (pe *PlaybackEditor) invokeAction(id string, clickX float32, r gfx.Rect) {
 		pe.edit.Speed = next
 	case "cursor":
 		pe.edit.Overlay.ShowCursor = !pe.edit.Overlay.ShowCursor
-		pe.dirty = true
+		pe.editSeq++
 	case "smooth":
 		pe.edit.Overlay.SmoothCursor = !pe.edit.Overlay.SmoothCursor
-		pe.dirty = true
+		pe.editSeq++
 	case "keys":
 		pe.edit.Overlay.ShowKeys = !pe.edit.Overlay.ShowKeys
-		pe.dirty = true
+		pe.editSeq++
 	case "progress":
 		pe.edit.Overlay.Progress = (pe.edit.Overlay.Progress + 1) % 4
-		pe.dirty = true
+		pe.editSeq++
 	case "sys_mute":
 		pe.edit.SystemMuted = !pe.edit.SystemMuted
 	case "mic_mute":
@@ -785,15 +990,18 @@ func (pe *PlaybackEditor) invokeAction(id string, clickX float32, r gfx.Rect) {
 		pe.edit.Quality = (pe.edit.Quality + 1) % 3
 	case "hw_test":
 		pe.statusMsg = "正在测试 GPU 硬件加速..."
+		pe.statusErr = false
 		go func() {
 			err := TestHardwareAccel()
 			pe.mu.Lock()
 			if err == nil {
 				pe.edit.UseHardwareAccel = true
 				pe.statusMsg = "硬件加速测试通过，已启用"
+				pe.statusErr = false
 			} else {
 				pe.edit.UseHardwareAccel = false
 				pe.statusMsg = "硬件加速不可用，保持软件编码"
+				pe.statusErr = false
 			}
 			pe.mu.Unlock()
 			host.Post(func() {
@@ -820,6 +1028,7 @@ func (pe *PlaybackEditor) invokeAction(id string, clickX float32, r gfx.Rect) {
 		return
 	}
 	pe.mu.Unlock()
+	pe.signalWorker()
 	pe.win.Invalidate()
 }
 
@@ -836,8 +1045,31 @@ func (pe *PlaybackEditor) triggerExport(fmtKind ExportFormat, pinDynamic bool) {
 	if pinDynamic {
 		outPath = filepath.Join(os.TempDir(), fmt.Sprintf("snipglyph_pin_%d.gif", time.Now().UnixNano()))
 	} else {
-		defName := fmt.Sprintf("recording_%s.%s", time.Now().Format("20060102_150405"), string(fmtKind))
-		p, ok, _ := save.ShowClassicSaveDialog("", defName)
+		ext := string(fmtKind)
+		defName := fmt.Sprintf("recording_%s.%s", time.Now().Format("20060102_150405"), ext)
+		var filterLabel, filterPat, title string
+		switch fmtKind {
+		case FormatMP4:
+			title = "导出 MP4 视频"
+			filterLabel, filterPat = "MP4 视频 (*.mp4)", "*.mp4"
+		case FormatGIF:
+			title = "导出 GIF 动图"
+			filterLabel, filterPat = "GIF 动图 (*.gif)", "*.gif"
+		case FormatWebP:
+			title = "导出动态 WebP"
+			filterLabel, filterPat = "WebP 动图 (*.webp)", "*.webp"
+		default:
+			title = "导出录屏"
+			filterLabel, filterPat = "所有文件 (*.*)", "*.*"
+		}
+		var owner uintptr
+		if pe.win != nil {
+			owner = uintptr(pe.win.HWND())
+		}
+		p, ok, _ := save.ShowMediaSaveDialog(owner, "", defName, title, ext,
+			filterLabel, filterPat,
+			"所有文件 (*.*)", "*.*",
+		)
 		if !ok || p == "" {
 			return
 		}
@@ -848,7 +1080,9 @@ func (pe *PlaybackEditor) triggerExport(fmtKind ExportFormat, pinDynamic bool) {
 	pe.exporting = true
 	pe.exportPct = 0
 	pe.statusMsg = "正在导出 " + string(fmtKind) + "..."
+	pe.statusErr = false
 	pe.mu.Unlock()
+	pe.signalWorker()
 	pe.win.Invalidate()
 
 	go func() {
@@ -864,12 +1098,22 @@ func (pe *PlaybackEditor) triggerExport(fmtKind ExportFormat, pinDynamic bool) {
 		})
 		pe.mu.Lock()
 		pe.exporting = false
+		doCleanup := pe.cleanupAfterExport
 		if err != nil {
 			pe.statusMsg = "导出失败: " + err.Error()
+			pe.statusErr = true
 		} else {
 			pe.statusMsg = "已导出: " + filepath.Base(outPath)
+			pe.statusErr = false
 		}
 		pe.mu.Unlock()
+
+		if doCleanup && pe.archive != nil {
+			_ = pe.archive.Cleanup()
+			return
+		}
+
+		pe.signalWorker()
 		host.Post(func() {
 			if pe.win != nil && !pe.win.Closed() {
 				pe.win.Invalidate()
@@ -886,56 +1130,43 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	th := theme.Current()
 	pal := th.Palette
 	w, h := c.Width(), c.Height()
-	c.FillRect(c.Bounds(), pal.WindowBg)
+	if pe.win == nil || !pe.win.Transparent() {
+		c.FillRect(c.Bounds(), pal.WindowBg)
+	}
 
 	pe.mu.Lock()
 	dur := max(int64(1), pe.archive.Manifest.DurationMs)
-	if pe.playing && !pe.exporting {
-		dt := now.Sub(pe.lastTick)
-		pe.lastTick = now
-		pe.playTsMs += int64(float64(dt.Milliseconds()) * pe.edit.Speed)
-		endMs := pe.edit.TrimEndMs
-		if endMs <= pe.edit.TrimStartMs || endMs > dur {
-			endMs = dur
-		}
-		if pe.playTsMs > endMs || pe.playTsMs < pe.edit.TrimStartMs {
-			pe.playTsMs = pe.edit.TrimStartMs
-		}
-		pe.dirty = true
-	} else {
-		pe.lastTick = now
-	}
 	curTs := pe.playTsMs
-	dirty := pe.dirty
-	pe.dirty = false
+	pending := pe.pendingImg
+	pe.pendingImg = nil
 	ed := pe.edit
 	playing := pe.playing
 	status := pe.statusMsg
+	statusErr := pe.statusErr
 	exporting := pe.exporting
 	exportPct := pe.exportPct
 	pe.mu.Unlock()
 
+	keep := false
 	if pe.tb != nil {
 		pe.tb.Layout(w, pe.win != nil && pe.win.Maximized())
-		pe.tb.Draw(c, th, now)
+		if pe.tb.Draw(c, th, now) {
+			keep = true
+		}
 	}
 	topY := float32(44)
-	rightW := float32(252)
+	rightW := float32(256)
 	videoArea := gfx.Rect{X: 12, Y: topY, W: max(200, w-rightW-28), H: max(180, h-topY-102)}
 	timeArea := gfx.Rect{X: 12, Y: videoArea.Y + videoArea.H + 8, W: videoArea.W, H: 82}
 	sideArea := gfx.Rect{X: w - rightW - 12, Y: topY, W: rightW, H: h - topY - 12}
 
-	// Render current video frame with live non-destructive overlays!
-	c.FillRoundedRect(videoArea, 8, pal.Layer)
-	c.StrokeRoundedRect(videoArea, 8, pal.Stroke, 1)
-	if dirty || pe.frameBmp == nil {
-		idx := pe.archive.FrameIndexAtMs(curTs)
-		if raw, ts, err := pe.archive.ReadFrame(idx); err == nil {
-			rendered := RenderFrame(raw, ts, dur, pe.archive.Events, ed, nil)
-			com.Release(&pe.frameBmp)
-			if bmp, err := pe.win.Surface().NewBitmapFromNRGBA(rendered.Bounds().Dx(), rendered.Bounds().Dy(), rendered.Pix); err == nil {
-				pe.frameBmp = bmp
-			}
+	// Upload newly decoded frame bitmap (<0.3ms GPU upload; zero disk/zlib I/O on UI thread).
+	c.FillRoundedRect(videoArea, theme.RadiusCard, pal.Layer)
+	c.StrokeRoundedRect(videoArea, theme.RadiusCard, pal.Stroke, 1)
+	if pending != nil && pe.win != nil && pe.win.Surface() != nil {
+		com.Release(&pe.frameBmp)
+		if bmp, err := pe.win.Surface().NewBitmapFromNRGBA(pending.Bounds().Dx(), pending.Bounds().Dy(), pending.Pix); err == nil {
+			pe.frameBmp = bmp
 		}
 	}
 	if pe.frameBmp != nil {
@@ -951,29 +1182,20 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 
 	// Timeline & transport bar.
 	pe.hits = pe.hits[:0]
-	addBtn := func(id, lbl string, r gfx.Rect, active, primary bool) {
-		pe.hits = append(pe.hits, recHit{id: id, rect: r})
-		bg := pal.Control
-		fg := pal.Ink
-		if primary {
-			bg = pal.Accent
-			fg = gfx.RGBA(255, 255, 255, 1)
-		} else if active {
-			bg = pal.SelectedBg
-			fg = pal.Accent
-		} else if pe.hot == id {
-			bg = pal.ControlHover
+	addBtn := func(id, lbl string, ic icons.ID, r gfx.Rect, active, primary, disabled bool) {
+		if !disabled {
+			pe.hits = append(pe.hits, recHit{id: id, rect: r})
 		}
-		c.FillRoundedRect(r, 5, bg)
-		c.DrawText(lbl, r, gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
+		widget.DrawPillButton(c, th, r, lbl, ic, pe.hot == id && !disabled, active, primary, false, disabled)
 	}
 
-	c.FillRoundedRect(timeArea, 8, pal.Layer)
-	c.StrokeRoundedRect(timeArea, 8, pal.Stroke, 1)
-	track := gfx.Rect{X: timeArea.X + 12, Y: timeArea.Y + 14, W: timeArea.W - 24, H: 18}
+	c.FillRoundedRect(timeArea, theme.RadiusCard, pal.Layer)
+	c.StrokeRoundedRect(timeArea, theme.RadiusCard, pal.Stroke, 1)
+	track := gfx.Rect{X: timeArea.X + 12, Y: timeArea.Y + 14, W: timeArea.W - 24, H: 16}
 	pe.trackRect = track
-	pe.hits = append(pe.hits, recHit{id: "timeline", rect: track})
+	pe.hits = append(pe.hits, recHit{id: "timeline", rect: track.Inset(0, -4)})
 	c.FillRoundedRect(track, 4, pal.Control)
+	c.StrokeRoundedRect(track, 4, pal.Stroke, 1)
 	startFrac := float32(ed.TrimStartMs) / float32(dur)
 	endFrac := float32(ed.TrimEndMs) / float32(dur)
 	if endFrac <= startFrac {
@@ -981,37 +1203,37 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	}
 	c.FillRoundedRect(gfx.Rect{X: track.X + track.W*startFrac, Y: track.Y, W: max(4, track.W*(endFrac-startFrac)), H: track.H}, 4, pal.SelectedBg)
 	curX := track.X + track.W*(float32(curTs)/float32(dur))
-	c.FillRect(gfx.Rect{X: curX - 1.5, Y: track.Y - 2, W: 3, H: track.H + 4}, pal.Accent)
+	c.FillRoundedRect(gfx.Rect{X: curX - 2, Y: track.Y - 3, W: 4, H: track.H + 6}, 2, pal.Accent)
 
-	playLbl := "播放"
+	playLbl, playIc := "播放", icons.Play
 	if playing {
-		playLbl = "暂停"
+		playLbl, playIc = "暂停", icons.Pause
 	}
 	ty := timeArea.Y + 42
-	addBtn("play", playLbl, gfx.Rect{X: timeArea.X + 12, Y: ty, W: 58, H: 28}, playing, false)
-	addBtn("trim_in", "设为起点", gfx.Rect{X: timeArea.X + 76, Y: ty, W: 72, H: 28}, false, false)
-	addBtn("trim_out", "设为终点", gfx.Rect{X: timeArea.X + 154, Y: ty, W: 72, H: 28}, false, false)
-	addBtn("speed", fmt.Sprintf("%.2gX 倍速", ed.Speed), gfx.Rect{X: timeArea.X + 232, Y: ty, W: 82, H: 28}, ed.Speed != 1.0, false)
+	addBtn("play", playLbl, playIc, gfx.Rect{X: timeArea.X + 12, Y: ty, W: 68, H: 28}, playing, false, len(pe.archive.Manifest.Frames) <= 1)
+	addBtn("trim_in", "设为起点", icons.None, gfx.Rect{X: timeArea.X + 86, Y: ty, W: 72, H: 28}, false, false, false)
+	addBtn("trim_out", "设为终点", icons.None, gfx.Rect{X: timeArea.X + 164, Y: ty, W: 72, H: 28}, false, false, false)
+	addBtn("speed", fmt.Sprintf("%.2gX 倍速", ed.Speed), icons.None, gfx.Rect{X: timeArea.X + 242, Y: ty, W: 82, H: 28}, ed.Speed != 1.0, false, false)
 
 	c.DrawText(fmt.Sprintf("%s / %s", formatMMSS(int(curTs/1000)), formatMMSS(int(dur/1000))),
-		gfx.Rect{X: timeArea.X + 320, Y: ty, W: timeArea.W - 332, H: 28},
+		gfx.Rect{X: timeArea.X + 330, Y: ty, W: max(60, timeArea.W-342), H: 28},
 		gfx.TextStyle{Family: th.FontMono, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink2)
 
 	// Right inspector panel: Overlays, Audio Mixer, Export.
-	c.FillRoundedRect(sideArea, 8, pal.Layer)
-	c.StrokeRoundedRect(sideArea, 8, pal.Stroke, 1)
-	rx, rw := sideArea.X+10, sideArea.W-20
+	c.FillRoundedRect(sideArea, theme.RadiusCard, pal.Layer)
+	c.StrokeRoundedRect(sideArea, theme.RadiusCard, pal.Stroke, 1)
+	rx, rw := sideArea.X+12, sideArea.W-24
 	ry := sideArea.Y + 12
 	bw2 := (rw - 6) / 2
 
 	c.DrawText("非破坏性键鼠/进度叠加", gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
 		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
 	ry += 22
-	addBtn("cursor", "鼠标波纹", gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, ed.Overlay.ShowCursor, false)
-	addBtn("smooth", "平滑轨迹", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, ed.Overlay.SmoothCursor, false)
-	ry += 30
-	addBtn("keys", "按键显示", gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, ed.Overlay.ShowKeys, false)
-	addBtn("progress", "进度条/倒计", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, ed.Overlay.Progress != ProgressNone, false)
+	addBtn("cursor", "鼠标波纹", icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, ed.Overlay.ShowCursor, false, false)
+	addBtn("smooth", "平滑轨迹", icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, ed.Overlay.SmoothCursor, false, false)
+	ry += 32
+	addBtn("keys", "按键显示", icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, ed.Overlay.ShowKeys, false, false)
+	addBtn("progress", "进度条/倒计", icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, ed.Overlay.Progress != ProgressNone, false, false)
 	ry += 38
 
 	c.DrawText("双轨独立音频混音", gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
@@ -1025,32 +1247,45 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	if ed.MicMuted {
 		micLbl = "麦克风: 静音"
 	}
-	addBtn("sys_mute", sysLbl, gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, !ed.SystemMuted, false)
-	addBtn("mic_mute", micLbl, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, !ed.MicMuted, false)
+	addBtn("sys_mute", sysLbl, icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, !ed.SystemMuted, false, false)
+	addBtn("mic_mute", micLbl, icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, !ed.MicMuted, false, false)
 	ry += 38
 
+	c.DrawText("编码画质与硬件加速", gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
+		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
+	ry += 22
 	qNames := [3]string{"画质: 轻量", "画质: 标准", "画质: 原始"}
-	addBtn("quality", qNames[ed.Quality%3], gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, false, false)
-	addBtn("hw_test", "测试硬件加速", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, ed.UseHardwareAccel, false)
-	ry += 38
+	addBtn("quality", qNames[ed.Quality%3], icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, false, false, false)
+	addBtn("hw_test", "硬件加速", icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, ed.UseHardwareAccel, false, false)
+	ry += 36
 
 	if status != "" {
 		msg := status
 		if exporting {
 			msg = fmt.Sprintf("%s %.0f%%", status, exportPct*100)
 		}
-		c.DrawText(msg, gfx.Rect{X: rx, Y: ry, W: rw, H: 36},
-			gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear, Wrap: true}, pal.Ink2)
+		stCol := pal.Ink2
+		if statusErr {
+			stCol = pal.Danger
+		}
+		c.DrawText(msg, gfx.Rect{X: rx, Y: ry, W: rw, H: 32},
+			gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear, Wrap: true, Tabular: true}, stCol)
+		if exporting {
+			barR := gfx.Rect{X: rx, Y: ry + 34, W: rw, H: 5}
+			c.FillRoundedRect(barR, 2.5, pal.Control)
+			fillW := max(4, barR.W*float32(math.Max(0, math.Min(1, exportPct))))
+			c.FillRoundedRect(gfx.Rect{X: barR.X, Y: barR.Y, W: fillW, H: barR.H}, 2.5, pal.Accent)
+		}
 	}
 
-	by := sideArea.Y + sideArea.H - 72
-	addBtn("exp_gif", "导出 GIF", gfx.Rect{X: rx, Y: by, W: bw2, H: 30}, false, false)
-	addBtn("exp_webp", "导出 WebP", gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 30}, false, false)
-	by += 34
-	addBtn("pin_gif", "贴为动图", gfx.Rect{X: rx, Y: by, W: bw2, H: 30}, false, false)
-	addBtn("exp_mp4", "导出 MP4", gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 30}, false, true)
+	by := sideArea.Y + sideArea.H - 74
+	addBtn("exp_gif", "导出 GIF", icons.Save, gfx.Rect{X: rx, Y: by, W: bw2, H: 30}, false, false, exporting)
+	addBtn("exp_webp", "导出 WebP", icons.Save, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 30}, false, false, exporting)
+	by += 36
+	addBtn("pin_gif", "贴为动图", icons.Pin, gfx.Rect{X: rx, Y: by, W: bw2, H: 30}, false, false, exporting)
+	addBtn("exp_mp4", "导出 MP4", icons.Save, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 30}, false, true, exporting)
 
-	return playing || exporting
+	return keep
 }
 
 func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {

@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"compress/zlib"
+	"sync"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -264,11 +265,14 @@ type SessionManifest struct {
 // SessionArchive stores a recorded session on disk (compressed frames + dual PCM tracks + events.json)
 // allowing instant scrubbing, non-destructive editing, and crash recovery.
 type SessionArchive struct {
-	Dir      string
-	Manifest SessionManifest
-	Events   []InputEvent
+	mu        sync.Mutex
+	Dir       string
+	Manifest  SessionManifest
+	Events    []InputEvent
 
 	frameFile *os.File
+	readFile  *os.File
+	readRefs  int
 }
 
 // CreateArchive initializes a new disk-backed recording archive inside `rootDir`.
@@ -333,16 +337,45 @@ func (a *SessionArchive) AppendFrame(tsMs int64, img *image.NRGBA) error {
 }
 
 // ReadFrame decodes frame index `idx` from disk into a fresh *image.NRGBA.
+func (a *SessionArchive) PinReader() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.readFile == nil {
+		rf, err := os.Open(filepath.Join(a.Dir, "frames.zbin"))
+		if err != nil {
+			return err
+		}
+		a.readFile = rf
+	}
+	a.readRefs++
+	return nil
+}
+
+func (a *SessionArchive) UnpinReader() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.readRefs > 0 {
+		a.readRefs--
+	}
+	if a.readRefs == 0 && a.readFile != nil {
+		_ = a.readFile.Close()
+		a.readFile = nil
+	}
+}
+
 func (a *SessionArchive) ReadFrame(idx int) (*image.NRGBA, int64, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if idx < 0 || idx >= len(a.Manifest.Frames) {
 		return nil, 0, fmt.Errorf("recorder: frame index %d out of range", idx)
 	}
 	ent := a.Manifest.Frames[idx]
 	f := a.frameFile
-	var opened *os.File
 	if f == nil {
-		var err error
-		opened, err = os.Open(filepath.Join(a.Dir, "frames.zbin"))
+		f = a.readFile
+	}
+	if f == nil {
+		opened, err := os.Open(filepath.Join(a.Dir, "frames.zbin"))
 		if err != nil {
 			return nil, 0, err
 		}
@@ -399,12 +432,23 @@ func (a *SessionArchive) SaveManifest() error {
 
 // Close closes the open frame file handle without deleting the archive (call Cleanup to delete).
 func (a *SessionArchive) Close() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var firstErr error
 	if a.frameFile != nil {
-		err := a.frameFile.Close()
+		if err := a.frameFile.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 		a.frameFile = nil
-		return err
 	}
-	return nil
+	if a.readFile != nil {
+		if err := a.readFile.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		a.readFile = nil
+	}
+	a.readRefs = 0
+	return firstErr
 }
 
 // Cleanup closes and deletes the temporary recording archive directory.
@@ -449,7 +493,7 @@ func ListRecoverableSessions(rootDir string) []string {
 			continue
 		}
 		dir := filepath.Join(rootDir, e.Name())
-		if a, err := OpenArchive(dir); err == nil && len(a.Manifest.Frames) > 0 {
+		if a, err := OpenArchive(dir); err == nil && !a.Manifest.Completed && len(a.Manifest.Frames) > 0 {
 			out = append(out, dir)
 		}
 	}

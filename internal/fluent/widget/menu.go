@@ -492,7 +492,7 @@ func (m *PopupMenu) render(c *gfx.Canvas, now time.Time) bool {
 		bg = pal.Flyout.WithAlpha(0.82)
 	}
 	c.FillRect(bounds, bg)
-	c.StrokeRoundedRect(bounds.Inset(0.5, 0.5), theme.RadiusWindow, pal.StrokeStrong, 1)
+	c.StrokeRoundedRect(bounds, theme.RadiusWindow, pal.StrokeStrong, 1)
 
 	c.PushClip(bounds.Inset(1, 2))
 

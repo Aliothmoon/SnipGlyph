@@ -93,12 +93,7 @@ func ShowOpenFileDialog(initialDir, title, filterLabel, filterPattern string) (s
 
 // ShowClassicSaveDialog opens the native Windows GetSaveFileNameW file picker.
 func ShowClassicSaveDialog(initialDir, defaultFile string) (string, bool, error) {
-	buf := make([]uint16, 4096)
-	if defaultFile != "" {
-		u16, _ := windows.UTF16FromString(defaultFile)
-		copy(buf, u16)
-	}
-	filterParts := []string{
+	return ShowMediaSaveDialog(0, initialDir, defaultFile, "保存图像", "png",
 		"PNG 图像 (*.png)", "*.png",
 		"JPEG 图像 (*.jpg;*.jpeg)", "*.jpg;*.jpeg",
 		"WebP 图像 (*.webp)", "*.webp",
@@ -106,6 +101,19 @@ func ShowClassicSaveDialog(initialDir, defaultFile string) (string, bool, error)
 		"BMP 位图 (*.bmp)", "*.bmp",
 		"PDF 文档 (*.pdf)", "*.pdf",
 		"所有文件 (*.*)", "*.*",
+	)
+}
+
+// ShowMediaSaveDialog opens GetSaveFileNameW with explicit owner HWND, custom title,
+// default extension, and alternating (label, pattern) filter pairs.
+func ShowMediaSaveDialog(hwndOwner uintptr, initialDir, defaultFile, title, defaultExt string, filterParts ...string) (string, bool, error) {
+	buf := make([]uint16, 4096)
+	if defaultFile != "" {
+		u16, _ := windows.UTF16FromString(defaultFile)
+		copy(buf, u16)
+	}
+	if len(filterParts) < 2 {
+		filterParts = []string{"所有文件 (*.*)", "*.*"}
 	}
 	var filter []uint16
 	for _, p := range filterParts {
@@ -118,8 +126,15 @@ func ShowClassicSaveDialog(initialDir, defaultFile string) (string, bool, error)
 	if initialDir != "" {
 		dirPtr, _ = windows.UTF16PtrFromString(initialDir)
 	}
-	titlePtr, _ := windows.UTF16PtrFromString("保存图像")
-	defExt, _ := windows.UTF16PtrFromString("png")
+	if title == "" {
+		title = "保存文件"
+	}
+	titlePtr, _ := windows.UTF16PtrFromString(title)
+	var defExtPtr *uint16
+	defaultExt = strings.TrimPrefix(strings.TrimSpace(defaultExt), ".")
+	if defaultExt != "" {
+		defExtPtr, _ = windows.UTF16PtrFromString(defaultExt)
+	}
 
 	const ofnOverwritePrompt = 0x00000002
 	const ofnPathMustExist = 0x00000800
@@ -127,6 +142,7 @@ func ShowClassicSaveDialog(initialDir, defaultFile string) (string, bool, error)
 
 	ofn := openFileNameW{
 		lStructSize:     uint32(unsafe.Sizeof(openFileNameW{})),
+		hwndOwner:       hwndOwner,
 		lpstrFilter:     &filter[0],
 		nFilterIndex:    1,
 		lpstrFile:       &buf[0],
@@ -134,7 +150,7 @@ func ShowClassicSaveDialog(initialDir, defaultFile string) (string, bool, error)
 		lpstrInitialDir: dirPtr,
 		lpstrTitle:      titlePtr,
 		flags:           ofnOverwritePrompt | ofnPathMustExist | ofnNoChangeDir,
-		lpstrDefExt:     defExt,
+		lpstrDefExt:     defExtPtr,
 	}
 	r, _, _ := procGetSaveFileName.Call(uintptr(unsafe.Pointer(&ofn)))
 	if r == 0 {

@@ -119,6 +119,7 @@ const (
 	TitlebarHeight float32 = 44.0
 	RadiusWindow   float32 = 8.0
 	RadiusCard     float32 = 8.0
+	RadiusSubCard  float32 = 6.0
 	RadiusControl  float32 = 5.0
 	RadiusPill     float32 = 999.0
 	IndicatorThick float32 = 3.0
@@ -278,11 +279,13 @@ func buildPalette(dark, transparent bool, accent gfx.Color) Palette {
 		layerStrong := gfx.RGBA(255, 255, 255, 0.064)
 		control := gfx.RGBA(255, 255, 255, 0.060)
 		controlHover := gfx.RGBA(255, 255, 255, 0.088)
+		controlPress := gfx.RGBA(255, 255, 255, 0.032)
 		if !transparent {
 			layer = gfx.Hex(0x27282D, 1)
 			layerStrong = gfx.Hex(0x2F3036, 1)
 			control = gfx.Hex(0x34353C, 1)
 			controlHover = gfx.Hex(0x3D3E46, 1)
+			controlPress = gfx.Hex(0x2B2C32, 1)
 		}
 		return Palette{
 			Accent:           accent,
@@ -297,7 +300,7 @@ func buildPalette(dark, transparent bool, accent gfx.Color) Palette {
 			LayerStrong:      layerStrong,
 			Control:          control,
 			ControlHover:     controlHover,
-			ControlPress:     gfx.RGBA(255, 255, 255, 0.032),
+			ControlPress:     controlPress,
 			ControlChecked:   gfx.RGBA(255, 255, 255, 0.12),
 			Hover:            gfx.RGBA(255, 255, 255, 0.048),
 			HoverStrong:      gfx.RGBA(255, 255, 255, 0.085),
@@ -322,12 +325,14 @@ func buildPalette(dark, transparent bool, accent gfx.Color) Palette {
 	layer := gfx.RGBA(255, 255, 255, 0.54)
 	layerStrong := gfx.RGBA(255, 255, 255, 0.80)
 	control := gfx.RGBA(255, 255, 255, 0.74)
-	controlHover := gfx.RGBA(250, 250, 250, 0.60)
+	controlHover := gfx.RGBA(255, 255, 255, 0.88)
+	controlPress := gfx.RGBA(255, 255, 255, 0.56)
 	if !transparent {
 		layer = gfx.Hex(0xFAFAFB, 1)
 		layerStrong = gfx.Hex(0xFFFFFF, 1)
 		control = gfx.Hex(0xFFFFFF, 1)
 		controlHover = gfx.Hex(0xF6F6F7, 1)
+		controlPress = gfx.Hex(0xECECEE, 1)
 	}
 	return Palette{
 		Accent:           accent,
@@ -342,25 +347,25 @@ func buildPalette(dark, transparent bool, accent gfx.Color) Palette {
 		LayerStrong:      layerStrong,
 		Control:          control,
 		ControlHover:     controlHover,
-		ControlPress:     gfx.RGBA(0, 0, 0, 0.055),
-		ControlChecked:   gfx.Hex(0xFFFFFF, 1),
-		Hover:            gfx.RGBA(0, 0, 0, 0.042),
-		HoverStrong:      gfx.RGBA(0, 0, 0, 0.068),
-		Press:            gfx.RGBA(0, 0, 0, 0.075),
-		SelectedBg:       accent.WithAlpha(0.14),
-		SelectionTextBg:  accent.WithAlpha(0.26),
-		Stroke:           gfx.RGBA(0, 0, 0, 0.078),
-		StrokeStrong:     gfx.RGBA(0, 0, 0, 0.145),
-		Bevel:            gfx.RGBA(0, 0, 0, 0.12),
-		Flyout:           gfx.RGBA(250, 250, 252, 0.94),
-		Scrim:            gfx.RGBA(0, 0, 0, 0.28),
+		ControlPress:     controlPress,
+		ControlChecked:   gfx.RGBA(255, 255, 255, 0.92),
+		Hover:            gfx.RGBA(0, 0, 0, 0.036),
+		HoverStrong:      gfx.RGBA(0, 0, 0, 0.062),
+		Press:            gfx.RGBA(0, 0, 0, 0.024),
+		SelectedBg:       accent.WithAlpha(0.11),
+		SelectionTextBg:  accent.WithAlpha(0.24),
+		Stroke:           gfx.RGBA(0, 0, 0, 0.065),
+		StrokeStrong:     gfx.RGBA(0, 0, 0, 0.13),
+		Bevel:            gfx.RGBA(255, 255, 255, 0.70),
+		Flyout:           gfx.RGBA(250, 250, 252, 0.96),
+		Scrim:            gfx.RGBA(0, 0, 0, 0.30),
 		Danger:           gfx.Hex(0xC42B1C, 1),
-		DangerHover:      gfx.Hex(0xB32517, 1),
+		DangerHover:      gfx.Hex(0xA82012, 1),
 		OnDanger:         gfx.Hex(0xFFFFFF, 1),
-		Success:          gfx.Hex(0x1F9D55, 1),
+		Success:          gfx.Hex(0x0F7B45, 1),
 		ScrollThumb:      gfx.RGBA(0, 0, 0, 0.22),
-		ScrollThumbHover: gfx.RGBA(0, 0, 0, 0.40),
-		TooltipBg:        gfx.RGBA(252, 252, 253, 0.96),
+		ScrollThumbHover: gfx.RGBA(0, 0, 0, 0.38),
+		TooltipBg:        gfx.RGBA(252, 252, 253, 0.98),
 	}
 }
 

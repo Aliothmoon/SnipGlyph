@@ -478,6 +478,8 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 	if archive == nil || len(archive.Manifest.Frames) == 0 {
 		return errors.New("recorder: no frames to export")
 	}
+	_ = archive.PinReader()
+	defer archive.UnpinReader()
 	speed := edit.Speed
 	if speed < 0.2 {
 		speed = 0.2

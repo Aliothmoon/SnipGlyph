@@ -3,6 +3,7 @@
 package gfx
 
 import (
+	"math"
 	"unicode/utf16"
 	"unsafe"
 
@@ -173,6 +174,19 @@ func (c *Canvas) StrokeEllipse(cx, cy, rx, ry, width float32, col Color) {
 func (c *Canvas) Line(x0, y0, x1, y1 float32, col Color, width float32, roundCap bool) {
 	if col.A <= 0 || width <= 0 {
 		return
+	}
+	if width >= 0.9 && width <= 1.1 && len(c.xform) == 0 {
+		scale := c.dpi / 96.0
+		if scale <= 0 {
+			scale = 1
+		}
+		if math.Abs(float64(y0-y1)) < 0.001 {
+			y := (float32(math.Floor(float64(y0*scale))) + 0.5) / scale
+			y0, y1 = y, y
+		} else if math.Abs(float64(x0-x1)) < 0.001 {
+			x := (float32(math.Floor(float64(x0*scale))) + 0.5) / scale
+			x0, x1 = x, x
+		}
 	}
 	var style *com.ID2D1StrokeStyle
 	if roundCap {

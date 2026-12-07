@@ -516,7 +516,6 @@ func requestAnyFrame() {
 }
 
 func handleFrameTick() {
-	rt.framePending.Store(false)
 	now := time.Now()
 	anyActive := false
 	deviceLost := false
@@ -556,7 +555,12 @@ func handleFrameTick() {
 		recoverDeviceLost()
 		anyActive = true
 	}
-	if !anyActive && rt.clock != nil {
+	// Clear framePending AFTER rendering so FrameClock never queues a competing
+	// posted wmAppFrame mid-render (which would starve Win32 mouse/keyboard messages).
+	rt.framePending.Store(false)
+	if anyActive {
+		requestAnyFrame()
+	} else if rt.clock != nil {
 		rt.clock.SetIdle()
 	}
 }

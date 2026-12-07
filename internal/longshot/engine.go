@@ -716,14 +716,19 @@ func (s *Stitcher) SaveToFile(path string, jpgQuality int) error {
 		raw := s.activePix[s.headTrim*s.crossLen*4 : s.activeLen*s.crossLen*4]
 		srcImg = decanonicalize(raw, total, s.crossLen, s.cfg.Direction)
 	} else {
+		blockLines := 1
+		if s.cfg.Direction == DirHorizontal {
+			blockLines = 256
+		}
 		srcImg = &streamingStitchImage{
 			s:          s,
 			total:      total,
 			crossLen:   s.crossLen,
 			dir:        s.cfg.Direction,
 			lineStride: s.crossLen * 4,
-			cacheLine:  -1,
-			cacheBuf:   make([]byte, s.crossLen*4),
+			blockLines: blockLines,
+			cacheStart: -1,
+			cacheBuf:   make([]byte, s.crossLen*4*blockLines),
 		}
 	}
 
@@ -757,7 +762,9 @@ type streamingStitchImage struct {
 	crossLen   int
 	dir        Direction
 	lineStride int
-	cacheLine  int
+	blockLines int
+	cacheStart int
+	cacheCount int
 	cacheBuf   []byte
 }
 
@@ -784,11 +791,15 @@ func (m *streamingStitchImage) NRGBAAt(x, y int) color.NRGBA {
 	}
 	rawIdx := m.s.headTrim + mainIdx
 	if rawIdx < m.s.spilledLen && m.s.spillFile != nil {
-		if m.cacheLine != rawIdx {
-			_, _ = m.s.spillFile.ReadAt(m.cacheBuf, int64(rawIdx)*int64(m.lineStride))
-			m.cacheLine = rawIdx
+		if m.cacheStart < 0 || rawIdx < m.cacheStart || rawIdx >= m.cacheStart+m.cacheCount {
+			bl := max(1, m.blockLines)
+			start := (rawIdx / bl) * bl
+			cnt := min(bl, m.s.spilledLen-start)
+			_, _ = m.s.spillFile.ReadAt(m.cacheBuf[:cnt*m.lineStride], int64(start)*int64(m.lineStride))
+			m.cacheStart = start
+			m.cacheCount = cnt
 		}
-		o := crossIdx * 4
+		o := (rawIdx-m.cacheStart)*m.lineStride + crossIdx*4
 		return color.NRGBA{R: m.cacheBuf[o], G: m.cacheBuf[o+1], B: m.cacheBuf[o+2], A: m.cacheBuf[o+3]}
 	}
 	actIdx := rawIdx - m.s.spilledLen

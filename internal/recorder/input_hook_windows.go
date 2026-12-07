@@ -21,6 +21,7 @@ var (
 	procUnhookWinHookExRec = user32HookRec.NewProc("UnhookWindowsHookEx")
 	procCallNextHookExRec  = user32HookRec.NewProc("CallNextHookEx")
 	procGetMessageRec      = user32HookRec.NewProc("GetMessageW")
+	procPeekMessageRec     = user32HookRec.NewProc("PeekMessageW")
 	procPostThreadMsgRec   = user32HookRec.NewProc("PostThreadMessageW")
 	procGetAsyncKeyStateR  = user32HookRec.NewProc("GetAsyncKeyState")
 	procGetCurThreadIDRec  = kernel32HookRec.NewProc("GetCurrentThreadId")
@@ -84,8 +85,11 @@ type InputRecorder struct {
 }
 
 var (
-	activeRecMu sync.Mutex
-	activeRec   *InputRecorder
+	activeRecMu  sync.Mutex
+	activeRec    *InputRecorder
+	recHookOnce  sync.Once
+	recMouseCB   uintptr
+	recKbdCB     uintptr
 )
 
 // StartInputRecorder installs low-level mouse & keyboard hooks on a dedicated Win32 message-pump thread.
@@ -159,16 +163,23 @@ func (r *InputRecorder) runLoop() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
+	// Ensure Win32 message queue exists before closing readyCh so Stop() -> PostThreadMessageW(WM_QUIT)
+	// can never race ahead of queue creation.
+	var msg winMsgRec
+	procPeekMessageRec.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 0)
+
 	tid, _, _ := procGetCurThreadIDRec.Call()
 	r.mu.Lock()
 	r.threadID = uint32(tid)
 	r.mu.Unlock()
 
-	mouseCB := syscall.NewCallback(recMouseProc)
-	kbdCB := syscall.NewCallback(recKbdProc)
+	recHookOnce.Do(func() {
+		recMouseCB = syscall.NewCallback(recMouseProc)
+		recKbdCB = syscall.NewCallback(recKbdProc)
+	})
 
-	hm, _, _ := procSetWinHookExRec.Call(whMouseLL, mouseCB, 0, 0)
-	hk, _, _ := procSetWinHookExRec.Call(whKeyboardLL, kbdCB, 0, 0)
+	hm, _, _ := procSetWinHookExRec.Call(whMouseLL, recMouseCB, 0, 0)
+	hk, _, _ := procSetWinHookExRec.Call(whKeyboardLL, recKbdCB, 0, 0)
 	close(r.readyCh)
 
 	defer func() {
@@ -180,7 +191,6 @@ func (r *InputRecorder) runLoop() {
 		}
 	}()
 
-	var msg winMsgRec
 	for {
 		ret, _, _ := procGetMessageRec.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
 		if int32(ret) <= 0 {

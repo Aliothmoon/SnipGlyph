@@ -24,6 +24,7 @@ var (
 	procUnhookWinHK   = user32HK.NewProc("UnhookWindowsHookEx")
 	procCallNextHK    = user32HK.NewProc("CallNextHookEx")
 	procGetMsgHK      = user32HK.NewProc("GetMessageW")
+	procPeekMsgHK     = user32HK.NewProc("PeekMessageW")
 	procPostThreadHK  = user32HK.NewProc("PostThreadMessageW")
 	procGetAsyncKeyHK = user32HK.NewProc("GetAsyncKeyState")
 	procWinFromPtHK   = user32HK.NewProc("WindowFromPoint")
@@ -93,8 +94,10 @@ type GlobalManager struct {
 }
 
 var (
-	activeGMu sync.Mutex
-	activeGM  *GlobalManager
+	activeGMu    sync.Mutex
+	activeGM     *GlobalManager
+	globHookOnce sync.Once
+	globMouseCB  uintptr
 )
 
 // StartGlobalManager installs the Global Mouse WH_MOUSE_LL hook and invokes `onGesture` when a
@@ -182,13 +185,20 @@ func (gm *GlobalManager) loop() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
+	// Ensure this OS thread's Win32 message queue exists BEFORE readyCh closes
+	// so Stop() -> PostThreadMessageW(WM_QUIT) can never be lost on fast teardown.
+	var m msgHK
+	procPeekMsgHK.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, 0)
+
 	tid, _, _ := procCurThreadIDHK.Call()
 	gm.mu.Lock()
 	gm.threadID = uint32(tid)
 	gm.mu.Unlock()
 
-	cb := syscall.NewCallback(globalMouseProc)
-	h, _, _ := procSetWinHookHK.Call(whMouseLLHK, cb, 0, 0)
+	globHookOnce.Do(func() {
+		globMouseCB = syscall.NewCallback(globalMouseProc)
+	})
+	h, _, _ := procSetWinHookHK.Call(whMouseLLHK, globMouseCB, 0, 0)
 	close(gm.readyCh)
 	defer func() {
 		if h != 0 {
@@ -196,7 +206,6 @@ func (gm *GlobalManager) loop() {
 		}
 	}()
 
-	var m msgHK
 	for {
 		ret, _, _ := procGetMsgHK.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(ret) <= 0 {

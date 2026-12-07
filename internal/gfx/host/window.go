@@ -125,6 +125,7 @@ type Event struct {
 // WindowConfig configures a DirectComposition GPU window.
 type WindowConfig struct {
 	Title        string
+	BoundsPx     image.Rectangle // optional initial physical screen bounds; if empty and !PopupStyle, centered on cursor monitor
 	WidthDIP     int
 	HeightDIP    int
 	MinWidthDIP  int
@@ -176,6 +177,7 @@ type Window struct {
 	cursor      CursorKind
 	opaqueBg    gfx.Color
 	fade        windowFade
+	destroyRan  bool
 }
 
 const (
@@ -257,7 +259,12 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 		// using WS_OVERLAPPED (without WS_POPUP/WS_CAPTION/WS_SYSMENU) retains Windows 11's
 		// native 120Hz DWM open/close transitions, genuine Mica, rounded corners, drop shadow,
 		// Aero Snap, and thick-frame resizing with zero ghost native caption buttons.
-		style |= wsOverlapped | wsMinimizeBox
+		// Omit wsMinimizeBox on off-taskbar OwnedHidden/ToolWindow windows so Win+Down never
+		// strands them as unreachable Win3.1 iconic tiles.
+		style |= wsOverlapped
+		if !cfg.OwnedHidden && !cfg.ToolWindow {
+			style |= wsMinimizeBox
+		}
 		if cfg.Resizable {
 			style |= wsThickFrame
 		}
@@ -265,7 +272,10 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 			style |= wsMaximizeBox
 		}
 	} else {
-		style |= wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox
+		style |= wsOverlapped | wsCaption | wsSysMenu
+		if !cfg.OwnedHidden && !cfg.ToolWindow {
+			style |= wsMinimizeBox
+		}
 		if cfg.Resizable {
 			style |= wsThickFrame
 		}
@@ -288,14 +298,35 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 	clsPtr, _ := windows.UTF16PtrFromString(hostWindowClass)
 	titlePtr, _ := windows.UTF16PtrFromString(cfg.Title)
 
-	_, dpi := WorkAreaForPoint(CursorPos())
-	wPx := cfg.WidthDIP * dpi / 96
-	hPx := cfg.HeightDIP * dpi / 96
+	var wa image.Rectangle
+	var dpi int
+	var initX, initY, wPx, hPx int
+	if !cfg.BoundsPx.Empty() {
+		wa, dpi = WorkAreaForRect(cfg.BoundsPx)
+		if dpi <= 0 {
+			dpi = 96
+		}
+		initX = cfg.BoundsPx.Min.X
+		initY = cfg.BoundsPx.Min.Y
+		wPx = max(1, cfg.BoundsPx.Dx())
+		hPx = max(1, cfg.BoundsPx.Dy())
+	} else {
+		wa, dpi = WorkAreaForPoint(CursorPos())
+		if dpi <= 0 {
+			dpi = 96
+		}
+		wPx = max(1, cfg.WidthDIP*dpi/96)
+		hPx = max(1, cfg.HeightDIP*dpi/96)
+		if !cfg.PopupStyle && !wa.Empty() {
+			initX = wa.Min.X + max(0, (wa.Dx()-wPx)/2)
+			initY = wa.Min.Y + max(0, (wa.Dy()-hPx)/2)
+		}
+	}
 
 	w := &Window{
 		cfg:      cfg,
-		widthPx:  max(1, wPx),
-		heightPx: max(1, hPx),
+		widthPx:  wPx,
+		heightPx: hPx,
 		dpi:      dpi,
 		dirty:    true,
 		opaqueBg: cfg.OpaqueBg,
@@ -310,7 +341,7 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 		uintptr(unsafe.Pointer(clsPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
 		style,
-		0, 0, uintptr(w.widthPx), uintptr(w.heightPx),
+		uintptr(initX), uintptr(initY), uintptr(w.widthPx), uintptr(w.heightPx),
 		owner, 0, moduleHandle(), 0,
 	)
 	if hwnd == 0 {
@@ -324,10 +355,23 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 			procDragAcceptFiles.Call(hwnd, 1)
 		}
 	}
-	w.dpi = WindowDPI(hwnd)
-	w.widthPx = max(1, cfg.WidthDIP*w.dpi/96)
-	w.heightPx = max(1, cfg.HeightDIP*w.dpi/96)
-	procSetWindowPos.Call(hwnd, 0, 0, 0, uintptr(w.widthPx), uintptr(w.heightPx), swpNoMove|swpNoZOrder|swpNoActivate)
+	actualDPI := WindowDPI(hwnd)
+	if actualDPI >= 72 {
+		w.dpi = actualDPI
+	}
+	if cfg.BoundsPx.Empty() {
+		w.widthPx = max(1, cfg.WidthDIP*w.dpi/96)
+		w.heightPx = max(1, cfg.HeightDIP*w.dpi/96)
+		if !cfg.PopupStyle && !wa.Empty() {
+			initX = wa.Min.X + max(0, (wa.Dx()-w.widthPx)/2)
+			initY = wa.Min.Y + max(0, (wa.Dy()-w.heightPx)/2)
+			procSetWindowPos.Call(hwnd, 0, uintptr(initX), uintptr(initY), uintptr(w.widthPx), uintptr(w.heightPx), swpNoZOrder|swpNoActivate)
+		} else {
+			procSetWindowPos.Call(hwnd, 0, 0, 0, uintptr(w.widthPx), uintptr(w.heightPx), swpNoMove|swpNoZOrder|swpNoActivate)
+		}
+	} else {
+		procSetWindowPos.Call(hwnd, 0, uintptr(initX), uintptr(initY), uintptr(w.widthPx), uintptr(w.heightPx), swpNoZOrder|swpNoActivate)
+	}
 
 	if cfg.DisableTransitions {
 		SetTransitionsDisabled(hwnd, true)
@@ -658,9 +702,10 @@ func (w *Window) Activate() {
 }
 
 func (w *Window) Minimize() {
-	if !w.closed {
-		procShowWindow.Call(w.hwnd, swShowMinimized)
+	if w == nil || w.closed || w.cfg.OwnedHidden || w.cfg.ToolWindow || w.cfg.PopupStyle {
+		return
 	}
+	procShowWindow.Call(w.hwnd, swShowMinimized)
 }
 
 func (w *Window) ToggleMaximize() {
@@ -684,6 +729,16 @@ func (w *Window) BeginDrag() {
 	procSendMessageW.Call(w.hwnd, wmSysCommand, scMove, 0)
 }
 
+func (w *Window) runDestroyOnce() {
+	if w == nil || w.destroyRan {
+		return
+	}
+	w.destroyRan = true
+	if w.cfg.OnDestroy != nil {
+		w.cfg.OnDestroy()
+	}
+}
+
 func (w *Window) Close() {
 	if w == nil || w.closed {
 		return
@@ -695,13 +750,14 @@ func (w *Window) Close() {
 	w.visible = false
 	w.animating = false
 	hwnd := w.hwnd
-	w.hwnd = 0
-	delete(rt.windows, hwnd)
-	// Destroy the HWND BEFORE closing the DirectComposition surface so DWM
-	// snapshots the complete rendered UI rather than an empty Mica backdrop.
+	// Keep rt.windows[hwnd] mapped during DestroyWindow so WM_DESTROY runs OnDestroy
+	// while w.surf is still valid, then clean up deterministically.
 	if hwnd != 0 {
 		procDestroyWindow.Call(hwnd)
 	}
+	w.runDestroyOnce()
+	delete(rt.windows, hwnd)
+	w.hwnd = 0
 	if w.surf != nil {
 		w.surf.Close()
 		w.surf = nil
@@ -1040,9 +1096,8 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 
 	case wmDestroy:
-		if w.cfg.OnDestroy != nil {
-			w.cfg.OnDestroy()
-		}
+		w.runDestroyOnce()
+		delete(rt.windows, hwnd)
 		return 0
 	}
 

@@ -38,11 +38,19 @@ func (c Color) MulAlpha(factor float32) Color {
 
 func (c Color) Lerp(o Color, t float32) Color {
 	t = clamp01(t)
+	a := c.A + (o.A-c.A)*t
+	if a <= 1e-6 {
+		return Color{}
+	}
+	inv := 1.0 / a
+	r := (c.R*c.A + (o.R*o.A-c.R*c.A)*t) * inv
+	g := (c.G*c.A + (o.G*o.A-c.G*c.A)*t) * inv
+	b := (c.B*c.A + (o.B*o.A-c.B*c.A)*t) * inv
 	return Color{
-		R: c.R + (o.R-c.R)*t,
-		G: c.G + (o.G-c.G)*t,
-		B: c.B + (o.B-c.B)*t,
-		A: c.A + (o.A-c.A)*t,
+		R: clamp01(r),
+		G: clamp01(g),
+		B: clamp01(b),
+		A: clamp01(a),
 	}
 }
 

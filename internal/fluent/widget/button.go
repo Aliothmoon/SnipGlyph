@@ -190,11 +190,12 @@ func (b *Button) drawContent(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, fg gfx.
 	}
 	if b.Icon != icons.None && b.Text != "" {
 		st := gfx.TextStyle{
-			Family: th.FontSans,
-			Size:   theme.BaseFontSize,
-			Weight: weight,
-			Align:  gfx.AlignLeading,
-			VAlign: gfx.VAlignCenter,
+			Family:   th.FontSans,
+			Size:     theme.BaseFontSize,
+			Weight:   weight,
+			Align:    gfx.AlignLeading,
+			VAlign:   gfx.VAlignCenter,
+			Ellipsis: true,
 		}
 		tw, _ := c.Device().MeasureText(b.Text, st, r.W-28, r.H)
 		const icSz float32 = 14
@@ -208,6 +209,100 @@ func (b *Button) drawContent(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, fg gfx.
 	c.DrawText(b.Text, r.Inset(6, 0), gfx.TextStyle{
 		Family:   th.FontSans,
 		Size:     theme.BaseFontSize,
+		Weight:   weight,
+		Align:    gfx.AlignCenter,
+		VAlign:   gfx.VAlignCenter,
+		Ellipsis: true,
+	}, fg)
+}
+
+// DrawPillButton renders a compact Fluent 2 inspector/toolbar pill button with
+// theme-aware OnAccent contrast, subtle surface bevel, optional leading icon, and ellipsis truncation.
+func DrawPillButton(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, label string, ic icons.ID, hot, active, primary, danger, disabled bool) {
+	if r.Empty() {
+		return
+	}
+	pal := th.Palette
+	alpha := float32(1)
+	if disabled {
+		alpha = 0.42
+	}
+	rad := theme.RadiusControl
+	weight := uint32(com.DWRITE_FONT_WEIGHT_REGULAR)
+	fg := pal.Ink.MulAlpha(alpha)
+
+	switch {
+	case primary:
+		bg := pal.Accent
+		if hot && !disabled {
+			bg = pal.AccentHover
+		}
+		c.FillRoundedRect(r, rad, bg.MulAlpha(alpha))
+		c.StrokeRoundedRect(r, rad, gfx.RGBA(255, 255, 255, 0.14).MulAlpha(alpha), 1)
+		fg = pal.OnAccent.MulAlpha(alpha)
+		weight = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+
+	case danger:
+		if hot && !disabled {
+			c.FillRoundedRect(r, rad, pal.Danger.WithAlpha(0.18*alpha))
+			c.StrokeRoundedRect(r, rad, pal.Danger.WithAlpha(0.45*alpha), 1)
+		} else {
+			c.DrawFluentSurface(r, rad, pal.Control.MulAlpha(alpha), pal.Stroke.MulAlpha(alpha), pal.Bevel.MulAlpha(alpha), th.Dark)
+		}
+		fg = pal.Danger.MulAlpha(alpha)
+		weight = com.DWRITE_FONT_WEIGHT_MEDIUM
+
+	case active:
+		bg := pal.SelectedBg
+		if hot && !disabled {
+			bg = pal.SelectedBg.Lerp(pal.HoverStrong, 0.45)
+		}
+		c.FillRoundedRect(r, rad, bg.MulAlpha(alpha))
+		c.StrokeRoundedRect(r, rad, pal.Accent.WithAlpha(0.42*alpha), 1)
+		fg = pal.Accent.MulAlpha(alpha)
+		weight = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+
+	default:
+		bg := pal.Control
+		if hot && !disabled {
+			bg = pal.ControlHover
+		}
+		c.DrawFluentSurface(r, rad, bg.MulAlpha(alpha), pal.Stroke.MulAlpha(alpha), pal.Bevel.MulAlpha(alpha), th.Dark)
+	}
+
+	fontSize := float32(12.0)
+	if r.H <= 26 {
+		fontSize = 11.5
+	}
+	if ic != icons.None && label == "" {
+		sz := min(float32(15), min(r.W, r.H)-8)
+		if sz < 10 {
+			sz = 12
+		}
+		icons.Draw(c, ic, gfx.Rect{X: r.X + (r.W-sz)*0.5, Y: r.Y + (r.H-sz)*0.5, W: sz, H: sz}, fg)
+		return
+	}
+	if ic != icons.None && label != "" {
+		st := gfx.TextStyle{
+			Family:   th.FontSans,
+			Size:     fontSize,
+			Weight:   weight,
+			Align:    gfx.AlignLeading,
+			VAlign:   gfx.VAlignCenter,
+			Ellipsis: true,
+		}
+		const icSz float32 = 13.5
+		const gap float32 = 5
+		tw, _ := c.Device().MeasureText(label, st, max(1, r.W-icSz-gap-12), r.H)
+		totalW := icSz + gap + tw
+		sx := r.X + max(6, (r.W-totalW)*0.5)
+		icons.Draw(c, ic, gfx.Rect{X: sx, Y: r.Y + (r.H-icSz)*0.5, W: icSz, H: icSz}, fg)
+		c.DrawText(label, gfx.Rect{X: sx + icSz + gap, Y: r.Y, W: max(1, r.Right()-(sx+icSz+gap)-4), H: r.H}, st, fg)
+		return
+	}
+	c.DrawText(label, r.Inset(5, 0), gfx.TextStyle{
+		Family:   th.FontSans,
+		Size:     fontSize,
 		Weight:   weight,
 		Align:    gfx.AlignCenter,
 		VAlign:   gfx.VAlignCenter,

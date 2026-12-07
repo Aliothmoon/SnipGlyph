@@ -156,6 +156,7 @@ type Session struct {
 	failDismiss bool
 	done        chan Result
 	stopCh      chan struct{}
+	loopDone    chan struct{}
 	closed      bool
 
 	maskWin    *host.Window
@@ -197,6 +198,7 @@ func StartSession(rect capture.Rect, cfg Config, cb Callbacks) (*Session, error)
 		scrollStep: 2,
 		done:       make(chan Result, 1),
 		stopCh:     make(chan struct{}),
+		loopDone:   make(chan struct{}),
 	}
 
 	if err := s.openWindows(); err != nil {
@@ -223,6 +225,7 @@ func (s *Session) openWindows() error {
 	var maskErr error
 	s.maskWin, maskErr = host.NewWindow(host.WindowConfig{
 		Title:              "SnipGlyph LongShot Mask",
+		BoundsPx:           image.Rect(vs.Left, vs.Top, vs.Right, vs.Bottom),
 		WidthDIP:           max(320, vs.Dx()),
 		HeightDIP:          max(240, vs.Dy()),
 		Frameless:          true,
@@ -257,9 +260,10 @@ func (s *Session) openWindows() error {
 		TopMost:     true,
 		Backdrop:    host.BackdropAcrylic,
 		Dark:        th.Dark,
-		Round:       host.RoundSmall,
+		Round:       host.RoundDefault,
 		OnRender:    s.renderControlBar,
 		OnEvent:     s.handleControlEvent,
+		OnDestroy:   func() { widget.HidePopupTooltip() },
 	})
 	if err != nil {
 		return err
@@ -298,7 +302,7 @@ func (s *Session) openWindows() error {
 		NoActivate:  true,
 		Backdrop:    host.BackdropAcrylic,
 		Dark:        th.Dark,
-		Round:       host.RoundSmall,
+		Round:       host.RoundDefault,
 		OnRender:    s.renderPreview,
 		OnEvent:     s.handlePreviewEvent,
 		OnDestroy: func() {
@@ -335,6 +339,7 @@ func (s *Session) openWindows() error {
 }
 
 func (s *Session) captureLoop() {
+	defer close(s.loopDone)
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -417,60 +422,11 @@ func (s *Session) finish(action OutputAction) {
 	s.capturing = false
 	s.autoScroll = false
 	close(s.stopCh)
-	w, h := s.stitcher.Dimensions()
-	ultra := s.stitcher.IsUltraLong()
 	s.mu.Unlock()
 
-	res := Result{
-		Action:    action,
-		Width:     w,
-		Height:    h,
-		UltraLong: ultra,
-	}
-
-	if action != ActionCancel {
-		if !ultra {
-			if img, err := s.stitcher.ExportImage(); err == nil {
-				res.Image = img
-			}
-		}
-		switch action {
-		case ActionCopy:
-			if res.Image != nil {
-				if s.cb.OnCopy != nil {
-					s.cb.OnCopy(res.Image)
-				} else {
-					_ = winclip.SetImage(context.Background(), res.Image, true)
-				}
-			}
-		case ActionPin:
-			if res.Image != nil && s.cb.OnPin != nil {
-				s.cb.OnPin(res.Image, s.rect)
-			}
-		case ActionEdit:
-			if res.Image != nil && s.cb.OnEdit != nil {
-				s.cb.OnEdit(res.Image)
-			}
-		case ActionOCR:
-			if res.Image != nil && s.cb.OnOCR != nil {
-				s.cb.OnOCR(res.Image)
-			}
-		case ActionSave:
-			if s.cb.OnSave != nil {
-				res.SavedPath = s.cb.OnSave(res.Image, s.stitcher)
-			} else if p, ok, _ := save.ShowClassicSaveDialog("", fmt.Sprintf("longshot_%dx%d.png", w, h)); ok {
-				if err := s.stitcher.SaveToFile(p, 92); err == nil {
-					res.SavedPath = p
-				}
-			}
-		case ActionQuickSave:
-			if s.cb.OnQuickSave != nil {
-				res.SavedPath = s.cb.OnQuickSave(res.Image, s.stitcher)
-			}
-		}
-	}
-
-	_ = s.stitcher.Close()
+	// Immediately dismiss all TopMost overlays & tooltips on the UI thread so export
+	// dialogs (Save / Edit / OCR) never open trapped behind a fullscreen dimmed mask.
+	widget.HidePopupTooltip()
 	if s.previewWin != nil && !s.previewWin.Closed() {
 		s.previewWin.Close()
 	}
@@ -480,7 +436,74 @@ func (s *Session) finish(action OutputAction) {
 	if s.maskWin != nil && !s.maskWin.Closed() {
 		s.maskWin.Close()
 	}
-	s.done <- res
+
+	go func() {
+		<-s.loopDone
+		w, h := s.stitcher.Dimensions()
+		ultra := s.stitcher.IsUltraLong()
+		res := Result{
+			Action:    action,
+			Width:     w,
+			Height:    h,
+			UltraLong: ultra,
+		}
+
+		if action != ActionCancel {
+			if !ultra {
+				if img, err := s.stitcher.ExportImage(); err == nil {
+					res.Image = img
+				}
+			}
+			switch action {
+			case ActionCopy:
+				if res.Image != nil {
+					if s.cb.OnCopy != nil {
+						s.cb.OnCopy(res.Image)
+					} else {
+						_ = winclip.SetImage(context.Background(), res.Image, true)
+					}
+				}
+			case ActionPin:
+				if res.Image != nil && s.cb.OnPin != nil {
+					s.cb.OnPin(res.Image, s.rect)
+				}
+			case ActionEdit:
+				if res.Image != nil && s.cb.OnEdit != nil {
+					s.cb.OnEdit(res.Image)
+				}
+			case ActionOCR:
+				if res.Image != nil && s.cb.OnOCR != nil {
+					s.cb.OnOCR(res.Image)
+				}
+			case ActionSave:
+				if s.cb.OnSave != nil {
+					var saved string
+					host.Do(func() {
+						saved = s.cb.OnSave(res.Image, s.stitcher)
+					})
+					res.SavedPath = saved
+				} else {
+					var picked string
+					var ok bool
+					host.Do(func() {
+						picked, ok, _ = save.ShowClassicSaveDialog("", fmt.Sprintf("longshot_%dx%d.png", w, h))
+					})
+					if ok && picked != "" {
+						if err := s.stitcher.SaveToFile(picked, 92); err == nil {
+							res.SavedPath = picked
+						}
+					}
+				}
+			case ActionQuickSave:
+				if s.cb.OnQuickSave != nil {
+					res.SavedPath = s.cb.OnQuickSave(res.Image, s.stitcher)
+				}
+			}
+		}
+
+		_ = s.stitcher.Close()
+		s.done <- res
+	}()
 }
 
 func (s *Session) handleControlEvent(ev host.Event) {
@@ -773,7 +796,7 @@ func (s *Session) renderControlBar(c *gfx.Canvas, _ time.Time) bool {
 		fg := pal.Ink
 		if it.primary {
 			c.FillRoundedRect(r, 5, pal.Accent)
-			fg = gfx.Hex(0xFFFFFF, 1)
+			fg = pal.OnAccent
 		} else if it.danger && s.hot == it.id {
 			c.FillRoundedRect(r, 5, pal.Danger.MulAlpha(0.18))
 			fg = pal.Danger
@@ -823,9 +846,11 @@ func (s *Session) renderPreview(c *gfx.Canvas, _ time.Time) bool {
 	th := theme.Current()
 	pal := th.Palette
 	w, h := c.Width(), c.Height()
-	c.FillRect(c.Bounds(), pal.WindowBg)
+	if s.previewWin == nil || !s.previewWin.Transparent() {
+		c.FillRect(c.Bounds(), pal.WindowBg)
+	}
 	c.FillRoundedRect(gfx.Rect{X: 0, Y: 0, W: w, H: h}, 8, pal.LayerStrong)
-	c.StrokeRoundedRect(gfx.Rect{X: 0.5, Y: 0.5, W: w - 1, H: h - 1}, 8, pal.Stroke, 1)
+	c.StrokeRoundedRect(gfx.Rect{X: 0, Y: 0, W: w, H: h}, 8, pal.Stroke, 1)
 
 	s.mu.Lock()
 	img := s.previewImg

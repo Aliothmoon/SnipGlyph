@@ -55,10 +55,15 @@ func (tb *TitleBar) Layout(winW float32, maximized bool) {
 	const btnW float32 = 36
 	const btnH float32 = 28
 	btnY := (h - btnH) * 0.5
-	x := winW - 8
-
-	x -= btnW
-	tb.closeBtn.Bounds = gfx.Rect{X: x, Y: btnY, W: btnW, H: btnH}
+	var x float32
+	if maximized {
+		// Fitts's Law: extend close button flush to top-right screen corner when maximized.
+		tb.closeBtn.Bounds = gfx.Rect{X: winW - 44, Y: 0, W: 44, H: h}
+		x = winW - 44
+	} else {
+		x = winW - 8 - btnW
+		tb.closeBtn.Bounds = gfx.Rect{X: x, Y: btnY, W: btnW, H: btnH}
+	}
 	tb.closeBtn.OnClick = tb.OnClose
 
 	if tb.ShowMax {

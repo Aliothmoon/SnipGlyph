@@ -96,6 +96,11 @@ func run(text string, anchor image.Rectangle, dismissed <-chan struct{}) error {
 		return err
 	}
 
+	if anchor.Empty() {
+		var pt win.POINT
+		win.GetCursorPos(&pt)
+		anchor = image.Rect(int(pt.X), int(pt.Y), int(pt.X)+1, int(pt.Y)+1)
+	}
 	ar := win.RECT{Left: int32(anchor.Min.X), Top: int32(anchor.Min.Y), Right: int32(anchor.Max.X), Bottom: int32(anchor.Max.Y)}
 	hmon, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&ar)), win.MONITOR_DEFAULTTONEAREST)
 	mi := win.MONITORINFO{}
