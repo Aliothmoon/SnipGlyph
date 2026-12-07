@@ -32,17 +32,35 @@ type MenuItem struct {
 // used for context menus and the system tray menu. Closes instantaneously on
 // action or blur (matching Argus's snappy menu behavior).
 type PopupMenu struct {
-	win     *host.Window
-	subWin  *PopupMenu
-	items   []MenuItem
-	hotIdx  int
-	rects   []gfx.Rect
-	onClose func()
-	reveal  motion.FloatTween
-	openUp  bool
+	win        *host.Window
+	subWin     *PopupMenu
+	items      []MenuItem
+	hotIdx     int
+	rects      []gfx.Rect
+	onClose    func()
+	reveal     motion.FloatTween
+	openUp     bool
+	baseXPx    int
+	targetYPx  int
+	lastPosYPx int
 }
 
-var activeMenu *PopupMenu
+var (
+	activeMenu          *PopupMenu
+	lastMenuBlurCloseAt time.Time
+)
+
+// IsMenuOpen reports whether a floating Fluent PopupMenu is currently visible.
+func IsMenuOpen() bool {
+	return activeMenu != nil && activeMenu.win != nil && activeMenu.win.Visible()
+}
+
+// MenuRecentlyDismissedByBlur reports whether the active menu was closed by
+// losing focus within d (used so clicking the tray icon again toggles cleanly
+// instead of closing on mouse-down and reopening on mouse-up).
+func MenuRecentlyDismissedByBlur(d time.Duration) bool {
+	return !lastMenuBlurCloseAt.IsZero() && time.Since(lastMenuBlurCloseAt) < d
+}
 
 // ActiveMenuWindow returns the host window of the currently open PopupMenu, or nil.
 func ActiveMenuWindow() *host.Window {
@@ -153,14 +171,21 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 	}
 	xPx = max(work.Min.X+4, min(xPx, work.Max.X-wPx-4))
 	yPx = max(work.Min.Y+4, min(yPx, work.Max.Y-hPx-4))
+	m.baseXPx = xPx
+	m.targetYPx = yPx
+	startYPx := yPx
 	if !th.ReducedMotion {
-		start := float32(-6)
+		offsetPx := int(12 * scale)
 		if m.openUp {
-			start = 6
+			startYPx = min(work.Max.Y-hPx-2, yPx+offsetPx)
+		} else {
+			startYPx = max(work.Min.Y+2, yPx-offsetPx)
 		}
-		m.reveal.SetImmediate(start)
-		m.reveal.To(0, 95*time.Millisecond, motion.FluentDecel, false)
+		m.reveal.SetImmediate(float32(startYPx - yPx))
+	} else {
+		m.reveal.SetImmediate(0)
 	}
+	m.lastPosYPx = startYPx
 
 	backdrop := host.BackdropAcrylic
 	if th.HostBackdrop == host.BackdropOpaque {
@@ -190,8 +215,14 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 		return nil, err
 	}
 	m.win = w
-	w.SetBoundsPx(xPx, yPx, wPx, hPx)
+	w.SetBoundsPx(xPx, startYPx, wPx, hPx)
 	w.Show(isRoot)
+	// Start the glide AFTER Show/DwmFlush so the entire 150ms curve plays visibly
+	// while physically floating the Acrylic flyout into place (zero empty box).
+	if !th.ReducedMotion && startYPx != yPx {
+		m.reveal.To(0, 150*time.Millisecond, motion.FluentDecel, false)
+		w.Invalidate()
+	}
 	return m, nil
 }
 
@@ -221,6 +252,7 @@ func (m *PopupMenu) handleEvent(ev host.Event, isRoot bool) {
 		if m.subWin != nil && m.subWin.win != nil && host.ForegroundWindow() == m.subWin.win.HWND() {
 			return
 		}
+		lastMenuBlurCloseAt = time.Now()
 		if isRoot {
 			m.Close()
 		} else if activeMenu != nil {
@@ -336,20 +368,27 @@ func (m *PopupMenu) hitItem(x, y float32) int {
 func (m *PopupMenu) render(c *gfx.Canvas, now time.Time, leftSlot float32, hasIcon bool) bool {
 	th := theme.Current()
 	pal := th.Palette
-	slideY, anim := m.reveal.Sample(now)
+	dyPx, anim := m.reveal.Sample(now)
+	if m.win != nil {
+		curY := m.targetYPx + int(dyPx+0.5)
+		if dyPx < 0 {
+			curY = m.targetYPx + int(dyPx-0.5)
+		}
+		if curY != m.lastPosYPx {
+			m.lastPosYPx = curY
+			m.win.SetPosition(m.baseXPx, curY)
+		}
+	}
 
 	bounds := c.Bounds()
 	bg := pal.Flyout
 	if th.Transparent {
-		bg = pal.Flyout.WithAlpha(0.80)
+		bg = pal.Flyout.WithAlpha(0.82)
 	}
 	c.FillRect(bounds, bg)
 	c.StrokeRoundedRect(bounds.Inset(0.5, 0.5), theme.RadiusWindow, pal.StrokeStrong, 1)
 
 	c.PushClip(bounds.Inset(1, 2))
-	if slideY != 0 {
-		c.PushTransform(com.MatrixTranslation(0, slideY))
-	}
 
 	const padX float32 = 5
 	const itemH float32 = 30
@@ -433,9 +472,6 @@ func (m *PopupMenu) render(c *gfx.Canvas, now time.Time, leftSlot float32, hasIc
 			Ellipsis: true,
 		}, fg)
 		y += itemH
-	}
-	if slideY != 0 {
-		c.PopTransform()
 	}
 	c.PopClip()
 	return anim

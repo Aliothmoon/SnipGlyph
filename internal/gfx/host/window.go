@@ -248,10 +248,10 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 		style |= wsPopup
 	} else if cfg.Frameless {
 		// On Windows 11 with WS_EX_NOREDIRECTIONBITMAP + DwmExtendFrameIntoClientArea(-1),
-		// omitting WS_CAPTION|WS_SYSMENU stops DWM from painting ghost native caption buttons
-		// while preserving genuine Mica, native 8px rounded corners, drop shadow, Aero Snap,
-		// and smooth thick-frame resizing.
-		style |= wsPopup | wsMinimizeBox
+		// using WS_OVERLAPPED (without WS_POPUP/WS_CAPTION/WS_SYSMENU) retains Windows 11's
+		// native 120Hz DWM open/close transitions, genuine Mica, rounded corners, drop shadow,
+		// Aero Snap, and thick-frame resizing with zero ghost native caption buttons.
+		style |= wsOverlapped | wsMinimizeBox
 		if cfg.Resizable {
 			style |= wsThickFrame
 		}
@@ -436,7 +436,7 @@ func (w *Window) renderFrame(now time.Time) (keepAnimating, deviceLost bool) {
 }
 
 func (w *Window) SetPosition(xPx, yPx int) {
-	if w.closed {
+	if w == nil || w.closed {
 		return
 	}
 	procSetWindowPos.Call(w.hwnd, 0, uintptr(xPx), uintptr(yPx), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)

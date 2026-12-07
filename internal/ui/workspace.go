@@ -100,9 +100,10 @@ type Workspace struct {
 	pageSlide    motion.FloatTween
 	navCollapsed bool
 	pinned       bool
-	quickMode    bool // true when summoned by Alt+V quick paste
-	holdOpen     bool // test helper to prevent blur auto-hide
-	page         Page
+	quickMode      bool // true when summoned by Alt+V quick paste
+	holdOpen       bool // test helper to prevent blur auto-hide
+	lastBlurHideAt time.Time
+	page           Page
 
 	// Layout rects (DIP)
 	titleR      gfx.Rect
@@ -225,6 +226,12 @@ func (ws *Workspace) Visible() bool {
 
 func (ws *Workspace) ActivePage() Page { return ws.page }
 
+// RecentlyAutoHidden reports whether Workspace auto-hid from blur within d
+// (used so tray left-click toggles cleanly instead of bouncing back open).
+func (ws *Workspace) RecentlyAutoHidden(d time.Duration) bool {
+	return !ws.lastBlurHideAt.IsZero() && time.Since(ws.lastBlurHideAt) < d
+}
+
 func (ws *Workspace) invalidate() {
 	if !ws.disposed && ws.win != nil {
 		ws.win.Invalidate()
@@ -334,13 +341,14 @@ func (ws *Workspace) OpenQuickClip() {
 		}
 		b := centerIn(work, wPx, hPx)
 		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
-		if !th.ReducedMotion {
-			ws.pageSlide.SetImmediate(8)
-			ws.pageSlide.To(0, 180*time.Millisecond, motion.FluentDecel, false)
-		}
 	}
 	ws.search.Focus(ws.win, true, th.ReducedMotion)
 	ws.win.Activate()
+	if !th.ReducedMotion {
+		ws.pageSlide.SetImmediate(12)
+		ws.pageSlide.To(0, 210*time.Millisecond, motion.FluentDecel, false)
+		ws.invalidate()
+	}
 }
 
 // OpenPage opens or activates the unified workspace in persistent mode on page p.
@@ -365,11 +373,12 @@ func (ws *Workspace) OpenPage(p Page) {
 		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
 	}
 	ws.SelectPage(p)
-	if !wasVisible && !th.ReducedMotion {
-		ws.pageSlide.SetImmediate(8)
-		ws.pageSlide.To(0, 180*time.Millisecond, motion.FluentDecel, false)
-	}
 	ws.win.Activate()
+	if !wasVisible && !th.ReducedMotion {
+		ws.pageSlide.SetImmediate(12)
+		ws.pageSlide.To(0, 210*time.Millisecond, motion.FluentDecel, false)
+		ws.invalidate()
+	}
 }
 
 // OpenInTranslate switches to the built-in Translate Workbench prefilled with text.
@@ -572,6 +581,7 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 
 	if ev.Kind == host.EventDeactivate {
 		if ws.quickMode && ws.page == PageClipboard && !ws.pinned && !ws.holdOpen && !ws.clipP.menuOpen && !ws.confirm.Active() && ws.Visible() {
+			ws.lastBlurHideAt = time.Now()
 			ws.Hide()
 		}
 		return

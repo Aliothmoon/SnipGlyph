@@ -189,6 +189,15 @@ func (t *Tray) onTrayMsg(_, _, lp uintptr) uintptr {
 			return 0
 		}
 		t.lastMenuAt = now
+		// Strict toggle: if the menu is open (or was just dismissed on mouse-down
+		// of this very tray click), close/keep closed instead of bouncing back open.
+		if widget.IsMenuOpen() {
+			widget.DismissActiveMenu()
+			return 0
+		}
+		if widget.MenuRecentlyDismissedByBlur(400 * time.Millisecond) {
+			return 0
+		}
 		t.showMenu()
 	}
 	return 0

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"SnipGlyph/internal/autostart"
 	"SnipGlyph/internal/config"
@@ -86,6 +87,9 @@ func (a *App) ensureWorkspace() error {
 func (a *App) toggleWorkspace() {
 	if a.workspace != nil && a.workspace.Visible() {
 		a.workspace.Hide()
+		return
+	}
+	if a.workspace != nil && a.workspace.RecentlyAutoHidden(400*time.Millisecond) {
 		return
 	}
 	page := ui.PageClipboard
