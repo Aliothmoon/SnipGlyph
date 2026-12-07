@@ -23,6 +23,7 @@ import (
 	"SnipGlyph/internal/instance"
 	"SnipGlyph/internal/logging"
 	"SnipGlyph/internal/ocr"
+	"SnipGlyph/internal/ui"
 )
 
 var version = "dev" // set with -ldflags "-X main.version=..."
@@ -31,8 +32,9 @@ var version = "dev" // set with -ldflags "-X main.version=..."
 // is the same executable so that OneOCR, its ~150 MB and any crash in it stay
 // out of the tray process.
 const (
-	workerFlag   = "--ocr-worker"
-	portableFlag = "--portable"
+	workerFlag     = "--ocr-worker"
+	portableFlag   = "--portable"
+	backgroundFlag = "--background"
 )
 
 func main() {
@@ -44,12 +46,16 @@ func main() {
 		os.Exit(runWorker(os.Args[2], customDir))
 	}
 	portable := false
+	background := false
 	for _, arg := range os.Args[1:] {
-		if arg == portableFlag || arg == "-portable" {
+		switch arg {
+		case portableFlag, "-portable":
 			portable = true
+		case backgroundFlag, "-background", "--silent", "-silent":
+			background = true
 		}
 	}
-	os.Exit(run(portable))
+	os.Exit(run(portable, background))
 }
 
 // runWorker serves OCR over stdin/stdout; logs go to stderr, which the
@@ -66,13 +72,18 @@ func runWorker(cacheDir, customDir string) int {
 	return 0
 }
 
-func run(forcePortable bool) int {
+func run(forcePortable, background bool) int {
 	i18n.Set(i18n.Auto)
 	tr := i18n.Current()
 
 	release, err := instance.Acquire("SnipGlyph")
 	if errors.Is(err, instance.ErrRunning) {
-		messageBox(tr.AlreadyRunning, windows.MB_ICONINFORMATION)
+		if background {
+			return 0
+		}
+		if !ui.SignalExisting() {
+			messageBox(tr.AlreadyRunning, windows.MB_ICONINFORMATION)
+		}
 		return 0
 	}
 	if err != nil {
@@ -100,12 +111,13 @@ func run(forcePortable bool) int {
 	slog.Info("starting", "version", version, "pid", os.Getpid(),
 		"portable", paths.Portable, "config_dir", paths.ConfigDir, "data_dir", paths.DataDir)
 
-	var autostartArgs []string
+	autostartArgs := []string{backgroundFlag}
 	if forcePortable {
-		autostartArgs = []string{portableFlag}
+		autostartArgs = append([]string{portableFlag}, autostartArgs...)
 	}
 	err = app.Run(app.Options{
-		Portable:      paths.Portable,
+		Portable:          paths.Portable,
+		StartInBackground: background,
 		ConfigPath:    filepath.Join(paths.ConfigDir, config.FileName),
 		ConfigDir:     paths.ConfigDir,
 		LogDir:        paths.LogDir,

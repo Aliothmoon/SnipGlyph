@@ -25,6 +25,7 @@ var (
 	procGetMessageW           = modUser32.NewProc("GetMessageW")
 	procTranslateMessage      = modUser32.NewProc("TranslateMessage")
 	procDispatchMessageW      = modUser32.NewProc("DispatchMessageW")
+	procFindWindowW           = modUser32.NewProc("FindWindowW")
 	procPostMessageW          = modUser32.NewProc("PostMessageW")
 	procPostQuitMessage       = modUser32.NewProc("PostQuitMessage")
 	procGetCurrentThreadId    = modKernel32.NewProc("GetCurrentThreadId")
@@ -60,8 +61,9 @@ const (
 	wmApp        = 0x8000
 	wmAppPost    = wmApp + 1
 	wmAppFrame   = wmApp + 2
-	wmAppExit    = wmApp + 3
-	wmAppTray    = wmApp + 4
+	wmAppExit         = wmApp + 3
+	wmAppTray         = wmApp + 4
+	wmAppShowExisting = wmApp + 5
 
 	wmCreate                      = 0x0001
 	wmDestroy                     = 0x0002
@@ -377,6 +379,36 @@ func Device() *gfx.Device { return rt.dev }
 
 // MsgHWND returns the hidden message host window handle (used by tray icons).
 func MsgHWND() uintptr { return rt.msgHwnd }
+
+// SignalExistingInstance asks an already-running SnipGlyph instance to bring
+// its unified Workspace window to the foreground. Returns true if delivered.
+func SignalExistingInstance() bool {
+	cls, err := windows.UTF16PtrFromString(msgWindowClass)
+	if err != nil {
+		return false
+	}
+	hwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(cls)), 0)
+	if hwnd == 0 {
+		return false
+	}
+	const asfwAny = ^uintptr(0)
+	procAllowSetForegroundWindow.Call(asfwAny)
+	r1, _, _ := procPostMessageW.Call(hwnd, wmAppShowExisting, 0, 0)
+	return r1 != 0
+}
+
+// OnShowExisting registers a callback on the UI thread when a second launch
+// asks the running instance to show its main window.
+func OnShowExisting(fn func()) {
+	if fn == nil {
+		RegisterMsgHook(wmAppShowExisting, nil)
+		return
+	}
+	RegisterMsgHook(wmAppShowExisting, func(_, _, _ uintptr) uintptr {
+		fn()
+		return 0
+	})
+}
 
 // RegisterMsgHook registers a handler for a specific message on the hidden host window.
 func RegisterMsgHook(msg uint32, fn func(hwnd, wp, lp uintptr) uintptr) {

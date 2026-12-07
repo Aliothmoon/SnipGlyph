@@ -208,6 +208,20 @@ func (a *App) pauseHotkeys(pause bool) {
 	}
 }
 
+// syncExistingAutostart updates an already-enabled Run entry if its flags changed
+// (for example adding --background so sign-in starts quietly in the tray).
+func (a *App) syncExistingAutostart() {
+	enabled, cmd, err := autostart.Status(runName)
+	if err != nil || !enabled {
+		return
+	}
+	if !autostart.Points(cmd, a.opts.Exe, a.opts.AutostartArgs...) {
+		if err := autostart.Enable(runName, a.opts.Exe, a.opts.AutostartArgs...); err != nil {
+			slog.Warn("sync autostart args", "err", err)
+		}
+	}
+}
+
 // setAutostart points the Run entry at this executable, or removes it.
 func (a *App) setAutostart(on bool) error {
 	enabled, cmd, err := autostart.Status(runName)

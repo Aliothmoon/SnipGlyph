@@ -43,6 +43,12 @@ func Do(f func()) { host.Do(f) }
 // Post schedules f asynchronously on the UI thread.
 func Post(f func()) { host.Post(f) }
 
+// SignalExisting wakes an already-running SnipGlyph instance and brings its main window forward.
+func SignalExisting() bool { return host.SignalExistingInstance() }
+
+// OnShowExisting registers a UI-thread handler when a second launch requests the main window.
+func OnShowExisting(f func()) { host.OnShowExisting(f) }
+
 // ApplyAppearance updates the live theme, backdrop, accent, and animation mode.
 func ApplyAppearance(a config.Appearance) {
 	theme.Configure(theme.Settings{

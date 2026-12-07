@@ -99,8 +99,9 @@ func (a Action) hotkey(h config.Hotkeys) string {
 }
 
 type Options struct {
-	Portable   bool
-	ConfigPath string
+	Portable          bool
+	StartInBackground bool
+	ConfigPath        string
 	ConfigDir  string
 	LogDir     string
 	// HistoryPath is the translation history database, ClipboardPath the
@@ -194,6 +195,14 @@ func Run(opts Options) error {
 		return fmt.Errorf("create tray icon: %w", err)
 	}
 	a.tray.SetPrimaryAction(a.toggleWorkspace)
+	ui.OnShowExisting(func() {
+		page := ui.PageClipboard
+		if a.workspace != nil {
+			page = a.workspace.ActivePage()
+		}
+		a.openWorkspacePage(page)
+	})
+	defer ui.OnShowExisting(nil)
 	defer a.tray.Dispose()
 	defer func() {
 		if a.workspace != nil {
@@ -218,10 +227,18 @@ func Run(opts Options) error {
 			a.trigger(Action(id))
 		}
 	}()
-	// Pre-create the unified Workspace once the message loop runs so Alt+V and tray clicks respond instantaneously.
+	// Sync any existing autostart entry so sign-in launches stay silent (--background).
+	a.syncExistingAutostart()
+
+	// Pre-create the unified Workspace once the message loop runs; when launched
+	// manually (without --background), show it immediately instead of hiding straight to tray.
 	ui.Post(func() {
 		if err := a.ensureWorkspace(); err != nil {
 			slog.Error("make unified workspace", "err", err)
+			return
+		}
+		if !opts.StartInBackground {
+			a.workspace.OpenPage(ui.PageClipboard)
 		}
 	})
 
