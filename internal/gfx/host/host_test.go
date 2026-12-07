@@ -62,15 +62,33 @@ func TestWindowDirectCompositionAndRender(t *testing.T) {
 			return
 		}
 		w.SetPosition(100, 100)
-		w.Show(false)
+		if !w.FadeShow(false, false) {
+			errCh <- errFadeUnsupported
+			return
+		}
 
 		go func() {
-			time.Sleep(120 * time.Millisecond)
+			time.Sleep(70 * time.Millisecond)
+			var a1, a2, a3 uint8
 			Do(func() {
+				a1 = w.FadeAlpha()
 				w.ResizeDIP(420, 280)
+				// Interrupt mid-fade-in and reverse toward hidden!
+				w.FadeHide(false)
 			})
-			time.Sleep(120 * time.Millisecond)
+			time.Sleep(45 * time.Millisecond)
 			Do(func() {
+				a2 = w.FadeAlpha()
+				// Interrupt mid-fade-out and reverse back to visible!
+				w.FadeShow(false, false)
+			})
+			time.Sleep(240 * time.Millisecond)
+			Do(func() {
+				a3 = w.FadeAlpha()
+				t.Logf("whole-window layered fade reversal: midIn=%d midOut=%d final=%d visible=%v", a1, a2, a3, w.Visible())
+				if a3 != 255 || !w.Visible() {
+					errCh <- errFadeDidNotFinish
+				}
 				w.Close()
 				Exit(0)
 			})
@@ -97,3 +115,12 @@ func TestWindowDirectCompositionAndRender(t *testing.T) {
 type errFrames int
 
 func (e errFrames) Error() string { return "expected >= 2 rendered frames" }
+
+type errHost string
+
+func (e errHost) Error() string { return string(e) }
+
+const (
+	errFadeUnsupported  errHost = "SetLayeredWindowAttributes(LWA_ALPHA) failed on WS_EX_NOREDIRECTIONBITMAP + Mica window"
+	errFadeDidNotFinish errHost = "reversed fade did not reach alpha=255 and visible=true"
+)

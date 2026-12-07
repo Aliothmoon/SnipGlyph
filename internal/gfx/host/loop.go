@@ -521,8 +521,24 @@ func handleFrameTick() {
 	anyActive := false
 	deviceLost := false
 
+	// Snapshot window slice because fadeClose may call Close() and delete from rt.windows.
+	wins := make([]*Window, 0, len(rt.windows))
 	for _, w := range rt.windows {
-		if !w.visible || w.minimized || w.closed {
+		wins = append(wins, w)
+	}
+	for _, w := range wins {
+		if w.closed {
+			continue
+		}
+		if w.fade.active {
+			if w.stepFade(now) {
+				anyActive = true
+			}
+			if w.closed || !w.visible {
+				continue
+			}
+		}
+		if !w.visible || w.minimized {
 			continue
 		}
 		if !w.dirty && !w.animating {

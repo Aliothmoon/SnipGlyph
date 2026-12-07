@@ -41,7 +41,9 @@ const (
 
 	notifyIconVersion4 = 4
 
+	wmLButtonDown    = 0x0201
 	wmLButtonUp      = 0x0202
+	wmRButtonDown    = 0x0204
 	wmRButtonUp      = 0x0205
 	wmContextMenu    = 0x007B
 	ninSelect        = 0x0400
@@ -83,10 +85,13 @@ type Tray struct {
 	icon          uintptr
 	tooltip       string
 	items         []MenuItem
-	onPrimary     func()
-	lastPrimaryAt time.Time
-	lastMenuAt    time.Time
-	taskbarMsg    uint32
+	onPrimary          func()
+	lastPrimaryEv      uint32
+	lastPrimaryAt      time.Time
+	lastMenuEv         uint32
+	lastMenuAt         time.Time
+	suppressNextMenuUp bool
+	taskbarMsg         uint32
 	disposed      bool
 }
 
@@ -169,33 +174,52 @@ func (t *Tray) onTrayMsg(_, _, lp uintptr) uintptr {
 	now := time.Now()
 	switch ev {
 	case wmLButtonUp, ninSelect:
-		// NOTIFYICON_VERSION_4 fires WM_LBUTTONUP followed immediately by NIN_SELECT.
-		if now.Sub(t.lastPrimaryAt) < 160*time.Millisecond {
+		// Deduplicate ONLY twin NOTIFYICON_VERSION_4 notifications (WM_LBUTTONUP + NIN_SELECT)
+		// from a single click (~1-10ms apart) so rapid human toggles are NEVER dropped!
+		if ev != t.lastPrimaryEv && now.Sub(t.lastPrimaryAt) < 80*time.Millisecond {
 			return 0
 		}
+		t.lastPrimaryEv = ev
 		t.lastPrimaryAt = now
 		t.mu.Lock()
 		cb := t.onPrimary
 		t.mu.Unlock()
 		if cb != nil {
-			widget.DismissActiveMenu()
+			widget.DismissActiveMenuAnimated()
 			cb()
 		} else {
 			t.showMenu()
 		}
-	case wmRButtonUp, wmContextMenu, ninKeySelect:
-		// NOTIFYICON_VERSION_4 fires WM_RBUTTONUP followed immediately by WM_CONTEXTMENU.
-		if now.Sub(t.lastMenuAt) < 160*time.Millisecond {
-			return 0
-		}
-		t.lastMenuAt = now
-		// Strict toggle: if the menu is open (or was just dismissed on mouse-down
-		// of this very tray click), close/keep closed instead of bouncing back open.
+
+	case wmRButtonDown:
+		// Record at mouse-down (Argus open_at_press pattern) whether the menu was
+		// already open (or just deactivated by this mouse-down on the taskbar).
 		if widget.IsMenuOpen() {
-			widget.DismissActiveMenu()
+			t.suppressNextMenuUp = true
+			widget.DismissActiveMenuAnimated()
+		} else if widget.ConsumeMenuBlurDismiss(120 * time.Millisecond) {
+			t.suppressNextMenuUp = true
+		} else {
+			t.suppressNextMenuUp = false
+		}
+
+	case wmRButtonUp, wmContextMenu, ninKeySelect:
+		// Deduplicate ONLY twin NOTIFYICON_VERSION_4 notifications (WM_RBUTTONUP + WM_CONTEXTMENU)
+		// from a single right-click so rapid human toggles always reverse smoothly!
+		if ev != t.lastMenuEv && now.Sub(t.lastMenuAt) < 80*time.Millisecond {
 			return 0
 		}
-		if widget.MenuRecentlyDismissedByBlur(400 * time.Millisecond) {
+		t.lastMenuEv = ev
+		t.lastMenuAt = now
+		if t.suppressNextMenuUp {
+			t.suppressNextMenuUp = false
+			return 0
+		}
+		if widget.IsMenuOpen() {
+			widget.DismissActiveMenuAnimated()
+			return 0
+		}
+		if widget.ConsumeMenuBlurDismiss(140 * time.Millisecond) {
 			return 0
 		}
 		t.showMenu()
@@ -297,7 +321,7 @@ func (t *Tray) Dispose() {
 		return
 	}
 	t.disposed = true
-	widget.DismissActiveMenu()
+	widget.DisposeMenuCache()
 	host.RegisterMsgHook(wmTrayCallback, nil)
 	if t.taskbarMsg != 0 {
 		host.RegisterMsgHook(t.taskbarMsg, nil)

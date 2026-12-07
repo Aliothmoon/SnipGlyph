@@ -314,7 +314,26 @@ func TestTrayPopupMenuUnifiedGPU(t *testing.T) {
 	time.Sleep(250 * time.Millisecond)
 	Do(func() {
 		snapWindowIfRequested(t, widget.ActiveMenuWindow(), "tray_menu_light.png")
-		widget.DismissActiveMenu()
+		// Test smooth animated dismiss + rapid mid-fade reversal on reused menu window
+		widget.DismissActiveMenuAnimated()
+	})
+	time.Sleep(45 * time.Millisecond)
+	Do(func() {
+		if err := widget.ShowPopupMenu(image.Pt(600, 620), built, nil); err != nil {
+			menuErr = err
+		}
+	})
+	if menuErr != nil {
+		t.Fatal(menuErr)
+	}
+	time.Sleep(200 * time.Millisecond)
+	var reopened bool
+	Do(func() {
+		reopened = widget.IsMenuOpen()
+		widget.DisposeMenuCache()
 		ApplyAppearance(config.Default().Appearance)
 	})
+	if !reopened {
+		t.Fatal("expected reused tray menu to smoothly reverse back open mid-fade")
+	}
 }

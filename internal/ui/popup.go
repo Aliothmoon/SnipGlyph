@@ -208,7 +208,7 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 	b := centerIn(work, wPx, hPx)
 	p.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
 
-	p.win.Show(true)
+	p.win.FadeShow(true, th.ReducedMotion)
 	return p, nil
 }
 
@@ -235,9 +235,8 @@ func (p *Popup) closeAnimated() {
 	p.closing = true
 	p.source.Focus(p.win, false, true)
 	p.result.Focus(p.win, false, true)
-	// Destroy while swapchain still holds the full rendered frame so Windows 11
-	// DWM animates the whole Mica popup smoothly without flashing an empty box.
-	p.finishClose()
+	// Dissolve the whole Mica popup smoothly via layered alpha before destroying HWND.
+	p.win.FadeClose(theme.Current().ReducedMotion, p.finishClose)
 }
 
 func (p *Popup) finishClose() {

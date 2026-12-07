@@ -89,7 +89,7 @@ func (a *App) toggleWorkspace() {
 		a.workspace.Hide()
 		return
 	}
-	if a.workspace != nil && a.workspace.RecentlyAutoHidden(400*time.Millisecond) {
+	if a.workspace != nil && a.workspace.RecentlyAutoHidden(180*time.Millisecond) {
 		return
 	}
 	page := ui.PageClipboard

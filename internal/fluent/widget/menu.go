@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"SnipGlyph/internal/fluent/icons"
-	"SnipGlyph/internal/fluent/motion"
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
@@ -31,6 +30,11 @@ type MenuItem struct {
 // PopupMenu is a reusable GPU-rendered Fluent Acrylic/Mica popup menu window
 // used for context menus and the system tray menu. Closes instantaneously on
 // action or blur (matching Argus's snappy menu behavior).
+const (
+	menuFadeInDur  = 150 * time.Millisecond
+	menuFadeOutDur = 110 * time.Millisecond
+)
+
 type PopupMenu struct {
 	win        *host.Window
 	subWin     *PopupMenu
@@ -38,28 +42,36 @@ type PopupMenu struct {
 	hotIdx     int
 	rects      []gfx.Rect
 	onClose    func()
-	reveal     motion.FloatTween
+	leftSlot   float32
+	hasIcon    bool
 	openUp     bool
+	reusable   bool
 	baseXPx    int
 	targetYPx  int
+	travelPx   int
 	lastPosYPx int
 }
 
 var (
 	activeMenu          *PopupMenu
+	cachedRootMenu      *PopupMenu
 	lastMenuBlurCloseAt time.Time
 )
 
-// IsMenuOpen reports whether a floating Fluent PopupMenu is currently visible.
+// IsMenuOpen reports whether a floating Fluent PopupMenu is open (or fading in).
 func IsMenuOpen() bool {
 	return activeMenu != nil && activeMenu.win != nil && activeMenu.win.Visible()
 }
 
-// MenuRecentlyDismissedByBlur reports whether the active menu was closed by
-// losing focus within d (used so clicking the tray icon again toggles cleanly
-// instead of closing on mouse-down and reopening on mouse-up).
-func MenuRecentlyDismissedByBlur(d time.Duration) bool {
-	return !lastMenuBlurCloseAt.IsZero() && time.Since(lastMenuBlurCloseAt) < d
+// ConsumeMenuBlurDismiss reports whether the active menu began closing due to
+// losing focus within d, and clears the timestamp once consumed so a rapid
+// subsequent click can immediately reverse the fade back open.
+func ConsumeMenuBlurDismiss(d time.Duration) bool {
+	if !lastMenuBlurCloseAt.IsZero() && time.Since(lastMenuBlurCloseAt) < d {
+		lastMenuBlurCloseAt = time.Time{}
+		return true
+	}
+	return false
 }
 
 // ActiveMenuWindow returns the host window of the currently open PopupMenu, or nil.
@@ -70,16 +82,37 @@ func ActiveMenuWindow() *host.Window {
 	return activeMenu.win
 }
 
-// DismissActiveMenu closes any open floating Fluent menu immediately.
+// DismissActiveMenu hides any open floating Fluent menu immediately (used before
+// actions like Screenshot OCR so the menu never appears in a capture).
 func DismissActiveMenu() {
 	if activeMenu != nil {
 		activeMenu.Close()
 	}
 }
 
-// ShowPopupMenu opens a Fluent GPU menu anchored at screenPtPx (physical pixels).
-func ShowPopupMenu(screenPtPx image.Point, items []MenuItem, onClose func()) error {
+// DismissActiveMenuAnimated smoothly dissolves any open floating Fluent menu.
+func DismissActiveMenuAnimated() {
+	if activeMenu != nil {
+		activeMenu.DismissAnimated()
+	}
+}
+
+// DisposeMenuCache destroys the reusable root GPU menu window on app shutdown.
+func DisposeMenuCache() {
 	DismissActiveMenu()
+	if cachedRootMenu != nil {
+		if cachedRootMenu.win != nil {
+			cachedRootMenu.win.Close()
+			cachedRootMenu.win = nil
+		}
+		cachedRootMenu = nil
+	}
+}
+
+// ShowPopupMenu opens a Fluent GPU menu anchored at screenPtPx (physical pixels),
+// reusing a single pre-allocated root GPU window for instant zero-stall opens
+// and seamless mid-fade reversal on rapid tray toggling.
+func ShowPopupMenu(screenPtPx image.Point, items []MenuItem, onClose func()) error {
 	m, err := openMenuWindow(screenPtPx, items, true, onClose)
 	if err != nil {
 		return err
@@ -103,7 +136,6 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 	const itemH float32 = 30
 	const sepH float32 = 9
 
-	// Measure required width
 	stText := gfx.TextStyle{Family: th.FontSans, Size: theme.BaseFontSize}
 	stShort := gfx.TextStyle{Family: th.FontMono, Size: 11.5, Tabular: true}
 	maxTextW := float32(120)
@@ -150,80 +182,159 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 	wDIP := max(180, min(380, padX*2+leftSlot+maxTextW+rightSlot))
 	hDIP := max(36, totalH)
 
-	m := &PopupMenu{
-		items:   items,
-		hotIdx:  -1,
-		onClose: onClose,
-		reveal:  motion.NewFloatTween(0),
-	}
-
-	// Position inside monitor work area (flip left/up if near screen edges).
 	wPx := int(wDIP * scale)
 	hPx := int(hDIP * scale)
 	xPx := anchorPx.X
 	yPx := anchorPx.Y
+	openUp := false
 	if xPx+wPx > work.Max.X-4 {
 		xPx = anchorPx.X - wPx
 	}
 	if yPx+hPx > work.Max.Y-4 {
 		yPx = anchorPx.Y - hPx
-		m.openUp = true
+		openUp = true
 	}
 	xPx = max(work.Min.X+4, min(xPx, work.Max.X-wPx-4))
 	yPx = max(work.Min.Y+4, min(yPx, work.Max.Y-hPx-4))
-	m.baseXPx = xPx
-	m.targetYPx = yPx
-	startYPx := yPx
+
+	travelPx := 0
 	if !th.ReducedMotion {
-		offsetPx := int(12 * scale)
-		if m.openUp {
-			startYPx = min(work.Max.Y-hPx-2, yPx+offsetPx)
-		} else {
-			startYPx = max(work.Min.Y+2, yPx-offsetPx)
+		travelPx = int(10 * scale)
+		if !openUp {
+			travelPx = -travelPx
 		}
-		m.reveal.SetImmediate(float32(startYPx - yPx))
-	} else {
-		m.reveal.SetImmediate(0)
 	}
-	m.lastPosYPx = startYPx
 
 	backdrop := host.BackdropAcrylic
 	if th.HostBackdrop == host.BackdropOpaque {
 		backdrop = host.BackdropOpaque
 	}
-	w, err := host.NewWindow(host.WindowConfig{
-		Title:      "SnipGlyph Menu",
-		WidthDIP:   int(wDIP),
-		HeightDIP:  int(hDIP),
-		PopupStyle:         true,
-		Frameless:          true,
-		ToolWindow:         true,
-		DisableTransitions: true,
-		TopMost:            true,
-		Backdrop:   backdrop,
-		Dark:       th.Dark,
-		Round:      host.RoundDefault,
-		OpaqueBg:   th.Palette.Flyout.WithAlpha(1),
-		OnRender: func(c *gfx.Canvas, now time.Time) bool {
-			return m.render(c, now, leftSlot, hasAnyIcon)
-		},
-		OnEvent: func(ev host.Event) {
-			m.handleEvent(ev, isRoot)
-		},
-	})
-	if err != nil {
-		return nil, err
+
+	var m *PopupMenu
+	if isRoot && cachedRootMenu != nil && cachedRootMenu.win != nil && !cachedRootMenu.win.Closed() {
+		m = cachedRootMenu
+		if m.subWin != nil {
+			m.subWin.Close()
+			m.subWin = nil
+		}
+		if m.onClose != nil {
+			prev := m.onClose
+			m.onClose = nil
+			prev()
+		}
+		m.win.SetTheme(th.Dark, backdrop, th.Palette.Flyout.WithAlpha(1))
+	} else {
+		m = &PopupMenu{reusable: isRoot}
+		w, err := host.NewWindow(host.WindowConfig{
+			Title:              "SnipGlyph Menu",
+			WidthDIP:           int(wDIP),
+			HeightDIP:          int(hDIP),
+			PopupStyle:         true,
+			Frameless:          true,
+			ToolWindow:         true,
+			DisableTransitions: true,
+			TopMost:            true,
+			Backdrop:           backdrop,
+			Dark:               th.Dark,
+			Round:              host.RoundDefault,
+			OpaqueBg:           th.Palette.Flyout.WithAlpha(1),
+			OnRender: func(c *gfx.Canvas, now time.Time) bool {
+				return m.render(c, now)
+			},
+			OnEvent: func(ev host.Event) {
+				m.handleEvent(ev, isRoot)
+			},
+		})
+		if err != nil {
+			return nil, err
+		}
+		m.win = w
+		if isRoot {
+			cachedRootMenu = m
+		}
 	}
-	m.win = w
-	w.SetBoundsPx(xPx, startYPx, wPx, hPx)
-	w.Show(isRoot)
-	// Start the glide AFTER Show/DwmFlush so the entire 150ms curve plays visibly
-	// while physically floating the Acrylic flyout into place (zero empty box).
-	if !th.ReducedMotion && startYPx != yPx {
-		m.reveal.To(0, 150*time.Millisecond, motion.FluentDecel, false)
-		w.Invalidate()
+
+	m.items = items
+	m.hotIdx = -1
+	m.onClose = onClose
+	m.leftSlot = leftSlot
+	m.hasIcon = hasAnyIcon
+	m.openUp = openUp
+	m.baseXPx = xPx
+	m.targetYPx = yPx
+	m.travelPx = travelPx
+
+	wasOnScreen := m.win.ActuallyVisible()
+	startY := yPx
+	if !wasOnScreen {
+		startY = max(work.Min.Y+2, min(yPx+travelPx, work.Max.Y-hPx-2))
+		m.lastPosYPx = startY
+		m.win.SetBoundsPx(xPx, startY, wPx, hPx)
+	} else {
+		m.win.SetBoundsPx(xPx, m.lastPosYPx, wPx, hPx)
+		m.win.RenderNow()
 	}
+
+	glide := func(eased float32, entering bool) {
+		if m.win == nil || m.travelPx == 0 {
+			return
+		}
+		var dy int
+		if entering {
+			dy = int(float32(m.travelPx) * (1 - eased))
+		} else {
+			dy = int(float32(m.travelPx) * 0.6 * eased)
+		}
+		ny := m.targetYPx + dy
+		if ny != m.lastPosYPx {
+			m.lastPosYPx = ny
+			m.win.SetPosition(m.baseXPx, ny)
+		}
+	}
+	m.win.FadeShowCustom(isRoot, th.ReducedMotion, menuFadeInDur, glide)
 	return m, nil
+}
+
+func (m *PopupMenu) DismissAnimated() {
+	if m.subWin != nil {
+		m.subWin.Close()
+		m.subWin = nil
+	}
+	if m.win == nil || !m.win.ActuallyVisible() {
+		m.finishNotifyClose()
+		return
+	}
+	glideOut := func(eased float32, _ bool) {
+		if m.win == nil || m.travelPx == 0 {
+			return
+		}
+		ny := m.targetYPx + int(float32(m.travelPx)*0.6*eased)
+		if ny != m.lastPosYPx {
+			m.lastPosYPx = ny
+			m.win.SetPosition(m.baseXPx, ny)
+		}
+	}
+	if m.reusable {
+		m.win.FadeHideCustom(theme.Current().ReducedMotion, menuFadeOutDur, glideOut, func() {
+			if m.win != nil && m.win.Visible() {
+				return
+			}
+			m.finishNotifyClose()
+		})
+	} else {
+		m.Close()
+	}
+}
+
+func (m *PopupMenu) finishNotifyClose() {
+	if activeMenu == m && (m.win == nil || !m.win.Visible()) {
+		activeMenu = nil
+	}
+	if m.onClose != nil {
+		cb := m.onClose
+		m.onClose = nil
+		cb()
+	}
 }
 
 func (m *PopupMenu) Close() {
@@ -235,8 +346,12 @@ func (m *PopupMenu) Close() {
 		activeMenu = nil
 	}
 	if m.win != nil {
-		m.win.Close()
-		m.win = nil
+		if m.reusable {
+			m.win.Hide()
+		} else {
+			m.win.Close()
+			m.win = nil
+		}
 	}
 	if m.onClose != nil {
 		cb := m.onClose
@@ -254,9 +369,9 @@ func (m *PopupMenu) handleEvent(ev host.Event, isRoot bool) {
 		}
 		lastMenuBlurCloseAt = time.Now()
 		if isRoot {
-			m.Close()
+			m.DismissAnimated()
 		} else if activeMenu != nil {
-			activeMenu.Close()
+			activeMenu.DismissAnimated()
 		}
 
 	case host.EventMouseMove:
@@ -302,7 +417,7 @@ func (m *PopupMenu) handleEvent(ev host.Event, isRoot bool) {
 	case host.EventKeyDown:
 		switch ev.VK {
 		case 0x1B: // Esc
-			DismissActiveMenu()
+			DismissActiveMenuAnimated()
 		case 0x26: // Up
 			m.moveHot(-1)
 		case 0x28: // Down
@@ -365,20 +480,11 @@ func (m *PopupMenu) hitItem(x, y float32) int {
 	return -1
 }
 
-func (m *PopupMenu) render(c *gfx.Canvas, now time.Time, leftSlot float32, hasIcon bool) bool {
+func (m *PopupMenu) render(c *gfx.Canvas, now time.Time) bool {
 	th := theme.Current()
 	pal := th.Palette
-	dyPx, anim := m.reveal.Sample(now)
-	if m.win != nil {
-		curY := m.targetYPx + int(dyPx+0.5)
-		if dyPx < 0 {
-			curY = m.targetYPx + int(dyPx-0.5)
-		}
-		if curY != m.lastPosYPx {
-			m.lastPosYPx = curY
-			m.win.SetPosition(m.baseXPx, curY)
-		}
-	}
+	leftSlot := m.leftSlot
+	hasIcon := m.hasIcon
 
 	bounds := c.Bounds()
 	bg := pal.Flyout
@@ -474,5 +580,5 @@ func (m *PopupMenu) render(c *gfx.Canvas, now time.Time, leftSlot float32, hasIc
 		y += itemH
 	}
 	c.PopClip()
-	return anim
+	return false
 }

@@ -332,7 +332,8 @@ func (ws *Workspace) OpenQuickClip() {
 	_ = ws.clipP.loadTabs(ws.clipP.tabID())
 	ws.clipP.reload(0)
 
-	if !ws.win.Visible() {
+	wasOnScreen := ws.win.ActuallyVisible()
+	if !wasOnScreen {
 		work, dpi := host.WorkAreaForPoint(host.CursorPos())
 		cur := ws.win.BoundsPx()
 		wPx, hPx := cur.Dx(), cur.Dy()
@@ -343,10 +344,10 @@ func (ws *Workspace) OpenQuickClip() {
 		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
 	}
 	ws.search.Focus(ws.win, true, th.ReducedMotion)
-	ws.win.Activate()
-	if !th.ReducedMotion {
-		ws.pageSlide.SetImmediate(12)
-		ws.pageSlide.To(0, 210*time.Millisecond, motion.FluentDecel, false)
+	ws.win.FadeShow(true, th.ReducedMotion)
+	if !wasOnScreen && !th.ReducedMotion {
+		ws.pageSlide.SetImmediate(10)
+		ws.pageSlide.To(0, 220*time.Millisecond, motion.EaseOutCubic, false)
 		ws.invalidate()
 	}
 }
@@ -361,8 +362,8 @@ func (ws *Workspace) OpenPage(p Page) {
 	ws.win.SetTheme(th.Dark, th.HostBackdrop, th.Palette.WindowBg)
 	ws.win.SetTopMost(ws.pinned)
 
-	wasVisible := ws.win.Visible()
-	if !wasVisible {
+	wasOnScreen := ws.win.ActuallyVisible()
+	if !wasOnScreen {
 		work, dpi := host.WorkAreaForPoint(host.CursorPos())
 		cur := ws.win.BoundsPx()
 		wPx, hPx := cur.Dx(), cur.Dy()
@@ -373,10 +374,10 @@ func (ws *Workspace) OpenPage(p Page) {
 		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
 	}
 	ws.SelectPage(p)
-	ws.win.Activate()
-	if !wasVisible && !th.ReducedMotion {
-		ws.pageSlide.SetImmediate(12)
-		ws.pageSlide.To(0, 210*time.Millisecond, motion.FluentDecel, false)
+	ws.win.FadeShow(true, th.ReducedMotion)
+	if !wasOnScreen && !th.ReducedMotion {
+		ws.pageSlide.SetImmediate(10)
+		ws.pageSlide.To(0, 220*time.Millisecond, motion.EaseOutCubic, false)
 		ws.invalidate()
 	}
 }
@@ -398,7 +399,7 @@ func (ws *Workspace) OpenInTranslateAndRun(source string) {
 func (ws *Workspace) Hide() { ws.hideMode(false) }
 
 func (ws *Workspace) hideMode(immediate bool) {
-	if ws.disposed || ws.win == nil || !ws.win.Visible() {
+	if ws.disposed || ws.win == nil || !ws.win.ActuallyVisible() {
 		return
 	}
 	widget.DismissActiveMenu()
@@ -413,11 +414,13 @@ func (ws *Workspace) hideMode(immediate bool) {
 	ws.clipP.trResultEd.Focus(ws.win, false, true)
 	ws.transP.source.Focus(ws.win, false, true)
 	ws.quickMode = false
-	_ = immediate
-	// Hide immediately while the swapchain still holds the complete UI frame so
-	// Windows 11 DWM animates the Mica backdrop, border, shadow, and content
-	// together atomically with zero empty-frame flash.
-	ws.win.Hide()
+	if immediate {
+		ws.win.Hide()
+		return
+	}
+	// Smooth whole-window hardware alpha fade (Mica + shadow + content dissolve
+	// together over 140ms EaseInQuad and reverse smoothly in-place if reopened mid-flight).
+	ws.win.FadeHide(theme.Current().ReducedMotion)
 }
 
 func (ws *Workspace) RefreshClipboard() {

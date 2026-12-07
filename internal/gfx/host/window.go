@@ -170,6 +170,7 @@ type Window struct {
 	transparent bool
 	cursor      CursorKind
 	opaqueBg    gfx.Color
+	fade        windowFade
 }
 
 const (
@@ -351,7 +352,13 @@ func (w *Window) WidthPx() int         { return w.widthPx }
 func (w *Window) HeightPx() int        { return w.heightPx }
 func (w *Window) WidthDIP() float32    { return float32(w.widthPx) * 96.0 / float32(w.dpi) }
 func (w *Window) HeightDIP() float32   { return float32(w.heightPx) * 96.0 / float32(w.dpi) }
-func (w *Window) Visible() bool        { return w != nil && w.visible && !w.closed }
+func (w *Window) Visible() bool {
+	return w != nil && w.visible && !w.closed && w.fade.goal != fadeHide && w.fade.goal != fadeClose
+}
+
+// ActuallyVisible reports whether the underlying HWND is currently shown on screen
+// (including while actively fading out).
+func (w *Window) ActuallyVisible() bool { return w != nil && w.visible && !w.closed }
 func (w *Window) Maximized() bool      { return w.maximized }
 func (w *Window) Transparent() bool    { return w.transparent }
 func (w *Window) Closed() bool         { return w.closed }
@@ -539,6 +546,7 @@ func (w *Window) Show(activate bool) {
 	if w == nil || w.closed {
 		return
 	}
+	w.cancelFadeToSolid()
 	wasVisible := w.visible
 	w.visible = true
 	w.minimized = false
@@ -564,6 +572,7 @@ func (w *Window) Hide() {
 	if w == nil || w.closed {
 		return
 	}
+	w.cancelFadeForHide()
 	w.visible = false
 	w.animating = false
 	procShowWindow.Call(w.hwnd, swHide)
@@ -611,6 +620,9 @@ func (w *Window) Close() {
 	if w == nil || w.closed {
 		return
 	}
+	w.fade.active = false
+	w.fade.goal = fadeNone
+	w.fade.onDone = nil
 	w.closed = true
 	w.visible = false
 	w.animating = false
