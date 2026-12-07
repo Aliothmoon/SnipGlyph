@@ -1,4 +1,6 @@
 bin/
 *.exe
+*.dll
 .idea/
 docs/PLAN.md
+native/snipglyph_native/target/
