@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/tailscale/walk"
 	"github.com/tailscale/win"
 
 	"SnipGlyph/internal/cliphist"
@@ -21,10 +20,9 @@ import (
 
 // clipboard is the clipboard history part of App.
 type clipboard struct {
-	clip      *cliphist.Store    // nil when the database could not be opened
-	clipStop  context.CancelFunc // stops the watcher; nil when not watching
-	clipPanel *ui.ClipPanel      // made once, then shown and hidden; UI thread only
-	clipPrev  win.HWND           // the window in front before the panel opened
+	clip     *cliphist.Store    // nil when the database could not be opened
+	clipStop context.CancelFunc // stops the watcher; nil when not watching
+	clipPrev win.HWND           // the window in front before the panel opened
 
 	// clipPaused is set while 划词 sends its own Ctrl+C; clipIgnore is the
 	// last clipboard sequence number that SnipGlyph itself caused.
@@ -51,8 +49,8 @@ func (a *App) applyClipboard() string {
 	}
 	a.clip.SetLimit(a.cfg.Clipboard.Limit)
 	on := a.cfg.Clipboard.Enabled
-	if a.clipPanel != nil {
-		a.clipPanel.SetRecording(on)
+	if a.workspace != nil {
+		a.workspace.SyncRecording(on, a.cfg.History.Enabled)
 	}
 	switch {
 	case on && a.clipStop == nil:
@@ -114,9 +112,9 @@ func (a *App) clipChanged() {
 		return
 	}
 	slog.Debug("clipboard recorded", "kind", it.Kind, "source", it.Source, "took", time.Since(began).Round(time.Millisecond))
-	walk.App().Synchronize(func() {
-		if a.clipPanel != nil {
-			a.clipPanel.Refresh()
+	ui.Post(func() {
+		if a.workspace != nil {
+			a.workspace.RefreshClipboard()
 		}
 	})
 }
@@ -125,50 +123,11 @@ func (a *App) clipChanged() {
 // own doing, so the recorder leaves it alone.
 func (a *App) ownClipboardChange() { a.clipIgnore.Store(winclip.Sequence()) }
 
-// makeClipPanel makes the clipboard panel, hidden, unless it is made
-// already or there is no history. UI thread.
-func (a *App) makeClipPanel() error {
-	if a.clipPanel != nil || a.clip == nil {
-		return nil
-	}
-	p, err := ui.NewClipPanel(ui.ClipPanelOptions{
-		Store:     a.clip,
-		Paste:     a.pasteClip,
-		Copy:      func(id int64) { a.putClip(id, false, nil) },
-		Recording: a.cfg.Clipboard.Enabled,
-	})
-	if err != nil {
-		return err
-	}
-	a.clipPanel = p
-	return nil
-}
-
-// rebuildClipPanel recreates the pre-built clipboard panel so a UI language
-// change takes effect immediately. UI thread.
-func (a *App) rebuildClipPanel() {
-	if a.clipPanel == nil {
-		return
-	}
-	wasVisible := a.clipPanel.Visible()
-	a.clipPanel.Dispose()
-	a.clipPanel = nil
-	if err := a.makeClipPanel(); err != nil {
-		slog.Error("rebuild clipboard panel", "err", err)
-		return
-	}
-	if wasVisible {
-		if err := a.clipPanel.Show(); err != nil {
-			slog.Error("reshow clipboard panel", "err", err)
-		}
-	}
-}
-
-// toggleClipPanel shows the clipboard panel, or hides it if shown. UI
-// thread.
+// toggleClipPanel shows the unified workspace in quick clipboard paste mode,
+// or hides it if already open on the clipboard page. UI thread.
 func (a *App) toggleClipPanel() {
-	if a.clipPanel != nil && a.clipPanel.Visible() {
-		a.clipPanel.Hide()
+	if a.workspace != nil && a.workspace.Visible() && a.workspace.ActivePage() == ui.PageClipboard {
+		a.workspace.Hide()
 		return
 	}
 	tr := i18n.Current()
@@ -176,15 +135,13 @@ func (a *App) toggleClipPanel() {
 		a.tray.Warn(ClipboardHistory.String(), tr.ClipUnavailableLog)
 		return
 	}
-	err := a.makeClipPanel()
-	if err == nil {
-		a.clipPrev = win.GetForegroundWindow()
-		err = a.clipPanel.Show()
-	}
-	if err != nil {
+	if err := a.ensureWorkspace(); err != nil {
 		slog.Error("open clipboard panel", "err", err)
 		a.tray.Warn(ClipboardHistory.String(), fmt.Sprintf(tr.OpenClipPanelFailed, err.Error()))
+		return
 	}
+	a.clipPrev = win.GetForegroundWindow()
+	a.workspace.OpenQuickClip()
 }
 
 // pasteClip pastes an item into the window that was in front of the panel.

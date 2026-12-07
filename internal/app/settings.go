@@ -19,32 +19,105 @@ import (
 // runName is the program's value under the Run key.
 const runName = "SnipGlyph"
 
-// openSettings shows the settings window, or brings it forward. UI thread.
-func (a *App) openSettings() {
-	if a.settingsWin != nil {
-		a.settingsWin.Activate()
-		return
+// ensureWorkspace creates the unified Argus-style application window once. UI thread.
+func (a *App) ensureWorkspace() error {
+	if a.workspace != nil {
+		return nil
 	}
-	on, _, err := autostart.Status(runName)
-	if err != nil {
-		slog.Warn("read autostart", "err", err)
+	var searchHist func(ctx context.Context, query string, limit int) ([]history.Entry, int, error)
+	var deleteHist func(ctx context.Context, id int64) error
+	var clearHist func(ctx context.Context) error
+	if st := a.hist; st != nil {
+		searchHist = func(ctx context.Context, query string, limit int) ([]history.Entry, int, error) {
+			entries, err := st.Search(ctx, query, limit)
+			if err != nil {
+				return nil, 0, err
+			}
+			total, err := st.Count(ctx)
+			return entries, total, err
+		}
+		deleteHist = st.Delete
+		clearHist = st.Clear
 	}
-	w, err := ui.NewSettings(ui.SettingsOptions{
-		Config:     a.cfg,
-		Current:    func() config.Config { return a.cfg },
-		Autostart:  on,
-		Save:       a.saveSettings,
-		ListenKeys: a.pauseHotkeys,
-		TestBaidu:  testBaidu,
-		OnClose:    func() { a.settingsWin = nil },
+
+	ws, err := ui.NewWorkspace(ui.WorkspaceOptions{
+		ClipStore:     a.clip,
+		ClipRecording: a.cfg.Clipboard.Enabled,
+		PasteClip:     a.pasteClip,
+		CopyClip:      func(id int64) { a.putClip(id, false, nil) },
+
+		HistRecording:  a.cfg.History.Enabled,
+		SearchHistory:  searchHist,
+		DeleteHistory:  deleteHist,
+		ClearHistory:   clearHist,
+		OpenEntryPopup: a.openEntry,
+
+		Engines: func() ([]string, int) {
+			names := make([]string, len(a.engines))
+			for i, e := range a.engines {
+				names[i] = e.Name()
+			}
+			return names, a.defaultEngine
+		},
+		TranslateText:              a.translateWorkspace,
+		TriggerScreenshotOCR:       func() { a.trigger(ScreenshotOCR) },
+		TriggerScreenshotTranslate: func() { a.trigger(ScreenshotTranslate) },
+
+		CurrentConfig: func() config.Config { return a.cfg },
+		AutostartStatus: func() bool {
+			on, _, err := autostart.Status(runName)
+			if err != nil {
+				slog.Warn("read autostart", "err", err)
+			}
+			return on
+		},
+		SaveSettings: a.saveSettings,
+		ListenKeys:   a.pauseHotkeys,
+		TestBaidu:    testBaidu,
 	})
 	if err != nil {
-		slog.Error("open settings", "err", err)
-		tr := i18n.Current()
-		a.tray.Warn(tr.TraySettings, fmt.Sprintf(tr.OpenSettingsFailed, err.Error()))
+		return err
+	}
+	a.workspace = ws
+	return nil
+}
+
+// toggleWorkspace opens or hides the unified workspace on tray icon left-click. UI thread.
+func (a *App) toggleWorkspace() {
+	if a.workspace != nil && a.workspace.Visible() {
+		a.workspace.Hide()
 		return
 	}
-	a.settingsWin = w
+	page := ui.PageClipboard
+	if a.workspace != nil {
+		page = a.workspace.ActivePage()
+	}
+	a.openWorkspacePage(page)
+}
+
+// openWorkspacePage opens the unified workspace switched to page p. UI thread.
+func (a *App) openWorkspacePage(p ui.Page) {
+	if err := a.ensureWorkspace(); err != nil {
+		slog.Error("open unified workspace", "err", err)
+		tr := i18n.Current()
+		a.tray.Warn(tr.TrayOpenMain, fmt.Sprintf(tr.OpenWindowFailed, err.Error()))
+		return
+	}
+	a.workspace.OpenPage(p)
+}
+
+// openWorkspaceTranslate opens the built-in Translate Workbench prefilled with text. UI thread.
+func (a *App) openWorkspaceTranslate(source, translation string) {
+	if err := a.ensureWorkspace(); err != nil {
+		slog.Error("open unified workspace", "err", err)
+		return
+	}
+	a.workspace.OpenInTranslate(source, translation)
+}
+
+// openSettings switches the unified workspace to the Settings page. UI thread.
+func (a *App) openSettings() {
+	a.openWorkspacePage(ui.PageSettings)
 }
 
 // saveSettings checks, stores and applies settings from the settings
@@ -66,6 +139,7 @@ func (a *App) saveSettings(cfg config.Config, autostartOn bool) ([]string, error
 	prevOCRDir := a.cfg.OCR.Dir
 	a.cfg = cfg
 	i18n.Set(i18n.Parse(cfg.Language))
+	ui.ApplyAppearance(cfg.Appearance)
 	a.ocrDir.Store(cfg.OCR.Dir)
 	if cfg.OCR.Dir != prevOCRDir {
 		a.ocr.Close()
@@ -79,13 +153,14 @@ func (a *App) saveSettings(cfg config.Config, autostartOn bool) ([]string, error
 		slog.Warn("set autostart", "on", autostartOn, "err", err)
 		problems = append(problems, fmt.Sprintf(i18n.Current().AutostartFailed, err.Error()))
 	}
-	if i18n.Active() != prevLang {
-		a.applyLanguageChange()
-	} else if a.histWin != nil {
-		a.histWin.SetRecording(cfg.History.Enabled)
-	}
 	if p := a.applyClipboard(); p != "" {
 		problems = append(problems, p)
+	}
+	if a.workspace != nil {
+		a.workspace.SyncRecording(cfg.Clipboard.Enabled, cfg.History.Enabled)
+		if i18n.Active() != prevLang {
+			a.workspace.ReloadLabels()
+		}
 	}
 	return problems, nil
 }
@@ -158,40 +233,14 @@ func testBaidu(ctx context.Context, b config.Baidu) (string, error) {
 	return res.Text, err
 }
 
-// openHistoryWindow shows the history window, or brings it forward. UI
-// thread.
+// openHistoryWindow switches the unified workspace to the History page. UI thread.
 func (a *App) openHistoryWindow() {
-	if a.histWin != nil {
-		a.histWin.Activate()
-		return
-	}
 	tr := i18n.Current()
-	st := a.hist
-	if st == nil {
+	if a.hist == nil {
 		a.tray.Warn(tr.TrayHistory, tr.HistoryUnavailableLog)
 		return
 	}
-	w, err := ui.NewHistoryWindow(ui.HistoryOptions{
-		Recording: a.cfg.History.Enabled,
-		Search: func(ctx context.Context, query string, limit int) ([]history.Entry, int, error) {
-			entries, err := st.Search(ctx, query, limit)
-			if err != nil {
-				return nil, 0, err
-			}
-			total, err := st.Count(ctx)
-			return entries, total, err
-		},
-		Delete:  st.Delete,
-		Clear:   st.Clear,
-		Open:    a.openEntry,
-		OnClose: func() { a.histWin = nil },
-	})
-	if err != nil {
-		slog.Error("open history window", "err", err)
-		a.tray.Warn(tr.TrayHistory, fmt.Sprintf(tr.OpenHistoryFailed, err.Error()))
-		return
-	}
-	a.histWin = w
+	a.openWorkspacePage(ui.PageHistory)
 }
 
 // openEntry reopens a saved result in a popup. Edits and new translations

@@ -1,0 +1,843 @@
+//go:build windows
+
+package ui
+
+import (
+	"context"
+	"time"
+
+	"SnipGlyph/internal/cliphist"
+	"SnipGlyph/internal/config"
+	"SnipGlyph/internal/fluent/icons"
+	"SnipGlyph/internal/fluent/motion"
+	"SnipGlyph/internal/fluent/text"
+	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/history"
+	"SnipGlyph/internal/i18n"
+)
+
+// Page identifies one top-level page inside the unified Argus-style Workspace.
+type Page int
+
+const (
+	PageClipboard Page = iota
+	PageHistory
+	PageTranslate
+	PageSettings
+)
+
+const (
+	workspaceDefaultW  = 940
+	workspaceDefaultH  = 640
+	workspaceTitleH    = float32(48)
+	workspaceStatusH   = float32(28)
+	navWidthExpanded   = float32(162)
+	navWidthCollapsed  = float32(56)
+)
+
+// WorkspaceOptions wires all SnipGlyph capabilities into the unified window.
+type WorkspaceOptions struct {
+	// Clipboard
+	ClipStore     *cliphist.Store
+	ClipRecording bool
+	PasteClip     func(id int64, plain bool)
+	CopyClip      func(id int64)
+
+	// History
+	HistRecording  bool
+	SearchHistory  func(ctx context.Context, query string, limit int) ([]history.Entry, int, error)
+	DeleteHistory  func(ctx context.Context, id int64) error
+	ClearHistory   func(ctx context.Context) error
+	OpenEntryPopup func(e history.Entry)
+
+	// Translate workbench
+	Engines                    func() (names []string, defaultIdx int)
+	TranslateText              func(ctx context.Context, text string, engine int) (direction, translated string, err error)
+	TriggerScreenshotOCR       func()
+	TriggerScreenshotTranslate func()
+
+	// Settings
+	CurrentConfig   func() config.Config
+	AutostartStatus func() bool
+	SaveSettings    func(cfg config.Config, autostart bool) ([]string, error)
+	ListenKeys      func(on bool)
+	TestBaidu       func(ctx context.Context, b config.Baidu) (string, error)
+}
+
+// Workspace is SnipGlyph's unified Argus-style Windows 11 Mica application
+// window combining Clipboard, History, Translate Workbench, and Settings in
+// one seamless shell with a 48px centered-search titlebar, collapsible left
+// navigation rail, 250ms page slide transitions, and bottom status bar.
+type Workspace struct {
+	opts     WorkspaceOptions
+	win      *host.Window
+	unsub    func()
+	disposed bool
+
+	// Unified shell chrome
+	navToggleBt widget.Button
+	pinBt       widget.Button
+	minBt       widget.Button
+	maxBt       widget.Button
+	closeBt     widget.Button
+	search      *text.Editor
+	nav         *widget.NavRail
+	confirm     *widget.ConfirmDialog
+	tooltip     widget.Tooltip
+
+	// Pages
+	clipP  *clipPage
+	histP  *historyPage
+	transP *translatePage
+	setP   *settingsPage
+
+	// Shell motion & mode state
+	presence     motion.Presence
+	navWidthAnim motion.FloatTween
+	pageSlide    motion.FloatTween
+	navCollapsed bool
+	pinned       bool
+	quickMode    bool // true when summoned by Alt+V quick paste
+	holdOpen     bool // test helper to prevent blur auto-hide
+	page         Page
+
+	// Layout rects (DIP)
+	titleR      gfx.Rect
+	navR        gfx.Rect
+	pageR       gfx.Rect
+	statusR     gfx.Rect
+	statusClipR gfx.Rect
+	statusHistR gfx.Rect
+}
+
+// NewWorkspace creates the unified hidden SnipGlyph GPU workspace. UI thread only.
+func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
+	tr := i18n.Current()
+	th := theme.Current()
+
+	ws := &Workspace{
+		opts:         opts,
+		presence:     motion.NewPresence(),
+		navWidthAnim: motion.NewFloatTween(navWidthExpanded),
+		pageSlide:    motion.NewFloatTween(0),
+		confirm:      widget.NewConfirmDialog(),
+		page:         PageClipboard,
+	}
+
+	ws.navToggleBt = widget.Button{
+		Kind:    widget.ButtonIcon,
+		Icon:    icons.Menu,
+		Tooltip: tr.WorkspaceToggleNavTip,
+		OnClick: ws.toggleNavCollapse,
+	}
+	ws.pinBt = widget.Button{
+		Kind:    widget.ButtonIcon,
+		Icon:    icons.Pin,
+		Tooltip: tr.PopupPinTip,
+		OnClick: func() {
+			ws.pinned = !ws.pinned
+			ws.pinBt.Active = ws.pinned
+			if ws.pinned {
+				ws.pinBt.Icon = icons.PinFilled
+			} else {
+				ws.pinBt.Icon = icons.Pin
+			}
+			ws.win.SetTopMost(ws.pinned)
+			ws.invalidate()
+		},
+	}
+	ws.minBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Minimize, OnClick: func() { ws.win.Minimize() }}
+	ws.maxBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Maximize, OnClick: func() { ws.win.ToggleMaximize() }}
+	ws.closeBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Close, Danger: true, OnClick: ws.Hide}
+
+	ws.search = text.New(text.Config{
+		Placeholder: tr.ClipSearchCue,
+		LeadingIcon: icons.Search,
+		ClearButton: true,
+		OnChange: func(s string) {
+			switch ws.page {
+			case PageClipboard:
+				ws.clipP.onSearchChanged(s)
+			case PageHistory:
+				ws.histP.onSearchChanged(s)
+			}
+		},
+	})
+
+	ws.nav = widget.NewNavRail([]widget.NavItem{
+		{Icon: icons.Clipboard, Label: tr.NavClipboard},
+		{Icon: icons.History, Label: tr.NavHistory},
+		{Icon: icons.Translate, Label: tr.NavTranslate},
+		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
+	})
+	ws.nav.OnSelect = func(i int) { ws.SelectPage(Page(i)) }
+
+	w, err := host.NewWindow(host.WindowConfig{
+		Title:        "SnipGlyph",
+		WidthDIP:     workspaceDefaultW,
+		HeightDIP:    workspaceDefaultH,
+		MinWidthDIP:  660,
+		MinHeightDIP: 460,
+		Resizable:    true,
+		Maximizable:  true,
+		Frameless:    true,
+		Backdrop:     th.HostBackdrop,
+		Dark:         th.Dark,
+		Round:        host.RoundDefault,
+		OpaqueBg:     th.Palette.WindowBg,
+		OnHitTest:    ws.hitTest,
+		OnRender:     ws.render,
+		OnEvent:      ws.handleEvent,
+		OnCloseRequest: func() bool {
+			ws.Hide()
+			return false
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	ws.win = w
+
+	ws.clipP = newClipPage(ws)
+	ws.histP = newHistoryPage(ws)
+	ws.transP = newTranslatePage(ws)
+	ws.setP = newSettingsPage(ws)
+
+	ws.unsub = theme.Subscribe(func(t *theme.Theme) {
+		Post(func() {
+			if !ws.disposed && ws.win != nil {
+				ws.win.SetTheme(t.Dark, t.HostBackdrop, t.Palette.WindowBg)
+			}
+		})
+	})
+
+	work, dpi := host.WorkAreaForPoint(host.CursorPos())
+	b := centerIn(work, workspaceDefaultW*dpi/96, workspaceDefaultH*dpi/96)
+	ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
+	return ws, nil
+}
+
+func (ws *Workspace) Visible() bool {
+	return !ws.disposed && ws.win != nil && ws.win.Visible() && !ws.presence.Exiting()
+}
+
+func (ws *Workspace) ActivePage() Page { return ws.page }
+
+func (ws *Workspace) invalidate() {
+	if !ws.disposed && ws.win != nil {
+		ws.win.Invalidate()
+	}
+}
+
+func (ws *Workspace) toggleNavCollapse() {
+	ws.navCollapsed = !ws.navCollapsed
+	target := navWidthExpanded
+	if ws.navCollapsed {
+		target = navWidthCollapsed
+	}
+	ws.navWidthAnim.To(target, 200*time.Millisecond, motion.FluentDecel, theme.Current().ReducedMotion)
+	ws.invalidate()
+}
+
+// SelectPage smoothly switches the active workspace page with Argus's 250ms
+// ease-out-cubic slide choreography.
+func (ws *Workspace) SelectPage(p Page) {
+	if ws.disposed {
+		return
+	}
+	th := theme.Current()
+	prev := ws.page
+	if prev == PageSettings && p != PageSettings {
+		ws.setP.revertPreviewIfUnsaved()
+		ws.setP.closeAllDropdowns()
+		ws.setP.stopAllHotkeyRec()
+	}
+	if p != PageClipboard {
+		ws.quickMode = false // browsing other pages keeps the workspace open
+	}
+	ws.page = p
+	ws.nav.Select(int(p), th)
+	ws.syncSearchForPage()
+
+	switch p {
+	case PageClipboard:
+		ws.clipP.reload(0)
+		ws.search.Focus(ws.win, true, th.ReducedMotion)
+	case PageHistory:
+		ws.histP.refresh()
+	case PageTranslate:
+		ws.transP.syncEngines()
+		ws.search.Focus(ws.win, false, true)
+		ws.transP.source.Focus(ws.win, true, th.ReducedMotion)
+	case PageSettings:
+		ws.search.Focus(ws.win, false, true)
+		ws.setP.reloadFromConfig()
+	}
+
+	if prev != p {
+		dir := float32(16)
+		if p < prev {
+			dir = -16
+		}
+		ws.pageSlide.SetImmediate(dir)
+		ws.pageSlide.To(0, motion.DurPageSlide, motion.EaseOutCubic, th.ReducedMotion)
+	}
+	ws.invalidate()
+}
+
+func (ws *Workspace) syncSearchForPage() {
+	tr := i18n.Current()
+	switch ws.page {
+	case PageClipboard:
+		ws.search.SetPlaceholder(tr.ClipSearchCue)
+		ws.search.SetText(ws.clipP.query)
+	case PageHistory:
+		ws.search.SetPlaceholder(tr.HistorySearchCue)
+		ws.search.SetText(ws.histP.query)
+	default:
+		ws.search.SetPlaceholder(tr.WorkspaceSearchAll)
+	}
+}
+
+func (ws *Workspace) showSearchBar() bool {
+	return ws.page == PageClipboard || ws.page == PageHistory
+}
+
+// OpenQuickClip summons the unified workspace in quick clipboard paste mode (Alt+V).
+func (ws *Workspace) OpenQuickClip() {
+	if ws.disposed {
+		return
+	}
+	th := theme.Current()
+	ws.quickMode = true
+	ws.win.SetTheme(th.Dark, th.HostBackdrop, th.Palette.WindowBg)
+	ws.win.SetTopMost(true)
+
+	ws.clipP.editing = 0
+	ws.clipP.onPrompt = nil
+	ws.clipP.query = ""
+	ws.page = PageClipboard
+	ws.nav.Select(int(PageClipboard), th)
+	ws.syncSearchForPage()
+	_ = ws.clipP.loadTabs(ws.clipP.tabID())
+	ws.clipP.reload(0)
+
+	if !ws.win.Visible() {
+		work, dpi := host.WorkAreaForPoint(host.CursorPos())
+		cur := ws.win.BoundsPx()
+		wPx, hPx := cur.Dx(), cur.Dy()
+		if wPx < 400 || hPx < 300 {
+			wPx, hPx = workspaceDefaultW*dpi/96, workspaceDefaultH*dpi/96
+		}
+		b := centerIn(work, wPx, hPx)
+		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
+		ws.presence.Show(th.ReducedMotion)
+	}
+	ws.search.Focus(ws.win, true, th.ReducedMotion)
+	ws.win.Activate()
+}
+
+// OpenPage opens or activates the unified workspace in persistent mode on page p.
+func (ws *Workspace) OpenPage(p Page) {
+	if ws.disposed {
+		return
+	}
+	th := theme.Current()
+	ws.quickMode = false
+	ws.win.SetTheme(th.Dark, th.HostBackdrop, th.Palette.WindowBg)
+	ws.win.SetTopMost(ws.pinned)
+
+	wasVisible := ws.win.Visible()
+	if !wasVisible {
+		work, dpi := host.WorkAreaForPoint(host.CursorPos())
+		cur := ws.win.BoundsPx()
+		wPx, hPx := cur.Dx(), cur.Dy()
+		if wPx < 400 || hPx < 300 {
+			wPx, hPx = workspaceDefaultW*dpi/96, workspaceDefaultH*dpi/96
+		}
+		b := centerIn(work, wPx, hPx)
+		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
+		ws.presence.Show(th.ReducedMotion)
+	}
+	ws.SelectPage(p)
+	ws.win.Activate()
+}
+
+// OpenInTranslate switches to the built-in Translate Workbench prefilled with text.
+func (ws *Workspace) OpenInTranslate(source, translation string) {
+	ws.OpenPage(PageTranslate)
+	ws.transP.LoadText(source, translation)
+}
+
+// Hide dismisses the unified workspace smoothly back to the system tray.
+func (ws *Workspace) Hide() { ws.hideMode(false) }
+
+func (ws *Workspace) hideMode(immediate bool) {
+	if ws.disposed || ws.win == nil || !ws.win.Visible() {
+		return
+	}
+	widget.DismissActiveMenu()
+	ws.tooltip.Dismiss()
+	if ws.page == PageSettings {
+		ws.setP.revertPreviewIfUnsaved()
+		ws.setP.closeAllDropdowns()
+		ws.setP.stopAllHotkeyRec()
+	}
+	ws.search.Focus(ws.win, false, true)
+	ws.clipP.previewEd.Focus(ws.win, false, true)
+	ws.transP.source.Focus(ws.win, false, true)
+	ws.quickMode = false
+
+	th := theme.Current()
+	if immediate || th.ReducedMotion {
+		ws.presence.Hide(true)
+		ws.win.Hide()
+		return
+	}
+	ws.presence.Hide(false)
+	ws.invalidate()
+}
+
+func (ws *Workspace) RefreshClipboard() {
+	if !ws.disposed && ws.Visible() && ws.page == PageClipboard && ws.clipP.editing == 0 {
+		var keepID int64
+		if sel, ok := ws.clipP.selected(); ok {
+			keepID = sel.ID
+		}
+		ws.clipP.reload(keepID)
+	}
+}
+
+func (ws *Workspace) RefreshHistory() {
+	if !ws.disposed && ws.Visible() && ws.page == PageHistory {
+		ws.histP.refresh()
+	}
+}
+
+func (ws *Workspace) SyncRecording(clipOn, histOn bool) {
+	ws.opts.ClipRecording = clipOn
+	ws.opts.HistRecording = histOn
+	ws.invalidate()
+}
+
+// ReloadLabels updates every UI string in-place after a language or engine change.
+func (ws *Workspace) ReloadLabels() {
+	if ws.disposed {
+		return
+	}
+	tr := i18n.Current()
+	ws.navToggleBt.Tooltip = tr.WorkspaceToggleNavTip
+	ws.pinBt.Tooltip = tr.PopupPinTip
+	ws.nav.Items = []widget.NavItem{
+		{Icon: icons.Clipboard, Label: tr.NavClipboard},
+		{Icon: icons.History, Label: tr.NavHistory},
+		{Icon: icons.Translate, Label: tr.NavTranslate},
+		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
+	}
+	ws.clipP.reloadLabels()
+	ws.histP.reloadLabels()
+	ws.transP.reloadLabels()
+	ws.setP.reloadLabels()
+	ws.syncSearchForPage()
+	ws.invalidate()
+}
+
+func (ws *Workspace) Dispose() {
+	if ws.disposed {
+		return
+	}
+	ws.disposed = true
+	if ws.unsub != nil {
+		ws.unsub()
+	}
+	ws.search.Close()
+	ws.clipP.close()
+	ws.histP.close()
+	ws.transP.close()
+	ws.setP.close()
+	if ws.win != nil {
+		ws.win.Close()
+		ws.win = nil
+	}
+}
+
+func (ws *Workspace) layout(w, h float32) {
+	ws.titleR = gfx.Rect{X: 0, Y: 0, W: w, H: workspaceTitleH}
+
+	// Titlebar buttons
+	const btnW float32 = 38
+	const btnH float32 = 30
+	btnY := (workspaceTitleH - btnH) * 0.5
+	ws.navToggleBt.Bounds = gfx.Rect{X: 10, Y: btnY, W: 32, H: btnH}
+
+	rx := w - 8
+	rx -= btnW
+	ws.closeBt.Bounds = gfx.Rect{X: rx, Y: btnY, W: btnW, H: btnH}
+	rx -= btnW + 2
+	if ws.win.Maximized() {
+		ws.maxBt.Icon = icons.Restore
+	} else {
+		ws.maxBt.Icon = icons.Maximize
+	}
+	ws.maxBt.Bounds = gfx.Rect{X: rx, Y: btnY, W: btnW, H: btnH}
+	rx -= btnW + 2
+	ws.minBt.Bounds = gfx.Rect{X: rx, Y: btnY, W: btnW, H: btnH}
+	rx -= 34 + 6
+	ws.pinBt.Bounds = gfx.Rect{X: rx, Y: btnY, W: 32, H: btnH}
+
+	// Centered Argus-style global search bar in titlebar
+	if ws.showSearchBar() {
+		leftEdge := float32(168)
+		rightEdge := ws.pinBt.Bounds.X - 16
+		avail := rightEdge - leftEdge
+		sw := min(420, max(160, avail))
+		sx := max(leftEdge, (w-sw)*0.5)
+		if sx+sw > rightEdge {
+			sx = rightEdge - sw
+		}
+		ws.search.SetBounds(gfx.Rect{X: sx, Y: (workspaceTitleH - 32) * 0.5, W: sw, H: 32})
+	} else {
+		ws.search.SetBounds(gfx.Rect{})
+	}
+
+	// Collapsible left navigation rail
+	navW := ws.navWidthAnim.Value()
+	if navW < 40 {
+		navW = navWidthExpanded
+	}
+	bodyTop := workspaceTitleH + 2
+	bodyH := max(120, h-bodyTop-workspaceStatusH)
+	ws.navR = gfx.Rect{X: 0, Y: bodyTop, W: navW, H: bodyH}
+	ws.nav.Bounds = ws.navR
+	ws.nav.SyncIndicatorBounds()
+
+	// Active page workspace area
+	ws.pageR = gfx.Rect{
+		X: navW + 6,
+		Y: bodyTop + 2 + ws.pageSlide.Value(),
+		W: max(200, w-navW-20),
+		H: max(120, bodyH-8),
+	}
+	switch ws.page {
+	case PageClipboard:
+		ws.clipP.layout(ws.pageR)
+	case PageHistory:
+		ws.histP.layout(ws.pageR)
+	case PageTranslate:
+		ws.transP.layout(ws.pageR)
+	case PageSettings:
+		ws.setP.layout(ws.pageR)
+	}
+
+	// Bottom status bar
+	ws.statusR = gfx.Rect{X: 0, Y: h - workspaceStatusH, W: w, H: workspaceStatusH}
+	ws.statusClipR = gfx.Rect{X: 14, Y: ws.statusR.Y + 3, W: 112, H: 22}
+	ws.statusHistR = gfx.Rect{X: 132, Y: ws.statusR.Y + 3, W: 108, H: 22}
+}
+
+func (ws *Workspace) hitTest(x, y float32) host.HitResult {
+	if !ws.titleR.Contains(x, y) {
+		return host.HitClient
+	}
+	for _, r := range []gfx.Rect{
+		ws.navToggleBt.Bounds, ws.pinBt.Bounds, ws.minBt.Bounds, ws.maxBt.Bounds, ws.closeBt.Bounds, ws.search.Bounds(),
+	} {
+		if !r.Empty() && r.Contains(x, y) {
+			return host.HitClient
+		}
+	}
+	return host.HitCaption
+}
+
+func (ws *Workspace) handleEvent(ev host.Event) {
+	if ws.disposed || ws.win == nil {
+		return
+	}
+	th := theme.Current()
+	now := time.Now()
+	ws.layout(ws.win.WidthDIP(), ws.win.HeightDIP())
+
+	if ev.Kind == host.EventDeactivate {
+		if ws.quickMode && ws.page == PageClipboard && !ws.pinned && !ws.holdOpen && !ws.clipP.menuOpen && !ws.confirm.Active() && ws.Visible() {
+			ws.Hide()
+		}
+		return
+	}
+	if ev.Kind == host.EventKeyDown || ev.Kind == host.EventMouseDown || ev.Kind == host.EventMouseWheel || ev.Kind == host.EventMouseLeave {
+		ws.tooltip.Dismiss()
+	}
+	if ev.Kind == host.EventMouseMove {
+		ws.win.SetCursor(host.CursorArrow)
+	}
+
+	// 1. Modal confirm dialog intercepts everything
+	if ws.confirm.Active() {
+		if _, d := ws.confirm.HandleEvent(ws.win, ev, th); d {
+			ws.invalidate()
+		}
+		return
+	}
+
+	// 2. Open page dropdown overlays & hotkey recording take priority
+	if ws.page == PageTranslate && ws.transP.handleOverlay(ev, th) {
+		ws.invalidate()
+		return
+	}
+	if ws.page == PageSettings && ws.setP.handleOverlay(ev, th) {
+		ws.invalidate()
+		return
+	}
+
+	// 3. Global Argus workspace shortcuts: Ctrl+1..4 switch pages, Ctrl+F focus search, Esc hides
+	if ev.Kind == host.EventKeyDown {
+		if ev.Mods.Ctrl && !ev.Mods.Alt && !ev.Mods.Shift {
+			switch ev.VK {
+			case '1':
+				ws.SelectPage(PageClipboard)
+				return
+			case '2':
+				ws.SelectPage(PageHistory)
+				return
+			case '3':
+				ws.SelectPage(PageTranslate)
+				return
+			case '4':
+				ws.SelectPage(PageSettings)
+				return
+			case 'F':
+				if ws.showSearchBar() {
+					ws.search.Focus(ws.win, true, th.ReducedMotion)
+					ws.search.SelectAll()
+					ws.invalidate()
+					return
+				}
+			}
+		}
+		if ev.VK == 0x1B && ws.clipP.editing == 0 && ws.clipP.onPrompt == nil {
+			if ws.showSearchBar() && ws.search.Text() != "" {
+				ws.search.SetText("")
+				if ws.page == PageClipboard {
+					ws.clipP.onSearchChanged("")
+				} else if ws.page == PageHistory {
+					ws.histP.onSearchChanged("")
+				}
+				ws.invalidate()
+				return
+			}
+			ws.Hide()
+			return
+		}
+	}
+
+	dirty := false
+	// 4. Titlebar buttons
+	for _, bt := range []*widget.Button{&ws.navToggleBt, &ws.pinBt, &ws.minBt, &ws.maxBt, &ws.closeBt} {
+		if c, d := bt.HandleEvent(ws.win, ev, th); c {
+			ws.invalidate()
+			return
+		} else if d {
+			dirty = true
+		}
+		if bt.Hovered() && bt.Tooltip != "" {
+			ws.tooltip.SetTarget(bt.Tooltip, bt.Bounds, now)
+		}
+	}
+
+	// 5. Titlebar search input
+	if ws.showSearchBar() {
+		if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && !ws.search.Bounds().Contains(ev.X, ev.Y) {
+			ws.search.Focus(ws.win, false, th.ReducedMotion)
+		}
+		if c, d := ws.search.HandleEvent(ws.win, ev, th); c {
+			ws.invalidate()
+			return
+		} else if d {
+			dirty = true
+		}
+	}
+
+	// 6. Left navigation rail
+	if c, d := ws.nav.HandleEvent(ws.win, ev, th); c {
+		ws.invalidate()
+		return
+	} else if d {
+		dirty = true
+	}
+
+	// 7. Bottom status pills (clicking opens Settings)
+	if ev.Kind == host.EventMouseMove && (ws.statusClipR.Contains(ev.X, ev.Y) || ws.statusHistR.Contains(ev.X, ev.Y)) {
+		ws.win.SetCursor(host.CursorHand)
+	}
+	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && (ws.statusClipR.Contains(ev.X, ev.Y) || ws.statusHistR.Contains(ev.X, ev.Y)) {
+		ws.SelectPage(PageSettings)
+		return
+	}
+
+	// 8. Active page dispatch
+	var pc, pd bool
+	switch ws.page {
+	case PageClipboard:
+		pc, pd = ws.clipP.handleEvent(ev, th)
+	case PageHistory:
+		pc, pd = ws.histP.handleEvent(ev, th)
+	case PageTranslate:
+		pc, pd = ws.transP.handleEvent(ev, th)
+	case PageSettings:
+		pc, pd = ws.setP.handleEvent(ev, th)
+	}
+	if pc || pd || dirty {
+		ws.invalidate()
+	}
+}
+
+func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
+	th := theme.Current()
+	pal := th.Palette
+	tr := i18n.Current()
+	keep := false
+
+	_, nwa := ws.navWidthAnim.Sample(now)
+	_, psa := ws.pageSlide.Sample(now)
+	if nwa || psa {
+		keep = true
+	}
+
+	bounds := c.Bounds()
+	ws.layout(bounds.W, bounds.H)
+
+	scale, op, presActive, finishedExit := ws.presence.Sample(now)
+	if finishedExit {
+		ws.win.Hide()
+		return false
+	}
+	if presActive {
+		keep = true
+	}
+
+	if op < 0.999 || scale < 0.999 {
+		cx, cy := bounds.W*0.5, bounds.H*0.5
+		c.PushTransform(com.MatrixScaleAround(scale, scale, cx, cy))
+		c.PushOpacity(bounds, op)
+		defer func() {
+			c.PopOpacity()
+			c.PopTransform()
+		}()
+	}
+
+	if !ws.win.Transparent() {
+		c.StrokeRoundedRect(bounds, theme.RadiusWindow, pal.StrokeStrong, 1)
+	}
+
+	// 1. Unified 48px Argus TitleBar
+	if ws.navToggleBt.Draw(c, th, now) {
+		keep = true
+	}
+	icons.Draw(c, icons.Sparkles, gfx.Rect{X: 50, Y: (workspaceTitleH - 16) * 0.5, W: 16, H: 16}, pal.Accent)
+	c.DrawText("SnipGlyph", gfx.Rect{X: 72, Y: 0, W: 92, H: workspaceTitleH}, gfx.TextStyle{
+		Family: th.FontDisplay, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+	}, pal.Ink)
+
+	if ws.showSearchBar() && ws.search.Draw(c, th, now) {
+		keep = true
+	}
+	for _, bt := range []*widget.Button{&ws.pinBt, &ws.minBt, &ws.maxBt, &ws.closeBt} {
+		if bt.Draw(c, th, now) {
+			keep = true
+		}
+	}
+
+	// 2. Left collapsible navigation rail
+	if ws.nav.Draw(c, th, now) {
+		keep = true
+	}
+
+	// 3. Active page (clipped to workspace body so slide animation never bleeds into titlebar/statusbar)
+	clipArea := gfx.Rect{X: ws.navR.Right(), Y: workspaceTitleH, W: bounds.W - ws.navR.Right(), H: bounds.H - workspaceTitleH - workspaceStatusH}
+	c.PushClip(clipArea)
+	switch ws.page {
+	case PageClipboard:
+		if ws.clipP.draw(c, th, now) {
+			keep = true
+		}
+	case PageHistory:
+		if ws.histP.draw(c, th, now) {
+			keep = true
+		}
+	case PageTranslate:
+		if ws.transP.draw(c, th, now) {
+			keep = true
+		}
+	case PageSettings:
+		if ws.setP.draw(c, th, now) {
+			keep = true
+		}
+	}
+	c.PopClip()
+
+	// 4. Unified 28px Argus bottom status bar
+	c.Line(0, ws.statusR.Y, bounds.W, ws.statusR.Y, pal.Stroke, 1, false)
+	drawStatusDot := func(r gfx.Rect, on bool, onLabel, offLabel string) {
+		dotCol := pal.Ink3
+		lbl := offLabel
+		if on {
+			dotCol = pal.Success
+			lbl = onLabel
+		}
+		c.FillCircle(r.X+5, r.Y+r.H*0.5, 3.5, dotCol)
+		c.DrawText(lbl, gfx.Rect{X: r.X + 14, Y: r.Y, W: r.W - 14, H: r.H}, gfx.TextStyle{
+			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		}, pal.Ink2)
+	}
+	drawStatusDot(ws.statusClipR, ws.opts.ClipRecording, tr.StatusClipOn, tr.StatusClipOff)
+	drawStatusDot(ws.statusHistR, ws.opts.HistRecording, tr.StatusHistOn, tr.StatusHistOff)
+
+	var hint, count string
+	var isErr bool
+	switch ws.page {
+	case PageClipboard:
+		hint, count, isErr = ws.clipP.statusSummary()
+	case PageHistory:
+		hint, count, isErr = ws.histP.statusSummary()
+	case PageTranslate:
+		hint, count, isErr = ws.transP.statusSummary()
+	case PageSettings:
+		hint, count, isErr = ws.setP.statusSummary()
+	}
+
+	rightEdge := bounds.W - 14
+	if count != "" {
+		cw := float32(96)
+		c.DrawText(count, gfx.Rect{X: rightEdge - cw, Y: ws.statusR.Y, W: cw, H: ws.statusR.H}, gfx.TextStyle{
+			Family: th.FontMono, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
+		}, pal.Ink2)
+		rightEdge -= cw + 12
+	}
+	if hint != "" && rightEdge > 256 {
+		hc := pal.Ink3
+		if isErr {
+			hc = pal.Danger
+		}
+		c.DrawText(hint, gfx.Rect{X: 252, Y: ws.statusR.Y, W: rightEdge - 252, H: ws.statusR.H}, gfx.TextStyle{
+			Family: th.FontSans, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		}, hc)
+	}
+
+	// 5. Top-most overlays (dropdowns, modal confirm dialog, tooltip)
+	if ws.page == PageTranslate && ws.transP.drawOverlay(c, th, now) {
+		keep = true
+	}
+	if ws.page == PageSettings && ws.setP.drawOverlay(c, th, now) {
+		keep = true
+	}
+	if ws.confirm.Draw(c, th, now) {
+		keep = true
+	}
+	if ws.tooltip.Draw(c, th, now) {
+		keep = true
+	}
+	return keep
+}

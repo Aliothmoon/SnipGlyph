@@ -25,8 +25,27 @@ type Catalog struct {
 	ActionClipboardHistory    string
 
 	// Tray menu & notifications
+	TrayOpenMain             string
 	TrayHistory              string
 	TraySettings             string
+	NavClipboard             string
+	NavHistory               string
+	NavTranslate             string
+	NavSettings              string
+	WorkspaceSearchAll       string
+	WorkspacePreview         string
+	WorkspaceEdit            string
+	WorkspaceSelectPrompt    string
+	WorkspaceSourceApp       string
+	WorkspaceOpenMainTip     string
+	WorkspaceToggleNavTip    string
+	StatusClipOn             string
+	StatusClipOff            string
+	StatusHistOn             string
+	StatusHistOff            string
+	SettingsUnsaved          string
+	SettingsSavedOK          string
+	SettingsReset            string
 	TrayReload               string
 	TrayOpenConfigDir        string
 	TrayOpenLogDir           string
@@ -83,6 +102,22 @@ type Catalog struct {
 	// Settings window
 	SettingsTitle             string
 	SettingsGeneral           string
+	SettingsAppearance        string
+	SettingsTheme             string
+	ThemeAuto                 string
+	ThemeLight                string
+	ThemeDark                 string
+	SettingsBackdrop          string
+	BackdropMica              string
+	BackdropAcrylic           string
+	BackdropOpaque            string
+	SettingsAccent            string
+	AccentSystem              string
+	AccentDefault             string
+	SettingsAnimations        string
+	AnimAuto                  string
+	AnimOn                    string
+	AnimOff                   string
 	SettingsLanguage          string
 	LangAuto                  string
 	LangZhCN                  string
@@ -246,8 +281,27 @@ var zhCN = Catalog{
 	ActionInputTranslate:      "输入翻译",
 	ActionClipboardHistory:    "剪贴板历史",
 
+	TrayOpenMain:             "打开主窗口",
 	TrayHistory:              "历史记录",
 	TraySettings:             "设置",
+	NavClipboard:             "剪贴板",
+	NavHistory:               "历史记录",
+	NavTranslate:             "快捷翻译",
+	NavSettings:              "设置",
+	WorkspaceSearchAll:       "搜索当前页面… (Ctrl+F)",
+	WorkspacePreview:         "预览",
+	WorkspaceEdit:            "编辑文本",
+	WorkspaceSelectPrompt:    "选择左侧条目查看完整预览与快捷操作",
+	WorkspaceSourceApp:       "来源",
+	WorkspaceOpenMainTip:     "在主窗口中打开",
+	WorkspaceToggleNavTip:    "展开 / 收起导航栏",
+	StatusClipOn:             "剪贴板记录中",
+	StatusClipOff:            "剪贴板已暂停",
+	StatusHistOn:             "历史记录中",
+	StatusHistOff:            "历史已暂停",
+	SettingsUnsaved:          "有未保存的更改",
+	SettingsSavedOK:          "设置已保存并立即生效",
+	SettingsReset:            "恢复",
 	TrayReload:               "重新加载配置",
 	TrayOpenConfigDir:        "打开配置目录",
 	TrayOpenLogDir:           "打开日志目录",
@@ -302,6 +356,22 @@ var zhCN = Catalog{
 
 	SettingsTitle:             "SnipGlyph 设置",
 	SettingsGeneral:           "常规",
+	SettingsAppearance:        "外观与动效",
+	SettingsTheme:             "主题模式",
+	ThemeAuto:                 "跟随系统",
+	ThemeLight:                "浅色",
+	ThemeDark:                 "深色",
+	SettingsBackdrop:          "窗口材质",
+	BackdropMica:              "Mica 云母（推荐）",
+	BackdropAcrylic:           "Acrylic 亚克力",
+	BackdropOpaque:            "纯色背景",
+	SettingsAccent:            "强调色",
+	AccentSystem:              "跟随系统强调色",
+	AccentDefault:             "默认蓝色",
+	SettingsAnimations:        "界面动效",
+	AnimAuto:                  "跟随系统",
+	AnimOn:                    "开启",
+	AnimOff:                   "减弱动效",
 	SettingsLanguage:          "界面语言",
 	LangAuto:                  "跟随系统",
 	LangZhCN:                  "简体中文",
@@ -483,8 +553,27 @@ var enUS = Catalog{
 	ActionInputTranslate:      "Input Translate",
 	ActionClipboardHistory:    "Clipboard History",
 
+	TrayOpenMain:             "Open SnipGlyph",
 	TrayHistory:              "History",
 	TraySettings:             "Settings",
+	NavClipboard:             "Clipboard",
+	NavHistory:               "History",
+	NavTranslate:             "Translate",
+	NavSettings:              "Settings",
+	WorkspaceSearchAll:       "Search current page… (Ctrl+F)",
+	WorkspacePreview:         "Preview",
+	WorkspaceEdit:            "Edit text",
+	WorkspaceSelectPrompt:    "Select an item to preview details and actions",
+	WorkspaceSourceApp:       "Source",
+	WorkspaceOpenMainTip:     "Open main window",
+	WorkspaceToggleNavTip:    "Toggle navigation rail",
+	StatusClipOn:             "Clipboard active",
+	StatusClipOff:            "Clipboard paused",
+	StatusHistOn:             "History active",
+	StatusHistOff:            "History paused",
+	SettingsUnsaved:          "Unsaved changes",
+	SettingsSavedOK:          "Settings saved and applied",
+	SettingsReset:            "Revert",
 	TrayReload:               "Reload Config",
 	TrayOpenConfigDir:        "Open Config Folder",
 	TrayOpenLogDir:           "Open Log Folder",
@@ -539,6 +628,22 @@ var enUS = Catalog{
 
 	SettingsTitle:             "SnipGlyph Settings",
 	SettingsGeneral:           "General",
+	SettingsAppearance:        "Appearance & Motion",
+	SettingsTheme:             "Theme",
+	ThemeAuto:                 "System",
+	ThemeLight:                "Light",
+	ThemeDark:                 "Dark",
+	SettingsBackdrop:          "Window material",
+	BackdropMica:              "Mica (Recommended)",
+	BackdropAcrylic:           "Acrylic",
+	BackdropOpaque:            "Opaque",
+	SettingsAccent:            "Accent color",
+	AccentSystem:              "Follow Windows accent",
+	AccentDefault:             "Default blue",
+	SettingsAnimations:        "Animations",
+	AnimAuto:                  "Follow system",
+	AnimOn:                    "On",
+	AnimOff:                   "Reduced",
 	SettingsLanguage:          "Language",
 	LangAuto:                  "Follow System",
 	LangZhCN:                  "简体中文",

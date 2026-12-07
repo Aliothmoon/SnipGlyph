@@ -11,14 +11,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tailscale/walk"
-
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/netx"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/winclip"
 )
 
 const translateTimeout = 60 * time.Second
@@ -70,6 +69,7 @@ func (a *App) newSession(title string, anchor image.Rectangle, kind history.Kind
 		Engines:     names,
 		Engine:      a.defaultEngine,
 		OnTranslate: func(text string, engine int) { a.translate(s, text, engine) },
+		OnOpenMain:  a.openWorkspaceTranslate,
 		OnClose: func() {
 			s.closed = true
 			s.seq++
@@ -113,7 +113,7 @@ func (a *App) translate(s *session, text string, engine int) {
 	}
 	s.seq++
 	seq := s.seq
-	ctx, cancel := context.WithTimeout(walk.App().Context(), translateTimeout)
+	ctx, cancel := context.WithTimeout(ui.Context(), translateTimeout)
 	s.cancel = cancel
 	s.popup.ShowTranslating(direction(from, to))
 
@@ -121,7 +121,7 @@ func (a *App) translate(s *session, text string, engine int) {
 		defer cancel()
 		began := time.Now()
 		res, err := eng.Translate(ctx, translate.Request{Text: src, From: from, To: to}, func(partial string) {
-			walk.App().Synchronize(func() {
+			ui.Post(func() {
 				if s.seq == seq {
 					s.popup.SetTranslation("", partial)
 				}
@@ -129,7 +129,7 @@ func (a *App) translate(s *session, text string, engine int) {
 		})
 		slog.Info("translated", "engine", eng.Name(), "runes", utf8.RuneCountInString(src),
 			"took", time.Since(began).Round(time.Millisecond), "err", err)
-		walk.App().Synchronize(func() {
+		ui.Post(func() {
 			if s.seq != seq {
 				return // superseded, or the popup closed
 			}
@@ -150,6 +150,47 @@ func (a *App) translate(s *session, text string, engine int) {
 	}()
 }
 
+// translateWorkspace runs a translation request from the unified Workspace's
+// built-in Translate Workbench and records successful results in history.
+func (a *App) translateWorkspace(ctx context.Context, text string, engine int) (string, string, error) {
+	var eng translate.Engine
+	var targetLang string
+	ui.Do(func() {
+		if len(a.engines) == 0 {
+			return
+		}
+		if engine < 0 || engine >= len(a.engines) {
+			engine = a.defaultEngine
+		}
+		eng = a.engines[engine]
+		targetLang = a.cfg.Translate.TargetLang
+	})
+	if eng == nil {
+		return "", "", errors.New(i18n.Current().NoTranslateEngine)
+	}
+	_, to := translate.Direction(text, translate.Lang(targetLang))
+	from := translate.Auto
+	began := time.Now()
+	res, err := eng.Translate(ctx, translate.Request{Text: text, From: from, To: to}, nil)
+	slog.Info("workspace translated", "engine", eng.Name(), "runes", utf8.RuneCountInString(text),
+		"took", time.Since(began).Round(time.Millisecond), "err", err)
+	if err != nil {
+		tr := i18n.Current()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return direction(from, to), "", errors.New(tr.TranslateTimeout)
+		}
+		return direction(from, to), "", fmt.Errorf(tr.TranslateFailed, err.Error())
+	}
+	if res.From != "" && res.From != translate.Auto {
+		from = res.From
+	}
+	dir := direction(from, to)
+	ui.Post(func() {
+		a.remember(&record{kind: history.Input}, text, res.Text, eng.Name())
+	})
+	return dir, res.Text, nil
+}
+
 func direction(from, to translate.Lang) string {
 	src := i18n.Current().AutoDetect
 	if from != "" && from != translate.Auto {
@@ -163,6 +204,13 @@ func direction(from, to translate.Lang) string {
 // does not translate on its own: the clipboard may hold anything.
 func (a *App) inputTranslate() {
 	anchor := cursorAnchor()
+	cctx, ccancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	clip, err := winclip.Text(cctx)
+	ccancel()
+	if err != nil {
+		slog.Warn("read clipboard", "err", err)
+	}
+	clip = strings.TrimSpace(clip)
 	ui.Do(func() {
 		tr := i18n.Current()
 		s, err := a.newSession("SnipGlyph · "+InputTranslate.String(), anchor, history.Input)
@@ -171,11 +219,6 @@ func (a *App) inputTranslate() {
 			a.tray.Warn(InputTranslate.String(), fmt.Sprintf(tr.OpenWindowFailed, err.Error()))
 			return
 		}
-		clip, err := walk.Clipboard().Text()
-		if err != nil {
-			slog.Warn("read clipboard", "err", err)
-		}
-		clip = strings.TrimSpace(clip)
 		s.popup.SetSource(clip)
 		s.popup.SelectSource()
 		switch {

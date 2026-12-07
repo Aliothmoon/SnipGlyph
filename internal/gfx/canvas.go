@@ -1,0 +1,349 @@
+//go:build windows
+
+package gfx
+
+import (
+	"unicode/utf16"
+	"unsafe"
+
+	"SnipGlyph/internal/gfx/com"
+)
+
+// Canvas is the per-frame GPU drawing context in DIP coordinates.
+type Canvas struct {
+	surf     *Surface
+	dc       *com.ID2D1DeviceContext
+	brush    *com.ID2D1SolidColorBrush
+	dev      *Device
+	dpi      float32
+	clipGeos []*com.ID2D1RoundedRectangleGeometry
+	xform    []com.D2D1_MATRIX_3X2_F
+}
+
+func (c *Canvas) Device() *Device  { return c.dev }
+func (c *Canvas) DPI() float32     { return c.dpi }
+func (c *Canvas) Width() float32   { return c.surf.WidthDIP() }
+func (c *Canvas) Height() float32  { return c.surf.HeightDIP() }
+func (c *Canvas) Bounds() Rect     { return Rect{W: c.surf.WidthDIP(), H: c.surf.HeightDIP()} }
+
+func (c *Canvas) setBrush(col Color) *com.ID2D1SolidColorBrush {
+	d := col.D2D()
+	c.brush.SetColor(&d)
+	return c.brush
+}
+
+func (c *Canvas) FillRect(r Rect, col Color) {
+	if col.A <= 0 || r.Empty() {
+		return
+	}
+	dr := r.D2D()
+	c.dc.FillRectangle(&dr, c.setBrush(col))
+}
+
+func (c *Canvas) StrokeRect(r Rect, col Color, width float32) {
+	if col.A <= 0 || r.Empty() || width <= 0 {
+		return
+	}
+	half := width * 0.5
+	dr := Rect{X: r.X + half, Y: r.Y + half, W: r.W - width, H: r.H - width}.D2D()
+	c.dc.DrawRectangle(&dr, c.setBrush(col), width, nil)
+}
+
+func (c *Canvas) FillRoundedRect(r Rect, radius float32, col Color) {
+	if col.A <= 0 || r.Empty() {
+		return
+	}
+	rr := r.Rounded(radius)
+	c.dc.FillRoundedRectangle(&rr, c.setBrush(col))
+}
+
+func (c *Canvas) StrokeRoundedRect(r Rect, radius float32, col Color, width float32) {
+	if col.A <= 0 || r.Empty() || width <= 0 {
+		return
+	}
+	half := width * 0.5
+	inset := Rect{X: r.X + half, Y: r.Y + half, W: r.W - width, H: r.H - width}
+	rr := inset.Rounded(max(0, radius-half))
+	c.dc.DrawRoundedRectangle(&rr, c.setBrush(col), width, nil)
+}
+
+// DrawFluentSurface renders an Argus/Fluent 2 layered surface: rounded fill,
+// 1px hairline border, and a subtle bevel edge (bottom edge in light mode,
+// top micro-highlight in dark mode).
+func (c *Canvas) DrawFluentSurface(r Rect, radius float32, fill, stroke, bevel Color, dark bool) {
+	if r.Empty() {
+		return
+	}
+	c.FillRoundedRect(r, radius, fill)
+	if stroke.A > 0 {
+		c.StrokeRoundedRect(r, radius, stroke, 1)
+	}
+	if bevel.A > 0 && r.W > radius*2+2 {
+		y := r.Bottom() - 0.5
+		if dark {
+			y = r.Y + 0.5
+		}
+		x0 := r.X + max(radius*0.65, 2)
+		x1 := r.Right() - max(radius*0.65, 2)
+		c.Line(x0, y, x1, y, bevel, 1, false)
+	}
+}
+
+func (c *Canvas) FillCircle(cx, cy, radius float32, col Color) {
+	if col.A <= 0 || radius <= 0 {
+		return
+	}
+	e := com.D2D1_ELLIPSE{Point: com.D2D1_POINT_2F{X: cx, Y: cy}, RadiusX: radius, RadiusY: radius}
+	c.dc.FillEllipse(&e, c.setBrush(col))
+}
+
+func (c *Canvas) StrokeCircle(cx, cy, radius float32, col Color, width float32) {
+	if col.A <= 0 || radius <= 0 || width <= 0 {
+		return
+	}
+	e := com.D2D1_ELLIPSE{Point: com.D2D1_POINT_2F{X: cx, Y: cy}, RadiusX: radius, RadiusY: radius}
+	c.dc.DrawEllipse(&e, c.setBrush(col), width, nil)
+}
+
+func (c *Canvas) Line(x0, y0, x1, y1 float32, col Color, width float32, roundCap bool) {
+	if col.A <= 0 || width <= 0 {
+		return
+	}
+	var style *com.ID2D1StrokeStyle
+	if roundCap {
+		style = c.dev.RoundStroke
+	}
+	c.dc.DrawLine(com.D2D1_POINT_2F{X: x0, Y: y0}, com.D2D1_POINT_2F{X: x1, Y: y1}, c.setBrush(col), width, style)
+}
+
+func (c *Canvas) DrawText(text string, r Rect, style TextStyle, col Color) {
+	if text == "" || col.A <= 0 || r.W <= 0 || r.H <= 0 {
+		return
+	}
+	tl, err := c.dev.CreateTextLayout(text, style, r.W, r.H)
+	if err != nil || tl == nil {
+		return
+	}
+	defer com.Release(&tl)
+	opts := com.D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | com.D2D1_DRAW_TEXT_OPTIONS_CLIP
+	c.dc.DrawTextLayout(com.D2D1_POINT_2F{X: r.X, Y: r.Y}, tl, c.setBrush(col), opts)
+}
+
+func (c *Canvas) DrawTextLayout(origin Point, tl *com.IDWriteTextLayout, col Color) {
+	if tl == nil || col.A <= 0 {
+		return
+	}
+	opts := com.D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
+	c.dc.DrawTextLayout(com.D2D1_POINT_2F{X: origin.X, Y: origin.Y}, tl, c.setBrush(col), opts)
+}
+
+func (c *Canvas) DrawBitmap(bmp *com.ID2D1Bitmap1, dst Rect, opacity float32, nearest bool) {
+	if bmp == nil || opacity <= 0 || dst.Empty() {
+		return
+	}
+	mode := com.D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+	if nearest {
+		mode = com.D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+	}
+	dr := dst.D2D()
+	c.dc.DrawBitmap(bmp, &dr, opacity, mode, nil)
+}
+
+func (c *Canvas) DrawBitmapSub(bmp *com.ID2D1Bitmap1, dst, src Rect, opacity float32, nearest bool) {
+	if bmp == nil || opacity <= 0 || dst.Empty() || src.Empty() {
+		return
+	}
+	mode := com.D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+	if nearest {
+		mode = com.D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+	}
+	dr := dst.D2D()
+	sr := src.D2D()
+	c.dc.DrawBitmap(bmp, &dr, opacity, mode, &sr)
+}
+
+func (c *Canvas) DrawBitmapRounded(bmp *com.ID2D1Bitmap1, dst Rect, radius, opacity float32) {
+	if bmp == nil || opacity <= 0 || dst.Empty() {
+		return
+	}
+	if radius <= 0.5 {
+		c.DrawBitmap(bmp, dst, opacity, false)
+		return
+	}
+	c.PushRoundedClip(dst, radius)
+	c.DrawBitmap(bmp, dst, opacity, false)
+	c.PopRoundedClip()
+}
+
+func (c *Canvas) DrawPath(geo *com.ID2D1PathGeometry, col Color, strokeWidth float32, filled bool) {
+	if geo == nil || col.A <= 0 {
+		return
+	}
+	if filled {
+		c.dc.FillGeometry(&geo.ID2D1Geometry, c.setBrush(col))
+	} else {
+		c.dc.DrawGeometry(&geo.ID2D1Geometry, c.setBrush(col), strokeWidth, c.dev.RoundStroke)
+	}
+}
+
+func (c *Canvas) PushClip(r Rect) {
+	dr := r.D2D()
+	c.dc.PushAxisAlignedClip(&dr, com.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE)
+}
+
+func (c *Canvas) PopClip() {
+	c.dc.PopAxisAlignedClip()
+}
+
+func (c *Canvas) PushRoundedClip(r Rect, radius float32) {
+	rr := r.Rounded(radius)
+	geo, err := c.dev.D2DFactory.CreateRoundedRectangleGeometry(&rr)
+	if err != nil {
+		c.PushClip(r)
+		c.clipGeos = append(c.clipGeos, nil)
+		return
+	}
+	c.clipGeos = append(c.clipGeos, geo)
+	params := com.D2D1_LAYER_PARAMETERS1{
+		ContentBounds:     r.D2D(),
+		GeometricMask:     &geo.ID2D1Geometry,
+		MaskAntialiasMode: com.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+		MaskTransform:     com.MatrixIdentity(),
+		Opacity:           1.0,
+		LayerOptions:      com.D2D1_LAYER_OPTIONS1_NONE,
+	}
+	c.dc.PushLayer1(&params)
+}
+
+func (c *Canvas) PopRoundedClip() {
+	n := len(c.clipGeos)
+	if n == 0 {
+		return
+	}
+	geo := c.clipGeos[n-1]
+	c.clipGeos = c.clipGeos[:n-1]
+	if geo == nil {
+		c.PopClip()
+		return
+	}
+	c.dc.PopLayer()
+	com.Release(&geo)
+}
+
+func (c *Canvas) PushOpacity(bounds Rect, opacity float32) {
+	params := com.D2D1_LAYER_PARAMETERS1{
+		ContentBounds:     bounds.D2D(),
+		MaskAntialiasMode: com.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+		MaskTransform:     com.MatrixIdentity(),
+		Opacity:           clamp01(opacity),
+		LayerOptions:      com.D2D1_LAYER_OPTIONS1_NONE,
+	}
+	c.dc.PushLayer1(&params)
+}
+
+func (c *Canvas) PopOpacity() {
+	c.dc.PopLayer()
+}
+
+func (c *Canvas) PushTransform(m com.D2D1_MATRIX_3X2_F) {
+	cur := com.MatrixIdentity()
+	if len(c.xform) > 0 {
+		cur = c.xform[len(c.xform)-1]
+	}
+	next := mulMatrix(m, cur)
+	c.xform = append(c.xform, next)
+	c.dc.SetTransform(&next)
+}
+
+func (c *Canvas) PopTransform() {
+	if len(c.xform) == 0 {
+		return
+	}
+	c.xform = c.xform[:len(c.xform)-1]
+	cur := com.MatrixIdentity()
+	if len(c.xform) > 0 {
+		cur = c.xform[len(c.xform)-1]
+	}
+	c.dc.SetTransform(&cur)
+}
+
+// mulMatrix computes a * b for 2D affine 3x2 row-vector matrices (Direct2D order).
+func mulMatrix(a, b com.D2D1_MATRIX_3X2_F) com.D2D1_MATRIX_3X2_F {
+	return com.D2D1_MATRIX_3X2_F{
+		M11: a.M11*b.M11 + a.M12*b.M21,
+		M12: a.M11*b.M12 + a.M12*b.M22,
+		M21: a.M21*b.M11 + a.M22*b.M21,
+		M22: a.M21*b.M12 + a.M22*b.M22,
+		M31: a.M31*b.M11 + a.M32*b.M21 + b.M31,
+		M32: a.M31*b.M12 + a.M32*b.M22 + b.M32,
+	}
+}
+
+// MeasureText returns the measured width and height of text under style.
+func (d *Device) MeasureText(text string, style TextStyle, maxW, maxH float32) (w, h float32) {
+	if text == "" {
+		return 0, style.Size * 1.4
+	}
+	tl, err := d.CreateTextLayout(text, style, maxW, maxH)
+	if err != nil || tl == nil {
+		return 0, style.Size * 1.4
+	}
+	defer com.Release(&tl)
+	m, err := tl.GetMetrics()
+	if err != nil {
+		return 0, style.Size * 1.4
+	}
+	return m.WidthIncludingTrailingWhitespace, m.Height
+}
+
+// CreateTextLayout builds a DirectWrite text layout with optional tabular
+// figures and ellipsis trimming. Caller must com.Release(&tl).
+func (d *Device) CreateTextLayout(text string, style TextStyle, maxW, maxH float32) (*com.IDWriteTextLayout, error) {
+	tf, err := d.TextFormat(style)
+	if err != nil {
+		return nil, err
+	}
+	u16 := utf16.Encode([]rune(text))
+	tl, err := d.DWrite.CreateTextLayoutUTF16(u16, tf, maxW, maxH)
+	if err != nil {
+		return nil, err
+	}
+	if style.Tabular && d.Tabular != nil && len(u16) > 0 {
+		tl.SetTypography(d.Tabular, 0, uint32(len(u16)))
+	}
+	return tl, nil
+}
+
+// NewBitmapFromNRGBA uploads straight-alpha image pixels as a premultiplied
+// BGRA GPU bitmap on this surface's Direct2D device context.
+func (s *Surface) NewBitmapFromNRGBA(w, h int, nrgba []byte) (*com.ID2D1Bitmap1, error) {
+	if w <= 0 || h <= 0 || len(nrgba) < w*h*4 {
+		return nil, nil
+	}
+	bgra := make([]byte, w*h*4)
+	for i := 0; i < w*h*4; i += 4 {
+		r := uint32(nrgba[i])
+		g := uint32(nrgba[i+1])
+		b := uint32(nrgba[i+2])
+		a := uint32(nrgba[i+3])
+		bgra[i] = byte((b*a + 127) / 255)
+		bgra[i+1] = byte((g*a + 127) / 255)
+		bgra[i+2] = byte((r*a + 127) / 255)
+		bgra[i+3] = byte(a)
+	}
+	props := com.D2D1_BITMAP_PROPERTIES1{
+		PixelFormat: com.D2D1_PIXEL_FORMAT{
+			Format:    com.DXGI_FORMAT_B8G8R8A8_UNORM,
+			AlphaMode: com.D2D1_ALPHA_MODE_PREMULTIPLIED,
+		},
+		DpiX:          96,
+		DpiY:          96,
+		BitmapOptions: com.D2D1_BITMAP_OPTIONS_NONE,
+	}
+	return s.dc.CreateBitmap1(
+		com.D2D1_SIZE_U{Width: uint32(w), Height: uint32(h)},
+		unsafe.Pointer(&bgra[0]),
+		uint32(w*4),
+		&props,
+	)
+}

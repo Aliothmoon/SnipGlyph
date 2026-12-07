@@ -1,124 +1,313 @@
-// Package ui holds SnipGlyph's walk-based windows and the tray icon.
+//go:build windows
+
 package ui
 
 import (
+	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
+	"time"
+	"unsafe"
 
-	"github.com/tailscale/walk"
+	"golang.org/x/sys/windows"
+
+	"SnipGlyph/internal/fluent/icons"
+	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 )
 
-// appIcon is the icon embedded by go-winres, loaded once and shared.
-var appIcon = sync.OnceValue(func() *walk.Icon {
-	icon, err := walk.NewIconFromResource("APP")
-	if err != nil {
-		// walk errors carry a stack trace; the first line is the message.
-		msg, _, _ := strings.Cut(err.Error(), "\n")
-		slog.Warn("app icon resource missing, using stock icon", "err", msg)
-		return walk.IconApplication()
-	}
-	return icon
-})
+var (
+	procShellNotifyIconW      = modShell32.NewProc("Shell_NotifyIconW")
+	modUser32                 = windows.NewLazySystemDLL("user32.dll")
+	procRegisterWindowMessage = modUser32.NewProc("RegisterWindowMessageW")
+)
+
+const (
+	wmTrayCallback = 0x8000 + 42
+
+	nimAdd        = 0x00000000
+	nimModify     = 0x00000001
+	nimDelete     = 0x00000002
+	nimSetVersion = 0x00000004
+
+	nifMessage = 0x00000001
+	nifIcon    = 0x00000002
+	nifTip     = 0x00000004
+	nifInfo    = 0x00000010
+
+	niifInfo    = 0x00000001
+	niifWarning = 0x00000002
+
+	notifyIconVersion4 = 4
+
+	wmLButtonUp      = 0x0202
+	wmRButtonUp      = 0x0205
+	wmContextMenu    = 0x007B
+	ninSelect        = 0x0400
+	ninKeySelect     = 0x0401
+)
+
+type notifyIconDataW struct {
+	CbSize           uint32
+	HWnd             uintptr
+	UID              uint32
+	UFlags           uint32
+	UCallbackMessage uint32
+	HIcon            uintptr
+	SzTip            [128]uint16
+	DwState          uint32
+	DwStateMask      uint32
+	SzInfo           [256]uint16
+	UVersion         uint32
+	SzInfoTitle      [64]uint16
+	DwInfoFlags      uint32
+	GuidItem         windows.GUID
+	HBalloonIcon     uintptr
+}
 
 // MenuItem is one tray context-menu entry. A zero Text makes a separator.
 type MenuItem struct {
 	Text     string
-	Shortcut string // shown right-aligned; display only
+	Shortcut string
+	Primary  bool
 	Disabled bool
-	OnClick  func() // runs on the UI thread
+	OnClick  func()
 }
 
-// Tray is the notification-area icon with its context menu.
+// Tray is the pure-Go notification-area icon backed by Shell_NotifyIconW and
+// a Fluent GPU Acrylic/Mica popup menu. Automatically recovers on Explorer restart.
 type Tray struct {
-	ni *walk.NotifyIcon
+	mu            sync.Mutex
+	hwnd          uintptr
+	icon          uintptr
+	tooltip       string
+	items         []MenuItem
+	onPrimary     func()
+	lastPrimaryAt time.Time
+	lastMenuAt    time.Time
+	taskbarMsg    uint32
+	disposed      bool
 }
 
-// NewTray shows the tray icon. It must be called on the UI thread after
-// walk.InitApp.
-func NewTray(tooltip string, items []MenuItem) (*Tray, error) {
-	ni, err := walk.NewNotifyIcon()
-	if err != nil {
-		return nil, err
-	}
-	t := &Tray{ni: ni}
+// SetPrimaryAction sets the callback for left-clicking the tray icon (opening
+// the unified main window). Right-click always opens the Fluent GPU tray menu.
+func (t *Tray) SetPrimaryAction(fn func()) {
+	t.mu.Lock()
+	t.onPrimary = fn
+	t.mu.Unlock()
+}
 
-	if err := ni.SetIcon(appIcon()); err != nil {
-		ni.Dispose()
+// NewTray creates and displays the system tray icon. Must be called on the UI thread after ui.Init().
+func NewTray(tooltip string, items []MenuItem) (*Tray, error) {
+	hwnd := host.MsgHWND()
+	if hwnd == 0 {
+		return nil, fmt.Errorf("ui.Init must be called before NewTray")
+	}
+	t := &Tray{
+		hwnd:    hwnd,
+		icon:    host.AppIcon(),
+		tooltip: tooltip,
+		items:   items,
+	}
+
+	if err := t.addIcon(); err != nil {
 		return nil, err
 	}
-	if err := ni.SetToolTip(tooltip); err != nil {
-		ni.Dispose()
-		return nil, err
-	}
-	if err := t.SetMenu(items); err != nil {
-		ni.Dispose()
-		return nil, err
-	}
-	ni.MouseDown().Attach(func(x, y int, button walk.MouseButton) {
-		if button == walk.LeftButton {
-			ni.ShowContextMenu(x, y)
-		}
-	})
-	if err := ni.SetVisible(true); err != nil {
-		ni.Dispose()
-		return nil, err
+
+	host.RegisterMsgHook(wmTrayCallback, t.onTrayMsg)
+
+	// Recover tray icon automatically if explorer.exe restarts (like Argus's shell/tray.rs).
+	tbName, _ := windows.UTF16PtrFromString("TaskbarCreated")
+	if r1, _, _ := procRegisterWindowMessage.Call(uintptr(unsafe.Pointer(tbName))); r1 != 0 {
+		t.taskbarMsg = uint32(r1)
+		host.RegisterMsgHook(t.taskbarMsg, func(_, _, _ uintptr) uintptr {
+			if !t.disposed {
+				if err := t.addIcon(); err != nil {
+					slog.Warn("restore tray icon after explorer restart", "err", err)
+				}
+			}
+			return 0
+		})
 	}
 	return t, nil
 }
 
-// SetMenu replaces the context menu. UI thread only.
-func (t *Tray) SetMenu(items []MenuItem) error {
-	actions := t.ni.ContextMenu().Actions()
-	if err := actions.Clear(); err != nil {
-		return err
-	}
-	for _, it := range items {
-		var a *walk.Action
-		if it.Text == "" {
-			a = walk.NewSeparatorAction()
-		} else {
-			a = walk.NewAction()
-			text := it.Text
-			if it.Shortcut != "" {
-				text += "\t" + it.Shortcut
-			}
-			if err := a.SetText(text); err != nil {
-				return err
-			}
-			if err := a.SetEnabled(!it.Disabled); err != nil {
-				return err
-			}
-			if it.OnClick != nil {
-				a.Triggered().Attach(it.OnClick)
-			}
+func (t *Tray) addIcon() error {
+	var nid notifyIconDataW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.HWnd = t.hwnd
+	nid.UID = 1
+	nid.UFlags = nifMessage | nifIcon | nifTip
+	nid.UCallbackMessage = wmTrayCallback
+	nid.HIcon = t.icon
+	copyUTF16(nid.SzTip[:], t.tooltip)
+
+	var lastErr error
+	added := false
+	for attempt := range 4 {
+		r1, _, err := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
+		if r1 != 0 {
+			added = true
+			break
 		}
-		if err := actions.Add(a); err != nil {
-			return err
+		lastErr = err
+		if attempt < 3 {
+			time.Sleep(150 * time.Millisecond)
 		}
 	}
+	if !added {
+		return fmt.Errorf("Shell_NotifyIconW(NIM_ADD): %w", lastErr)
+	}
+	nid.UVersion = notifyIconVersion4
+	procShellNotifyIconW.Call(nimSetVersion, uintptr(unsafe.Pointer(&nid)))
 	return nil
 }
 
-// Info shows a notification. Safe to call from any goroutine.
-func (t *Tray) Info(title, msg string) {
-	walk.App().Synchronize(func() {
-		if err := t.ni.ShowInfo(title, msg); err != nil {
-			slog.Warn("tray notification failed", "err", err)
+func (t *Tray) onTrayMsg(_, _, lp uintptr) uintptr {
+	ev := uint32(lp & 0xFFFF)
+	now := time.Now()
+	switch ev {
+	case wmLButtonUp, ninSelect:
+		// NOTIFYICON_VERSION_4 fires WM_LBUTTONUP followed immediately by NIN_SELECT.
+		if now.Sub(t.lastPrimaryAt) < 160*time.Millisecond {
+			return 0
 		}
+		t.lastPrimaryAt = now
+		t.mu.Lock()
+		cb := t.onPrimary
+		t.mu.Unlock()
+		if cb != nil {
+			widget.DismissActiveMenu()
+			cb()
+		} else {
+			t.showMenu()
+		}
+	case wmRButtonUp, wmContextMenu, ninKeySelect:
+		// NOTIFYICON_VERSION_4 fires WM_RBUTTONUP followed immediately by WM_CONTEXTMENU.
+		if now.Sub(t.lastMenuAt) < 160*time.Millisecond {
+			return 0
+		}
+		t.lastMenuAt = now
+		t.showMenu()
+	}
+	return 0
+}
+
+// BuildTrayWidgetItems converts tray MenuItems to GPU Fluent widget.MenuItems.
+func BuildTrayWidgetItems(src []MenuItem) []widget.MenuItem {
+	tr := i18n.Current()
+	items := make([]widget.MenuItem, 0, len(src))
+	for _, it := range src {
+		if it.Text == "" {
+			items = append(items, widget.MenuItem{Separator: true})
+			continue
+		}
+		items = append(items, widget.MenuItem{
+			Text:     it.Text,
+			Shortcut: it.Shortcut,
+			Icon:     trayIconFor(it.Text, tr),
+			Primary:  it.Primary,
+			Disabled: it.Disabled,
+			Danger:   it.Text == tr.TrayExit,
+			OnClick:  it.OnClick,
+		})
+	}
+	return items
+}
+
+func (t *Tray) showMenu() {
+	t.mu.Lock()
+	src := append([]MenuItem(nil), t.items...)
+	t.mu.Unlock()
+
+	if err := widget.ShowPopupMenu(host.CursorPos(), BuildTrayWidgetItems(src), nil); err != nil {
+		slog.Warn("show tray popup menu", "err", err)
+	}
+}
+
+func trayIconFor(label string, tr *i18n.Catalog) icons.ID {
+	switch label {
+	case tr.TrayOpenMain:
+		return icons.PanelLeft
+	case tr.ActionScreenshotOCR, tr.ActionSilentOCR:
+		return icons.Camera
+	case tr.ActionScreenshotTranslate, tr.ActionSelectionTranslate, tr.ActionInputTranslate:
+		return icons.Translate
+	case tr.ActionClipboardHistory:
+		return icons.Clipboard
+	case tr.TrayHistory:
+		return icons.History
+	case tr.TraySettings:
+		return icons.Settings
+	case tr.TrayReload:
+		return icons.Refresh
+	case tr.TrayOpenConfigDir, tr.TrayOpenLogDir:
+		return icons.File
+	case tr.TrayExit:
+		return icons.Exit
+	default:
+		return icons.None
+	}
+}
+
+// SetMenu replaces the tray menu entries.
+func (t *Tray) SetMenu(items []MenuItem) error {
+	t.mu.Lock()
+	t.items = append([]MenuItem(nil), items...)
+	t.mu.Unlock()
+	return nil
+}
+
+// Info displays an informational Windows notification balloon. Safe from any goroutine.
+func (t *Tray) Info(title, msg string) { t.balloon(title, msg, niifInfo) }
+
+// Warn displays a warning Windows notification balloon. Safe from any goroutine.
+func (t *Tray) Warn(title, msg string) { t.balloon(title, msg, niifWarning) }
+
+func (t *Tray) balloon(title, msg string, flags uint32) {
+	Post(func() {
+		if t.disposed {
+			return
+		}
+		var nid notifyIconDataW
+		nid.CbSize = uint32(unsafe.Sizeof(nid))
+		nid.HWnd = t.hwnd
+		nid.UID = 1
+		nid.UFlags = nifInfo
+		nid.DwInfoFlags = flags
+		copyUTF16(nid.SzInfoTitle[:], title)
+		copyUTF16(nid.SzInfo[:], msg)
+		procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 	})
 }
 
-// Warn shows a warning notification. Safe to call from any goroutine.
-func (t *Tray) Warn(title, msg string) {
-	walk.App().Synchronize(func() {
-		if err := t.ni.ShowWarning(title, msg); err != nil {
-			slog.Warn("tray notification failed", "err", err)
-		}
-	})
-}
-
-// Dispose removes the icon. UI thread only.
+// Dispose removes the icon from the notification area. Tolerates failure on shutdown.
 func (t *Tray) Dispose() {
-	t.ni.Dispose()
+	if t.disposed {
+		return
+	}
+	t.disposed = true
+	widget.DismissActiveMenu()
+	host.RegisterMsgHook(wmTrayCallback, nil)
+	if t.taskbarMsg != 0 {
+		host.RegisterMsgHook(t.taskbarMsg, nil)
+	}
+	var nid notifyIconDataW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.HWnd = t.hwnd
+	nid.UID = 1
+	procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+}
+
+func copyUTF16(dst []uint16, s string) {
+	u, err := windows.UTF16FromString(s)
+	if err != nil {
+		return
+	}
+	n := min(len(dst)-1, len(u)-1)
+	if n > 0 {
+		copy(dst[:n], u[:n])
+	}
+	dst[n] = 0
 }

@@ -1,0 +1,307 @@
+//go:build windows
+
+package ui
+
+import (
+	"context"
+	"image"
+	"image/color"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"SnipGlyph/internal/cliphist"
+	"SnipGlyph/internal/config"
+	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/history"
+	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/winclip"
+)
+
+func clipFixture(t *testing.T) (*cliphist.Store, map[string]int64) {
+	t.Helper()
+	st, err := cliphist.Open(filepath.Join(t.TempDir(), "c.db"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	ctx := context.Background()
+	pic := image.NewNRGBA(image.Rect(0, 0, 300, 200))
+	for y := range 200 {
+		for x := range 300 {
+			pic.SetNRGBA(x, y, color.NRGBA{uint8(x % 255), uint8(y % 255), 180, 255})
+		}
+	}
+	ids := map[string]int64{}
+	for name, snap := range map[string]cliphist.Snapshot{
+		"files": {Files: []string{`C:\Users\me\报告.docx`, `C:\Users\me\图.png`}},
+		"image": {DIB: winclip.EncodeDIB(pic), Source: "SnippingTool.exe"},
+		"rich":  {Text: "Hello world\r\nsecond line\r\nthird line", HTML: []byte("<b>Hello</b>"), Source: "chrome.exe"},
+		"plain": {Text: "plain text 纯文本置顶条目\n统一工作台实时预览与内联编辑体验"},
+	} {
+		it, err := snap.Item()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ids[name], err = st.Record(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SetPinned(ctx, ids["plain"], true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddTab(ctx, "常用"); err != nil {
+		t.Fatal(err)
+	}
+	return st, ids
+}
+
+func TestWorkspaceUnifiedAllPagesGPU(t *testing.T) {
+	requireUITests(t)
+
+	clipStore, clipIDs := clipFixture(t)
+
+	histStore, err := history.Open(filepath.Join(t.TempDir(), "h.db"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer histStore.Close()
+	_, _ = histStore.Add(context.Background(), history.Entry{
+		Kind:        history.Screenshot,
+		Source:      "DirectComposition keeps resize smooth and tear-free.",
+		Translation: "DirectComposition 让窗口缩放顺滑无撕裂。",
+		Engine:      "baidu",
+	})
+	_, _ = histStore.Add(context.Background(), history.Entry{
+		Kind:   history.OCR,
+		Source: "SnipGlyph 离线 OneOCR 识别示例文本",
+	})
+
+	cfg := config.Default()
+	cfg.Translate.Baidu = config.Baidu{AppID: "test_id", Key: "secret_key", Proxy: "socks5://127.0.0.1:1080"}
+
+	type paste struct {
+		id    int64
+		plain bool
+	}
+	var pasted []paste
+	var savedCfg *config.Config
+	var savedAuto bool
+	var ws *Workspace
+	var wsErr error
+
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			ClipRecording: true,
+			PasteClip:     func(id int64, plain bool) { pasted = append(pasted, paste{id, plain}) },
+			CopyClip:      func(int64) {},
+
+			HistRecording: true,
+			SearchHistory: func(ctx context.Context, query string, limit int) ([]history.Entry, int, error) {
+				es, err := histStore.Search(ctx, query, limit)
+				if err != nil {
+					return nil, 0, err
+				}
+				n, err := histStore.Count(ctx)
+				return es, n, err
+			},
+			DeleteHistory:  histStore.Delete,
+			ClearHistory:   histStore.Clear,
+			OpenEntryPopup: func(history.Entry) {},
+
+			Engines: func() ([]string, int) { return []string{"百度翻译", "DeepL"}, 0 },
+			TranslateText: func(_ context.Context, text string, _ int) (string, string, error) {
+				return "英语 → 简体中文", "译文：" + text, nil
+			},
+			TriggerScreenshotOCR:       func() {},
+			TriggerScreenshotTranslate: func() {},
+
+			CurrentConfig:   func() config.Config { return cfg },
+			AutostartStatus: func() bool { return true },
+			SaveSettings: func(c config.Config, auto bool) ([]string, error) {
+				savedCfg, savedAuto = &c, auto
+				cfg = c
+				return nil, nil
+			},
+			TestBaidu: func(context.Context, config.Baidu) (string, error) { return "你好", nil },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenQuickClip()
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() {
+		if ws != nil {
+			ws.Dispose()
+		}
+	})
+
+	// 1. PageClipboard (quick paste mode + live preview card)
+	time.Sleep(350 * time.Millisecond)
+	var clipCount, selAfterDown int
+	var firstClipID, editID int64
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_clip.png")
+		clipCount = len(ws.clipP.items)
+		if clipCount > 0 {
+			firstClipID = ws.clipP.items[0].ID
+		}
+		ws.clipP.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x28}, theme.Current())
+		selAfterDown = ws.clipP.sel
+		ws.clipP.setSel(0, false)
+		ws.clipP.startEdit(clipIDs["plain"])
+		editID = ws.clipP.editing
+		ws.clipP.endEdit(false)
+		ws.clipP.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x0D}, theme.Current())
+	})
+	if clipCount != 4 {
+		t.Fatalf("clip items = %d, want 4", clipCount)
+	}
+	if firstClipID != clipIDs["plain"] {
+		t.Fatalf("first item = %d, want pinned %d", firstClipID, clipIDs["plain"])
+	}
+	if selAfterDown != 1 {
+		t.Fatalf("sel after Down = %d, want 1", selAfterDown)
+	}
+	if editID != clipIDs["plain"] {
+		t.Fatalf("editing = %d, want %d", editID, clipIDs["plain"])
+	}
+	if len(pasted) != 1 || pasted[0].id != clipIDs["plain"] || pasted[0].plain {
+		t.Fatalf("pasted = %+v, want [{%d false}]", pasted, clipIDs["plain"])
+	}
+
+	// 2. PageHistory + modal confirm dialog
+	Do(func() { ws.OpenPage(PageHistory) })
+	time.Sleep(350 * time.Millisecond)
+	var histCount int
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_history.png")
+		histCount = len(ws.histP.entries)
+		ws.histP.clearBt.OnClick()
+	})
+	if histCount != 2 {
+		t.Fatalf("history entries = %d, want 2", histCount)
+	}
+	time.Sleep(280 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_history_dialog.png")
+		ws.confirm.Close(theme.Current())
+	})
+
+	// 3. PageTranslate workbench (prefilled + live translate)
+	Do(func() {
+		ws.OpenInTranslate("Argus-grade unified Fluent 2 workspace on DirectComposition.", "")
+		ws.transP.startTranslate()
+	})
+	time.Sleep(350 * time.Millisecond)
+	var trResult string
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_translate.png")
+		trResult = ws.transP.result.Text()
+	})
+	if trResult == "" {
+		t.Fatal("expected non-empty translation workbench result")
+	}
+
+	// 4. PageSettings (horizontal sub-tabs: General, Appearance, Hotkeys, Translate + Light Mica!)
+	Do(func() { ws.OpenPage(PageSettings) })
+	time.Sleep(350 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_settings_general.png")
+		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 1, theme.Current())
+		ws.setP.subTabs.OnSelect(1)
+	})
+	time.Sleep(350 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_settings_appearance.png")
+		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 2, theme.Current())
+		ws.setP.subTabs.OnSelect(2)
+	})
+	time.Sleep(350 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_settings_hotkeys.png")
+		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 3, theme.Current())
+		ws.setP.subTabs.OnSelect(3)
+	})
+	time.Sleep(350 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_settings_translate.png")
+		// Collapse NavRail + switch to Light Mica live preview!
+		ws.toggleNavCollapse()
+		ApplyAppearance(config.Appearance{Theme: "light", Backdrop: "mica", Accent: "system", Animations: "auto"})
+	})
+	time.Sleep(350 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_light_collapsed.png")
+		ApplyAppearance(cfg.Appearance)
+		ws.setP.save()
+	})
+
+	if savedCfg == nil || !savedAuto || savedCfg.Translate.Baidu.AppID != "test_id" {
+		t.Fatalf("unexpected saved settings: cfg=%+v auto=%v", savedCfg, savedAuto)
+	}
+}
+
+func TestTrayPopupMenuUnifiedGPU(t *testing.T) {
+	requireUITests(t)
+	tr := i18n.Current()
+	menuItems := []MenuItem{
+		{Text: tr.TrayOpenMain, Primary: true},
+		{},
+		{Text: tr.ActionScreenshotOCR, Shortcut: "Ctrl+Alt+A"},
+		{Text: tr.ActionSilentOCR, Shortcut: "Ctrl+Alt+S"},
+		{Text: tr.ActionScreenshotTranslate, Shortcut: "Ctrl+Alt+T"},
+		{Text: tr.ActionInputTranslate, Shortcut: "Ctrl+Alt+I"},
+		{Text: tr.ActionClipboardHistory, Shortcut: "Alt+V"},
+		{},
+		{Text: tr.TrayHistory},
+		{Text: tr.TraySettings},
+		{},
+		{Text: tr.TrayReload},
+		{Text: tr.TrayOpenConfigDir},
+		{Text: tr.TrayOpenLogDir},
+		{},
+		{Text: tr.TrayExit},
+	}
+
+	built := BuildTrayWidgetItems(menuItems)
+	for _, it := range built {
+		if !it.Separator && it.Icon == 0 {
+			t.Errorf("tray menu item %q is missing a unified vector icon", it.Text)
+		}
+	}
+
+	var menuErr error
+	Do(func() {
+		ApplyAppearance(config.Appearance{Theme: "dark", Backdrop: "mica", Accent: "system", Animations: "auto"})
+		menuErr = widget.ShowPopupMenu(image.Pt(600, 620), built, nil)
+	})
+	if menuErr != nil {
+		t.Fatal(menuErr)
+	}
+	time.Sleep(250 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, widget.ActiveMenuWindow(), "tray_menu_dark.png")
+		widget.DismissActiveMenu()
+	})
+
+	Do(func() {
+		ApplyAppearance(config.Appearance{Theme: "light", Backdrop: "mica", Accent: "system", Animations: "auto"})
+		menuErr = widget.ShowPopupMenu(image.Pt(600, 620), built, nil)
+	})
+	if menuErr != nil {
+		t.Fatal(menuErr)
+	}
+	time.Sleep(250 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, widget.ActiveMenuWindow(), "tray_menu_light.png")
+		widget.DismissActiveMenu()
+		ApplyAppearance(config.Default().Appearance)
+	})
+}

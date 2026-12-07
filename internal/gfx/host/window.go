@@ -1,0 +1,903 @@
+//go:build windows
+
+package host
+
+import (
+	"fmt"
+	"image"
+	"log/slog"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+
+	"SnipGlyph/internal/gfx"
+)
+
+// HitResult mirrors Win32 WM_NCHITTEST return codes for custom frameless chrome.
+type HitResult uintptr
+
+const (
+	HitClient      HitResult = 1
+	HitCaption     HitResult = 2
+	HitMinButton   HitResult = 8
+	HitMaxButton   HitResult = 9
+	HitLeft        HitResult = 10
+	HitRight       HitResult = 11
+	HitTop         HitResult = 12
+	HitTopLeft     HitResult = 13
+	HitTopRight    HitResult = 14
+	HitBottom      HitResult = 15
+	HitBottomLeft  HitResult = 16
+	HitBottomRight HitResult = 17
+	HitClose       HitResult = 20
+)
+
+// CursorKind identifies standard Win32 cursors.
+type CursorKind uint8
+
+const (
+	CursorArrow CursorKind = iota
+	CursorHand
+	CursorIBeam
+	CursorSizeNS
+	CursorSizeWE
+	CursorSizeNWSE
+	CursorSizeNESW
+)
+
+// Modifiers holds keyboard modifier states at the moment of an input event.
+type Modifiers struct {
+	Shift bool
+	Ctrl  bool
+	Alt   bool
+	Win   bool
+}
+
+func currentModifiers() Modifiers {
+	down := func(vk uintptr) bool {
+		r1, _, _ := procGetKeyState.Call(vk)
+		return (int16(r1) & -32768) != 0
+	}
+	return Modifiers{
+		Shift: down(0x10),
+		Ctrl:  down(0x11),
+		Alt:   down(0x12),
+		Win:   down(0x5B) || down(0x5C),
+	}
+}
+
+// MouseButton identifies mouse buttons.
+type MouseButton uint8
+
+const (
+	ButtonNone MouseButton = iota
+	ButtonLeft
+	ButtonRight
+	ButtonMiddle
+)
+
+// EventKind categorizes window input & lifecycle events.
+type EventKind uint8
+
+const (
+	EventMouseMove EventKind = iota
+	EventMouseLeave
+	EventMouseDown
+	EventMouseUp
+	EventMouseDoubleClick
+	EventMouseWheel
+	EventKeyDown
+	EventKeyUp
+	EventChar
+	EventIMEStart
+	EventIMEUpdate
+	EventIMECommit
+	EventIMEEnd
+	EventActivate
+	EventDeactivate
+	EventFocus
+	EventBlur
+	EventResize
+	EventDPIChange
+)
+
+// Event is delivered synchronously on the UI thread to Window.OnEvent.
+type Event struct {
+	Kind       EventKind
+	X, Y       float32 // DIP coordinates in client area
+	Button     MouseButton
+	WheelDelta int // raw Win32 WHEEL_DELTA units (120 per standard notch)
+	Horizontal bool
+	VK         uint32
+	ScanCode   uint32
+	Rune       rune
+	Text       string // IME composition or commit text
+	CursorPos  int    // IME cursor offset in runes
+	Mods       Modifiers
+	WidthDIP   float32
+	HeightDIP  float32
+	DPI        int
+}
+
+// WindowConfig configures a DirectComposition GPU window.
+type WindowConfig struct {
+	Title        string
+	WidthDIP     int
+	HeightDIP    int
+	MinWidthDIP  int
+	MinHeightDIP int
+	Resizable    bool
+	Maximizable  bool
+	Frameless    bool
+	ToolWindow   bool
+	TopMost      bool
+	NoActivate   bool
+	PopupStyle   bool // WS_POPUP without WS_CAPTION (for floating flyouts/menus/toasts)
+	Backdrop     BackdropMode
+	Dark         bool
+	Round        RoundMode
+	OpaqueBg     gfx.Color
+
+	OnHitTest      func(xDIP, yDIP float32) HitResult
+	OnRender       func(c *gfx.Canvas, now time.Time) (keepAnimating bool)
+	OnEvent        func(ev Event)
+	OnCloseRequest func() bool // return true to allow closing, false to veto (e.g. hide instead)
+	OnDestroy      func()
+}
+
+// Window is a GPU-composited Win32 top-level window backed by DirectComposition
+// and Direct2D. All methods must be called on the UI thread.
+type Window struct {
+	cfg WindowConfig
+
+	hwnd      uintptr
+	surf      *gfx.Surface
+	widthPx   int
+	heightPx  int
+	dpi       int
+	visible   bool
+	minimized bool
+	maximized bool
+	closed    bool
+
+	dirty       bool
+	animating   bool
+	inDraw      bool
+	tracking    bool
+	transparent bool
+	cursor      CursorKind
+	opaqueBg    gfx.Color
+}
+
+const (
+	wsOverlapped  = 0x00000000
+	wsPopup       = 0x80000000
+	wsCaption     = 0x00C00000
+	wsSysMenu     = 0x00080000
+	wsThickFrame  = 0x00040000
+	wsMinimizeBox = 0x00020000
+	wsMaximizeBox = 0x00010000
+	wsClipSibs    = 0x04000000
+
+	wsExTopMost             = 0x00000008
+	wsExToolWindow          = 0x00000080
+	wsExNoActivate          = 0x08000000
+	wsExNoRedirectionBitmap = 0x00200000
+
+	swHide           = 0
+	swShowNormal     = 1
+	swShowMinimized  = 2
+	swShowMaximized  = 3
+	swShowNoActivate = 4
+	swShow           = 5
+	swRestore        = 9
+
+	swpNoSize       = 0x0001
+	swpNoMove       = 0x0002
+	swpNoZOrder     = 0x0004
+	swpNoActivate   = 0x0010
+	swpFrameChanged = 0x0020
+	swpShowWindow   = 0x0040
+	swpHideWindow   = 0x0080
+
+	hwndTopMost   = ^uintptr(0) // (HWND)-1
+	hwndNoTopMost = ^uintptr(1) // (HWND)-2
+
+	smCxFrame        = 32
+	smCyFrame        = 33
+	smCxPaddedBorder = 92
+)
+
+type nccalcsizeParams struct {
+	Rgrc  [3]rectW
+	Lppos uintptr
+}
+
+type minMaxInfo struct {
+	Reserved     pointW
+	MaxSize      pointW
+	MaxPosition  pointW
+	MinTrackSize pointW
+	MaxTrackSize pointW
+}
+
+type trackMouseEventStruct struct {
+	Size      uint32
+	Flags     uint32
+	HwndTrack uintptr
+	HoverTime uint32
+}
+
+// NewWindow creates a hidden GPU window ready for rendering.
+func NewWindow(cfg WindowConfig) (*Window, error) {
+	if rt.dev == nil {
+		return nil, fmt.Errorf("host.Init must be called before NewWindow")
+	}
+	if cfg.WidthDIP <= 0 {
+		cfg.WidthDIP = 400
+	}
+	if cfg.HeightDIP <= 0 {
+		cfg.HeightDIP = 300
+	}
+
+	var style uintptr = wsClipSibs
+	if cfg.PopupStyle {
+		style |= wsPopup
+	} else if cfg.Frameless {
+		// On Windows 11 with WS_EX_NOREDIRECTIONBITMAP + DwmExtendFrameIntoClientArea(-1),
+		// omitting WS_CAPTION|WS_SYSMENU stops DWM from painting ghost native caption buttons
+		// while preserving genuine Mica, native 8px rounded corners, drop shadow, Aero Snap,
+		// and smooth thick-frame resizing.
+		style |= wsPopup | wsMinimizeBox
+		if cfg.Resizable {
+			style |= wsThickFrame
+		}
+		if cfg.Maximizable {
+			style |= wsMaximizeBox
+		}
+	} else {
+		style |= wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox
+		if cfg.Resizable {
+			style |= wsThickFrame
+		}
+		if cfg.Maximizable {
+			style |= wsMaximizeBox
+		}
+	}
+
+	var exStyle uintptr = wsExNoRedirectionBitmap
+	if cfg.ToolWindow {
+		exStyle |= wsExToolWindow
+	}
+	if cfg.TopMost {
+		exStyle |= wsExTopMost
+	}
+	if cfg.NoActivate {
+		exStyle |= wsExNoActivate
+	}
+
+	clsPtr, _ := windows.UTF16PtrFromString(hostWindowClass)
+	titlePtr, _ := windows.UTF16PtrFromString(cfg.Title)
+
+	_, dpi := WorkAreaForPoint(CursorPos())
+	wPx := cfg.WidthDIP * dpi / 96
+	hPx := cfg.HeightDIP * dpi / 96
+
+	w := &Window{
+		cfg:      cfg,
+		widthPx:  max(1, wPx),
+		heightPx: max(1, hPx),
+		dpi:      dpi,
+		dirty:    true,
+		opaqueBg: cfg.OpaqueBg,
+	}
+
+	hwnd, _, err := procCreateWindowExW.Call(
+		exStyle,
+		uintptr(unsafe.Pointer(clsPtr)),
+		uintptr(unsafe.Pointer(titlePtr)),
+		style,
+		0, 0, uintptr(w.widthPx), uintptr(w.heightPx),
+		0, 0, moduleHandle(), 0,
+	)
+	if hwnd == 0 {
+		return nil, fmt.Errorf("CreateWindowExW: %w", err)
+	}
+	w.hwnd = hwnd
+	rt.windows[hwnd] = w
+
+	w.dpi = WindowDPI(hwnd)
+	w.widthPx = max(1, cfg.WidthDIP*w.dpi/96)
+	w.heightPx = max(1, cfg.HeightDIP*w.dpi/96)
+	procSetWindowPos.Call(hwnd, 0, 0, 0, uintptr(w.widthPx), uintptr(w.heightPx), swpNoMove|swpNoZOrder|swpNoActivate)
+
+	w.transparent = ApplyChrome(hwnd, cfg.Dark, cfg.Backdrop, cfg.Round, false)
+	// Force WM_NCCALCSIZE to apply frameless client dimensions before Surface creation.
+	procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpFrameChanged|swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate)
+
+	var cr rectW
+	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr)))
+	cw, ch := int(cr.Right-cr.Left), int(cr.Bottom-cr.Top)
+	if cw > 0 && ch > 0 {
+		w.widthPx, w.heightPx = cw, ch
+	}
+
+	surf, err := gfx.NewSurface(rt.dev, hwnd, w.widthPx, w.heightPx, w.dpi)
+	if err != nil {
+		delete(rt.windows, hwnd)
+		procDestroyWindow.Call(hwnd)
+		return nil, fmt.Errorf("create gpu surface: %w", err)
+	}
+	w.surf = surf
+	// Disable IME by default until a text input focuses.
+	SetIMEEnabled(hwnd, false)
+	return w, nil
+}
+
+func (w *Window) HWND() uintptr        { return w.hwnd }
+func (w *Window) Surface() *gfx.Surface { return w.surf }
+func (w *Window) DPI() int             { return w.dpi }
+func (w *Window) WidthPx() int         { return w.widthPx }
+func (w *Window) HeightPx() int        { return w.heightPx }
+func (w *Window) WidthDIP() float32    { return float32(w.widthPx) * 96.0 / float32(w.dpi) }
+func (w *Window) HeightDIP() float32   { return float32(w.heightPx) * 96.0 / float32(w.dpi) }
+func (w *Window) Visible() bool        { return w != nil && w.visible && !w.closed }
+func (w *Window) Maximized() bool      { return w.maximized }
+func (w *Window) Transparent() bool    { return w.transparent }
+func (w *Window) Closed() bool         { return w.closed }
+
+// SetTheme updates DWM dark mode, backdrop material, and opaque fallback color live.
+func (w *Window) SetTheme(dark bool, backdrop BackdropMode, opaqueBg gfx.Color) {
+	if w == nil || w.closed {
+		return
+	}
+	w.cfg.Dark = dark
+	w.cfg.Backdrop = backdrop
+	w.opaqueBg = opaqueBg
+	w.transparent = ApplyChrome(w.hwnd, dark, backdrop, w.cfg.Round, w.maximized)
+	w.Invalidate()
+}
+
+// Invalidate marks the window dirty and wakes the VSync clock for the next frame.
+func (w *Window) Invalidate() {
+	if w == nil || w.closed {
+		return
+	}
+	w.dirty = true
+	if w.visible && !w.minimized {
+		requestAnyFrame()
+	}
+}
+
+// CaptureGPU renders the window's exact Direct2D/DirectWrite frame directly
+// offscreen into an RGBA image (immune to desktop lock / sandbox BitBlt blackouts).
+func (w *Window) CaptureGPU() (*image.RGBA, error) {
+	if w.closed || w.surf == nil {
+		return nil, fmt.Errorf("window closed")
+	}
+	if err := w.surf.Resize(w.widthPx, w.heightPx, w.dpi); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	return w.surf.Capture(w.opaqueBg, func(c *gfx.Canvas) {
+		if w.cfg.OnRender != nil {
+			w.cfg.OnRender(c, now)
+		}
+	})
+}
+
+// RenderNow synchronously renders one frame immediately (useful before Show so
+// the very first visible pixel is already painted with zero flash).
+func (w *Window) RenderNow() {
+	if w.closed || w.surf == nil {
+		return
+	}
+	keep, lost := w.renderFrame(time.Now())
+	if lost {
+		recoverDeviceLost()
+		w.renderFrame(time.Now())
+	}
+	if keep {
+		requestAnyFrame()
+	}
+}
+
+func (w *Window) renderFrame(now time.Time) (keepAnimating, deviceLost bool) {
+	if w.closed || w.surf == nil || w.inDraw {
+		return false, false
+	}
+	w.inDraw = true
+	defer func() { w.inDraw = false }()
+
+	if err := w.surf.Resize(w.widthPx, w.heightPx, w.dpi); err != nil {
+		return false, true
+	}
+	w.dirty = false
+	c := w.surf.BeginFrame(w.transparent, w.opaqueBg)
+	if w.cfg.OnRender != nil {
+		keepAnimating = w.cfg.OnRender(c, now)
+	}
+	w.animating = keepAnimating
+	lost, err := w.surf.EndFrame()
+	if err != nil && !lost {
+		slog.Warn("end frame", "err", err)
+	}
+	return keepAnimating, lost
+}
+
+func (w *Window) SetPosition(xPx, yPx int) {
+	if w.closed {
+		return
+	}
+	procSetWindowPos.Call(w.hwnd, 0, uintptr(xPx), uintptr(yPx), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+}
+
+func (w *Window) SetBoundsPx(x, y, width, height int) {
+	if w.closed {
+		return
+	}
+	if width < 1 {
+		width = 1
+	}
+	if height < 1 {
+		height = 1
+	}
+	procSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), swpNoZOrder|swpNoActivate)
+}
+
+func (w *Window) ResizeDIP(widthDIP, heightDIP int) {
+	if w.closed {
+		return
+	}
+	wPx := max(1, widthDIP*w.dpi/96)
+	hPx := max(1, heightDIP*w.dpi/96)
+	procSetWindowPos.Call(w.hwnd, 0, 0, 0, uintptr(wPx), uintptr(hPx), swpNoMove|swpNoZOrder|swpNoActivate)
+}
+
+func (w *Window) BoundsPx() image.Rectangle {
+	var r rectW
+	procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
+	return image.Rect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
+}
+
+func (w *Window) SetTopMost(on bool) {
+	if w == nil || w.closed {
+		return
+	}
+	w.cfg.TopMost = on
+	after := hwndNoTopMost
+	if on {
+		after = hwndTopMost
+	}
+	procSetWindowPos.Call(w.hwnd, after, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+}
+
+func (w *Window) SetCursor(kind CursorKind) {
+	if w == nil || w.closed {
+		return
+	}
+	w.cursor = kind
+	w.applyCursor()
+}
+
+func (w *Window) applyCursor() {
+	var id uintptr = 32512 // IDC_ARROW
+	switch w.cursor {
+	case CursorHand:
+		id = 32649 // IDC_HAND
+	case CursorIBeam:
+		id = 32513 // IDC_IBEAM
+	case CursorSizeNS:
+		id = 32645 // IDC_SIZENS
+	case CursorSizeWE:
+		id = 32644 // IDC_SIZEWE
+	case CursorSizeNWSE:
+		id = 32642 // IDC_SIZENWSE
+	case CursorSizeNESW:
+		id = 32643 // IDC_SIZENESW
+	}
+	h, _, _ := procLoadCursorW.Call(0, id)
+	procSetCursor.Call(h)
+}
+
+func (w *Window) SetCapture()     { procSetCapture.Call(w.hwnd) }
+func (w *Window) ReleaseCapture() { procReleaseCapture.Call() }
+
+func (w *Window) SetIMEEnabled(enabled bool) {
+	if w != nil && !w.closed {
+		SetIMEEnabled(w.hwnd, enabled)
+	}
+}
+
+func (w *Window) SetIMECaretDIP(xDIP, yDIP, lineHDIP float32) {
+	if w == nil || w.closed {
+		return
+	}
+	scale := float32(w.dpi) / 96.0
+	SetIMECaret(w.hwnd, int32(xDIP*scale), int32(yDIP*scale), int32(lineHDIP*scale))
+}
+
+// Show renders an initial frame BEFORE revealing the window so there is zero
+// uninitialized flash, then shows (and optionally activates) the window.
+func (w *Window) Show(activate bool) {
+	if w == nil || w.closed {
+		return
+	}
+	w.visible = true
+	w.minimized = false
+	w.RenderNow()
+	if activate && !w.cfg.NoActivate {
+		procShowWindow.Call(w.hwnd, swShow)
+		procSetForegroundWindow.Call(w.hwnd)
+		procSetFocus.Call(w.hwnd)
+	} else {
+		procShowWindow.Call(w.hwnd, swShowNoActivate)
+	}
+	if w.animating || w.dirty {
+		requestAnyFrame()
+	}
+}
+
+func (w *Window) Hide() {
+	if w == nil || w.closed {
+		return
+	}
+	w.visible = false
+	w.animating = false
+	procShowWindow.Call(w.hwnd, swHide)
+}
+
+func (w *Window) Activate() {
+	if w == nil || w.closed {
+		return
+	}
+	if w.minimized {
+		procShowWindow.Call(w.hwnd, swRestore)
+		w.minimized = false
+	}
+	w.Show(true)
+}
+
+func (w *Window) Minimize() {
+	if !w.closed {
+		procShowWindow.Call(w.hwnd, swShowMinimized)
+	}
+}
+
+func (w *Window) ToggleMaximize() {
+	if w.closed || !w.cfg.Maximizable {
+		return
+	}
+	if w.maximized {
+		procShowWindow.Call(w.hwnd, swRestore)
+	} else {
+		procShowWindow.Call(w.hwnd, swShowMaximized)
+	}
+}
+
+// BeginDrag initiates a native Windows title-bar drag (supporting Aero Snap).
+func (w *Window) BeginDrag() {
+	if w.closed {
+		return
+	}
+	procReleaseCaptureAndDrag.Call()
+	const scMove = 0xF012
+	procSendMessageW.Call(w.hwnd, wmSysCommand, scMove, 0)
+}
+
+func (w *Window) Close() {
+	if w.closed {
+		return
+	}
+	w.closed = true
+	w.visible = false
+	w.animating = false
+	hwnd := w.hwnd
+	if w.surf != nil {
+		w.surf.Close()
+		w.surf = nil
+	}
+	delete(rt.windows, hwnd)
+	if hwnd != 0 {
+		procDestroyWindow.Call(hwnd)
+		w.hwnd = 0
+	}
+}
+
+func (w *Window) toDIP(px int32) float32 {
+	return float32(px) * 96.0 / float32(w.dpi)
+}
+
+func ptrFromLP[T any](lp uintptr) *T { return (*T)(unsafe.Add(unsafe.Pointer(nil), lp)) }
+
+func signedLoWord(lp uintptr) int32 { return int32(int16(lp & 0xFFFF)) }
+func signedHiWord(lp uintptr) int32 { return int32(int16((lp >> 16) & 0xFFFF)) }
+
+func (w *Window) emit(ev Event) {
+	if w.cfg.OnEvent != nil && !w.closed {
+		w.cfg.OnEvent(ev)
+	}
+}
+
+func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
+	w := rt.windows[hwnd]
+	if w == nil {
+		r1, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
+		return r1
+	}
+
+	switch uint32(msg) {
+	case wmEraseBkgnd:
+		return 1
+
+	case wmNCActivate:
+		if w.cfg.Frameless && !w.cfg.PopupStyle {
+			// Pass -1 in lParam to prevent Win32 from flashing a classic titlebar frame.
+			r1, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, ^uintptr(0))
+			return r1
+		}
+
+	case wmNCCalcSize:
+		if wp != 0 && w.cfg.Frameless && !w.cfg.PopupStyle {
+			p := ptrFromLP[nccalcsizeParams](lp)
+			zoomed, _, _ := procIsZoomed.Call(hwnd)
+			if zoomed != 0 {
+				// Inset maximized window by the hidden thick frame so edges align with work area.
+				fx, _, _ := procGetSystemMetricsForDpi.Call(smCxFrame, uintptr(w.dpi))
+				fy, _, _ := procGetSystemMetricsForDpi.Call(smCyFrame, uintptr(w.dpi))
+				pad, _, _ := procGetSystemMetricsForDpi.Call(smCxPaddedBorder, uintptr(w.dpi))
+				bx, by := int32(fx+pad), int32(fy+pad)
+				p.Rgrc[0].Left += bx
+				p.Rgrc[0].Right -= bx
+				p.Rgrc[0].Top += by
+				p.Rgrc[0].Bottom -= by
+			}
+			// Argus-style draw_before_resize: resize swapchain & paint BEFORE
+			// Windows commits the new window rectangle, eliminating resize flash!
+			newW := int(p.Rgrc[0].Right - p.Rgrc[0].Left)
+			newH := int(p.Rgrc[0].Bottom - p.Rgrc[0].Top)
+			iconic, _, _ := procIsIconic.Call(hwnd)
+			if w.visible && iconic == 0 && w.surf != nil && newW > 0 && newH > 0 && (newW != w.widthPx || newH != w.heightPx) {
+				w.widthPx = newW
+				w.heightPx = newH
+				w.emit(Event{Kind: EventResize, WidthDIP: w.WidthDIP(), HeightDIP: w.HeightDIP(), DPI: w.dpi})
+				w.RenderNow()
+			}
+			return 0
+		}
+
+	case wmNCHitTest:
+		if w.cfg.Frameless {
+			pt := pointW{X: signedLoWord(lp), Y: signedHiWord(lp)}
+			procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
+			xDIP, yDIP := w.toDIP(pt.X), w.toDIP(pt.Y)
+			// Resize border hit-test (6 DIP) when resizable and not maximized.
+			if w.cfg.Resizable && !w.maximized {
+				const edge float32 = 6
+				wd, hd := w.WidthDIP(), w.HeightDIP()
+				left, right := xDIP < edge, xDIP >= wd-edge
+				top, bottom := yDIP < edge, yDIP >= hd-edge
+				switch {
+				case top && left:
+					return uintptr(HitTopLeft)
+				case top && right:
+					return uintptr(HitTopRight)
+				case bottom && left:
+					return uintptr(HitBottomLeft)
+				case bottom && right:
+					return uintptr(HitBottomRight)
+				case top:
+					return uintptr(HitTop)
+				case bottom:
+					return uintptr(HitBottom)
+				case left:
+					return uintptr(HitLeft)
+				case right:
+					return uintptr(HitRight)
+				}
+			}
+			if w.cfg.OnHitTest != nil {
+				return uintptr(w.cfg.OnHitTest(xDIP, yDIP))
+			}
+			return uintptr(HitClient)
+		}
+
+	case wmGetMinMaxInfo:
+		if w.cfg.MinWidthDIP > 0 || w.cfg.MinHeightDIP > 0 {
+			mmi := ptrFromLP[minMaxInfo](lp)
+			if w.cfg.MinWidthDIP > 0 {
+				mmi.MinTrackSize.X = int32(w.cfg.MinWidthDIP * w.dpi / 96)
+			}
+			if w.cfg.MinHeightDIP > 0 {
+				mmi.MinTrackSize.Y = int32(w.cfg.MinHeightDIP * w.dpi / 96)
+			}
+			return 0
+		}
+
+	case wmSize:
+		const sizeMinimized = 1
+		const sizeMaximized = 2
+		w.minimized = wp == sizeMinimized
+		wasMax := w.maximized
+		w.maximized = wp == sizeMaximized
+		if wasMax != w.maximized {
+			w.transparent = ApplyChrome(hwnd, w.cfg.Dark, w.cfg.Backdrop, w.cfg.Round, w.maximized)
+		}
+		nw, nh := int(lp&0xFFFF), int((lp>>16)&0xFFFF)
+		if !w.minimized && nw > 0 && nh > 0 && (nw != w.widthPx || nh != w.heightPx) {
+			w.widthPx, w.heightPx = nw, nh
+			w.emit(Event{Kind: EventResize, WidthDIP: w.WidthDIP(), HeightDIP: w.HeightDIP(), DPI: w.dpi})
+			if w.visible {
+				w.RenderNow()
+			}
+		}
+		return 0
+
+	case wmDPIChanged:
+		newDPI := int((wp >> 16) & 0xFFFF)
+		if newDPI >= 72 {
+			w.dpi = newDPI
+			suggested := ptrFromLP[rectW](lp)
+			procSetWindowPos.Call(hwnd, 0,
+				uintptr(suggested.Left), uintptr(suggested.Top),
+				uintptr(suggested.Right-suggested.Left), uintptr(suggested.Bottom-suggested.Top),
+				swpNoZOrder|swpNoActivate,
+			)
+			w.emit(Event{Kind: EventDPIChange, DPI: w.dpi, WidthDIP: w.WidthDIP(), HeightDIP: w.HeightDIP()})
+			w.Invalidate()
+		}
+		return 0
+
+	case wmPaint:
+		var ps paintStruct
+		procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		// Hidden windows acknowledge WM_PAINT without waking GPU.
+		if w.visible && !w.minimized {
+			w.Invalidate()
+		}
+		return 0
+
+	case wmSetCursor:
+		if (lp & 0xFFFF) == uintptr(HitClient) {
+			w.applyCursor()
+			return 1
+		}
+
+	case wmMouseMove:
+		if !w.tracking {
+			tme := trackMouseEventStruct{
+				Size:      uint32(unsafe.Sizeof(trackMouseEventStruct{})),
+				Flags:     0x00000002, // TME_LEAVE
+				HwndTrack: hwnd,
+			}
+			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
+			w.tracking = true
+		}
+		w.emit(Event{
+			Kind: EventMouseMove,
+			X:    w.toDIP(signedLoWord(lp)),
+			Y:    w.toDIP(signedHiWord(lp)),
+			Mods: currentModifiers(),
+		})
+		return 0
+
+	case wmMouseLeave:
+		w.tracking = false
+		w.emit(Event{Kind: EventMouseLeave})
+		return 0
+
+	case wmLButtonDown:
+		w.emit(Event{Kind: EventMouseDown, Button: ButtonLeft, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
+		return 0
+	case wmLButtonUp:
+		w.emit(Event{Kind: EventMouseUp, Button: ButtonLeft, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
+		return 0
+	case wmLButtonDblClk:
+		w.emit(Event{Kind: EventMouseDoubleClick, Button: ButtonLeft, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
+		return 0
+	case wmRButtonDown:
+		w.emit(Event{Kind: EventMouseDown, Button: ButtonRight, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
+		return 0
+	case wmRButtonUp:
+		w.emit(Event{Kind: EventMouseUp, Button: ButtonRight, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
+		return 0
+	case wmMButtonDown:
+		w.emit(Event{Kind: EventMouseDown, Button: ButtonMiddle, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
+		return 0
+	case wmMButtonUp:
+		w.emit(Event{Kind: EventMouseUp, Button: ButtonMiddle, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
+		return 0
+
+	case wmMouseWheel, wmMouseHWheel:
+		pt := pointW{X: signedLoWord(lp), Y: signedHiWord(lp)}
+		procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
+		delta := int(int16((wp >> 16) & 0xFFFF))
+		w.emit(Event{
+			Kind:       EventMouseWheel,
+			X:          w.toDIP(pt.X),
+			Y:          w.toDIP(pt.Y),
+			WheelDelta: delta,
+			Horizontal: uint32(msg) == wmMouseHWheel,
+			Mods:       currentModifiers(),
+		})
+		return 0
+
+	case wmKeyDown, wmSysKeyDown:
+		w.emit(Event{
+			Kind:     EventKeyDown,
+			VK:       uint32(wp),
+			ScanCode: uint32((lp >> 16) & 0xFF),
+			Mods:     currentModifiers(),
+		})
+		if uint32(msg) == wmKeyDown {
+			return 0
+		}
+
+	case wmKeyUp, wmSysKeyUp:
+		w.emit(Event{
+			Kind:     EventKeyUp,
+			VK:       uint32(wp),
+			ScanCode: uint32((lp >> 16) & 0xFF),
+			Mods:     currentModifiers(),
+		})
+		if uint32(msg) == wmKeyUp {
+			return 0
+		}
+
+	case wmChar:
+		w.emit(Event{Kind: EventChar, Rune: rune(wp), Mods: currentModifiers()})
+		return 0
+
+	case wmIMEStartComposition:
+		w.emit(Event{Kind: EventIMEStart})
+		return 0
+
+	case wmIMEComposition:
+		comp, cursor, hasComp, result, hasResult := readIMEComposition(hwnd, lp)
+		if hasResult {
+			w.emit(Event{Kind: EventIMECommit, Text: result})
+		}
+		if hasComp {
+			w.emit(Event{Kind: EventIMEUpdate, Text: comp, CursorPos: cursor})
+		}
+		return 0
+
+	case wmIMEEndComposition:
+		w.emit(Event{Kind: EventIMEEnd})
+		return 0
+
+	case wmActivate:
+		if (wp & 0xFFFF) == 0 {
+			w.emit(Event{Kind: EventDeactivate})
+		} else {
+			w.emit(Event{Kind: EventActivate})
+		}
+		return 0
+
+	case wmSetFocus:
+		w.emit(Event{Kind: EventFocus})
+		return 0
+
+	case wmKillFocus:
+		w.emit(Event{Kind: EventBlur})
+		return 0
+
+	case wmClose:
+		if w.cfg.OnCloseRequest != nil && !w.cfg.OnCloseRequest() {
+			return 0
+		}
+		w.Close()
+		return 0
+
+	case wmDestroy:
+		if w.cfg.OnDestroy != nil {
+			w.cfg.OnDestroy()
+		}
+		return 0
+	}
+
+	r1, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
+	return r1
+}

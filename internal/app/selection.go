@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tailscale/walk"
 
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
@@ -30,7 +29,7 @@ func (a *App) selectionTranslate() {
 
 	anchor := cursorAnchor()
 
-	ctx, cancel := context.WithTimeout(walk.App().Context(), grabTimeout)
+	ctx, cancel := context.WithTimeout(ui.Context(), grabTimeout)
 	defer cancel()
 	began := time.Now()
 	// The copy selection-grab may send is not something to keep in clipboard history.

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/tailscale/walk"
 
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/history"
@@ -33,7 +32,7 @@ func (a *App) screenshotOCR(act Action, silent bool) {
 
 	// Load the engine while the user is still dragging.
 	a.ocr.Warm()
-	ctx := walk.App().Context()
+	ctx := ui.Context()
 	shot, err := capture.Select(ctx)
 	tr := i18n.Current()
 	switch {

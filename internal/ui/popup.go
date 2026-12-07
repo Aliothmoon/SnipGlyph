@@ -1,550 +1,762 @@
+//go:build windows
+
 package ui
 
 import (
-	"context"
 	"image"
-	"log/slog"
+	"math"
 	"time"
-	"unsafe"
 
-	"github.com/tailscale/walk"
-	"github.com/tailscale/win"
-	"golang.org/x/sys/windows"
-
+	"SnipGlyph/internal/fluent/icons"
+	"SnipGlyph/internal/fluent/motion"
+	"SnipGlyph/internal/fluent/text"
+	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
-	"SnipGlyph/internal/winclip"
 )
 
-var procMonitorFromRect = windows.NewLazySystemDLL("user32.dll").NewProc("MonitorFromRect")
+const (
+	popupWidthDIP   = 480
+	popupMinHeight  = 210
+	popupMaxHeight  = 640
+)
 
-
-// PopupOptions configures a result popup.
+// PopupOptions configures a floating OCR / translation window.
 type PopupOptions struct {
-	Title string
-	// Anchor is the screen region (physical pixels) the popup belongs to; it
-	// opens centred on that region's monitor.
-	Anchor image.Rectangle
-	// Engines names the translation engines; with none, translating is off.
+	Title   string
+	Anchor  image.Rectangle
 	Engines []string
-	Engine  int // index of the initially selected engine
-	// OnTranslate runs on the UI thread when the user asks for a translation:
-	// the 翻译 button, Ctrl+Enter in the source box, or switching engine.
+	Engine  int
+	// OnTranslate runs when the user asks to translate text with engine index.
 	OnTranslate func(text string, engine int)
-	// OnClose runs on the UI thread when the window closes.
+	// OnOpenMain opens the current source/translation inside the unified Workspace.
+	OnOpenMain func(source, translation string)
+	// OnClose runs when the popup closes.
 	OnClose func()
 }
 
-// Popup is an always-on-top window with two cards: editable source text,
-// and a translation pane that opens on the first translation. It sizes
-// itself to its text and closes when it loses focus unless pinned. All
-// methods must run on the UI thread and are no-ops once it is closed.
+// Popup is the Argus-style GPU Mica floating OCR & translation window.
 type Popup struct {
-	opts PopupOptions
-	mw   *walk.MainWindow
+	opts     PopupOptions
+	win      *host.Window
+	unsub    func()
+	titleBar *widget.TitleBar
+	pinBt    *widget.Button
+	source   *text.Editor
+	result   *text.Editor
+	copySrc  widget.Button
+	copyRes  widget.Button
+	translBt widget.Button
+	engineDD *widget.Dropdown
+	tooltip  widget.Tooltip
 
-	source  *walk.TextEdit
-	copySrc *walk.LinkLabel
+	presence      motion.Presence
+	heightAnim    motion.FloatTween
+	shimmerStart  time.Time
+	pinned        bool
+	expanded      bool
+	translating   bool
+	sourceBusy    bool
+	sourceErr     bool
+	resultErr     bool
+	directionText string
+	hintText      string
+	closing       bool
+	disposed      bool
 
-	trCard  *walk.Composite // the whole translation pane
-	dir     *walk.Label
-	engine  *walk.ComboBox
-	copyRes *walk.LinkLabel
-	result  *walk.TextEdit
+	copySrcTimer *time.Timer
+	copyResTimer *time.Timer
 
-	pin      *iconButton
-	hint     *walk.Label
-	translBt *walk.PushButton
-
-	pinned      bool // stays open when it loses focus
-	expanded    bool
-	closing     bool
-	settingText bool // the source text is being set by code, not typed
+	// Layout rects (DIP)
+	srcCardR gfx.Rect
+	trCardR  gfx.Rect
+	footerR  gfx.Rect
 }
 
-// NewPopup creates and shows the popup. UI thread only.
+// NewPopup creates and displays a GPU Fluent popup near opts.Anchor. UI thread only.
 func NewPopup(opts PopupOptions) (*Popup, error) {
-	mw, err := newWindow(opts.Title, &walk.MainWindowCfg{DisableMaximize: true, DisableMinimize: true, DisableResizing: true})
-	if err != nil {
-		return nil, err
-	}
-	p := &Popup{opts: opts, mw: mw}
-	ok := false
-	defer func() {
-		if !ok {
-			mw.Dispose()
-		}
-	}()
-	if err := p.build(); err != nil {
-		return nil, err
-	}
-
-	h := mw.Handle()
-	// Ctrl+Enter translates. Catch it before TranslateMessage, or the edit
-	// control would also insert a line break.
-	walk.App().AddPreTranslateHandlerForHWND(h, popupKeys{p})
-	mw.Deactivating().Attach(func() {
-		// Close later, never from inside the activation change: walk disposes
-		// a form while handling WM_CLOSE, destroying it deactivates it, and a
-		// second Close re-entering Dispose deadlocks the UI thread.
-		walk.App().Synchronize(func() {
-			// It may have been activated again in the meantime.
-			if !p.closing && !p.gone() && !p.pinned && win.GetForegroundWindow() != h {
-				mw.Close()
-			}
-		})
-	})
-	mw.Closing().Attach(func(*bool, walk.CloseReason) {
-		// walk disposes the form right after this event.
-		p.closing = true
-		walk.App().DeletePreTranslateHandlerForHWND(h)
-		if opts.OnClose != nil {
-			opts.OnClose()
-		}
-	})
-
-	// Tool window: no taskbar button. Set while hidden so it takes effect.
-	ex := win.GetWindowLong(h, win.GWL_EXSTYLE)
-	win.SetWindowLong(h, win.GWL_EXSTYLE, ex|win.WS_EX_TOOLWINDOW)
-	frameless(mw) // the header row is the title bar
-	// Move onto the target monitor first, so the window adopts its DPI.
-	work, dpi := monitorOf(opts.Anchor)
-	if err := mw.SetBoundsPixels(centerIn(work, fitMinW*dpi/96, 200*dpi/96)); err != nil {
-		return nil, err
-	}
-	win.SetWindowPos(h, win.HWND_TOPMOST, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE)
-	// Size it to the content while shown but cloaked: walk measures only
-	// visible children.
-	cloak(h, true)
-	mw.Show()
-	p.fit(work, centreInWork)
-	cloak(h, false)
-	win.SetForegroundWindow(h)
-	p.source.SetFocus()
-	ok = true
-	return p, nil
-}
-
-func (p *Popup) build() error {
 	tr := i18n.Current()
-	mw := p.mw
-	outer := walk.NewVBoxLayout()
-	outer.SetMargins(walk.Margins{})
-	outer.SetSpacing(0)
-	if err := mw.SetLayout(outer); err != nil {
-		return err
+	th := theme.Current()
+
+	p := &Popup{
+		opts:          opts,
+		presence:      motion.NewPresence(),
+		heightAnim:    motion.NewFloatTween(popupMinHeight),
+		directionText: tr.PopupResult,
+		hintText:      tr.PopupHint,
 	}
 
-	// Header: the title bar, drawn by us.
-	bar, err := row(mw)
-	if err != nil {
-		return err
+	p.pinBt = &widget.Button{
+		Kind:    widget.ButtonIcon,
+		Icon:    icons.Pin,
+		Tooltip: tr.PopupPinTip,
+		OnClick: func() { p.setPinned(!p.pinned) },
 	}
-	bar.Layout().SetMargins(walk.Margins{HNear: 12, VNear: 6, HFar: 6, VFar: 2})
-	bar.Layout().SetSpacing(2)
-	title, err := label(bar, p.opts.Title, colorMuted, nil)
-	if err != nil {
-		return err
-	}
-	if _, err := walk.NewHSpacer(bar); err != nil {
-		return err
-	}
-	if p.pin, err = newIconButton(bar, glyphPin, tr.PopupPinTip, false, func() { p.setPinned(!p.pinned) }); err != nil {
-		return err
-	}
-	if _, err := newIconButton(bar, glyphClose, tr.PopupCloseTip, true, func() { p.mw.Close() }); err != nil {
-		return err
-	}
-	dragBy(mw, bar)
-	dragBy(mw, title)
-
-	body, err := walk.NewComposite(mw)
-	if err != nil {
-		return err
-	}
-	layout := walk.NewVBoxLayout()
-	layout.SetMargins(walk.Margins{HNear: 12, VNear: 2, HFar: 12, VFar: 10})
-	layout.SetSpacing(10)
-	if err := body.SetLayout(layout); err != nil {
-		return err
-	}
-
-	// Source card.
-	srcCard, src, err := card(body)
-	if err != nil {
-		return err
-	}
-	head, err := row(src)
-	if err != nil {
-		return err
-	}
-	if _, err := label(head, tr.PopupSource, colorMuted, titleFont()); err != nil {
-		return err
-	}
-	if _, err := walk.NewHSpacer(head); err != nil {
-		return err
-	}
-	if p.copySrc, err = link(head, tr.PopupCopy, func() { p.copyText(p.copySrc, p.source) }); err != nil {
-		return err
-	}
-	if p.source, err = textBox(src); err != nil {
-		return err
-	}
-	// Typing (input translation, fixing OCR text) updates what can be copied
-	// or translated, and grows the box with the text.
-	p.source.TextChanged().Attach(func() {
-		if p.source.ReadOnly() || p.settingText {
-			return
+	p.titleBar = widget.NewTitleBar(opts.Title, icons.Translate)
+	if opts.OnOpenMain != nil {
+		openMainBt := &widget.Button{
+			Kind:    widget.ButtonIcon,
+			Icon:    icons.PanelLeft,
+			Tooltip: tr.WorkspaceOpenMainTip,
+			OnClick: func() {
+				src := p.Source()
+				res := ""
+				if p.expanded && !p.translating && !p.resultErr {
+					res = lf(p.result.Text())
+				}
+				cb := p.opts.OnOpenMain
+				p.closeAnimated()
+				if cb != nil {
+					cb(src, res)
+				}
+			},
 		}
-		has := p.source.TextLength() > 0
-		setLinkText(p.copySrc, i18n.Current().PopupCopy, true)
-		p.copySrc.SetEnabled(has)
-		p.translBt.SetEnabled(has && len(p.opts.Engines) > 0)
-		p.refitAnchored(keepTop)
+		p.titleBar.Extra = []*widget.Button{openMainBt, p.pinBt}
+	} else {
+		p.titleBar.Extra = []*widget.Button{p.pinBt}
+	}
+	p.titleBar.OnClose = p.closeAnimated
+
+	p.source = text.New(text.Config{
+		Multiline:  true,
+		Borderless: true,
+		FontSize:   14,
+		OnChange: func(s string) {
+			has := s != ""
+			p.copySrc.Disabled = !has
+			p.copySrc.Text = i18n.Current().PopupCopy
+			p.copySrc.Icon = icons.None
+			p.translBt.Disabled = !has || len(p.opts.Engines) == 0
+			p.refit(true)
+		},
+	})
+	p.result = text.New(text.Config{
+		Multiline:  true,
+		ReadOnly:   true,
+		Borderless: true,
+		FontSize:   14,
 	})
 
-	// Translation card.
-	var trCardInner *walk.Composite
-	if p.trCard, trCardInner, err = card(body); err != nil {
-		return err
+	p.copySrc = widget.Button{
+		Kind:     widget.ButtonLink,
+		Text:     tr.PopupCopy,
+		Disabled: true,
+		OnClick:  func() { p.copyFrom(&p.copySrc, &p.copySrcTimer, p.Source()) },
 	}
-	if head, err = row(trCardInner); err != nil {
-		return err
+	p.copyRes = widget.Button{
+		Kind:     widget.ButtonLink,
+		Text:     tr.PopupCopy,
+		Disabled: true,
+		OnClick:  func() { p.copyFrom(&p.copyRes, &p.copyResTimer, lf(p.result.Text())) },
 	}
-	if p.dir, err = label(head, tr.PopupResult, colorMuted, titleFont()); err != nil {
-		return err
+	p.translBt = widget.Button{
+		Kind:     widget.ButtonPrimary,
+		Text:     tr.PopupTranslate,
+		Disabled: true,
+		OnClick:  p.requestTranslation,
 	}
-	if _, err := walk.NewHSpacer(head); err != nil {
-		return err
-	}
-	if p.engine, err = walk.NewDropDownBox(head); err != nil {
-		return err
-	}
-	if err := p.engine.SetModel(p.opts.Engines); err != nil {
-		return err
-	}
-	if len(p.opts.Engines) > 0 {
-		p.engine.SetCurrentIndex(p.opts.Engine)
-	} else {
-		setShown(p.engine, false) // the pane explains how to add one
-	}
-	p.engine.SetToolTipText(tr.PopupEngineTip)
-	p.engine.CurrentIndexChanged().Attach(func() {
+
+	p.engineDD = widget.NewDropdown(opts.Engines, max(0, opts.Engine))
+	p.engineDD.OnChange = func(int) {
 		if p.expanded && p.Source() != "" {
 			p.requestTranslation()
 		}
-	})
-	if p.copyRes, err = link(head, tr.PopupCopy, func() { p.copyText(p.copyRes, p.result) }); err != nil {
-		return err
 	}
-	if p.result, err = textBox(trCardInner); err != nil {
-		return err
-	}
-	p.result.SetReadOnly(true)
 
-	// Both cards share the height.
-	layout.SetStretchFactor(srcCard, 1)
-	layout.SetStretchFactor(p.trCard, 1)
-
-	// Footer.
-	foot, err := row(body)
-	if err != nil {
-		return err
-	}
-	if p.hint, err = label(foot, tr.PopupHint, colorMuted, nil); err != nil {
-		return err
-	}
-	if _, err := walk.NewHSpacer(foot); err != nil {
-		return err
-	}
-	if p.translBt, err = walk.NewPushButton(foot); err != nil {
-		return err
-	}
-	p.translBt.SetText(tr.PopupTranslate)
-	p.translBt.SetMinMaxSize(walk.Size{Width: 88}, walk.Size{})
-	p.translBt.Clicked().Attach(p.requestTranslation)
-	// The accent ring of a default button marks the main action.
-	p.translBt.SendMessage(win.BM_SETSTYLE, win.BS_DEFPUSHBUTTON, 1)
-
-	p.translBt.SetEnabled(false)
-	p.copySrc.SetEnabled(false)
-	p.copyRes.SetEnabled(false)
-	setShown(p.trCard, false) // opens on the first translation
-	return nil
-}
-
-// setPinned keeps the popup open when it loses focus, or lets it close.
-func (p *Popup) setPinned(on bool) {
-	tr := i18n.Current()
-	p.pinned = on
-	if on {
-		p.pin.setGlyph(glyphPinned, true)
-		p.pin.cw.SetToolTipText(tr.PopupUnpinTip)
-	} else {
-		p.pin.setGlyph(glyphPin, false)
-		p.pin.cw.SetToolTipText(tr.PopupPinTip)
-	}
-}
-
-// popupKeys handles the popup's keys wherever the focus is: Esc closes it,
-// Ctrl+Enter in the source box translates. Ctrl+Enter is caught before
-// TranslateMessage, or the edit control would also insert a line break.
-type popupKeys struct{ p *Popup }
-
-func (k popupKeys) OnPreTranslate(msg *win.MSG) bool {
-	p := k.p
-	if p.gone() || msg.Message != win.WM_KEYDOWN {
-		return false
-	}
-	h := p.mw.Handle()
-	if msg.HWnd != h && !win.IsChild(h, msg.HWnd) {
-		return false
-	}
-	mods := walk.ModifiersDown()
-	switch {
-	case msg.WParam == win.VK_RETURN && mods == walk.ModControl && msg.HWnd == p.source.Handle():
-		p.requestTranslation()
-		return true
-	case msg.WParam == win.VK_ESCAPE && mods == 0:
-		// An open drop-down list takes Esc to close itself.
-		if win.SendMessage(msg.HWnd, win.CB_GETDROPPEDSTATE, 0, 0) != 0 {
+	w, err := host.NewWindow(host.WindowConfig{
+		Title:        opts.Title,
+		WidthDIP:     popupWidthDIP,
+		HeightDIP:    popupMinHeight,
+		MinWidthDIP:  360,
+		MinHeightDIP: 180,
+		Resizable:    true,
+		Frameless:    true,
+		ToolWindow:   true,
+		TopMost:      true,
+		Backdrop:     th.HostBackdrop,
+		Dark:         th.Dark,
+		Round:        host.RoundDefault,
+		OpaqueBg:     th.Palette.WindowBg,
+		OnHitTest:    func(x, y float32) host.HitResult { return p.titleBar.HitTest(x, y) },
+		OnRender:     p.render,
+		OnEvent:      p.handleEvent,
+		OnCloseRequest: func() bool {
+			p.closeAnimated()
 			return false
-		}
-		walk.App().Synchronize(func() {
-			if !p.gone() {
-				p.mw.Close()
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.win = w
+	p.unsub = theme.Subscribe(func(t *theme.Theme) {
+		Post(func() {
+			if !p.disposed && p.win != nil {
+				p.win.SetTheme(t.Dark, t.HostBackdrop, t.Palette.WindowBg)
 			}
 		})
-		return true
+	})
+
+	// Place popup near anchor (centered on anchor's monitor)
+	work, dpi := host.WorkAreaForPoint(host.CursorPos())
+	if !opts.Anchor.Empty() {
+		work, dpi = host.WorkAreaForRect(opts.Anchor)
 	}
-	return false
+	wPx := popupWidthDIP * dpi / 96
+	hPx := popupMinHeight * dpi / 96
+	b := centerIn(work, wPx, hPx)
+	p.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
+
+	p.presence.Show(th.ReducedMotion)
+	p.win.Show(true)
+	return p, nil
+}
+
+func (p *Popup) gone() bool { return p.disposed || p.closing || p.win == nil }
+
+func (p *Popup) setPinned(on bool) {
+	p.pinned = on
+	p.pinBt.Active = on
+	if on {
+		p.pinBt.Icon = icons.PinFilled
+	} else {
+		p.pinBt.Icon = icons.Pin
+	}
+	if p.win != nil {
+		p.win.SetTopMost(true)
+		p.win.Invalidate()
+	}
+}
+
+func (p *Popup) closeAnimated() {
+	if p.disposed {
+		return
+	}
+	th := theme.Current()
+	if p.closing {
+		return
+	}
+	p.closing = true
+	p.source.Focus(p.win, false, true)
+	p.result.Focus(p.win, false, true)
+	if th.ReducedMotion || p.win == nil || !p.win.Visible() {
+		p.finishClose()
+		return
+	}
+	p.presence.Hide(false)
+	p.win.Invalidate()
+}
+
+func (p *Popup) finishClose() {
+	if p.disposed {
+		return
+	}
+	p.disposed = true
+	if p.copySrcTimer != nil {
+		p.copySrcTimer.Stop()
+	}
+	if p.copyResTimer != nil {
+		p.copyResTimer.Stop()
+	}
+	if p.unsub != nil {
+		p.unsub()
+	}
+	p.source.Close()
+	p.result.Close()
+	if p.win != nil {
+		p.win.Close()
+		p.win = nil
+	}
+	if p.opts.OnClose != nil {
+		p.opts.OnClose()
+	}
 }
 
 func (p *Popup) requestTranslation() {
-	if len(p.opts.Engines) == 0 || p.opts.OnTranslate == nil || p.source.ReadOnly() {
+	if p.gone() || len(p.opts.Engines) == 0 || p.opts.OnTranslate == nil || p.source.ReadOnly() {
 		return
 	}
-	text := p.Source()
-	if text == "" {
+	s := p.Source()
+	if s == "" {
 		return
 	}
-	p.opts.OnTranslate(text, p.engine.CurrentIndex())
+	p.opts.OnTranslate(s, p.engineDD.Selected)
 }
 
-// copyToClipboard replaces the clipboard content with text and shows how it
-// went on ll. The clipboard may be held by another program for a while, so
-// the waiting happens off the UI thread. UI thread.
-func copyToClipboard(ll *walk.LinkLabel, text string) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		err := winclip.SetText(ctx, text, winclip.WriteOptions{})
-		cancel()
-		walk.App().Synchronize(func() {
-			if ll.IsDisposed() {
-				return
+func (p *Popup) copyFrom(btn *widget.Button, timer **time.Timer, val string) {
+	copyTextAsync(val, func(err error) {
+		if p.gone() {
+			return
+		}
+		tr := i18n.Current()
+		if err != nil {
+			btn.Text = tr.PopupCopyRetry
+			btn.Icon = icons.None
+		} else {
+			btn.Text = tr.PopupCopied
+			btn.Icon = icons.Check
+			if *timer != nil {
+				(*timer).Stop()
 			}
-			tr := i18n.Current()
-			if err != nil {
-				slog.Warn("copy to clipboard", "err", err)
-				setLinkText(ll, tr.PopupCopyRetry, true)
-				return
-			}
-			setLinkText(ll, tr.PopupCopied, false)
-		})
-	}()
+			*timer = time.AfterFunc(1600*time.Millisecond, func() {
+				Post(func() {
+					if !p.gone() {
+						btn.Text = i18n.Current().PopupCopy
+						btn.Icon = icons.None
+						p.win.Invalidate()
+					}
+				})
+			})
+		}
+		p.win.Invalidate()
+	})
 }
 
-func (p *Popup) copyText(ll *walk.LinkLabel, from *walk.TextEdit) {
-	copyToClipboard(ll, lf(from.Text()))
-}
-
-// Source is the text in the source box, as edited by the user.
+// Source returns the user-editable source text.
 func (p *Popup) Source() string {
-	if p.gone() {
+	if p.disposed {
 		return ""
 	}
 	return lf(p.source.Text())
 }
 
-// SetSourceBusy shows a placeholder while the source text is being produced.
+// SetSourceBusy shows a placeholder while OCR or selection grab runs.
 func (p *Popup) SetSourceBusy(msg string) {
 	if p.gone() {
 		return
 	}
+	p.sourceBusy = true
+	p.sourceErr = false
 	p.source.SetReadOnly(true)
-	p.source.SetTextColor(colorMuted)
 	p.source.SetText(msg)
-	p.copySrc.SetEnabled(false)
-	p.translBt.SetEnabled(false)
-	p.refit()
+	p.copySrc.Disabled = true
+	p.translBt.Disabled = true
+	p.refit(false)
 }
 
-// SetSource shows text the user can edit, copy and translate.
-func (p *Popup) SetSource(text string) {
+// SetSource displays editable OCR / input text.
+func (p *Popup) SetSource(s string) {
 	if p.gone() {
 		return
 	}
+	p.sourceBusy = false
+	p.sourceErr = false
 	p.source.SetReadOnly(false)
-	p.source.SetTextColor(colorText)
-	p.settingText = true
-	p.source.SetText(crlf(text))
-	p.settingText = false
-	setLinkText(p.copySrc, i18n.Current().PopupCopy, true)
-	p.copySrc.SetEnabled(text != "")
-	p.translBt.SetEnabled(text != "" && len(p.opts.Engines) > 0)
-	p.refit()
-	p.source.SetFocus()
+	p.source.SetText(s)
+	p.copySrc.Text = i18n.Current().PopupCopy
+	p.copySrc.Icon = icons.None
+	p.copySrc.Disabled = s == ""
+	p.translBt.Disabled = s == "" || len(p.opts.Engines) == 0
+	p.source.Focus(p.win, true, theme.Current().ReducedMotion)
+	p.refit(true)
 }
 
-// SelectSource selects all source text, so typing replaces it.
+// SelectSource selects all source text so typing replaces it immediately.
 func (p *Popup) SelectSource() {
 	if p.gone() {
 		return
 	}
-	p.source.SetTextSelection(0, -1)
+	p.source.SelectAll()
+	p.win.Invalidate()
 }
 
-// SetSourceError shows a failure in place of the source text.
+// SetSourceError shows a failure in the source card.
 func (p *Popup) SetSourceError(msg string) {
 	if p.gone() {
 		return
 	}
+	p.sourceBusy = false
+	p.sourceErr = true
 	p.source.SetReadOnly(true)
-	p.source.SetTextColor(colorError)
-	p.source.SetText(crlf(msg))
-	p.copySrc.SetEnabled(false)
-	p.translBt.SetEnabled(false)
-	p.refit()
+	p.source.SetText(msg)
+	p.copySrc.Disabled = true
+	p.translBt.Disabled = true
+	p.refit(true)
 }
 
-// SetHint replaces the footer's keyboard hint with guidance.
-func (p *Popup) SetHint(text string) {
+// SetHint updates the footer shortcut hint.
+func (p *Popup) SetHint(s string) {
 	if p.gone() {
 		return
 	}
-	p.hint.SetText(text)
+	p.hintText = s
+	p.win.Invalidate()
 }
 
-// ShowTranslating opens the translation pane with a placeholder.
+// ShowTranslating expands the translation card with a smooth shimmer indicator.
 func (p *Popup) ShowTranslating(direction string) {
 	if p.gone() {
 		return
 	}
-	p.expand()
-	p.dir.SetText(direction)
-	p.result.SetTextColor(colorMuted)
+	p.expanded = true
+	p.translating = true
+	p.resultErr = false
+	p.shimmerStart = time.Now()
+	if direction != "" {
+		p.directionText = direction
+	}
 	p.result.SetText(i18n.Current().PopupTranslating)
-	p.copyRes.SetEnabled(false)
-	p.refit()
+	p.copyRes.Disabled = true
+	p.refit(true)
 }
 
-// SetTranslation shows (possibly partial) translated text.
-func (p *Popup) SetTranslation(direction, text string) {
+// SetTranslation populates the translated text and stops the loading shimmer.
+func (p *Popup) SetTranslation(direction, s string) {
 	if p.gone() {
 		return
 	}
-	p.expand()
+	p.expanded = true
+	p.translating = false
+	p.resultErr = false
 	if direction != "" {
-		p.dir.SetText(direction)
+		p.directionText = direction
 	}
-	p.result.SetTextColor(colorText)
-	p.result.SetText(crlf(text))
-	setLinkText(p.copyRes, i18n.Current().PopupCopy, true)
-	p.copyRes.SetEnabled(text != "")
-	p.refit()
+	p.result.SetText(s)
+	p.copyRes.Text = i18n.Current().PopupCopy
+	p.copyRes.Icon = icons.None
+	p.copyRes.Disabled = s == ""
+	p.refit(true)
 }
 
-// SetTranslationError shows a failure in the translation pane.
+// SetTranslationError shows an error in the translation card.
 func (p *Popup) SetTranslationError(msg string) {
 	if p.gone() {
 		return
 	}
-	p.expand()
-	p.result.SetTextColor(colorError)
-	p.result.SetText(crlf(msg))
-	p.copyRes.SetEnabled(false)
-	p.refit()
+	p.expanded = true
+	p.translating = false
+	p.resultErr = true
+	p.result.SetText(msg)
+	p.copyRes.Disabled = true
+	p.refit(true)
 }
 
-func (p *Popup) gone() bool { return p.closing || p.mw.IsDisposed() }
-
-// expand opens the translation pane; the next refit makes room for it.
-func (p *Popup) expand() {
-	if p.expanded {
+// refit calculates ideal popup height and glides smoothly to it (keep-top anchoring).
+func (p *Popup) refit(animate bool) {
+	if p.gone() || host.Device() == nil {
 		return
 	}
-	p.expanded = true
-	setShown(p.trCard, true)
+	th := theme.Current()
+	w := max(360, p.win.WidthDIP())
+	innerW := w - 52
+
+	srcH := clampF(p.source.MeasureHeight(host.Device(), th, innerW), 56, 220) + 44
+	totalH := theme.TitlebarHeight + 8 + srcH + 46
+	if p.expanded {
+		resH := clampF(p.result.MeasureHeight(host.Device(), th, innerW), 56, 240) + 46
+		totalH += 10 + resH
+	}
+	targetH := clampF(totalH, popupMinHeight, popupMaxHeight)
+
+	if !animate || th.ReducedMotion {
+		p.heightAnim.SetImmediate(targetH)
+		p.applyWindowHeight(targetH)
+		p.win.Invalidate()
+		return
+	}
+	p.heightAnim.SetImmediate(p.win.HeightDIP())
+	p.heightAnim.To(targetH, motion.DurFastIndicator, motion.FluentDecel, false)
+	p.win.Invalidate()
 }
 
-// refit resizes the popup to its current text.
-func (p *Popup) refit() { p.refitAnchored(keepCentre) }
-
-func (p *Popup) refitAnchored(how anchoring) {
-	h := p.mw.Handle()
-	work := workArea(win.MonitorFromWindow(h, win.MONITOR_DEFAULTTONEAREST))
-	p.fit(work, how)
+func (p *Popup) applyWindowHeight(hDIP float32) {
+	if p.win == nil {
+		return
+	}
+	dpi := p.win.DPI()
+	curPx := p.win.BoundsPx()
+	newHPx := int(hDIP*float32(dpi)/96.0 + 0.5)
+	if absInt(newHPx-curPx.Dy()) <= 1 {
+		return
+	}
+	work, _ := host.WorkAreaForWindow(p.win.HWND())
+	b := growDown(Rect{X: curPx.Min.X, Y: curPx.Min.Y, Width: curPx.Dx(), Height: curPx.Dy()}, curPx.Dx(), newHPx, work)
+	p.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
 }
 
-// crlf converts line breaks for the Win32 EDIT control.
-func crlf(s string) string {
-	out := make([]byte, 0, len(s)+16)
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' && (i == 0 || s[i-1] != '\r') {
-			out = append(out, '\r')
+func (p *Popup) layout(w, h float32) {
+	p.titleBar.Layout(w, false)
+	const pad float32 = 14
+	y := theme.TitlebarHeight + 4
+	const footH float32 = 42
+	availH := max(90, h-y-footH-6)
+
+	if !p.expanded {
+		p.srcCardR = gfx.Rect{X: pad, Y: y, W: w - 2*pad, H: availH}
+		p.trCardR = gfx.Rect{}
+	} else {
+		half := (availH - 10) * 0.5
+		p.srcCardR = gfx.Rect{X: pad, Y: y, W: w - 2*pad, H: half}
+		p.trCardR = gfx.Rect{X: pad, Y: p.srcCardR.Bottom() + 10, W: w - 2*pad, H: availH - 10 - half}
+	}
+
+	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 72, Y: p.srcCardR.Y + 8, W: 64, H: 24}
+	p.source.SetBounds(gfx.Rect{
+		X: p.srcCardR.X + 12,
+		Y: p.srcCardR.Y + 34,
+		W: max(40, p.srcCardR.W-24),
+		H: max(24, p.srcCardR.H-42),
+	})
+
+	if p.expanded {
+		p.copyRes.Bounds = gfx.Rect{X: p.trCardR.Right() - 72, Y: p.trCardR.Y + 8, W: 64, H: 24}
+		if len(p.opts.Engines) > 0 {
+			p.engineDD.Bounds = gfx.Rect{X: p.copyRes.Bounds.X - 118, Y: p.trCardR.Y + 6, W: 110, H: 26}
+		} else {
+			p.engineDD.Bounds = gfx.Rect{}
 		}
-		out = append(out, s[i])
+		p.result.SetBounds(gfx.Rect{
+			X: p.trCardR.X + 12,
+			Y: p.trCardR.Y + 36,
+			W: max(40, p.trCardR.W-24),
+			H: max(24, p.trCardR.H-44),
+		})
+	} else {
+		p.engineDD.Bounds = gfx.Rect{}
+		p.copyRes.Bounds = gfx.Rect{}
 	}
-	return string(out)
+
+	p.footerR = gfx.Rect{X: pad, Y: h - footH, W: w - 2*pad, H: footH}
+	p.translBt.Bounds = gfx.Rect{X: p.footerR.Right() - 92, Y: p.footerR.Y + 5, W: 92, H: 30}
 }
 
-// lf undoes crlf.
-func lf(s string) string {
-	out := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
-			continue
+func (p *Popup) handleEvent(ev host.Event) {
+	if p.gone() {
+		return
+	}
+	th := theme.Current()
+	now := time.Now()
+	p.layout(p.win.WidthDIP(), p.win.HeightDIP())
+
+	if ev.Kind == host.EventDeactivate {
+		if !p.pinned && !p.engineDD.IsOpen() {
+			p.closeAnimated()
 		}
-		out = append(out, s[i])
+		return
 	}
-	return string(out)
-}
+	if ev.Kind == host.EventKeyDown || ev.Kind == host.EventMouseDown || ev.Kind == host.EventMouseWheel || ev.Kind == host.EventMouseLeave {
+		p.tooltip.Dismiss()
+	}
+	if ev.Kind == host.EventMouseMove {
+		p.win.SetCursor(host.CursorArrow)
+	}
 
-// monitorOf returns the work area and DPI of the monitor nearest anchor.
-func monitorOf(anchor image.Rectangle) (image.Rectangle, int) {
-	ar := win.RECT{Left: int32(anchor.Min.X), Top: int32(anchor.Min.Y), Right: int32(anchor.Max.X), Bottom: int32(anchor.Max.Y)}
-	hmon, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&ar)), win.MONITOR_DEFAULTTONEAREST)
-	var dpiX, dpiY uint32 = 96, 96
-	win.GetDpiForMonitor(win.HMONITOR(hmon), win.MDT_EFFECTIVE_DPI, &dpiX, &dpiY)
-	return workArea(win.HMONITOR(hmon)), int(dpiY)
-}
+	// Dropdown overlay gets first crack when open
+	if p.expanded && p.engineDD.IsOpen() {
+		if c, d := p.engineDD.HandleOverlayEvent(p.win, ev, th, p.win.HeightDIP()); c || d {
+			p.win.Invalidate()
+			if c {
+				return
+			}
+		}
+	}
 
-func workArea(hmon win.HMONITOR) image.Rectangle {
-	mi := win.MONITORINFO{}
-	mi.CbSize = uint32(unsafe.Sizeof(mi))
-	win.GetMonitorInfo(hmon, &mi)
-	return image.Rect(int(mi.RcWork.Left), int(mi.RcWork.Top), int(mi.RcWork.Right), int(mi.RcWork.Bottom))
-}
+	if c, d := p.titleBar.HandleEvent(p.win, ev, th); c {
+		if d && !p.disposed {
+			p.win.Invalidate()
+		}
+		if tip, ar, ok := p.titleBar.HoveredTooltip(); ok {
+			p.tooltip.SetTarget(tip, ar, now)
+		}
+		return
+	} else if d {
+		p.win.Invalidate()
+	}
 
-// centerIn centres a w x h window in work, shrinking it to fit if needed.
-func centerIn(work image.Rectangle, w, h int) walk.Rectangle {
-	w, h = min(w, work.Dx()), min(h, work.Dy())
-	return walk.Rectangle{
-		X:      work.Min.X + (work.Dx()-w)/2,
-		Y:      work.Min.Y + (work.Dy()-h)/2,
-		Width:  w,
-		Height: h,
+	if ev.Kind == host.EventKeyDown {
+		switch {
+		case ev.VK == 0x1B: // Escape
+			p.closeAnimated()
+			return
+		case ev.VK == 0x0D && ev.Mods.Ctrl: // Ctrl+Enter triggers translation
+			p.requestTranslation()
+			return
+		}
+	}
+
+	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
+		if !p.source.Bounds().Contains(ev.X, ev.Y) {
+			p.source.Focus(p.win, false, th.ReducedMotion)
+		}
+		if !p.result.Bounds().Contains(ev.X, ev.Y) {
+			p.result.Focus(p.win, false, th.ReducedMotion)
+		}
+	}
+
+	dirty := false
+	for _, bt := range []*widget.Button{&p.copySrc, &p.copyRes, &p.translBt} {
+		if c, d := bt.HandleEvent(p.win, ev, th); c {
+			p.win.Invalidate()
+			return
+		} else if d {
+			dirty = true
+		}
+	}
+	if p.expanded && len(p.opts.Engines) > 0 {
+		if c, d := p.engineDD.HandleEvent(p.win, ev, th); c {
+			p.win.Invalidate()
+			return
+		} else if d {
+			dirty = true
+		}
+	}
+	if c, d := p.source.HandleEvent(p.win, ev, th); c {
+		p.win.Invalidate()
+		return
+	} else if d {
+		dirty = true
+	}
+	if p.expanded {
+		if c, d := p.result.HandleEvent(p.win, ev, th); c {
+			p.win.Invalidate()
+			return
+		} else if d {
+			dirty = true
+		}
+	}
+
+	if dirty {
+		p.win.Invalidate()
 	}
 }
 
-// setShown shows or hides w. Unlike walk's SetVisible it also works before
-// the form is first shown: SetVisible compares against IsWindowVisible,
-// which reports false for every child of a hidden window, so hiding a child
-// early silently does nothing. walk picks up the change through
-// WM_WINDOWPOSCHANGED and re-lays out.
-func setShown(w walk.Window, shown bool) {
-	cmd := int32(win.SW_HIDE)
-	if shown {
-		cmd = win.SW_SHOWNA
+func (p *Popup) render(c *gfx.Canvas, now time.Time) bool {
+	th := theme.Current()
+	pal := th.Palette
+	tr := i18n.Current()
+	keep := false
+
+	// Smooth animated window height glide
+	if hVal, ha := p.heightAnim.Sample(now); ha {
+		keep = true
+		p.applyWindowHeight(hVal)
 	}
-	win.ShowWindow(w.Handle(), cmd)
+
+	bounds := c.Bounds()
+	p.layout(bounds.W, bounds.H)
+
+	scale, op, presActive, finishedExit := p.presence.Sample(now)
+	if finishedExit {
+		p.finishClose()
+		return false
+	}
+	if presActive {
+		keep = true
+	}
+
+	if op < 0.999 || scale < 0.999 {
+		cx, cy := bounds.W*0.5, bounds.H*0.5
+		c.PushTransform(com.MatrixScaleAround(scale, scale, cx, cy))
+		c.PushOpacity(bounds, op)
+		defer func() {
+			c.PopOpacity()
+			c.PopTransform()
+		}()
+	}
+
+	if !p.win.Transparent() {
+		c.StrokeRoundedRect(bounds, theme.RadiusWindow, pal.StrokeStrong, 1)
+	}
+
+	if p.titleBar.Draw(c, th, now) {
+		keep = true
+	}
+
+	// Source card
+	srcStroke := pal.Stroke
+	if p.sourceErr {
+		srcStroke = pal.Danger.WithAlpha(0.5)
+	}
+	c.DrawFluentSurface(p.srcCardR, theme.RadiusCard, pal.LayerStrong, srcStroke, pal.Bevel, th.Dark)
+	srcTitleCol := pal.Ink2
+	if p.sourceErr {
+		srcTitleCol = pal.Danger
+	}
+	c.DrawText(tr.PopupSource, gfx.Rect{X: p.srcCardR.X + 12, Y: p.srcCardR.Y + 8, W: 140, H: 22}, gfx.TextStyle{
+		Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+	}, srcTitleCol)
+	if p.copySrc.Draw(c, th, now) {
+		keep = true
+	}
+	if p.source.Draw(c, th, now) {
+		keep = true
+	}
+
+	// Translation card (when expanded)
+	if p.expanded && !p.trCardR.Empty() {
+		trStroke := pal.Stroke
+		if p.resultErr {
+			trStroke = pal.Danger.WithAlpha(0.5)
+		}
+		c.DrawFluentSurface(p.trCardR, theme.RadiusCard, pal.LayerStrong, trStroke, pal.Bevel, th.Dark)
+
+		// Indeterminate Accent shimmer line along top of card while translating
+		if p.translating && !th.ReducedMotion {
+			keep = true
+			phase := float32(math.Mod(now.Sub(p.shimmerStart).Seconds()*1.3, 1.0))
+			c.PushRoundedClip(p.trCardR, theme.RadiusCard)
+			barW := p.trCardR.W * 0.34
+			bx := p.trCardR.X - barW + (p.trCardR.W+barW)*phase
+			c.FillRoundedRect(gfx.Rect{X: bx, Y: p.trCardR.Y, W: barW, H: 2.5}, 1.25, pal.Accent)
+			c.PopRoundedClip()
+		}
+
+		dirCol := pal.Ink2
+		if p.resultErr {
+			dirCol = pal.Danger
+		}
+		dirRight := p.copyRes.Bounds.X - 8
+		if len(p.opts.Engines) > 0 {
+			dirRight = p.engineDD.Bounds.X - 8
+		}
+		c.DrawText(p.directionText, gfx.Rect{X: p.trCardR.X + 12, Y: p.trCardR.Y + 8, W: max(40, dirRight-(p.trCardR.X+12)), H: 22}, gfx.TextStyle{
+			Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		}, dirCol)
+		if len(p.opts.Engines) > 0 && p.engineDD.Draw(c, th, now) {
+			keep = true
+		}
+		if p.copyRes.Draw(c, th, now) {
+			keep = true
+		}
+		if p.result.Draw(c, th, now) {
+			keep = true
+		}
+	}
+
+	// Footer hint + Primary Translate button
+	c.DrawText(p.hintText, gfx.Rect{X: p.footerR.X + 2, Y: p.footerR.Y, W: max(1, p.translBt.Bounds.X-p.footerR.X-10), H: p.footerR.H}, gfx.TextStyle{
+		Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
+	}, pal.Ink3)
+	if p.translBt.Draw(c, th, now) {
+		keep = true
+	}
+
+	// Dropdown overlay draws above everything
+	if p.expanded && p.engineDD.DrawOverlay(c, th, now) {
+		keep = true
+	}
+	if p.tooltip.Draw(c, th, now) {
+		keep = true
+	}
+	return keep
+}
+
+func clampF(v, lo, hi float32) float32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

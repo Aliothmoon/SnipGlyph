@@ -1,0 +1,1433 @@
+//go:build windows
+
+package ui
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/image/draw"
+
+	"SnipGlyph/internal/cliphist"
+	"SnipGlyph/internal/fluent/icons"
+	"SnipGlyph/internal/fluent/motion"
+	"SnipGlyph/internal/fluent/text"
+	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
+)
+
+const (
+	clipListLimit  = cliphist.DefaultLimit + 500
+	clipSearchWait = 120 * time.Millisecond
+)
+
+type thumbEntry struct {
+	bmp   *com.ID2D1Bitmap1
+	epoch uint64
+	w, h  int
+}
+
+type clipPage struct {
+	ws *Workspace
+
+	tabs     *widget.TabStrip
+	promptEd *text.Editor
+
+	// Right-side live preview & inline editor
+	previewEd    *text.Editor
+	pasteBt      widget.Button
+	pastePlainBt widget.Button
+	copyBt       widget.Button
+	pinItemBt    widget.Button
+	editBt       widget.Button
+	saveEdBt     widget.Button
+	cancelEdBt   widget.Button
+	copyTimer    *time.Timer
+
+	// List state
+	scroller   motion.SmoothScroller
+	selBarY    motion.FloatTween
+	selBarH    motion.FloatTween
+	selBarInit bool
+
+	tabList []cliphist.Tab
+	tabIdx  int
+	items   []cliphist.Summary
+	rowTop  []float32
+	sel     int
+	hot     int
+	hotAct  int // 0=none, 1=pin, 3=edit, 4=delete
+	query   string
+
+	// Full selected item detail for right preview pane
+	detailID    int64
+	detailItem  *cliphist.Item
+	detailBmp   *com.ID2D1Bitmap1
+	detailEpoch uint64
+	detailW     int
+	detailH     int
+
+	// Sub-modes
+	editing     int64
+	promptLabel string
+	onPrompt    func(name string) error
+	statusErr   string
+	searchTimer *time.Timer
+	menuOpen    bool
+
+	// Layout rects
+	subBarR  gfx.Rect
+	promptR  gfx.Rect
+	listCard gfx.Rect
+	listView gfx.Rect
+	prevCard gfx.Rect
+	prevFoot gfx.Rect
+
+	// Async GPU thumbnail cache (LRU 64)
+	thumbMu      sync.Mutex
+	thumbs       map[int64]*thumbEntry
+	thumbLoading map[int64]bool
+	thumbOrder   []int64
+}
+
+func storeCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
+}
+
+func newClipPage(ws *Workspace) *clipPage {
+	tr := i18n.Current()
+	cp := &clipPage{
+		ws:           ws,
+		sel:          -1,
+		hot:          -1,
+		thumbs:       make(map[int64]*thumbEntry),
+		thumbLoading: make(map[int64]bool),
+	}
+
+	cp.tabs = widget.NewTabStrip()
+	cp.tabs.ShowAdd = true
+	cp.tabs.OnSelect = func(i int) { cp.switchTab(i) }
+	cp.tabs.OnAdd = func() { cp.addTab() }
+	cp.tabs.OnRightClick = func(i int, x, y float32) { cp.openTabMenu(i) }
+
+	cp.promptEd = text.New(text.Config{
+		OnSubmit: func(string) { cp.endPrompt(true) },
+		OnEscape: func() { cp.endPrompt(false) },
+	})
+
+	cp.previewEd = text.New(text.Config{
+		Multiline:  true,
+		ReadOnly:   true,
+		Borderless: true,
+		FontSize:   13.5,
+	})
+
+	cp.pasteBt = widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Clipboard, Text: tr.ClipMenuPaste, OnClick: func() { cp.paste(false) }}
+	cp.pastePlainBt = widget.Button{Kind: widget.ButtonStandard, Text: tr.ClipMenuPastePlain, OnClick: func() { cp.paste(true) }}
+	cp.copyBt = widget.Button{Kind: widget.ButtonLink, Text: tr.PopupCopy, OnClick: cp.copyPreview}
+	cp.pinItemBt = widget.Button{Kind: widget.ButtonSubtle, Icon: icons.Pin, OnClick: func() {
+		if sel, ok := cp.selected(); ok {
+			cp.togglePinItem(sel.ID, sel.Pinned)
+		}
+	}}
+	cp.editBt = widget.Button{Kind: widget.ButtonSubtle, Icon: icons.Edit, Text: tr.WorkspaceEdit, OnClick: func() {
+		if sel, ok := cp.selected(); ok && sel.Kind == cliphist.Text {
+			cp.startEdit(sel.ID)
+		}
+	}}
+	cp.saveEdBt = widget.Button{Kind: widget.ButtonPrimary, Text: tr.SettingsSave, OnClick: func() { cp.endEdit(true) }}
+	cp.cancelEdBt = widget.Button{Kind: widget.ButtonStandard, Text: tr.SettingsCancel, OnClick: func() { cp.endEdit(false) }}
+
+	if ws.opts.ClipStore != nil {
+		_ = cp.loadTabs(0)
+		cp.reload(0)
+	}
+	return cp
+}
+
+func (p *clipPage) reloadLabels() {
+	tr := i18n.Current()
+	p.pasteBt.Text = tr.ClipMenuPaste
+	p.pastePlainBt.Text = tr.ClipMenuPastePlain
+	p.copyBt.Text = tr.PopupCopy
+	p.copyBt.Icon = icons.None
+	p.editBt.Text = tr.WorkspaceEdit
+	p.saveEdBt.Text = tr.SettingsSave
+	p.cancelEdBt.Text = tr.SettingsCancel
+	_ = p.loadTabs(p.tabID())
+}
+
+func (p *clipPage) close() {
+	if p.searchTimer != nil {
+		p.searchTimer.Stop()
+	}
+	if p.copyTimer != nil {
+		p.copyTimer.Stop()
+	}
+	p.dropThumbs()
+	com.Release(&p.detailBmp)
+	p.promptEd.Close()
+	p.previewEd.Close()
+}
+
+func (p *clipPage) onSearchChanged(q string) {
+	p.query = q
+	if p.searchTimer != nil {
+		p.searchTimer.Stop()
+	}
+	p.searchTimer = time.AfterFunc(clipSearchWait, func() {
+		Post(func() {
+			if !p.ws.disposed {
+				p.reload(0)
+			}
+		})
+	})
+}
+
+func (p *clipPage) tabID() int64 {
+	if p.tabIdx >= 0 && p.tabIdx < len(p.tabList) {
+		return p.tabList[p.tabIdx].ID
+	}
+	return 0
+}
+
+func (p *clipPage) loadTabs(keepID int64) error {
+	if p.ws.opts.ClipStore == nil {
+		return nil
+	}
+	ctx, cancel := storeCtx()
+	defer cancel()
+	tabs, err := p.ws.opts.ClipStore.Tabs(ctx)
+	if err != nil {
+		return err
+	}
+	p.tabList = tabs
+	cur := 0
+	for i, t := range tabs {
+		if t.ID == keepID {
+			cur = i
+			break
+		}
+	}
+	p.tabIdx = cur
+	labels := make([]string, len(tabs))
+	for i, t := range tabs {
+		if t.ID == cliphist.DefaultTab {
+			labels[i] = i18n.Current().ClipDefaultTab
+		} else {
+			labels[i] = t.Name
+		}
+	}
+	p.tabs.SetTabs(labels, cur, theme.Current())
+	return nil
+}
+
+func (p *clipPage) reload(keepID int64) {
+	if p.ws.opts.ClipStore == nil {
+		return
+	}
+	ctx, cancel := storeCtx()
+	defer cancel()
+	items, err := p.ws.opts.ClipStore.List(ctx, p.tabID(), strings.TrimSpace(p.query), clipListLimit)
+	if err != nil {
+		p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
+		p.ws.invalidate()
+		return
+	}
+	p.statusErr = ""
+	p.items = items
+	p.sel = -1
+	if len(items) > 0 {
+		p.sel = 0
+		if keepID != 0 {
+			for i, it := range items {
+				if it.ID == keepID {
+					p.sel = i
+					break
+				}
+			}
+		}
+	}
+	p.hot = -1
+	p.hotAct = 0
+	p.rebuildRowHeights()
+	if keepID == 0 {
+		p.scroller.SetImmediate(0)
+	}
+	p.selBarInit = false
+	if p.sel >= 0 {
+		p.ensureSelVisible(false)
+	}
+	p.loadSelectedDetail()
+	p.ws.invalidate()
+}
+
+func (p *clipPage) selected() (cliphist.Summary, bool) {
+	if p.sel < 0 || p.sel >= len(p.items) {
+		return cliphist.Summary{}, false
+	}
+	return p.items[p.sel], true
+}
+
+func (p *clipPage) setSel(i int, animate bool) {
+	if len(p.items) == 0 {
+		p.sel = -1
+		p.loadSelectedDetail()
+		return
+	}
+	i = max(0, min(i, len(p.items)-1))
+	changed := i != p.sel
+	p.sel = i
+	p.ensureSelVisible(animate)
+	p.updateSelIndicator(animate)
+	if changed {
+		if p.editing != 0 {
+			p.endEdit(false)
+		}
+		p.loadSelectedDetail()
+	}
+	p.ws.invalidate()
+}
+
+func (p *clipPage) loadSelectedDetail() {
+	sel, ok := p.selected()
+	if !ok || p.ws.opts.ClipStore == nil {
+		p.detailID = 0
+		p.detailItem = nil
+		com.Release(&p.detailBmp)
+		p.previewEd.SetText("")
+		p.copyBt.Disabled = true
+		p.pasteBt.Disabled = true
+		p.pastePlainBt.Disabled = true
+		p.editBt.Disabled = true
+		p.pinItemBt.Disabled = true
+		return
+	}
+	if p.detailID == sel.ID && p.detailItem != nil && p.editing == 0 {
+		p.detailItem.Pinned = sel.Pinned
+		p.syncDetailButtons()
+		return
+	}
+	p.detailID = sel.ID
+	p.copyBt.Text = i18n.Current().PopupCopy
+	p.copyBt.Icon = icons.None
+	ctx, cancel := storeCtx()
+	it, err := p.ws.opts.ClipStore.Get(ctx, sel.ID)
+	cancel()
+	if err != nil {
+		p.detailItem = nil
+		p.previewEd.SetText(sel.Preview)
+		p.syncDetailButtons()
+		return
+	}
+	p.detailItem = &it
+	com.Release(&p.detailBmp)
+	p.detailW, p.detailH = 0, 0
+	switch it.Kind {
+	case cliphist.Text:
+		p.previewEd.SetReadOnly(true)
+		p.previewEd.SetText(lf(it.Text))
+	case cliphist.Files:
+		p.previewEd.SetReadOnly(true)
+		p.previewEd.SetText(strings.Join(it.Paths(), "\n"))
+	case cliphist.Image:
+		p.previewEd.SetText("")
+		p.decodeDetailImageAsync(it.ID, it.PNG)
+	}
+	p.syncDetailButtons()
+}
+
+func (p *clipPage) syncDetailButtons() {
+	sel, ok := p.selected()
+	p.pasteBt.Disabled = !ok
+	p.pastePlainBt.Disabled = !ok || !sel.Rich
+	p.copyBt.Disabled = !ok || (sel.Kind == cliphist.Image)
+	p.editBt.Disabled = !ok || sel.Kind != cliphist.Text
+	p.pinItemBt.Disabled = !ok
+	if ok && sel.Pinned {
+		p.pinItemBt.Icon = icons.PinFilled
+		p.pinItemBt.Active = true
+	} else {
+		p.pinItemBt.Icon = icons.Pin
+		p.pinItemBt.Active = false
+	}
+}
+
+func (p *clipPage) decodeDetailImageAsync(id int64, pngBytes []byte) {
+	if len(pngBytes) == 0 {
+		return
+	}
+	go func() {
+		src, err := png.Decode(bytes.NewReader(pngBytes))
+		if err != nil {
+			return
+		}
+		sb := src.Bounds()
+		w, h := sb.Dx(), sb.Dy()
+		// Cap preview decode to 720px so GPU upload is instantaneous.
+		scale := min(720.0/float64(max(w, 1)), 540.0/float64(max(h, 1)), 1.0)
+		dw, dh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
+		dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
+		draw.BiLinear.Scale(dst, dst.Rect, src, sb, draw.Src, nil)
+		Post(func() {
+			if p.ws.disposed || p.detailID != id || p.ws.win == nil || p.ws.win.Surface() == nil {
+				return
+			}
+			com.Release(&p.detailBmp)
+			bmp, _ := p.ws.win.Surface().NewBitmapFromNRGBA(dw, dh, dst.Pix)
+			p.detailBmp = bmp
+			p.detailEpoch = host.Device().Epoch()
+			p.detailW, p.detailH = dw, dh
+			p.ws.invalidate()
+		})
+	}()
+}
+
+func (p *clipPage) copyPreview() {
+	if p.detailItem == nil {
+		return
+	}
+	val := lf(p.detailItem.Text)
+	if val == "" {
+		return
+	}
+	copyTextAsync(val, func(err error) {
+		if p.ws.disposed {
+			return
+		}
+		tr := i18n.Current()
+		if err != nil {
+			p.copyBt.Text = tr.PopupCopyRetry
+			p.copyBt.Icon = icons.None
+		} else {
+			p.copyBt.Text = tr.PopupCopied
+			p.copyBt.Icon = icons.Check
+			if p.copyTimer != nil {
+				p.copyTimer.Stop()
+			}
+			p.copyTimer = time.AfterFunc(1600*time.Millisecond, func() {
+				Post(func() {
+					if !p.ws.disposed {
+						p.copyBt.Text = i18n.Current().PopupCopy
+						p.copyBt.Icon = icons.None
+						p.ws.invalidate()
+					}
+				})
+			})
+		}
+		p.ws.invalidate()
+	})
+}
+
+func (p *clipPage) ensureSelVisible(animate bool) {
+	if p.sel < 0 || p.sel+1 >= len(p.rowTop) || p.listView.H <= 0 {
+		return
+	}
+	p.scroller.EnsureVisible(p.rowTop[p.sel]-4, p.rowTop[p.sel+1]+4, animate, time.Now(), theme.Current().ReducedMotion)
+}
+
+func (p *clipPage) updateSelIndicator(animate bool) {
+	if p.sel < 0 || p.sel+1 >= len(p.rowTop) {
+		p.selBarInit = false
+		return
+	}
+	rowH := p.rowTop[p.sel+1] - p.rowTop[p.sel] - 4
+	barH := max(16, rowH*0.52)
+	barY := p.rowTop[p.sel] + (rowH-barH)*0.5
+	if !p.selBarInit || !animate {
+		p.selBarY.SetImmediate(barY)
+		p.selBarH.SetImmediate(barH)
+		p.selBarInit = true
+		return
+	}
+	rm := theme.Current().ReducedMotion
+	p.selBarY.To(barY, motion.DurFastIndicator, motion.FluentDecel, rm)
+	p.selBarH.To(barH, motion.DurFastIndicator, motion.FluentDecel, rm)
+}
+
+func (p *clipPage) rebuildRowHeights() {
+	p.rowTop = p.rowTop[:0]
+	y := float32(6)
+	const rowGap float32 = 4
+	for _, it := range p.items {
+		p.rowTop = append(p.rowTop, y)
+		y += p.itemHeight(it) + rowGap
+	}
+	p.rowTop = append(p.rowTop, y+2)
+	if !p.listView.Empty() {
+		p.scroller.SetBounds(y+2, p.listView.H)
+	}
+}
+
+func (p *clipPage) itemHeight(it cliphist.Summary) float32 {
+	const padY float32 = 10
+	const lineH float32 = 19.5
+	switch it.Kind {
+	case cliphist.Image:
+		_, h := thumbSizeDIP(it)
+		return padY*2 + max(h, 42)
+	case cliphist.Files:
+		return padY*2 + lineH*2
+	default:
+		lines := cliphist.Preview(it.Preview, 2)
+		return padY*2 + float32(max(1, len(lines)))*lineH
+	}
+}
+
+func thumbSizeDIP(it cliphist.Summary) (float32, float32) {
+	w, h := float32(max(it.Width, 1)), float32(max(it.Height, 1))
+	scale := min(100/w, 56/h, 1)
+	return max(24, w*scale), max(24, h*scale)
+}
+
+func (p *clipPage) rowAt(yDIP float32) int {
+	if len(p.items) == 0 || !p.listView.Contains(p.listView.X+1, yDIP) {
+		return -1
+	}
+	cy := yDIP - p.listView.Y + p.scroller.Offset()
+	i := sort.Search(len(p.items), func(i int) bool { return p.rowTop[i+1] > cy })
+	if i < 0 || i >= len(p.items) || cy < p.rowTop[i] || cy >= p.rowTop[i+1]-4 {
+		return -1
+	}
+	return i
+}
+
+func (p *clipPage) rowRectInView(i int) gfx.Rect {
+	top := p.listView.Y + p.rowTop[i] - p.scroller.Offset()
+	h := p.rowTop[i+1] - p.rowTop[i] - 4
+	return gfx.Rect{X: p.listView.X + 6, Y: top, W: p.listView.W - 12, H: h}
+}
+
+func (p *clipPage) rowActionRects(it cliphist.Summary, rowR gfx.Rect) (pinR, editR, delR gfx.Rect) {
+	const sz float32 = 24
+	const gap float32 = 4
+	y := rowR.Y + (rowR.H-sz)*0.5
+	x := rowR.Right() - 8 - sz
+	delR = gfx.Rect{X: x, Y: y, W: sz, H: sz}
+	x -= sz + gap
+	if it.Kind == cliphist.Text {
+		editR = gfx.Rect{X: x, Y: y, W: sz, H: sz}
+		x -= sz + gap
+	}
+	pinR = gfx.Rect{X: x, Y: y, W: sz, H: sz}
+	return
+}
+
+func (p *clipPage) switchTab(i int) {
+	if i < 0 || i >= len(p.tabList) || i == p.tabIdx {
+		return
+	}
+	p.tabIdx = i
+	p.tabs.Select(i, theme.Current())
+	p.reload(0)
+}
+
+func (p *clipPage) paste(plain bool) {
+	sel, ok := p.selected()
+	if !ok {
+		return
+	}
+	p.ws.hideMode(true)
+	if p.ws.opts.PasteClip != nil {
+		p.ws.opts.PasteClip(sel.ID, plain)
+	}
+}
+
+func (p *clipPage) copySelected() {
+	sel, ok := p.selected()
+	if !ok {
+		return
+	}
+	p.ws.hideMode(true)
+	if p.ws.opts.CopyClip != nil {
+		p.ws.opts.CopyClip(sel.ID)
+	}
+}
+
+func (p *clipPage) togglePinItem(id int64, pinned bool) {
+	if p.ws.opts.ClipStore == nil {
+		return
+	}
+	ctx, cancel := storeCtx()
+	err := p.ws.opts.ClipStore.SetPinned(ctx, id, !pinned)
+	cancel()
+	if err != nil {
+		p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
+		p.ws.invalidate()
+		return
+	}
+	p.reload(id)
+}
+
+func (p *clipPage) deleteItem(id int64) {
+	if p.ws.opts.ClipStore == nil {
+		return
+	}
+	nextSel := p.sel
+	ctx, cancel := storeCtx()
+	err := p.ws.opts.ClipStore.Delete(ctx, id)
+	cancel()
+	if err != nil {
+		p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
+		p.ws.invalidate()
+		return
+	}
+	p.dropThumb(id)
+	p.reload(0)
+	if len(p.items) > 0 {
+		p.setSel(min(nextSel, len(p.items)-1), false)
+	}
+}
+
+func (p *clipPage) moveItem(id, tabID int64) {
+	if p.ws.opts.ClipStore == nil {
+		return
+	}
+	ctx, cancel := storeCtx()
+	err := p.ws.opts.ClipStore.MoveTo(ctx, id, tabID)
+	cancel()
+	if err != nil {
+		p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
+		p.ws.invalidate()
+		return
+	}
+	p.reload(0)
+}
+
+func (p *clipPage) startEdit(id int64) {
+	if p.ws.opts.ClipStore == nil {
+		return
+	}
+	ctx, cancel := storeCtx()
+	it, err := p.ws.opts.ClipStore.Get(ctx, id)
+	cancel()
+	if err != nil {
+		p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
+		p.ws.invalidate()
+		return
+	}
+	p.editing = it.ID
+	p.detailItem = &it
+	p.previewEd.SetReadOnly(false)
+	p.previewEd.SetText(lf(it.Text))
+	p.ws.search.Focus(p.ws.win, false, true)
+	p.previewEd.Focus(p.ws.win, true, theme.Current().ReducedMotion)
+	p.ws.invalidate()
+}
+
+func (p *clipPage) endEdit(save bool) {
+	id := p.editing
+	if save && id != 0 && p.ws.opts.ClipStore != nil {
+		ctx, cancel := storeCtx()
+		err := p.ws.opts.ClipStore.SetText(ctx, id, p.previewEd.Text())
+		cancel()
+		if err != nil {
+			p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
+			p.ws.invalidate()
+			return
+		}
+	}
+	p.editing = 0
+	p.previewEd.SetReadOnly(true)
+	p.previewEd.Focus(p.ws.win, false, true)
+	p.ws.search.Focus(p.ws.win, true, theme.Current().ReducedMotion)
+	p.detailID = 0
+	p.reload(id)
+}
+
+func (p *clipPage) askName(label, initial string, onOK func(string) error) {
+	p.promptLabel = label
+	p.promptEd.SetText(initial)
+	p.promptEd.SelectAll()
+	p.onPrompt = onOK
+	p.ws.search.Focus(p.ws.win, false, true)
+	p.promptEd.Focus(p.ws.win, true, theme.Current().ReducedMotion)
+	p.ws.invalidate()
+}
+
+func (p *clipPage) endPrompt(confirm bool) {
+	if confirm && p.onPrompt != nil {
+		if err := p.onPrompt(strings.TrimSpace(p.promptEd.Text())); err != nil {
+			if errors.Is(err, cliphist.ErrTabExists) {
+				err = errors.New(i18n.Current().ClipTabExists)
+			}
+			p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
+			p.ws.invalidate()
+			return
+		}
+	}
+	p.onPrompt = nil
+	p.statusErr = ""
+	p.promptEd.Focus(p.ws.win, false, true)
+	p.ws.search.Focus(p.ws.win, true, theme.Current().ReducedMotion)
+	p.ws.invalidate()
+}
+
+func (p *clipPage) addTab() {
+	p.askName(i18n.Current().ClipNewTabLabel, "", func(name string) error {
+		ctx, cancel := storeCtx()
+		defer cancel()
+		t, err := p.ws.opts.ClipStore.AddTab(ctx, name)
+		if err != nil {
+			return err
+		}
+		if err := p.loadTabs(t.ID); err != nil {
+			return err
+		}
+		p.reload(0)
+		return nil
+	})
+}
+
+func (p *clipPage) renameTab(i int) {
+	if i < 0 || i >= len(p.tabList) {
+		return
+	}
+	t := p.tabList[i]
+	p.askName(i18n.Current().ClipRenameTabLabel, t.Name, func(name string) error {
+		ctx, cancel := storeCtx()
+		defer cancel()
+		if err := p.ws.opts.ClipStore.RenameTab(ctx, t.ID, name); err != nil {
+			return err
+		}
+		return p.loadTabs(p.tabID())
+	})
+}
+
+func (p *clipPage) deleteTab(i int) {
+	if i < 0 || i >= len(p.tabList) || p.tabList[i].ID == cliphist.DefaultTab {
+		return
+	}
+	t := p.tabList[i]
+	ctx, cancel := storeCtx()
+	err := p.ws.opts.ClipStore.DeleteTab(ctx, t.ID)
+	cancel()
+	if err != nil {
+		p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
+		p.ws.invalidate()
+		return
+	}
+	_ = p.loadTabs(0)
+	p.reload(0)
+}
+
+func (p *clipPage) openTabMenu(i int) {
+	tr := i18n.Current()
+	var items []widget.MenuItem
+	items = append(items, widget.MenuItem{Text: tr.ClipTabNew, Icon: icons.Plus, OnClick: p.addTab})
+	if i >= 0 && i < len(p.tabList) && p.tabList[i].ID != cliphist.DefaultTab {
+		idx := i
+		items = append(items,
+			widget.MenuItem{Separator: true},
+			widget.MenuItem{Text: tr.ClipTabRename, Icon: icons.Edit, OnClick: func() { p.renameTab(idx) }},
+			widget.MenuItem{Text: tr.ClipTabDelete, Icon: icons.Trash, Danger: true, OnClick: func() { p.deleteTab(idx) }},
+		)
+	}
+	p.menuOpen = true
+	_ = widget.ShowPopupMenu(host.CursorPos(), items, func() { p.menuOpen = false })
+}
+
+func (p *clipPage) openItemMenu(idx int) {
+	if idx < 0 || idx >= len(p.items) {
+		return
+	}
+	p.setSel(idx, true)
+	it := p.items[idx]
+	tr := i18n.Current()
+
+	var items []widget.MenuItem
+	items = append(items, widget.MenuItem{Text: tr.ClipMenuPaste, Shortcut: "Enter", Icon: icons.Clipboard, OnClick: func() { p.paste(false) }})
+	if it.Rich {
+		items = append(items, widget.MenuItem{Text: tr.ClipMenuPastePlain, Shortcut: "Shift+Enter", Icon: icons.Text, OnClick: func() { p.paste(true) }})
+	}
+	items = append(items, widget.MenuItem{Text: tr.ClipMenuCopy, Shortcut: "Ctrl+C", Icon: icons.Copy, OnClick: p.copySelected})
+	items = append(items, widget.MenuItem{Separator: true})
+
+	pinLabel := tr.ClipMenuPin
+	if it.Pinned {
+		pinLabel = tr.ClipMenuUnpin
+	}
+	items = append(items, widget.MenuItem{Text: pinLabel, Shortcut: "Ctrl+P", Icon: icons.Pin, Checked: it.Pinned, OnClick: func() { p.togglePinItem(it.ID, it.Pinned) }})
+
+	if len(p.tabList) > 1 {
+		var sub []widget.MenuItem
+		for _, tb := range p.tabList {
+			if tb.ID == p.tabID() {
+				continue
+			}
+			tid := tb.ID
+			name := tb.Name
+			if tb.ID == cliphist.DefaultTab {
+				name = tr.ClipDefaultTab
+			}
+			sub = append(sub, widget.MenuItem{Text: name, OnClick: func() { p.moveItem(it.ID, tid) }})
+		}
+		if len(sub) > 0 {
+			items = append(items, widget.MenuItem{Text: tr.ClipMenuMoveTo, Submenu: sub})
+		}
+	}
+	if it.Kind == cliphist.Text {
+		items = append(items, widget.MenuItem{Text: tr.ClipMenuEdit, Shortcut: "F2", Icon: icons.Edit, OnClick: func() { p.startEdit(it.ID) }})
+	}
+	items = append(items,
+		widget.MenuItem{Separator: true},
+		widget.MenuItem{Text: tr.ClipMenuDelete, Shortcut: "Del", Icon: icons.Trash, Danger: true, OnClick: func() { p.deleteItem(it.ID) }},
+	)
+	p.menuOpen = true
+	_ = widget.ShowPopupMenu(host.CursorPos(), items, func() { p.menuOpen = false })
+}
+
+func (p *clipPage) statusSummary() (hint, count string, isErr bool) {
+	tr := i18n.Current()
+	if p.statusErr != "" {
+		return p.statusErr, "", true
+	}
+	if p.editing != 0 {
+		hint = tr.ClipEditHint
+	} else if p.onPrompt != nil {
+		hint = tr.ClipPromptHint
+	} else {
+		hint = tr.ClipHint
+	}
+	if strings.TrimSpace(p.query) != "" {
+		count = fmt.Sprintf(tr.ClipFoundCount, len(p.items))
+	} else {
+		count = fmt.Sprintf(tr.ClipTotalCount, len(p.items))
+	}
+	return hint, count, false
+}
+
+func (p *clipPage) layout(area gfx.Rect) {
+	y := area.Y
+	p.subBarR = gfx.Rect{X: area.X, Y: y, W: area.W, H: 32}
+	p.tabs.Bounds = p.subBarR
+	y += 38
+
+	if p.onPrompt != nil {
+		p.promptR = gfx.Rect{X: area.X, Y: y, W: area.W, H: 36}
+		p.promptEd.SetBounds(gfx.Rect{X: p.promptR.X + 94, Y: p.promptR.Y + 3, W: max(100, p.promptR.W-102), H: 30})
+		y += 42
+	} else {
+		p.promptR = gfx.Rect{}
+	}
+
+	bodyH := max(120, area.Bottom()-y)
+	showPreview := area.W >= 540
+	if !showPreview {
+		p.listCard = gfx.Rect{X: area.X, Y: y, W: area.W, H: bodyH}
+		p.prevCard = gfx.Rect{}
+		p.prevFoot = gfx.Rect{}
+		p.previewEd.SetBounds(gfx.Rect{})
+	} else {
+		leftW := max(260, (area.W-12)*0.52)
+		p.listCard = gfx.Rect{X: area.X, Y: y, W: leftW, H: bodyH}
+		rx := area.X + leftW + 12
+		rw := max(220, area.Right()-rx)
+		p.prevCard = gfx.Rect{X: rx, Y: y, W: rw, H: bodyH}
+		p.copyBt.Bounds = gfx.Rect{X: p.prevCard.Right() - 72, Y: p.prevCard.Y + 8, W: 64, H: 24}
+		p.prevFoot = gfx.Rect{X: p.prevCard.X + 12, Y: p.prevCard.Bottom() - 42, W: p.prevCard.W - 24, H: 32}
+		p.previewEd.SetBounds(gfx.Rect{
+			X: p.prevCard.X + 12,
+			Y: p.prevCard.Y + 38,
+			W: max(40, p.prevCard.W-24),
+			H: max(40, p.prevCard.H-92),
+		})
+		if p.editing != 0 {
+			p.cancelEdBt.Bounds = gfx.Rect{X: p.prevFoot.Right() - 80, Y: p.prevFoot.Y, W: 80, H: 30}
+			p.saveEdBt.Bounds = gfx.Rect{X: p.cancelEdBt.Bounds.X - 86, Y: p.prevFoot.Y, W: 80, H: 30}
+			p.pasteBt.Bounds, p.pastePlainBt.Bounds, p.editBt.Bounds, p.pinItemBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
+		} else {
+			p.saveEdBt.Bounds, p.cancelEdBt.Bounds = gfx.Rect{}, gfx.Rect{}
+			x := p.prevFoot.Right()
+			x -= 76
+			p.pasteBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 76, H: 30}
+			if sel, ok := p.selected(); ok && sel.Rich {
+				x -= 84
+				p.pastePlainBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 78, H: 30}
+			} else {
+				p.pastePlainBt.Bounds = gfx.Rect{}
+			}
+			if sel, ok := p.selected(); ok && sel.Kind == cliphist.Text {
+				x -= 102
+				p.editBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 96, H: 30}
+			} else {
+				p.editBt.Bounds = gfx.Rect{}
+			}
+			x -= 34
+			p.pinItemBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 30, H: 30}
+		}
+	}
+
+	p.listView = p.listCard.Inset(1, 1)
+	if len(p.rowTop) > 0 {
+		p.scroller.SetBounds(p.rowTop[len(p.rowTop)-1], p.listView.H)
+	}
+}
+
+func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty bool) {
+	win := p.ws.win
+	now := time.Now()
+
+	if p.onPrompt != nil {
+		if c, d := p.promptEd.HandleEvent(win, ev, th); c {
+			return true, d
+		}
+		if ev.Kind == host.EventKeyDown && ev.VK == 0x1B {
+			p.endPrompt(false)
+			return true, true
+		}
+	}
+
+	if p.editing != 0 {
+		if ev.Kind == host.EventKeyDown {
+			if ev.VK == 0x1B {
+				p.endEdit(false)
+				return true, true
+			}
+			if ev.VK == 0x0D && ev.Mods.Ctrl {
+				p.endEdit(true)
+				return true, true
+			}
+		}
+		for _, bt := range []*widget.Button{&p.saveEdBt, &p.cancelEdBt} {
+			if c, d := bt.HandleEvent(win, ev, th); c || d {
+				if c {
+					return true, true
+				}
+				dirty = true
+			}
+		}
+		if c, d := p.previewEd.HandleEvent(win, ev, th); c || d {
+			return c, d || dirty
+		}
+	}
+
+	// Keyboard shortcuts when not editing
+	if ev.Kind == host.EventKeyDown && p.editing == 0 {
+		switch {
+		case ev.VK == 0x26 && !p.previewEd.Focused(): // Up
+			p.setSel(p.sel-1, true)
+			return true, true
+		case ev.VK == 0x28 && !p.previewEd.Focused(): // Down
+			p.setSel(p.sel+1, true)
+			return true, true
+		case ev.VK == 0x21 && !p.previewEd.Focused(): // PageUp
+			p.movePage(-1)
+			return true, true
+		case ev.VK == 0x22 && !p.previewEd.Focused(): // PageDown
+			p.movePage(1)
+			return true, true
+		case ev.VK == 0x0D && !p.previewEd.Focused(): // Enter / Shift+Enter
+			p.paste(ev.Mods.Shift)
+			return true, true
+		case ev.VK == 0x09 && ev.Mods.Ctrl: // Ctrl+Tab switches clip tabs
+			if len(p.tabList) > 1 {
+				step := 1
+				if ev.Mods.Shift {
+					step = -1
+				}
+				p.switchTab((p.tabIdx + step + len(p.tabList)) % len(p.tabList))
+			}
+			return true, true
+		case ev.VK == 0x43 && ev.Mods.Ctrl && !p.ws.search.HasSelection() && !p.previewEd.HasSelection():
+			p.copySelected()
+			return true, true
+		case ev.VK == 0x50 && ev.Mods.Ctrl:
+			if sel, ok := p.selected(); ok {
+				p.togglePinItem(sel.ID, sel.Pinned)
+			}
+			return true, true
+		case (ev.VK == 0x45 && ev.Mods.Ctrl) || ev.VK == 0x71: // Ctrl+E or F2
+			if sel, ok := p.selected(); ok && sel.Kind == cliphist.Text {
+				p.startEdit(sel.ID)
+			}
+			return true, true
+		case ev.VK == 0x2E && !p.ws.search.HasSelection() && p.ws.search.Text() == "" && !p.previewEd.Focused():
+			if sel, ok := p.selected(); ok {
+				p.deleteItem(sel.ID)
+			}
+			return true, true
+		}
+	}
+
+	if c, d := p.tabs.HandleEvent(win, ev, th); c {
+		return true, d
+	} else if d {
+		dirty = true
+	}
+
+	for _, bt := range []*widget.Button{&p.copyBt, &p.pasteBt, &p.pastePlainBt, &p.editBt, &p.pinItemBt} {
+		if c, d := bt.HandleEvent(win, ev, th); c {
+			return true, true
+		} else if d {
+			dirty = true
+		}
+	}
+
+	if !p.prevCard.Empty() && p.detailItem != nil && p.detailItem.Kind != cliphist.Image {
+		if c, d := p.previewEd.HandleEvent(win, ev, th); c {
+			return true, true
+		} else if d {
+			dirty = true
+		}
+	}
+
+	switch ev.Kind {
+	case host.EventMouseWheel:
+		if !ev.Horizontal && p.listView.Contains(ev.X, ev.Y) {
+			p.scroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
+			return true, true
+		}
+	case host.EventMouseMove:
+		if thumb, ok := p.scroller.ThumbRect(p.listView); ok {
+			near := ev.X >= thumb.X-8 && ev.X <= p.listView.Right() && ev.Y >= p.listView.Y && ev.Y <= p.listView.Bottom()
+			if p.scroller.SetBarHovered(near, now, th.ReducedMotion) {
+				dirty = true
+			}
+		}
+		row := p.rowAt(ev.Y)
+		act := 0
+		if row >= 0 {
+			win.SetCursor(host.CursorHand)
+			pinR, editR, delR := p.rowActionRects(p.items[row], p.rowRectInView(row))
+			switch {
+			case pinR.Contains(ev.X, ev.Y):
+				act = 1
+			case !editR.Empty() && editR.Contains(ev.X, ev.Y):
+				act = 3
+			case delR.Contains(ev.X, ev.Y):
+				act = 4
+			}
+		}
+		if row != p.hot || act != p.hotAct {
+			p.hot, p.hotAct = row, act
+			dirty = true
+		}
+	case host.EventMouseLeave:
+		if p.hot != -1 || p.hotAct != 0 {
+			p.hot, p.hotAct = -1, 0
+			dirty = true
+		}
+		if p.scroller.SetBarHovered(false, now, th.ReducedMotion) {
+			dirty = true
+		}
+	case host.EventMouseDown:
+		if p.listView.Contains(ev.X, ev.Y) {
+			row := p.rowAt(ev.Y)
+			if ev.Button == host.ButtonRight && row >= 0 {
+				p.openItemMenu(row)
+				return true, false
+			}
+			if ev.Button == host.ButtonLeft && row >= 0 {
+				it := p.items[row]
+				pinR, editR, delR := p.rowActionRects(it, p.rowRectInView(row))
+				switch {
+				case pinR.Contains(ev.X, ev.Y):
+					p.togglePinItem(it.ID, it.Pinned)
+					return true, true
+				case !editR.Empty() && editR.Contains(ev.X, ev.Y):
+					p.startEdit(it.ID)
+					return true, true
+				case delR.Contains(ev.X, ev.Y):
+					p.deleteItem(it.ID)
+					return true, true
+				}
+				p.setSel(row, true)
+				p.previewEd.Focus(win, false, th.ReducedMotion)
+				p.ws.search.Focus(win, true, th.ReducedMotion)
+				return true, true
+			}
+		}
+	case host.EventMouseDoubleClick:
+		if ev.Button == host.ButtonLeft && p.listView.Contains(ev.X, ev.Y) {
+			if row := p.rowAt(ev.Y); row >= 0 {
+				p.sel = row
+				p.paste(ev.Mods.Shift)
+				return true, true
+			}
+		}
+	}
+	return false, dirty
+}
+
+func (p *clipPage) movePage(dir int) {
+	if len(p.items) == 0 {
+		return
+	}
+	if p.sel < 0 {
+		p.setSel(0, true)
+		return
+	}
+	y := p.rowTop[p.sel] + float32(dir)*p.listView.H
+	i := sort.Search(len(p.items), func(i int) bool { return p.rowTop[i+1] > y })
+	p.setSel(min(max(i, 0), len(p.items)-1), true)
+}
+
+func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
+	pal := th.Palette
+	tr := i18n.Current()
+	keep := false
+
+	if p.tabs.Draw(c, th, now) {
+		keep = true
+	}
+
+	if p.onPrompt != nil && !p.promptR.Empty() {
+		c.DrawFluentSurface(p.promptR, 6, pal.LayerStrong, pal.Stroke, pal.Bevel, th.Dark)
+		c.DrawText(p.promptLabel, gfx.Rect{X: p.promptR.X + 10, Y: p.promptR.Y, W: 82, H: p.promptR.H}, gfx.TextStyle{
+			Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
+		}, pal.Ink)
+		if p.promptEd.Draw(c, th, now) {
+			keep = true
+		}
+	}
+
+	// Left virtualized list card
+	c.DrawFluentSurface(p.listCard, theme.RadiusCard, pal.Layer, pal.Stroke, gfx.Color{}, th.Dark)
+	scrollY, sa := p.scroller.Update(now)
+	selY, sya := p.selBarY.Sample(now)
+	selH, sha := p.selBarH.Sample(now)
+	if sa || sya || sha {
+		keep = true
+	}
+
+	if len(p.items) == 0 {
+		msg := tr.ClipEmptyDefault
+		if p.tabID() != cliphist.DefaultTab {
+			msg = tr.ClipEmptyTab
+		}
+		if !p.ws.opts.ClipRecording && strings.TrimSpace(p.query) == "" {
+			msg = tr.ClipEmptyPaused
+		} else if strings.TrimSpace(p.query) != "" {
+			msg = tr.ClipEmptySearch
+		}
+		c.DrawText(msg, p.listView.Inset(24, 0), gfx.TextStyle{
+			Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
+		}, pal.Ink3)
+	} else {
+		c.PushClip(p.listView)
+		first := sort.Search(len(p.items), func(i int) bool { return p.rowTop[i+1] > scrollY })
+		viewBot := scrollY + p.listView.H
+		for i := first; i < len(p.items) && p.rowTop[i] < viewBot; i++ {
+			p.drawRow(c, th, i, p.rowRectInView(i), now)
+		}
+		if p.sel >= 0 && p.sel < len(p.items) {
+			if !p.selBarInit {
+				p.updateSelIndicator(false)
+				selY, selH = p.selBarY.Value(), p.selBarH.Value()
+			}
+			iy := p.listView.Y + selY - scrollY
+			if iy+selH > p.listView.Y && iy < p.listView.Bottom() {
+				c.FillRoundedRect(gfx.Rect{X: p.listView.X + 6, Y: iy, W: theme.IndicatorThick, H: selH}, 1.5, pal.Accent)
+			}
+		}
+		if thumb, ok := p.scroller.ThumbRect(p.listView); ok {
+			op, _ := p.scroller.BarState()
+			col := pal.ScrollThumb
+			if thumb.W > 5 {
+				col = pal.ScrollThumbHover
+			}
+			c.FillRoundedRect(thumb, thumb.W*0.5, col.MulAlpha(op))
+		}
+		c.PopClip()
+	}
+
+	// Right live preview & inline edit card
+	if !p.prevCard.Empty() {
+		c.DrawFluentSurface(p.prevCard, theme.RadiusCard, pal.LayerStrong, pal.Stroke, pal.Bevel, th.Dark)
+		sel, hasSel := p.selected()
+		if !hasSel {
+			c.DrawText(tr.WorkspaceSelectPrompt, p.prevCard.Inset(24, 0), gfx.TextStyle{
+				Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
+			}, pal.Ink3)
+		} else {
+			heading := tr.WorkspacePreview
+			if p.editing != 0 {
+				heading = tr.WorkspaceEdit
+			}
+			c.DrawText(heading, gfx.Rect{X: p.prevCard.X + 14, Y: p.prevCard.Y + 8, W: 140, H: 22}, gfx.TextStyle{
+				Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+			}, pal.Ink2)
+			if p.editing == 0 && sel.Kind != cliphist.Image {
+				if p.copyBt.Draw(c, th, now) {
+					keep = true
+				}
+			}
+
+			if sel.Kind == cliphist.Image {
+				area := gfx.Rect{X: p.prevCard.X + 14, Y: p.prevCard.Y + 40, W: p.prevCard.W - 28, H: max(40, p.prevCard.H-100)}
+				if p.detailBmp != nil && p.detailEpoch == host.Device().Epoch() {
+					sc := min(area.W/float32(max(p.detailW, 1)), area.H/float32(max(p.detailH, 1)), 1)
+					dw, dh := float32(p.detailW)*sc, float32(p.detailH)*sc
+					dst := gfx.Rect{X: area.X + (area.W-dw)*0.5, Y: area.Y + (area.H-dh)*0.5, W: dw, H: dh}
+					c.DrawBitmapRounded(p.detailBmp, dst, 6, 1)
+					c.StrokeRoundedRect(dst, 6, pal.StrokeStrong, 1)
+				} else {
+					c.FillRoundedRect(area, 6, pal.Hover)
+					icons.Draw(c, icons.Image, area.Inset((area.W-28)*0.5, (area.H-28)*0.5), pal.Ink3)
+				}
+			} else {
+				if p.previewEd.Draw(c, th, now) {
+					keep = true
+				}
+			}
+
+			// Divider + metadata + action buttons
+			divY := p.prevCard.Bottom() - 50
+			c.Line(p.prevCard.X+1, divY, p.prevCard.Right()-1, divY, pal.Stroke, 1, false)
+
+			metaLeft := p.prevFoot.X
+			metaRight := p.pinItemBt.Bounds.X - 8
+			if p.editing != 0 {
+				metaRight = p.saveEdBt.Bounds.X - 8
+			}
+			if metaRight > metaLeft+20 {
+				meta := ago(sel.Used, now)
+				if sel.Source != "" {
+					meta = sel.Source + " · " + meta
+				} else if sel.Kind == cliphist.Image {
+					meta = fmt.Sprintf("%d×%d · %s", sel.Width, sel.Height, meta)
+				}
+				c.DrawText(meta, gfx.Rect{X: metaLeft, Y: p.prevFoot.Y, W: metaRight - metaLeft, H: 30}, gfx.TextStyle{
+					Family: th.FontMono, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
+				}, pal.Ink3)
+			}
+
+			if p.editing != 0 {
+				if p.saveEdBt.Draw(c, th, now) {
+					keep = true
+				}
+				if p.cancelEdBt.Draw(c, th, now) {
+					keep = true
+				}
+			} else {
+				for _, bt := range []*widget.Button{&p.pinItemBt, &p.editBt, &p.pastePlainBt, &p.pasteBt} {
+					if bt.Draw(c, th, now) {
+						keep = true
+					}
+				}
+			}
+		}
+	}
+	return keep
+}
+
+func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, now time.Time) {
+	it := p.items[i]
+	pal := th.Palette
+	switch {
+	case i == p.sel:
+		c.FillRoundedRect(r, 6, pal.SelectedBg)
+	case i == p.hot:
+		c.FillRoundedRect(r, 6, pal.Hover)
+	}
+
+	rightLimit := r.Right() - 12
+	if i == p.hot {
+		pinR, editR, delR := p.rowActionRects(it, r)
+		rightLimit = pinR.X - 8
+		drawQuick := func(br gfx.Rect, id icons.ID, active, hot, danger bool) {
+			if hot {
+				bg := pal.HoverStrong
+				if danger {
+					bg = pal.Danger.WithAlpha(0.16)
+				}
+				c.FillRoundedRect(br, 4, bg)
+			}
+			fg := pal.Ink2
+			if active {
+				fg = pal.Accent
+			}
+			if danger && hot {
+				fg = pal.Danger
+			}
+			icons.Draw(c, id, br.Inset(5, 5), fg)
+		}
+		pinIc := icons.Pin
+		if it.Pinned {
+			pinIc = icons.PinFilled
+		}
+		drawQuick(pinR, pinIc, it.Pinned, p.hotAct == 1, false)
+		if !editR.Empty() {
+			drawQuick(editR, icons.Edit, false, p.hotAct == 3, false)
+		}
+		drawQuick(delR, icons.Trash, false, p.hotAct == 4, true)
+	} else {
+		const metaW float32 = 76
+		metaX := r.Right() - 12 - metaW
+		rightLimit = metaX - 8
+		ts := ago(it.Used, now)
+		tsSt := gfx.TextStyle{Family: th.FontMono, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true}
+		if r.H < 48 {
+			c.DrawText(ts, gfx.Rect{X: metaX, Y: r.Y, W: metaW, H: r.H}, tsSt, pal.Ink3)
+			if it.Pinned {
+				tw, _ := c.Device().MeasureText(ts, tsSt, metaW, r.H)
+				px := r.Right() - 12 - tw - 18
+				icons.Draw(c, icons.PinFilled, gfx.Rect{X: px, Y: r.Y + (r.H-12)*0.5, W: 12, H: 12}, pal.Accent)
+				rightLimit = min(rightLimit, px-8)
+			}
+		} else {
+			c.DrawText(ts, gfx.Rect{X: metaX, Y: r.Y + 10, W: metaW, H: 16}, tsSt, pal.Ink3)
+			if it.Pinned {
+				icons.Draw(c, icons.PinFilled, gfx.Rect{X: r.Right() - 24, Y: r.Y + 30, W: 12, H: 12}, pal.Accent)
+			}
+		}
+	}
+
+	contentX := r.X + 14
+	contentW := max(1, rightLimit-contentX)
+
+	switch it.Kind {
+	case cliphist.Image:
+		tw, tht := thumbSizeDIP(it)
+		dst := gfx.Rect{X: contentX, Y: r.Y + (r.H-tht)*0.5, W: tw, H: tht}
+		if bmp := p.ensureThumb(it); bmp != nil {
+			c.DrawBitmapRounded(bmp, dst, 4, 1)
+			c.StrokeRoundedRect(dst, 4, pal.Stroke, 1)
+		} else {
+			c.FillRoundedRect(dst, 4, pal.HoverStrong)
+			icons.Draw(c, icons.Image, dst.Inset((tw-18)*0.5, (tht-18)*0.5), pal.Ink3)
+		}
+		lx := dst.Right() + 12
+		c.DrawText(fmt.Sprintf(i18n.Current().ClipImageMeta, it.Width, it.Height),
+			gfx.Rect{X: lx, Y: r.Y, W: max(1, rightLimit-lx), H: r.H},
+			gfx.TextStyle{Family: th.FontMono, Size: 12, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
+
+	case cliphist.Files:
+		paths := strings.Split(it.Preview, "\n")
+		first := filepath.Base(paths[0])
+		if it.Count > 1 {
+			first = fmt.Sprintf(i18n.Current().ClipFilesMore, first, it.Count)
+		}
+		icons.Draw(c, icons.File, gfx.Rect{X: contentX, Y: r.Y + 12, W: 16, H: 16}, pal.Accent)
+		tx := contentX + 24
+		tw := max(1, rightLimit-tx)
+		c.DrawText(first, gfx.Rect{X: tx, Y: r.Y + 9, W: tw, H: 19}, gfx.TextStyle{
+			Family: th.FontSans, Size: 13, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		}, pal.Ink)
+		c.DrawText(filepath.Dir(paths[0]), gfx.Rect{X: tx, Y: r.Y + 29, W: tw, H: 18}, gfx.TextStyle{
+			Family: th.FontMono, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		}, pal.Ink2)
+
+	default:
+		lines := cliphist.Preview(it.Preview, 2)
+		lineH := float32(19.5)
+		startY := r.Y + (r.H-float32(max(1, len(lines)))*lineH)*0.5
+		for n, textLine := range lines {
+			c.DrawText(textLine, gfx.Rect{X: contentX, Y: startY + float32(n)*lineH, W: contentW, H: lineH}, gfx.TextStyle{
+				Family: th.FontSans, Size: 13, VAlign: gfx.VAlignCenter, Ellipsis: true,
+			}, pal.Ink)
+		}
+	}
+}
+
+func (p *clipPage) ensureThumb(it cliphist.Summary) *com.ID2D1Bitmap1 {
+	epoch := host.Device().Epoch()
+	p.thumbMu.Lock()
+	if ent, ok := p.thumbs[it.ID]; ok {
+		if ent != nil && ent.epoch == epoch {
+			p.thumbMu.Unlock()
+			return ent.bmp
+		}
+		if ent != nil && ent.bmp != nil {
+			com.Release(&ent.bmp)
+		}
+		delete(p.thumbs, it.ID)
+	}
+	if p.thumbLoading[it.ID] {
+		p.thumbMu.Unlock()
+		return nil
+	}
+	p.thumbLoading[it.ID] = true
+	p.thumbMu.Unlock()
+
+	twDIP, thDIP := thumbSizeDIP(it)
+	scale := float32(p.ws.win.DPI()) / 96.0
+	wPx, hPx := max(1, int(twDIP*scale+0.5)), max(1, int(thDIP*scale+0.5))
+	id := it.ID
+
+	go func() {
+		ctx, cancel := storeCtx()
+		data, err := p.ws.opts.ClipStore.Thumb(ctx, id)
+		cancel()
+		var nrgba *image.NRGBA
+		if err == nil && len(data) > 0 {
+			if src, err := png.Decode(bytes.NewReader(data)); err == nil {
+				dst := image.NewNRGBA(image.Rect(0, 0, wPx, hPx))
+				draw.BiLinear.Scale(dst, dst.Rect, src, src.Bounds(), draw.Src, nil)
+				nrgba = dst
+			}
+		}
+		Post(func() {
+			p.thumbMu.Lock()
+			delete(p.thumbLoading, id)
+			p.thumbMu.Unlock()
+			if p.ws.disposed || p.ws.win == nil || p.ws.win.Surface() == nil {
+				return
+			}
+			var bmp *com.ID2D1Bitmap1
+			if nrgba != nil {
+				bmp, _ = p.ws.win.Surface().NewBitmapFromNRGBA(wPx, hPx, nrgba.Pix)
+			}
+			p.storeThumb(id, bmp, wPx, hPx)
+			p.ws.invalidate()
+		})
+	}()
+	return nil
+}
+
+func (p *clipPage) storeThumb(id int64, bmp *com.ID2D1Bitmap1, w, h int) {
+	p.thumbMu.Lock()
+	defer p.thumbMu.Unlock()
+	if old, ok := p.thumbs[id]; ok && old != nil {
+		com.Release(&old.bmp)
+	}
+	p.thumbs[id] = &thumbEntry{bmp: bmp, epoch: host.Device().Epoch(), w: w, h: h}
+	p.thumbOrder = append(p.thumbOrder, id)
+	for len(p.thumbOrder) > 64 {
+		evict := p.thumbOrder[0]
+		p.thumbOrder = p.thumbOrder[1:]
+		if ent, ok := p.thumbs[evict]; ok {
+			if ent != nil {
+				com.Release(&ent.bmp)
+			}
+			delete(p.thumbs, evict)
+		}
+	}
+}
+
+func (p *clipPage) dropThumb(id int64) {
+	p.thumbMu.Lock()
+	defer p.thumbMu.Unlock()
+	if ent, ok := p.thumbs[id]; ok {
+		if ent != nil {
+			com.Release(&ent.bmp)
+		}
+		delete(p.thumbs, id)
+	}
+}
+
+func (p *clipPage) dropThumbs() {
+	p.thumbMu.Lock()
+	defer p.thumbMu.Unlock()
+	for id, ent := range p.thumbs {
+		if ent != nil {
+			com.Release(&ent.bmp)
+		}
+		delete(p.thumbs, id)
+	}
+	p.thumbOrder = nil
+}

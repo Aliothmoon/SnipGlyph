@@ -1,0 +1,1149 @@
+//go:build windows
+
+// Package text provides a pure-GPU DirectWrite + IMM32 single-line and
+// multi-line text input / read-only selectable viewer with smooth scrolling,
+// full CJK IME support, undo/redo, and Fluent 2 focus choreography.
+package text
+
+import (
+	"context"
+	"math"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf16"
+
+	"SnipGlyph/internal/fluent/icons"
+	"SnipGlyph/internal/fluent/motion"
+	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/winclip"
+)
+
+const (
+	vkBack   = 0x08
+	vkTab    = 0x09
+	vkReturn = 0x0D
+	vkEscape = 0x1B
+	vkPrior  = 0x21 // PageUp
+	vkNext   = 0x22 // PageDown
+	vkEnd    = 0x23
+	vkHome   = 0x24
+	vkLeft   = 0x25
+	vkUp     = 0x26
+	vkRight  = 0x27
+	vkDown   = 0x28
+	vkDelete = 0x2E
+	vkA      = 0x41
+	vkC      = 0x43
+	vkV      = 0x56
+	vkX      = 0x58
+	vkY      = 0x59
+	vkZ      = 0x5A
+)
+
+type undoSnap struct {
+	text  string
+	caret int
+	anch  int
+}
+
+// Config configures a GPU Text Editor.
+type Config struct {
+	Multiline    bool
+	ReadOnly     bool
+	Password     bool
+	Borderless   bool // inside a card that already draws its own border
+	Placeholder  string
+	FontSize     float32 // 0 = theme.BaseFontSize
+	LeadingIcon  icons.ID
+	ClearButton  bool
+	PasswordEye  bool
+	OnChange     func(text string)
+	OnSubmit     func(text string)
+	OnEscape     func()
+}
+
+// Editor is a pure Direct2D/DirectWrite text input & viewer widget.
+type Editor struct {
+	cfg Config
+
+	runes  []rune
+	caret  int // rune index
+	anchor int // selection anchor (rune index; == caret when no selection)
+
+	// IME composition state (not yet committed into runes).
+	imeComp   []rune
+	imeCursor int
+
+	// Visual & interaction state.
+	bounds      gfx.Rect
+	focused     bool
+	hovered     bool
+	clearHot    bool
+	eyeHot      bool
+	revealPwd   bool
+	dragging    bool
+	scrollX     float32
+	scroller    motion.SmoothScroller
+	focusBar    motion.FloatTween
+	hoverAnim   motion.FloatTween
+	blinkBase   time.Time
+	lastClickAt time.Time
+	clickCount  int
+
+	// Cached DirectWrite layout.
+	layout      *com.IDWriteTextLayout
+	layoutKey   string
+	layoutW     float32
+	layoutSize  float32
+	layoutFam   string
+	layoutEpoch uint64
+	contentH    float32
+	lineH       float32
+
+	undoStack []undoSnap
+	redoStack []undoSnap
+}
+
+func New(cfg Config) *Editor {
+	if cfg.FontSize <= 0 {
+		cfg.FontSize = theme.BaseFontSize
+	}
+	return &Editor{
+		cfg:       cfg,
+		blinkBase: time.Now(),
+		lineH:     cfg.FontSize * theme.LineHeight,
+	}
+}
+
+func (e *Editor) Close() {
+	com.Release(&e.layout)
+}
+
+func (e *Editor) Bounds() gfx.Rect          { return e.bounds }
+func (e *Editor) SetBounds(r gfx.Rect)      { e.bounds = r }
+func (e *Editor) Focused() bool             { return e.focused }
+func (e *Editor) ReadOnly() bool            { return e.cfg.ReadOnly }
+func (e *Editor) SetReadOnly(ro bool)       { e.cfg.ReadOnly = ro }
+func (e *Editor) SetPlaceholder(s string)   { e.cfg.Placeholder = s }
+func (e *Editor) Text() string              { return string(e.runes) }
+func (e *Editor) Len() int                  { return len(e.runes) }
+func (e *Editor) HasSelection() bool        { return e.caret != e.anchor }
+func (e *Editor) Scroller() *motion.SmoothScroller { return &e.scroller }
+
+func (e *Editor) SetText(s string) {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	if !e.cfg.Multiline {
+		s = strings.ReplaceAll(s, "\n", " ")
+	}
+	e.runes = []rune(s)
+	e.caret = len(e.runes)
+	e.anchor = e.caret
+	e.imeComp = nil
+	e.imeCursor = 0
+	e.scrollX = 0
+	e.scroller.SetImmediate(0)
+	e.undoStack = nil
+	e.redoStack = nil
+	e.invalidateLayout()
+}
+
+func (e *Editor) SelectAll() {
+	e.anchor = 0
+	e.caret = len(e.runes)
+	e.resetBlink()
+}
+
+func (e *Editor) SelectedText() string {
+	lo, hi := e.selRange()
+	if lo == hi {
+		return ""
+	}
+	return string(e.runes[lo:hi])
+}
+
+func (e *Editor) selRange() (int, int) {
+	if e.caret < e.anchor {
+		return e.caret, e.anchor
+	}
+	return e.anchor, e.caret
+}
+
+func (e *Editor) Focus(win *host.Window, on bool, reducedMotion bool) {
+	if e.focused == on {
+		return
+	}
+	e.focused = on
+	e.dragging = false
+	if on {
+		e.resetBlink()
+		e.focusBar.To(1, motion.DurFastIndicator, motion.FluentDecel, reducedMotion)
+		if win != nil && !e.cfg.ReadOnly && !e.cfg.Password {
+			win.SetIMEEnabled(true)
+			e.syncIMECaret(win)
+		} else if win != nil {
+			win.SetIMEEnabled(false)
+		}
+	} else {
+		e.imeComp = nil
+		e.imeCursor = 0
+		e.invalidateLayout()
+		e.focusBar.To(0, motion.DurFastIndicator, motion.FluentDecel, reducedMotion)
+		if win != nil {
+			win.SetIMEEnabled(false)
+		}
+	}
+}
+
+func (e *Editor) resetBlink() { e.blinkBase = time.Now() }
+
+func (e *Editor) invalidateLayout() {
+	com.Release(&e.layout)
+	e.layoutKey = ""
+}
+
+func (e *Editor) textViewport() gfx.Rect {
+	padL := float32(10)
+	padR := float32(10)
+	padY := float32(6)
+	if e.cfg.Borderless {
+		padL, padR, padY = 2, 12, 2
+	}
+	if e.cfg.LeadingIcon != icons.None {
+		padL += 22
+	}
+	if e.hasClearBtn() || e.cfg.PasswordEye {
+		padR += 26
+	}
+	return gfx.Rect{
+		X: e.bounds.X + padL,
+		Y: e.bounds.Y + padY,
+		W: max(1, e.bounds.W-padL-padR),
+		H: max(1, e.bounds.H-2*padY),
+	}
+}
+
+func (e *Editor) hasClearBtn() bool {
+	return e.cfg.ClearButton && !e.cfg.ReadOnly && len(e.runes) > 0
+}
+
+func (e *Editor) trailingBtnRect() gfx.Rect {
+	if !e.hasClearBtn() && !e.cfg.PasswordEye {
+		return gfx.Rect{}
+	}
+	sz := float32(24)
+	return gfx.Rect{
+		X: e.bounds.Right() - sz - 5,
+		Y: e.bounds.Y + (e.bounds.H-sz)*0.5,
+		W: sz,
+		H: sz,
+	}
+}
+
+func (e *Editor) displayRunes() (out []rune, compStart, compLen int) {
+	mask := e.cfg.Password && !e.revealPwd
+	n := len(e.runes)
+	if len(e.imeComp) == 0 {
+		if !mask {
+			return e.runes, 0, 0
+		}
+		out = make([]rune, n)
+		for i := range out {
+			out[i] = '•'
+		}
+		return out, 0, 0
+	}
+	lo, hi := e.selRange()
+	out = make([]rune, 0, n-(hi-lo)+len(e.imeComp))
+	out = append(out, e.runes[:lo]...)
+	compStart = len(out)
+	out = append(out, e.imeComp...)
+	compLen = len(e.imeComp)
+	out = append(out, e.runes[hi:]...)
+	if mask {
+		for i := range out {
+			out[i] = '•'
+		}
+	}
+	return out, compStart, compLen
+}
+
+func (e *Editor) ensureLayout(dev *gfx.Device, th *theme.Theme) *com.IDWriteTextLayout {
+	if dev == nil {
+		return nil
+	}
+	vp := e.textViewport()
+	maxW := vp.W
+	if !e.cfg.Multiline {
+		maxW = 100000 // single line extends horizontally
+	}
+	disp, compStart, compLen := e.displayRunes()
+	key := string(disp)
+	if e.layout != nil &&
+		e.layoutKey == key &&
+		math.Abs(float64(e.layoutW-maxW)) < 0.5 &&
+		e.layoutSize == e.cfg.FontSize &&
+		e.layoutFam == th.FontSans &&
+		e.layoutEpoch == dev.Epoch() {
+		return e.layout
+	}
+	com.Release(&e.layout)
+
+	style := gfx.TextStyle{
+		Family:      th.FontSans,
+		Size:        e.cfg.FontSize,
+		Weight:      com.DWRITE_FONT_WEIGHT_REGULAR,
+		Wrap:        e.cfg.Multiline,
+		LineSpacing: e.cfg.FontSize * theme.LineHeight,
+	}
+	tf, err := dev.TextFormat(style)
+	if err != nil {
+		return nil
+	}
+	u16 := utf16.Encode(disp)
+	tl, err := dev.DWrite.CreateTextLayoutUTF16(u16, tf, maxW, 100000)
+	if err != nil {
+		return nil
+	}
+	if compLen > 0 {
+		uStart := runeIndexToUTF16(disp, compStart)
+		uEnd := runeIndexToUTF16(disp, compStart+compLen)
+		tl.SetUnderline(true, uStart, uEnd-uStart)
+	}
+	if m, err := tl.GetMetrics(); err == nil {
+		e.contentH = max(m.Height, e.cfg.FontSize*theme.LineHeight)
+		e.lineH = e.cfg.FontSize * theme.LineHeight
+	}
+	e.layout = tl
+	e.layoutKey = key
+	e.layoutW = maxW
+	e.layoutSize = e.cfg.FontSize
+	e.layoutFam = th.FontSans
+	e.layoutEpoch = dev.Epoch()
+	if e.cfg.Multiline {
+		e.scroller.SetBounds(e.contentH, vp.H)
+	}
+	return e.layout
+}
+
+// MeasureHeight returns the natural content height (DIP) for auto-sizing multiline popups.
+func (e *Editor) MeasureHeight(dev *gfx.Device, th *theme.Theme, width float32) float32 {
+	old := e.bounds
+	e.bounds = gfx.Rect{W: width, H: 10000}
+	e.ensureLayout(dev, th)
+	e.bounds = old
+	padY := float32(12)
+	if e.cfg.Borderless {
+		padY = 4
+	}
+	return e.contentH + padY
+}
+
+func (e *Editor) caretOriginDIP(dev *gfx.Device, th *theme.Theme) (x, y, h float32) {
+	vp := e.textViewport()
+	tl := e.ensureLayout(dev, th)
+	disp, compStart, compLen := e.displayRunes()
+	caretIdx := e.caret
+	if compLen > 0 {
+		caretIdx = compStart + min(e.imeCursor, compLen)
+	}
+	uPos := runeIndexToUTF16(disp, caretIdx)
+	if tl != nil {
+		cx, cy, hm, err := tl.HitTestTextPosition(uPos, false)
+		if err == nil {
+			lineH := hm.Height
+			if lineH < 8 {
+				lineH = e.lineH
+			}
+			if !e.cfg.Multiline {
+				return vp.X + cx - e.scrollX, vp.Y + (vp.H-lineH)*0.5, lineH
+			}
+			return vp.X + cx, vp.Y + cy - e.scroller.Offset(), lineH
+		}
+	}
+	if !e.cfg.Multiline {
+		return vp.X, vp.Y + (vp.H-e.lineH)*0.5, e.lineH
+	}
+	return vp.X, vp.Y, e.lineH
+}
+
+func (e *Editor) keepCaretVisible(dev *gfx.Device, th *theme.Theme, now time.Time) {
+	vp := e.textViewport()
+	tl := e.ensureLayout(dev, th)
+	if tl == nil {
+		return
+	}
+	disp, compStart, compLen := e.displayRunes()
+	caretIdx := e.caret
+	if compLen > 0 {
+		caretIdx = compStart + min(e.imeCursor, compLen)
+	}
+	cx, cy, hm, err := tl.HitTestTextPosition(runeIndexToUTF16(disp, caretIdx), false)
+	if err != nil {
+		return
+	}
+	if !e.cfg.Multiline {
+		if cx-e.scrollX > vp.W-4 {
+			e.scrollX = cx - vp.W + 8
+		} else if cx-e.scrollX < 0 {
+			e.scrollX = max(0, cx-8)
+		}
+		return
+	}
+	e.scroller.SetBounds(e.contentH, vp.H)
+	e.scroller.EnsureVisible(cy, cy+max(hm.Height, e.lineH), true, now, th.ReducedMotion)
+}
+
+func (e *Editor) syncIMECaret(win *host.Window) {
+	if win == nil || !e.focused || e.cfg.ReadOnly {
+		return
+	}
+	x, y, h := e.caretOriginDIP(host.Device(), theme.Current())
+	win.SetIMECaretDIP(x, y, h)
+}
+
+func (e *Editor) pushUndo() {
+	if len(e.undoStack) >= 100 {
+		copy(e.undoStack, e.undoStack[1:])
+		e.undoStack = e.undoStack[:99]
+	}
+	e.undoStack = append(e.undoStack, undoSnap{text: string(e.runes), caret: e.caret, anch: e.anchor})
+	e.redoStack = nil
+}
+
+func (e *Editor) replaceSelection(insert string, recordUndo bool) {
+	if e.cfg.ReadOnly {
+		return
+	}
+	if !e.cfg.Multiline {
+		insert = strings.ReplaceAll(strings.ReplaceAll(insert, "\r\n", " "), "\n", " ")
+	} else {
+		insert = strings.ReplaceAll(strings.ReplaceAll(insert, "\r\n", "\n"), "\r", "\n")
+	}
+	if recordUndo {
+		e.pushUndo()
+	}
+	lo, hi := e.selRange()
+	ins := []rune(insert)
+	next := make([]rune, 0, len(e.runes)-(hi-lo)+len(ins))
+	next = append(next, e.runes[:lo]...)
+	next = append(next, ins...)
+	next = append(next, e.runes[hi:]...)
+	e.runes = next
+	e.caret = lo + len(ins)
+	e.anchor = e.caret
+	e.invalidateLayout()
+	e.resetBlink()
+	if e.cfg.OnChange != nil {
+		e.cfg.OnChange(string(e.runes))
+	}
+}
+
+func (e *Editor) hitIndex(dev *gfx.Device, th *theme.Theme, x, y float32) int {
+	vp := e.textViewport()
+	tl := e.ensureLayout(dev, th)
+	if tl == nil {
+		return len(e.runes)
+	}
+	lx := x - vp.X + e.scrollX
+	ly := y - vp.Y + e.scroller.Offset()
+	if !e.cfg.Multiline {
+		ly = e.lineH * 0.5
+	}
+	trailing, _, m, err := tl.HitTestPoint(lx, ly)
+	if err != nil {
+		return len(e.runes)
+	}
+	uPos := m.TextPosition
+	if trailing {
+		uPos += m.Length
+	}
+	disp, _, _ := e.displayRunes()
+	idx := utf16IndexToRune(disp, uPos)
+	if idx > len(e.runes) {
+		idx = len(e.runes)
+	}
+	return idx
+}
+
+// HandleEvent processes mouse, wheel, keyboard, and IME events.
+// Returns (consumed, needRedraw).
+func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (consumed, dirty bool) {
+	now := time.Now()
+	vp := e.textViewport()
+	btnR := e.trailingBtnRect()
+
+	switch ev.Kind {
+	case host.EventMouseMove:
+		inBox := e.bounds.Contains(ev.X, ev.Y)
+		if inBox != e.hovered {
+			e.hovered = inBox
+			target := float32(0)
+			if inBox {
+				target = 1
+			}
+			e.hoverAnim.To(target, motion.DurHover, motion.FluentDecel, th.ReducedMotion)
+			dirty = true
+		}
+		if e.hasClearBtn() {
+			ch := btnR.Contains(ev.X, ev.Y)
+			if ch != e.clearHot {
+				e.clearHot = ch
+				dirty = true
+			}
+		} else if e.cfg.PasswordEye {
+			eh := btnR.Contains(ev.X, ev.Y)
+			if eh != e.eyeHot {
+				e.eyeHot = eh
+				dirty = true
+			}
+		}
+		if e.cfg.Multiline {
+			thumb, hasBar := e.scroller.ThumbRect(vp)
+			nearBar := hasBar && ev.X >= thumb.X-8 && ev.X <= e.bounds.Right() && ev.Y >= vp.Y && ev.Y <= vp.Bottom()
+			if e.scroller.SetBarHovered(nearBar, now, th.ReducedMotion) {
+				dirty = true
+			}
+		}
+		if e.dragging {
+			e.caret = e.hitIndex(host.Device(), th, ev.X, ev.Y)
+			e.keepCaretVisible(host.Device(), th, now)
+			e.resetBlink()
+			return true, true
+		}
+		if inBox {
+			if win != nil {
+				if (e.hasClearBtn() || e.cfg.PasswordEye) && btnR.Contains(ev.X, ev.Y) {
+					win.SetCursor(host.CursorHand)
+				} else {
+					win.SetCursor(host.CursorIBeam)
+				}
+			}
+			return true, dirty
+		}
+
+	case host.EventMouseLeave:
+		if e.hovered || e.clearHot || e.eyeHot {
+			e.hovered, e.clearHot, e.eyeHot = false, false, false
+			e.hoverAnim.To(0, motion.DurHoverOut, motion.FluentDecel, th.ReducedMotion)
+			dirty = true
+		}
+		if e.scroller.SetBarHovered(false, now, th.ReducedMotion) {
+			dirty = true
+		}
+
+	case host.EventMouseDown:
+		if ev.Button != host.ButtonLeft {
+			return false, false
+		}
+		if !e.bounds.Contains(ev.X, ev.Y) {
+			return false, false
+		}
+		if e.hasClearBtn() && btnR.Contains(ev.X, ev.Y) {
+			e.pushUndo()
+			e.runes = nil
+			e.caret, e.anchor = 0, 0
+			e.scrollX = 0
+			e.invalidateLayout()
+			e.Focus(win, true, th.ReducedMotion)
+			if e.cfg.OnChange != nil {
+				e.cfg.OnChange("")
+			}
+			return true, true
+		}
+		if e.cfg.PasswordEye && btnR.Contains(ev.X, ev.Y) {
+			e.revealPwd = !e.revealPwd
+			e.invalidateLayout()
+			return true, true
+		}
+		e.Focus(win, true, th.ReducedMotion)
+		idx := e.hitIndex(host.Device(), th, ev.X, ev.Y)
+		if now.Sub(e.lastClickAt) < 420*time.Millisecond {
+			e.clickCount++
+		} else {
+			e.clickCount = 1
+		}
+		e.lastClickAt = now
+
+		switch e.clickCount {
+		case 2:
+			e.selectWordAt(idx)
+		case 3:
+			e.selectLineAt(idx)
+			e.clickCount = 0
+		default:
+			e.caret = idx
+			if !ev.Mods.Shift {
+				e.anchor = idx
+			}
+			e.dragging = true
+			if win != nil {
+				win.SetCapture()
+			}
+		}
+		e.resetBlink()
+		e.syncIMECaret(win)
+		return true, true
+
+	case host.EventMouseDoubleClick:
+		if ev.Button == host.ButtonLeft && e.bounds.Contains(ev.X, ev.Y) {
+			e.Focus(win, true, th.ReducedMotion)
+			e.selectWordAt(e.hitIndex(host.Device(), th, ev.X, ev.Y))
+			e.resetBlink()
+			return true, true
+		}
+
+	case host.EventMouseUp:
+		if e.dragging && ev.Button == host.ButtonLeft {
+			e.dragging = false
+			if win != nil {
+				win.ReleaseCapture()
+			}
+			return true, true
+		}
+
+	case host.EventMouseWheel:
+		if e.cfg.Multiline && !ev.Horizontal && e.bounds.Contains(ev.X, ev.Y) && e.scroller.MaxOffset() > 0 {
+			e.scroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
+			return true, true
+		}
+
+	case host.EventIMEStart:
+		if e.focused && !e.cfg.ReadOnly {
+			e.syncIMECaret(win)
+			return true, true
+		}
+
+	case host.EventIMEUpdate:
+		if e.focused && !e.cfg.ReadOnly {
+			e.imeComp = []rune(ev.Text)
+			e.imeCursor = ev.CursorPos
+			e.invalidateLayout()
+			e.keepCaretVisible(host.Device(), th, now)
+			e.syncIMECaret(win)
+			e.resetBlink()
+			return true, true
+		}
+
+	case host.EventIMECommit:
+		if e.focused && !e.cfg.ReadOnly {
+			e.imeComp = nil
+			e.imeCursor = 0
+			if ev.Text != "" {
+				e.replaceSelection(ev.Text, true)
+			} else {
+				e.invalidateLayout()
+			}
+			e.keepCaretVisible(host.Device(), th, now)
+			e.syncIMECaret(win)
+			return true, true
+		}
+
+	case host.EventIMEEnd:
+		if len(e.imeComp) > 0 {
+			e.imeComp = nil
+			e.imeCursor = 0
+			e.invalidateLayout()
+			return true, true
+		}
+
+	case host.EventChar:
+		if !e.focused || e.cfg.ReadOnly || ev.Mods.Ctrl || ev.Mods.Alt {
+			return false, false
+		}
+		if ev.Rune < 0x20 || ev.Rune == 0x7F {
+			return false, false
+		}
+		e.replaceSelection(string(ev.Rune), true)
+		e.keepCaretVisible(host.Device(), th, now)
+		e.syncIMECaret(win)
+		return true, true
+
+	case host.EventKeyDown:
+		if !e.focused {
+			return false, false
+		}
+		return e.handleKeyDown(win, ev, th, now)
+	}
+	return false, dirty
+}
+
+func (e *Editor) handleKeyDown(win *host.Window, ev host.Event, th *theme.Theme, now time.Time) (bool, bool) {
+	// Ctrl shortcuts
+	if ev.Mods.Ctrl && !ev.Mods.Alt {
+		switch ev.VK {
+		case vkA:
+			e.SelectAll()
+			return true, true
+		case vkC:
+			if s := e.SelectedText(); s != "" {
+				writeClipboardAsync(s)
+			}
+			return true, false
+		case vkX:
+			if !e.cfg.ReadOnly {
+				if s := e.SelectedText(); s != "" {
+					writeClipboardAsync(s)
+					e.replaceSelection("", true)
+					e.keepCaretVisible(host.Device(), th, now)
+				}
+				return true, true
+			}
+		case vkV:
+			if !e.cfg.ReadOnly {
+				if s := readClipboardSync(); s != "" {
+					e.replaceSelection(s, true)
+					e.keepCaretVisible(host.Device(), th, now)
+					e.syncIMECaret(win)
+				}
+				return true, true
+			}
+		case vkZ:
+			if !e.cfg.ReadOnly && len(e.undoStack) > 0 {
+				e.redoStack = append(e.redoStack, undoSnap{text: string(e.runes), caret: e.caret, anch: e.anchor})
+				snap := e.undoStack[len(e.undoStack)-1]
+				e.undoStack = e.undoStack[:len(e.undoStack)-1]
+				e.runes = []rune(snap.text)
+				e.caret, e.anchor = snap.caret, snap.anch
+				e.invalidateLayout()
+				e.keepCaretVisible(host.Device(), th, now)
+				if e.cfg.OnChange != nil {
+					e.cfg.OnChange(snap.text)
+				}
+				return true, true
+			}
+		case vkY:
+			if !e.cfg.ReadOnly && len(e.redoStack) > 0 {
+				e.undoStack = append(e.undoStack, undoSnap{text: string(e.runes), caret: e.caret, anch: e.anchor})
+				snap := e.redoStack[len(e.redoStack)-1]
+				e.redoStack = e.redoStack[:len(e.redoStack)-1]
+				e.runes = []rune(snap.text)
+				e.caret, e.anchor = snap.caret, snap.anch
+				e.invalidateLayout()
+				e.keepCaretVisible(host.Device(), th, now)
+				if e.cfg.OnChange != nil {
+					e.cfg.OnChange(snap.text)
+				}
+				return true, true
+			}
+		}
+	}
+
+	switch ev.VK {
+	case vkEscape:
+		if e.cfg.OnEscape != nil {
+			e.cfg.OnEscape()
+			return true, true
+		}
+		return false, false
+
+	case vkReturn:
+		if e.cfg.Multiline {
+			if !e.cfg.ReadOnly {
+				e.replaceSelection("\n", true)
+				e.keepCaretVisible(host.Device(), th, now)
+				e.syncIMECaret(win)
+				return true, true
+			}
+		} else if e.cfg.OnSubmit != nil {
+			e.cfg.OnSubmit(e.Text())
+			return true, true
+		}
+
+	case vkBack:
+		if e.cfg.ReadOnly {
+			return true, false
+		}
+		if e.HasSelection() {
+			e.replaceSelection("", true)
+		} else if e.caret > 0 {
+			prev := e.caret - 1
+			if ev.Mods.Ctrl {
+				prev = prevWordBoundary(e.runes, e.caret)
+			}
+			e.anchor = prev
+			e.replaceSelection("", true)
+		}
+		e.keepCaretVisible(host.Device(), th, now)
+		e.syncIMECaret(win)
+		return true, true
+
+	case vkDelete:
+		if e.cfg.ReadOnly {
+			return true, false
+		}
+		if e.HasSelection() {
+			e.replaceSelection("", true)
+		} else if e.caret < len(e.runes) {
+			next := e.caret + 1
+			if ev.Mods.Ctrl {
+				next = nextWordBoundary(e.runes, e.caret)
+			}
+			e.anchor = next
+			e.replaceSelection("", true)
+		}
+		e.keepCaretVisible(host.Device(), th, now)
+		e.syncIMECaret(win)
+		return true, true
+
+	case vkLeft:
+		if e.HasSelection() && !ev.Mods.Shift {
+			lo, _ := e.selRange()
+			e.caret = lo
+		} else if ev.Mods.Ctrl {
+			e.caret = prevWordBoundary(e.runes, e.caret)
+		} else if e.caret > 0 {
+			e.caret--
+		}
+		if !ev.Mods.Shift {
+			e.anchor = e.caret
+		}
+		e.resetBlink()
+		e.keepCaretVisible(host.Device(), th, now)
+		e.syncIMECaret(win)
+		return true, true
+
+	case vkRight:
+		if e.HasSelection() && !ev.Mods.Shift {
+			_, hi := e.selRange()
+			e.caret = hi
+		} else if ev.Mods.Ctrl {
+			e.caret = nextWordBoundary(e.runes, e.caret)
+		} else if e.caret < len(e.runes) {
+			e.caret++
+		}
+		if !ev.Mods.Shift {
+			e.anchor = e.caret
+		}
+		e.resetBlink()
+		e.keepCaretVisible(host.Device(), th, now)
+		e.syncIMECaret(win)
+		return true, true
+
+	case vkHome:
+		if e.cfg.Multiline && !ev.Mods.Ctrl {
+			e.caret = lineStart(e.runes, e.caret)
+		} else {
+			e.caret = 0
+		}
+		if !ev.Mods.Shift {
+			e.anchor = e.caret
+		}
+		e.resetBlink()
+		e.keepCaretVisible(host.Device(), th, now)
+		e.syncIMECaret(win)
+		return true, true
+
+	case vkEnd:
+		if e.cfg.Multiline && !ev.Mods.Ctrl {
+			e.caret = lineEnd(e.runes, e.caret)
+		} else {
+			e.caret = len(e.runes)
+		}
+		if !ev.Mods.Shift {
+			e.anchor = e.caret
+		}
+		e.resetBlink()
+		e.keepCaretVisible(host.Device(), th, now)
+		e.syncIMECaret(win)
+		return true, true
+
+	case vkUp, vkDown:
+		if !e.cfg.Multiline {
+			return false, false
+		}
+		x, y, h := e.caretOriginDIP(host.Device(), th)
+		dy := -h
+		if ev.VK == vkDown {
+			dy = h
+		}
+		e.caret = e.hitIndex(host.Device(), th, x, y+h*0.5+dy)
+		if !ev.Mods.Shift {
+			e.anchor = e.caret
+		}
+		e.resetBlink()
+		e.keepCaretVisible(host.Device(), th, now)
+		e.syncIMECaret(win)
+		return true, true
+
+	case vkPrior, vkNext:
+		if !e.cfg.Multiline {
+			return false, false
+		}
+		vp := e.textViewport()
+		delta := -vp.H * 0.85
+		if ev.VK == vkNext {
+			delta = vp.H * 0.85
+		}
+		e.scroller.ScrollTo(e.scroller.Target()+delta, true, now, th.ReducedMotion)
+		return true, true
+	}
+	return false, false
+}
+
+// Draw renders the Fluent input chrome, text, selection, IME underline, caret,
+// and overlay scrollbar. Returns keepAnimating.
+func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
+	if e.bounds.Empty() {
+		return false
+	}
+	pal := th.Palette
+	keep := false
+
+	focusProg, fa := e.focusBar.Sample(now)
+	hoverProg, ha := e.hoverAnim.Sample(now)
+	scrollY, sa := e.scroller.Update(now)
+	if fa || ha || sa {
+		keep = true
+	}
+
+	// 1. Control surface & border
+	if !e.cfg.Borderless {
+		bg := pal.Control.Lerp(pal.ControlHover, hoverProg)
+		if e.focused {
+			bg = pal.LayerStrong
+		}
+		bevel := pal.Bevel
+		if e.focused {
+			bevel = gfx.Color{}
+		}
+		c.DrawFluentSurface(e.bounds, theme.RadiusControl, bg, pal.Stroke, bevel, th.Dark)
+	}
+
+	// 2. Leading icon (e.g. search magnifying glass)
+	if e.cfg.LeadingIcon != icons.None {
+		icR := gfx.Rect{X: e.bounds.X + 10, Y: e.bounds.Y + (e.bounds.H-15)*0.5, W: 15, H: 15}
+		icCol := pal.Ink3
+		if e.focused {
+			icCol = pal.Accent
+		}
+		icons.Draw(c, e.cfg.LeadingIcon, icR, icCol)
+	}
+
+	// 3. Text viewport (clipped)
+	vp := e.textViewport()
+	tl := e.ensureLayout(c.Device(), th)
+
+	c.PushClip(vp)
+	originY := vp.Y - scrollY
+	if !e.cfg.Multiline {
+		originY = vp.Y + (vp.H-e.lineH)*0.5
+	}
+	originX := vp.X - e.scrollX
+
+	// Placeholder
+	if len(e.runes) == 0 && len(e.imeComp) == 0 && e.cfg.Placeholder != "" {
+		c.DrawText(e.cfg.Placeholder, gfx.Rect{X: vp.X, Y: originY, W: vp.W, H: max(e.lineH, vp.H)}, gfx.TextStyle{
+			Family:      th.FontSans,
+			Size:        e.cfg.FontSize,
+			Wrap:        e.cfg.Multiline,
+			Ellipsis:    !e.cfg.Multiline,
+			LineSpacing: e.cfg.FontSize * theme.LineHeight,
+		}, pal.Ink3)
+	}
+
+	// Selection rectangles
+	if e.HasSelection() && tl != nil && len(e.imeComp) == 0 {
+		lo, hi := e.selRange()
+		disp, _, _ := e.displayRunes()
+		uLo := runeIndexToUTF16(disp, lo)
+		uHi := runeIndexToUTF16(disp, hi)
+		if rects, err := tl.HitTestTextRange(uLo, uHi-uLo, originX, originY); err == nil {
+			for _, rm := range rects {
+				w := rm.Width
+				if w < 4 {
+					w = 4
+				}
+				c.FillRoundedRect(gfx.Rect{X: rm.Left, Y: rm.Top + 1, W: w, H: max(rm.Height-2, 4)}, 2, pal.SelectionTextBg)
+			}
+		}
+	}
+
+	// Text content
+	if tl != nil && (len(e.runes) > 0 || len(e.imeComp) > 0) {
+		c.DrawTextLayout(gfx.Point{X: originX, Y: originY}, tl, pal.Ink)
+	}
+
+	// Caret (blinks smoothly at 530ms half-period when focused and editable)
+	if e.focused && !e.cfg.ReadOnly {
+		elapsed := now.Sub(e.blinkBase)
+		phase := (elapsed / (530 * time.Millisecond)) % 2
+		if phase == 0 {
+			cx, cy, ch := e.caretOriginDIP(c.Device(), th)
+			c.FillRoundedRect(gfx.Rect{X: cx, Y: cy + 1, W: 1.5, H: max(ch-2, 10)}, 0.75, pal.Accent)
+		}
+		// Keep gentle blink cadence only while focused.
+		// Note: we don't spin VSync every frame for a 530ms blink unless another
+		// animation is active; window triggers blink invalidation on timer if needed.
+	}
+	c.PopClip()
+
+	// 4. Trailing clear / password visibility button
+	if e.hasClearBtn() {
+		br := e.trailingBtnRect()
+		if e.clearHot {
+			c.FillRoundedRect(br, 4, pal.HoverStrong)
+		}
+		icons.Draw(c, icons.Close, br.Inset(5, 5), pal.Ink2)
+	} else if e.cfg.PasswordEye {
+		br := e.trailingBtnRect()
+		if e.eyeHot {
+			c.FillRoundedRect(br, 4, pal.HoverStrong)
+		}
+		ic := icons.Eye
+		if e.revealPwd {
+			ic = icons.EyeOff
+		}
+		icons.Draw(c, ic, br.Inset(4, 4), pal.Ink2)
+	}
+
+	// 5. Fluent animated focus accent bar (expands from center outward)
+	if !e.cfg.Borderless && focusProg > 0.01 {
+		barW := (e.bounds.W - 6) * focusProg
+		barX := e.bounds.X + (e.bounds.W-barW)*0.5
+		c.FillRoundedRect(gfx.Rect{X: barX, Y: e.bounds.Bottom() - 2, W: barW, H: 2}, 1, pal.Accent)
+	}
+
+	// 6. Multiline overlay scrollbar
+	if e.cfg.Multiline {
+		if thumb, ok := e.scroller.ThumbRect(vp); ok {
+			op, _ := e.scroller.BarState()
+			col := pal.ScrollThumb
+			if thumb.W > 5 {
+				col = pal.ScrollThumbHover
+			}
+			c.FillRoundedRect(thumb, thumb.W*0.5, col.MulAlpha(op))
+		}
+	}
+
+	return keep
+}
+
+func (e *Editor) selectWordAt(idx int) {
+	if len(e.runes) == 0 {
+		return
+	}
+	idx = min(max(idx, 0), len(e.runes)-1)
+	cls := charClass(e.runes[idx])
+	lo, hi := idx, idx+1
+	for lo > 0 && charClass(e.runes[lo-1]) == cls {
+		lo--
+	}
+	for hi < len(e.runes) && charClass(e.runes[hi]) == cls {
+		hi++
+	}
+	e.anchor, e.caret = lo, hi
+}
+
+func (e *Editor) selectLineAt(idx int) {
+	e.anchor = lineStart(e.runes, idx)
+	e.caret = lineEnd(e.runes, idx)
+}
+
+func charClass(r rune) int {
+	switch {
+	case unicode.IsSpace(r):
+		return 0
+	case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_':
+		return 1
+	default:
+		return 2
+	}
+}
+
+func prevWordBoundary(rs []rune, i int) int {
+	if i <= 0 {
+		return 0
+	}
+	i--
+	for i > 0 && unicode.IsSpace(rs[i]) {
+		i--
+	}
+	cls := charClass(rs[i])
+	for i > 0 && charClass(rs[i-1]) == cls {
+		i--
+	}
+	return i
+}
+
+func nextWordBoundary(rs []rune, i int) int {
+	n := len(rs)
+	if i >= n {
+		return n
+	}
+	cls := charClass(rs[i])
+	for i < n && charClass(rs[i]) == cls {
+		i++
+	}
+	for i < n && unicode.IsSpace(rs[i]) {
+		i++
+	}
+	return i
+}
+
+func lineStart(rs []rune, i int) int {
+	for i > 0 && rs[i-1] != '\n' {
+		i--
+	}
+	return i
+}
+
+func lineEnd(rs []rune, i int) int {
+	for i < len(rs) && rs[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+func runeIndexToUTF16(rs []rune, idx int) uint32 {
+	if idx > len(rs) {
+		idx = len(rs)
+	}
+	var u uint32
+	for _, r := range rs[:idx] {
+		if r > 0xFFFF {
+			u += 2
+		} else {
+			u++
+		}
+	}
+	return u
+}
+
+func utf16IndexToRune(rs []rune, uTarget uint32) int {
+	var u uint32
+	for i, r := range rs {
+		if u >= uTarget {
+			return i
+		}
+		if r > 0xFFFF {
+			u += 2
+		} else {
+			u++
+		}
+	}
+	return len(rs)
+}
+
+func writeClipboardAsync(s string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		_ = winclip.SetText(ctx, s, winclip.WriteOptions{})
+	}()
+}
+
+func readClipboardSync() string {
+	ch := make(chan string, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		s, _ := winclip.Text(ctx)
+		ch <- s
+	}()
+	return <-ch
+}

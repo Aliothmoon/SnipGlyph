@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/tailscale/walk"
 	"github.com/tailscale/win"
 	"golang.org/x/sys/windows"
 
@@ -141,9 +140,8 @@ type App struct {
 	histq    chan func()    // writes, run in order by one goroutine
 	histDone chan struct{}
 
-	// Open windows, nil when closed. UI thread only.
-	settingsWin *ui.Settings
-	histWin     *ui.HistoryWindow
+	// Single unified Argus-style application workspace. UI thread only.
+	workspace *ui.Workspace
 
 	clipboard
 }
@@ -158,11 +156,10 @@ func (a *App) currentOCRDir() string {
 // Run starts the tray app and blocks until the user exits. It must be called
 // from the main goroutine.
 func Run(opts Options) error {
-	walkApp, err := walk.InitApp()
-	if err != nil {
+	if err := ui.Init(); err != nil {
 		return fmt.Errorf("init UI: %w", err)
 	}
-	walkApp.SetProductName("SnipGlyph")
+	defer ui.Shutdown()
 
 	a := &App{opts: opts}
 	a.ocrDir.Store("")
@@ -177,6 +174,7 @@ func Run(opts Options) error {
 		}
 	}
 
+	var err error
 	if a.hk, err = hotkey.NewManager(); err != nil {
 		return fmt.Errorf("start hotkey manager: %w", err)
 	}
@@ -195,7 +193,13 @@ func Run(opts Options) error {
 	if a.tray, err = ui.NewTray("SnipGlyph", a.menu()); err != nil {
 		return fmt.Errorf("create tray icon: %w", err)
 	}
+	a.tray.SetPrimaryAction(a.toggleWorkspace)
 	defer a.tray.Dispose()
+	defer func() {
+		if a.workspace != nil {
+			a.workspace.Dispose()
+		}
+	}()
 
 	if inst, err := ocr.LocateWith(ocr.LocateOptions{
 		ExeDir:    filepath.Dir(opts.Exe),
@@ -214,15 +218,15 @@ func Run(opts Options) error {
 			a.trigger(Action(id))
 		}
 	}()
-	// Made ahead, once the message loop runs, so the hotkey only shows it.
-	walkApp.Synchronize(func() {
-		if err := a.makeClipPanel(); err != nil {
-			slog.Error("make clipboard panel", "err", err)
+	// Pre-create the unified Workspace once the message loop runs so Alt+V and tray clicks respond instantaneously.
+	ui.Post(func() {
+		if err := a.ensureWorkspace(); err != nil {
+			slog.Error("make unified workspace", "err", err)
 		}
 	})
 
 	slog.Info("ready", "lang", i18n.Active(), "portable", opts.Portable)
-	walkApp.Run()
+	ui.Run()
 	slog.Info("exiting")
 	return nil
 }
@@ -238,6 +242,7 @@ func (a *App) loadConfig() error {
 	}
 	a.cfg = cfg
 	i18n.Set(i18n.Parse(cfg.Language))
+	ui.ApplyAppearance(cfg.Appearance)
 	a.ocrDir.Store(cfg.OCR.Dir)
 
 	if errors.Is(err, config.ErrSecretUnreadable) {
@@ -255,13 +260,11 @@ func (a *App) loadConfig() error {
 	return nil
 }
 
-// applyLanguageChange rebuilds long-lived UI windows after the UI language
-// changes. UI thread only.
+// applyLanguageChange updates the unified Workspace in-place after the UI
+// language changes. UI thread only.
 func (a *App) applyLanguageChange() {
-	a.rebuildClipPanel()
-	if a.histWin != nil {
-		a.histWin.Close()
-		a.openHistoryWindow()
+	if a.workspace != nil {
+		a.workspace.ReloadLabels()
 	}
 }
 
@@ -310,6 +313,8 @@ func (a *App) menu() []ui.MenuItem {
 		return it
 	}
 	return []ui.MenuItem{
+		{Text: tr.TrayOpenMain, Primary: true, OnClick: func() { a.openWorkspacePage(ui.PageClipboard) }},
+		{},
 		item(ScreenshotOCR),
 		item(SilentOCR),
 		item(ScreenshotTranslate),
@@ -323,7 +328,7 @@ func (a *App) menu() []ui.MenuItem {
 		{Text: tr.TrayOpenConfigDir, OnClick: func() { openPath(a.opts.ConfigDir) }},
 		{Text: tr.TrayOpenLogDir, OnClick: func() { openPath(a.opts.LogDir) }},
 		{},
-		{Text: tr.TrayExit, OnClick: func() { walk.App().Exit(0) }},
+		{Text: tr.TrayExit, OnClick: func() { ui.Exit(0) }},
 	}
 }
 
@@ -347,13 +352,14 @@ func (a *App) reload() {
 	if err := a.tray.SetMenu(a.menu()); err != nil {
 		slog.Error("rebuild tray menu", "err", err)
 	}
-	if i18n.Active() != prevLang {
-		a.applyLanguageChange()
-	} else if a.histWin != nil {
-		a.histWin.SetRecording(a.cfg.History.Enabled)
-	}
 	if p := a.applyClipboard(); p != "" {
 		problems = append(problems, p)
+	}
+	if a.workspace != nil {
+		a.workspace.SyncRecording(a.cfg.Clipboard.Enabled, a.cfg.History.Enabled)
+		if i18n.Active() != prevLang {
+			a.workspace.ReloadLabels()
+		}
 	}
 	tr := i18n.Current()
 	switch {

@@ -1,0 +1,194 @@
+//go:build windows
+
+package com
+
+import (
+	"math"
+	"testing"
+	"unicode/utf16"
+)
+
+func TestDirectXDirect2DDirectWriteCOM(t *testing.T) {
+	d3dDev, d3dCtx, isWarp, err := CreateD3D11Device(false)
+	if err != nil {
+		t.Fatalf("CreateD3D11Device: %v", err)
+	}
+	defer Release(&d3dDev)
+	defer Release(&d3dCtx)
+	t.Logf("D3D11 created (warp=%v)", isWarp)
+
+	dxgiDev, err := d3dDev.QueryDXGIDevice()
+	if err != nil {
+		t.Fatalf("QueryDXGIDevice: %v", err)
+	}
+	defer Release(&dxgiDev)
+
+	dxgiFactory, err := CreateDXGIFactory2()
+	if err != nil {
+		t.Fatalf("CreateDXGIFactory2: %v", err)
+	}
+	defer Release(&dxgiFactory)
+
+	dcompDev, err := DCompositionCreateDevice(dxgiDev)
+	if err != nil {
+		t.Fatalf("DCompositionCreateDevice: %v", err)
+	}
+	defer Release(&dcompDev)
+
+	vis, err := dcompDev.CreateVisual()
+	if err != nil {
+		t.Fatalf("CreateVisual: %v", err)
+	}
+	defer Release(&vis)
+
+	d2dFactory, err := D2D1CreateFactory1(D2D1_FACTORY_TYPE_SINGLE_THREADED)
+	if err != nil {
+		t.Fatalf("D2D1CreateFactory1: %v", err)
+	}
+	defer Release(&d2dFactory)
+
+	d2dDev, err := d2dFactory.CreateDevice(dxgiDev)
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	defer Release(&d2dDev)
+
+	dc, err := d2dDev.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+	if err != nil {
+		t.Fatalf("CreateDeviceContext: %v", err)
+	}
+	defer Release(&dc)
+
+	// Verify offscreen bitmap target + float ABI (SetDpi, SetOpacity, GetColor struct return, DrawRoundedRectangle).
+	props := D2D1_BITMAP_PROPERTIES1{
+		PixelFormat: D2D1_PIXEL_FORMAT{
+			Format:    DXGI_FORMAT_B8G8R8A8_UNORM,
+			AlphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+		},
+		DpiX:          96,
+		DpiY:          96,
+		BitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+	}
+	target, err := dc.CreateBitmap1(D2D1_SIZE_U{Width: 256, Height: 128}, nil, 0, &props)
+	if err != nil {
+		t.Fatalf("CreateBitmap1: %v", err)
+	}
+	defer Release(&target)
+
+	if sz := target.GetPixelSize(); sz.Width != 256 || sz.Height != 128 {
+		t.Fatalf("GetPixelSize() = %+v, want 256x128", sz)
+	}
+
+	dc.SetTarget(target)
+	dc.SetDpi(144, 144)
+	dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE)
+
+	wantColor := D2D1_COLOR_F{R: 0.25, G: 0.5, B: 0.75, A: 0.9}
+	brush, err := dc.CreateSolidColorBrush(wantColor)
+	if err != nil {
+		t.Fatalf("CreateSolidColorBrush: %v", err)
+	}
+	defer Release(&brush)
+	brush.SetOpacity(0.85)
+	gotColor := brush.GetColor()
+	if math.Abs(float64(gotColor.R-wantColor.R)) > 1e-4 || math.Abs(float64(gotColor.A-wantColor.A)) > 1e-4 {
+		t.Fatalf("GetColor() = %+v, want %+v", gotColor, wantColor)
+	}
+
+	// Verify DirectWrite float arguments + float return + HitTest + Typography.
+	dwFactory, err := DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+	if err != nil {
+		t.Fatalf("DWriteCreateFactory: %v", err)
+	}
+	defer Release(&dwFactory)
+
+	rp, err := dwFactory.CreateRenderingParams()
+	if err != nil {
+		t.Fatalf("CreateRenderingParams: %v", err)
+	}
+	defer Release(&rp)
+	gamma := rp.GetGamma()
+	if gamma < 1.0 || gamma > 3.0 {
+		t.Fatalf("unexpected default gamma %v", gamma)
+	}
+	customRP, err := dwFactory.CreateCustomRenderingParams(gamma, 0.5, 0.0, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC)
+	if err != nil {
+		t.Fatalf("CreateCustomRenderingParams: %v", err)
+	}
+	defer Release(&customRP)
+	dc.SetTextRenderingParams(customRP)
+
+	tf, err := dwFactory.CreateTextFormat("Segoe UI", DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.0, "zh-CN")
+	if err != nil {
+		t.Fatalf("CreateTextFormat: %v", err)
+	}
+	defer Release(&tf)
+
+	u16 := utf16.Encode([]rune("Hello SnipGlyph 剪贴板 12345"))
+	tl, err := dwFactory.CreateTextLayoutUTF16(u16, tf, 220, 100)
+	if err != nil {
+		t.Fatalf("CreateTextLayoutUTF16: %v", err)
+	}
+	defer Release(&tl)
+
+	typo, err := dwFactory.CreateTypography()
+	if err != nil {
+		t.Fatalf("CreateTypography: %v", err)
+	}
+	defer Release(&typo)
+	if hr := typo.AddFontFeature(DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1); hr.Failed() {
+		t.Fatalf("AddFontFeature: %v", hr)
+	}
+	if hr := tl.SetTypography(typo, 0, uint32(len(u16))); hr.Failed() {
+		t.Fatalf("SetTypography: %v", hr)
+	}
+
+	m, err := tl.GetMetrics()
+	if err != nil {
+		t.Fatalf("GetMetrics: %v", err)
+	}
+	if m.Width <= 20 || m.Height <= 10 || m.LineCount == 0 {
+		t.Fatalf("unexpected text metrics: %+v", m)
+	}
+
+	x, y, hm, err := tl.HitTestTextPosition(6, false)
+	if err != nil || x <= 10 || hm.Height <= 8 {
+		t.Fatalf("HitTestTextPosition(6) = (%v, %v, %+v, %v)", x, y, hm, err)
+	}
+	ranges, err := tl.HitTestTextRange(0, 5, 0, 0)
+	if err != nil || len(ranges) == 0 || ranges[0].Width <= 10 {
+		t.Fatalf("HitTestTextRange = (%+v, %v)", ranges, err)
+	}
+
+	// Render a rounded card + vector path + DirectWrite text into the target!
+	pathGeo, err := d2dFactory.CreatePathGeometry()
+	if err != nil {
+		t.Fatalf("CreatePathGeometry: %v", err)
+	}
+	defer Release(&pathGeo)
+	sink, err := pathGeo.Open()
+	if err != nil {
+		t.Fatalf("PathGeometry.Open: %v", err)
+	}
+	sink.BeginFigure(D2D1_POINT_2F{X: 10, Y: 10}, D2D1_FIGURE_BEGIN_HOLLOW)
+	sink.AddLine(D2D1_POINT_2F{X: 30, Y: 25})
+	sink.EndFigure(D2D1_FIGURE_END_OPEN)
+	if hr := sink.Close(); hr.Failed() {
+		t.Fatalf("Sink.Close: %v", hr)
+	}
+	Release(&sink)
+
+	dc.BeginDraw()
+	clear := D2D1_COLOR_F{}
+	dc.Clear(&clear)
+	rr := D2D1_ROUNDED_RECT{Rect: D2D1_RECT_F{Left: 8, Top: 8, Right: 200, Bottom: 90}, RadiusX: 8, RadiusY: 8}
+	dc.FillRoundedRectangle(&rr, brush)
+	dc.DrawRoundedRectangle(&rr, brush, 1.0, nil)
+	dc.DrawGeometry(&pathGeo.ID2D1Geometry, brush, 1.5, nil)
+	dc.DrawTextLayout(D2D1_POINT_2F{X: 16, Y: 16}, tl, brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)
+	if hr := dc.EndDraw(); hr.Failed() {
+		t.Fatalf("EndDraw: %v", hr)
+	}
+	dc.SetTarget(nil)
+	t.Logf("Rendered OK! text=%.1fx%.1f lines=%d gamma=%.2f compClock=%v", m.Width, m.Height, m.LineCount, gamma, HasCompositorClock())
+}

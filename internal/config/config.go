@@ -15,12 +15,25 @@ const FileName = "config.json"
 
 type Config struct {
 	// Language sets the UI language: "auto" (follow Windows), "zh-CN", or "en".
-	Language  string    `json:"language"`
-	OCR       OCR       `json:"ocr"`
-	Hotkeys   Hotkeys   `json:"hotkeys"`
-	Translate Translate `json:"translate"`
-	History   History   `json:"history"`
-	Clipboard Clipboard `json:"clipboard"`
+	Language   string     `json:"language"`
+	Appearance Appearance `json:"appearance"`
+	OCR        OCR        `json:"ocr"`
+	Hotkeys    Hotkeys    `json:"hotkeys"`
+	Translate  Translate  `json:"translate"`
+	History    History    `json:"history"`
+	Clipboard  Clipboard  `json:"clipboard"`
+}
+
+// Appearance controls theme, Windows 11 backdrop material, system accent, and animations.
+type Appearance struct {
+	// Theme: "auto" (follow Windows), "light", or "dark".
+	Theme string `json:"theme"`
+	// Backdrop: "mica", "acrylic", or "opaque".
+	Backdrop string `json:"backdrop"`
+	// Accent: "system" (follow Windows accent) or "default".
+	Accent string `json:"accent"`
+	// Animations: "auto" (follow Windows), "on", or "off".
+	Animations string `json:"animations"`
 }
 
 type OCR struct {
@@ -79,6 +92,12 @@ type Hotkeys struct {
 func Default() Config {
 	return Config{
 		Language: "auto",
+		Appearance: Appearance{
+			Theme:      "auto",
+			Backdrop:   "mica",
+			Accent:     "system",
+			Animations: "auto",
+		},
 		Hotkeys: Hotkeys{
 			ScreenshotOCR:       "Win+Alt+Shift+C",
 			SilentOCR:           "Win+Alt+C",

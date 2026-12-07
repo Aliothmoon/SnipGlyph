@@ -1,0 +1,155 @@
+//go:build windows
+
+// Package ui implements SnipGlyph's pure-Go GPU-accelerated Fluent/Mica windows
+// and system tray on top of Direct3D 11, DirectComposition, Direct2D, and DirectWrite.
+package ui
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"log/slog"
+	"strings"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+
+	"SnipGlyph/internal/config"
+	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/winclip"
+)
+
+// Init initializes the single UI thread, GPU pipeline, and message loop.
+func Init() error { return host.Init() }
+
+// Shutdown releases GPU resources after Run exits.
+func Shutdown() { host.Shutdown() }
+
+// Run pumps the Win32 UI message loop until Exit is called.
+func Run() { host.Run() }
+
+// Exit terminates the UI message loop cleanly from any goroutine.
+func Exit(code int) { host.Exit(code) }
+
+// Context returns a context canceled when Exit is called.
+func Context() context.Context { return host.Context() }
+
+// Do runs f synchronously on the UI thread (directly if already on it).
+func Do(f func()) { host.Do(f) }
+
+// Post schedules f asynchronously on the UI thread.
+func Post(f func()) { host.Post(f) }
+
+// ApplyAppearance updates the live theme, backdrop, accent, and animation mode.
+func ApplyAppearance(a config.Appearance) {
+	theme.Configure(theme.Settings{
+		Theme:      theme.Mode(a.Theme),
+		Backdrop:   theme.Backdrop(a.Backdrop),
+		Accent:     theme.AccentMode(a.Accent),
+		Animations: theme.AnimationMode(a.Animations),
+	})
+}
+
+// Rect is an integer pixel rectangle (X, Y, Width, Height) for window placement.
+type Rect struct {
+	X, Y, Width, Height int
+}
+
+// centerIn places a w x h window in the center of work, shrinking if needed.
+func centerIn(work image.Rectangle, w, h int) Rect {
+	w = min(w, work.Dx())
+	h = min(h, work.Dy())
+	return Rect{
+		X:      work.Min.X + (work.Dx()-w)/2,
+		Y:      work.Min.Y + (work.Dy()-h)/2,
+		Width:  w,
+		Height: h,
+	}
+}
+
+// resizeAround resizes b to w x h keeping its center, clamped inside work.
+func resizeAround(b Rect, w, h int, work image.Rectangle) Rect {
+	w = min(w, work.Dx())
+	h = min(h, work.Dy())
+	x := b.X + (b.Width-w)/2
+	y := b.Y + (b.Height-h)/2
+	x = max(work.Min.X, min(x, work.Max.X-w))
+	y = max(work.Min.Y, min(y, work.Max.Y-h))
+	return Rect{X: x, Y: y, Width: w, Height: h}
+}
+
+// growDown resizes b to w x h keeping its top edge, clamped inside work.
+func growDown(b Rect, w, h int, work image.Rectangle) Rect {
+	w = min(w, work.Dx())
+	h = min(h, work.Dy())
+	x := b.X + (b.Width-w)/2
+	x = max(work.Min.X, min(x, work.Max.X-w))
+	y := max(work.Min.Y, min(b.Y, work.Max.Y-h))
+	return Rect{X: x, Y: y, Width: w, Height: h}
+}
+
+func lf(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+}
+
+// ago formats a brief relative timestamp for clipboard items.
+func ago(t, now time.Time) string {
+	tr := i18n.Current()
+	d := now.Sub(t)
+	y1, m1, d1 := t.Date()
+	y2, m2, d2 := now.Date()
+	switch {
+	case d < time.Minute:
+		return tr.AgoJustNow
+	case d < time.Hour:
+		return fmt.Sprintf(tr.AgoMinutes, int(d/time.Minute))
+	case y1 == y2 && m1 == m2 && d1 == d2:
+		return t.Format("15:04")
+	case now.AddDate(0, 0, -1).Format("20060102") == t.Format("20060102"):
+		return fmt.Sprintf(tr.AgoYesterday, t.Format("15:04"))
+	case y1 == y2:
+		return t.Format("01-02")
+	}
+	return t.Format("2006-01-02")
+}
+
+// shortTime formats a translation history entry timestamp.
+func shortTime(t, now time.Time) string {
+	y1, m1, d1 := t.Date()
+	y2, m2, d2 := now.Date()
+	switch {
+	case y1 == y2 && m1 == m2 && d1 == d2:
+		return t.Format("15:04")
+	case y1 == y2:
+		return t.Format("01-02 15:04")
+	}
+	return t.Format("2006-01-02")
+}
+
+func copyTextAsync(text string, onDone func(err error)) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := winclip.SetText(ctx, text, winclip.WriteOptions{})
+		cancel()
+		if err != nil {
+			slog.Warn("copy to clipboard", "err", err)
+		}
+		if onDone != nil {
+			Post(func() { onDone(err) })
+		}
+	}()
+}
+
+var (
+	modShell32        = windows.NewLazySystemDLL("shell32.dll")
+	procShellExecuteW = modShell32.NewProc("ShellExecuteW")
+)
+
+func openURL(u string) {
+	verb, _ := windows.UTF16PtrFromString("open")
+	target, _ := windows.UTF16PtrFromString(u)
+	procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(target)), 0, 0, 1)
+}

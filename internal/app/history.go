@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tailscale/walk"
 
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/ui"
 )
 
 // record is the history entry of one popup or silent OCR. Once a write is
@@ -98,11 +98,11 @@ func (a *App) write(r *record, e history.Entry) {
 	a.historyChanged()
 }
 
-// historyChanged refreshes the history window, if it is open.
+// historyChanged refreshes the unified workspace history page, if active.
 func (a *App) historyChanged() {
-	walk.App().Synchronize(func() {
-		if a.histWin != nil {
-			a.histWin.Refresh()
+	ui.Post(func() {
+		if a.workspace != nil {
+			a.workspace.RefreshHistory()
 		}
 	})
 }
