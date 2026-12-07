@@ -1,0 +1,112 @@
+package pin
+
+import (
+	"archive/zip"
+	"bytes"
+	"image"
+	"image/color"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPinStoreGroupsLifecycleAndPruning(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), FileName), 2)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer st.Close()
+
+	defID := st.DefaultGroupID()
+	if defID == 0 {
+		t.Fatal("missing default group")
+	}
+	if err := st.DeleteGroup(defID, 0); err == nil {
+		t.Fatal("default group must not be deletable")
+	}
+
+	g2, err := st.CreateGroup("设计对照", "#E82727")
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+
+	// Insert 3 closed pins into g2; retention cap=2 should evict the earliest-closed pin!
+	for i := 1; i <= 3; i++ {
+		rec := &PinRecord{
+			GroupID:   g2.ID,
+			Kind:      KindText,
+			State:     StateClosed,
+			TextBody:  string(rune('A' + i - 1)),
+			CreatedAt: time.Now().Add(time.Duration(i) * time.Second),
+			ClosedAt:  time.Now().Add(time.Duration(i) * time.Second),
+		}
+		if err := st.SavePin(rec); err != nil {
+			t.Fatalf("SavePin %d: %v", i, err)
+		}
+	}
+
+	// Pop LIFO should yield C, then B, then nothing (A evicted!).
+	p1, ok1, _ := st.PopLastClosed(g2.ID, false)
+	p2, ok2, _ := st.PopLastClosed(g2.ID, false)
+	_, ok3, _ := st.PopLastClosed(g2.ID, false)
+	if !ok1 || p1.TextBody != "C" || !ok2 || p2.TextBody != "B" || ok3 {
+		t.Fatalf("unexpected LIFO restore: %q(%v), %q(%v), ok3=%v", p1.TextBody, ok1, p2.TextBody, ok2, ok3)
+	}
+
+	// Delete g2 migrating its 2 unclosed pins into default group.
+	if err := st.DeleteGroup(g2.ID, defID); err != nil {
+		t.Fatalf("DeleteGroup migrate: %v", err)
+	}
+	unclosed, _ := st.ListUnclosed(defID)
+	if len(unclosed) != 2 {
+		t.Fatalf("expected 2 migrated pins in default group, got %d", len(unclosed))
+	}
+}
+
+func TestAutoClassifyAndTransformsAndDOCX(t *testing.T) {
+	if k := AutoClassifyClipboard("#0485F7", "", nil, nil); k != KindColor {
+		t.Fatalf("expected KindColor, got %s", k)
+	}
+	if k := AutoClassifyClipboard("", "", nil, []string{"demo.gif"}); k != KindDynamic {
+		t.Fatalf("expected KindDynamic for .gif, got %s", k)
+	}
+	if k := AutoClassifyClipboard("", "", nil, []string{"a.png", "b.png"}); k != KindFile {
+		t.Fatalf("expected KindFile for multiple files, got %s", k)
+	}
+
+	// Image transform 1..8/0 test
+	src := image.NewNRGBA(image.Rect(0, 0, 4, 2))
+	src.SetNRGBA(0, 0, color.NRGBA{R: 100, G: 150, B: 200, A: 255})
+	rot := ApplyImageTransform(src, TransformState{Rot90: 1, Invert: true})
+	if rot.Bounds().Dx() != 2 || rot.Bounds().Dy() != 4 {
+		t.Fatalf("expected 2x4 after 90° CW rotate, got %v", rot.Bounds())
+	}
+	px := rot.NRGBAAt(1, 0)
+	if px.R != 155 || px.G != 105 || px.B != 55 {
+		t.Fatalf("expected inverted pixel (155,105,55), got %v", px)
+	}
+
+	// Word OMML .docx generator produces a valid OpenXML ZIP archive.
+	docxBytes, err := BuildDOCXWithOMML(`<m:oMathPara><m:oMath><m:r><m:t>x^2</m:t></m:r></m:oMath></m:oMathPara>`)
+	if err != nil {
+		t.Fatalf("BuildDOCXWithOMML: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(docxBytes), int64(len(docxBytes)))
+	if err != nil {
+		t.Fatalf("invalid docx zip: %v", err)
+	}
+	foundDoc := false
+	for _, f := range zr.File {
+		if f.Name == "word/document.xml" {
+			foundDoc = true
+		}
+	}
+	if !foundDoc {
+		t.Fatal("word/document.xml missing in generated docx")
+	}
+
+	if !strings.Contains(ExtractPureOMML(`<a14:m><m:oMathPara><m:oMath/></m:oMathPara></a14:m>`), "<m:oMathPara>") {
+		t.Fatal("ExtractPureOMML failed to unwrap <a14:m>")
+	}
+}

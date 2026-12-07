@@ -1,0 +1,777 @@
+//go:build windows
+
+package pin
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tailscale/win"
+
+	"SnipGlyph/internal/annotate"
+	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/winclip"
+)
+
+// ManagerOptions wires callbacks from the Pin system to App/Workspace services.
+type ManagerOptions struct {
+	StorePath         string
+	MaxHistory        int
+	DefaultOpacity    float64
+	PassthroughOp     float64
+	ZoomStepPct       int
+	FineZoomStepPct   int
+	OpacityStepPct    int
+	RestoreByCreated  bool
+	RestoreOnStartup  bool
+	HideSourceOnWin   bool
+	GroupSortMode     string
+	OnOCR             func(img *image.NRGBA)
+	OnTranslate       func(img *image.NRGBA, text string)
+	OnTableOCR        func(img *image.NRGBA)
+	OnFormulaOCR      func(img *image.NRGBA)
+	OnDocOCR          func(img *image.NRGBA)
+	OnOpenStitch      func(imgs []*image.NRGBA)
+	OnOpenSave        func(img *image.NRGBA)
+	OnToast           func(msg string)
+}
+
+// Manager coordinates all live PinWindows, PinGroups, multi-selection, history restore,
+// click-through toggling, and startup recovery.
+type Manager struct {
+	opts          ManagerOptions
+	store         *Store
+	mu            sync.Mutex
+	activeGroupID int64
+	pins          map[int64]*PinWindow
+	selectedIDs   map[int64]bool
+	allHidden     bool
+	groupHUD      *host.Window
+}
+
+// NewManager opens pins.db and initializes the Pin Manager.
+func NewManager(opts ManagerOptions) (*Manager, error) {
+	if opts.DefaultOpacity <= 0 {
+		opts.DefaultOpacity = 1.0
+	}
+	if opts.PassthroughOp <= 0 {
+		opts.PassthroughOp = 0.50
+	}
+	if opts.ZoomStepPct <= 0 {
+		opts.ZoomStepPct = 10
+	}
+	if opts.FineZoomStepPct <= 0 {
+		opts.FineZoomStepPct = 1
+	}
+	if opts.OpacityStepPct <= 0 {
+		opts.OpacityStepPct = 5
+	}
+	st, err := OpenStore(opts.StorePath, opts.MaxHistory)
+	if err != nil {
+		return nil, err
+	}
+	m := &Manager{
+		opts:          opts,
+		store:         st,
+		activeGroupID: st.DefaultGroupID(),
+		pins:          make(map[int64]*PinWindow),
+		selectedIDs:   make(map[int64]bool),
+	}
+	return m, nil
+}
+
+func (m *Manager) Store() *Store { return m.store }
+
+func (m *Manager) ActiveGroupID() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeGroupID
+}
+
+// Close shuts down all open pin windows (preserving unclosed state in SQLite) and closes pins.db.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	list := make([]*PinWindow, 0, len(m.pins))
+	for _, p := range m.pins {
+		list = append(list, p)
+	}
+	m.pins = make(map[int64]*PinWindow)
+	m.mu.Unlock()
+
+	host.Do(func() {
+		for _, p := range list {
+			p.disposeNoStateChange()
+		}
+		if m.groupHUD != nil && !m.groupHUD.Closed() {
+			m.groupHUD.Close()
+		}
+	})
+	if m.store != nil {
+		_ = m.store.Close()
+	}
+}
+
+// RestoreStartup restores unclosed pins in the active group if RestoreOnStartup is enabled;
+// otherwise transitions previously unclosed pins into closed history.
+func (m *Manager) RestoreStartup() {
+	if !m.opts.RestoreOnStartup {
+		_ = m.store.TransitionUnclosedToClosed()
+		return
+	}
+	recs, err := m.store.ListUnclosed(m.ActiveGroupID())
+	if err != nil || len(recs) == 0 {
+		return
+	}
+	host.Do(func() {
+		for _, rec := range recs {
+			cp := rec
+			_, _ = m.spawnFromRecord(&cp, nil, nil, 0, capture.Rect{})
+		}
+	})
+}
+
+// PinFromClipboard reads clipboard content and auto-routes to Color/Formula/Image/Dynamic/File/Text Pin (Ctrl+2).
+func (m *Manager) PinFromClipboard(ctx context.Context) error {
+	rich, err := winclip.ReadRich(ctx)
+	if err != nil {
+		return err
+	}
+	kind := AutoClassifyClipboard(rich.Text, rich.HTML, rich.Image, rich.Files)
+	if kind == "" {
+		return fmt.Errorf("剪贴板中没有可贴图的内容")
+	}
+
+	switch kind {
+	case KindImage:
+		img := rich.Image
+		if img == nil && len(rich.Files) == 1 {
+			if loaded, err := loadImageFile(rich.Files[0]); err == nil {
+				img = loaded
+			}
+		}
+		if img == nil {
+			return fmt.Errorf("无法读取图像")
+		}
+		return m.PinImage(img, capture.Rect{}, nil)
+	case KindDynamic:
+		if len(rich.Files) == 1 {
+			return m.PinDynamicFile(rich.Files[0])
+		}
+	case KindFile:
+		return m.PinFiles(rich.Files)
+	case KindColor:
+		return m.PinColor(strings.TrimSpace(rich.Text))
+	case KindFormula:
+		return m.PinFormula(strings.TrimSpace(rich.Text))
+	case KindText:
+		return m.PinText(rich.Text, rich.HTML)
+	}
+	return nil
+}
+
+// PinImage creates and displays an Image Pin at screenBounds (or cursor center if empty).
+func (m *Manager) PinImage(img *image.NRGBA, screenBounds capture.Rect, doc *annotate.Document) error {
+	if img == nil || img.Bounds().Empty() {
+		return fmt.Errorf("empty image")
+	}
+	pngBytes, err := save.Encode(img, save.FormatPNG, save.EncodeOptions{Quality: 100})
+	if err != nil {
+		return err
+	}
+	blob, err := m.store.SaveBlob(".png", pngBytes)
+	if err != nil {
+		return err
+	}
+	x, y := m.defaultPos(img.Bounds().Dx(), img.Bounds().Dy(), screenBounds)
+	rec := &PinRecord{
+		GroupID:   m.ActiveGroupID(),
+		Kind:      KindImage,
+		State:     StateOpen,
+		X:         x,
+		Y:         y,
+		Width:     img.Bounds().Dx(),
+		Height:    img.Bounds().Dy(),
+		Zoom:      1.0,
+		Opacity:   m.opts.DefaultOpacity,
+		TopMost:   true,
+		Shadow:    true,
+		BlobPath:  blob,
+		CreatedAt: time.Now(),
+	}
+	if err := m.store.SavePin(rec); err != nil {
+		return err
+	}
+	var spawnErr error
+	host.Do(func() {
+		_, spawnErr = m.spawnFromRecord(rec, img, doc, 0, capture.Rect{})
+	})
+	return spawnErr
+}
+
+// PinText creates a Text Pin (DirectWrite plain + Blitz 0.3 rich HTML/Markdown).
+func (m *Manager) PinText(plain, htmlStr string) error {
+	w, h := 420, 180
+	x, y := m.defaultPos(w, h, capture.Rect{})
+	rec := &PinRecord{
+		GroupID:   m.ActiveGroupID(),
+		Kind:      KindText,
+		State:     StateOpen,
+		X:         x,
+		Y:         y,
+		Width:     w,
+		Height:    h,
+		Zoom:      1.0,
+		Opacity:   m.opts.DefaultOpacity,
+		TopMost:   true,
+		Shadow:    true,
+		TextBody:  plain,
+		HTMLBody:  htmlStr,
+		CreatedAt: time.Now(),
+	}
+	if err := m.store.SavePin(rec); err != nil {
+		return err
+	}
+	var spawnErr error
+	host.Do(func() {
+		_, spawnErr = m.spawnFromRecord(rec, nil, nil, 0, capture.Rect{})
+	})
+	return spawnErr
+}
+
+// PinColor creates a Color Swatch Pin with 7 raw-value copy options.
+func (m *Manager) PinColor(colorStr string) error {
+	w, h := 230, 196
+	x, y := m.defaultPos(w, h, capture.Rect{})
+	rec := &PinRecord{
+		GroupID:   m.ActiveGroupID(),
+		Kind:      KindColor,
+		State:     StateOpen,
+		X:         x,
+		Y:         y,
+		Width:     w,
+		Height:    h,
+		Zoom:      1.0,
+		Opacity:   m.opts.DefaultOpacity,
+		TopMost:   true,
+		Shadow:    true,
+		TextBody:  colorStr,
+		CreatedAt: time.Now(),
+	}
+	if err := m.store.SavePin(rec); err != nil {
+		return err
+	}
+	var spawnErr error
+	host.Do(func() {
+		_, spawnErr = m.spawnFromRecord(rec, nil, nil, 0, capture.Rect{})
+	})
+	return spawnErr
+}
+
+// PinFiles creates a File Pin referencing local file paths.
+func (m *Manager) PinFiles(paths []string) error {
+	if len(paths) == 0 {
+		return fmt.Errorf("empty file list")
+	}
+	h := min(360, 44+len(paths)*28)
+	w := 320
+	x, y := m.defaultPos(w, h, capture.Rect{})
+	rec := &PinRecord{
+		GroupID:   m.ActiveGroupID(),
+		Kind:      KindFile,
+		State:     StateOpen,
+		X:         x,
+		Y:         y,
+		Width:     w,
+		Height:    h,
+		Zoom:      1.0,
+		Opacity:   m.opts.DefaultOpacity,
+		TopMost:   true,
+		Shadow:    true,
+		Files:     append([]string(nil), paths...),
+		CreatedAt: time.Now(),
+	}
+	if err := m.store.SavePin(rec); err != nil {
+		return err
+	}
+	var spawnErr error
+	host.Do(func() {
+		_, spawnErr = m.spawnFromRecord(rec, nil, nil, 0, capture.Rect{})
+	})
+	return spawnErr
+}
+
+// PinDynamicFile copies an animated GIF/WebP/APNG internally and opens a Dynamic Pin.
+func (m *Manager) PinDynamicFile(srcPath string) error {
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		return err
+	}
+	blob, err := m.store.SaveBlob(filepath.Ext(srcPath), data)
+	if err != nil {
+		return err
+	}
+	x, y := m.defaultPos(360, 260, capture.Rect{})
+	rec := &PinRecord{
+		GroupID:   m.ActiveGroupID(),
+		Kind:      KindDynamic,
+		State:     StateOpen,
+		Title:     filepath.Base(srcPath),
+		X:         x,
+		Y:         y,
+		Width:     360,
+		Height:    260,
+		Zoom:      1.0,
+		Opacity:   m.opts.DefaultOpacity,
+		TopMost:   true,
+		Shadow:    true,
+		BlobPath:  blob,
+		CreatedAt: time.Now(),
+	}
+	if err := m.store.SavePin(rec); err != nil {
+		return err
+	}
+	var spawnErr error
+	host.Do(func() {
+		_, spawnErr = m.spawnFromRecord(rec, nil, nil, 0, capture.Rect{})
+	})
+	return spawnErr
+}
+
+// PinFormula creates a RaTeX vector Formula Pin with SVG/MathML/Typst/Word OMML exports.
+func (m *Manager) PinFormula(latex string) error {
+	x, y := m.defaultPos(340, 120, capture.Rect{})
+	rec := &PinRecord{
+		GroupID:   m.ActiveGroupID(),
+		Kind:      KindFormula,
+		State:     StateOpen,
+		X:         x,
+		Y:         y,
+		Width:     340,
+		Height:    120,
+		Zoom:      1.0,
+		Opacity:   m.opts.DefaultOpacity,
+		TopMost:   true,
+		Shadow:    true,
+		TextBody:  latex,
+		CreatedAt: time.Now(),
+	}
+	if err := m.store.SavePin(rec); err != nil {
+		return err
+	}
+	var spawnErr error
+	host.Do(func() {
+		_, spawnErr = m.spawnFromRecord(rec, nil, nil, 0, capture.Rect{})
+	})
+	return spawnErr
+}
+
+// PinWindowRegion creates a Windows-exclusive Live Window Pin (`Alt+W`, non-persisted ).
+func (m *Manager) PinWindowRegion(srcHWND win.HWND, screenCrop capture.Rect) error {
+	if srcHWND == 0 || screenCrop.Empty() {
+		return fmt.Errorf("invalid window pin target")
+	}
+	rec := &PinRecord{
+		ID:        -time.Now().UnixNano(), // transient negative ID (not stored in SQLite)
+		GroupID:   m.ActiveGroupID(),
+		Kind:      KindWindow,
+		State:     StateOpen,
+		X:         screenCrop.Left,
+		Y:         screenCrop.Top,
+		Width:     screenCrop.Dx(),
+		Height:    screenCrop.Dy(),
+		Zoom:      1.0,
+		Opacity:   m.opts.DefaultOpacity,
+		TopMost:   true,
+		Shadow:    true,
+		CreatedAt: time.Now(),
+	}
+	var spawnErr error
+	host.Do(func() {
+		_, spawnErr = m.spawnFromRecord(rec, nil, nil, srcHWND, screenCrop)
+	})
+	return spawnErr
+}
+
+// PinSelectedExplorerFiles queries File Explorer's selected items via PowerShell COM Shell.Application and pins them.
+func (m *Manager) PinSelectedExplorerFiles() error {
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+		`$s = New-Object -ComObject Shell.Application; foreach ($w in $s.Windows()) { if ($w.Document -and $w.Document.SelectedItems) { foreach ($i in $w.Document.SelectedItems()) { Write-Output $i.Path } } }`)
+	out, err := cmd.Output()
+	if err != nil {
+		return err
+	}
+	var paths []string
+	for _, ln := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		p := strings.TrimSpace(ln)
+		if p != "" {
+			if _, err := os.Stat(p); err == nil {
+				paths = append(paths, p)
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return fmt.Errorf("未检测到资源管理器选中的文件")
+	}
+	if len(paths) == 1 {
+		kind := AutoClassifyClipboard("", "", nil, paths)
+		if kind == KindImage {
+			if img, err := loadImageFile(paths[0]); err == nil {
+				return m.PinImage(img, capture.Rect{}, nil)
+			}
+		}
+		if kind == KindDynamic {
+			return m.PinDynamicFile(paths[0])
+		}
+	}
+	return m.PinFiles(paths)
+}
+
+// RestoreLastClosed pops the next closed pin in the active group and opens it (`Ctrl+3`).
+func (m *Manager) RestoreLastClosed() bool {
+	rec, ok, err := m.store.PopLastClosed(m.ActiveGroupID(), m.opts.RestoreByCreated)
+	if err != nil || !ok {
+		return false
+	}
+	host.Do(func() {
+		_, _ = m.spawnFromRecord(&rec, nil, nil, 0, capture.Rect{})
+	})
+	return true
+}
+
+// SwitchGroup changes the active Pin Group (`Ctrl+\``), hiding old group pins and showing target group's unclosed pins.
+func (m *Manager) SwitchGroup(targetGroupID int64) error {
+	if targetGroupID == m.ActiveGroupID() {
+		return nil
+	}
+	m.mu.Lock()
+	oldPins := make([]*PinWindow, 0, len(m.pins))
+	for _, p := range m.pins {
+		oldPins = append(oldPins, p)
+	}
+	m.pins = make(map[int64]*PinWindow)
+	m.selectedIDs = make(map[int64]bool)
+	m.activeGroupID = targetGroupID
+	m.mu.Unlock()
+
+	recs, err := m.store.ListUnclosed(targetGroupID)
+	if err != nil {
+		return err
+	}
+	host.Do(func() {
+		for _, p := range oldPins {
+			p.disposeNoStateChange()
+		}
+		for _, rec := range recs {
+			cp := rec
+			_, _ = m.spawnFromRecord(&cp, nil, nil, 0, capture.Rect{})
+		}
+	})
+	return nil
+}
+
+// CycleNextGroup switches to the next Pin Group in list order (`Ctrl+\``).
+func (m *Manager) CycleNextGroup() string {
+	groups, err := m.store.Groups(m.opts.GroupSortMode)
+	if err != nil || len(groups) <= 1 {
+		return ""
+	}
+	cur := m.ActiveGroupID()
+	for i, g := range groups {
+		if g.ID == cur {
+			next := groups[(i+1)%len(groups)]
+			_ = m.SwitchGroup(next.ID)
+			return next.Name
+		}
+	}
+	return ""
+}
+
+// CloseAll closes every open pin into closed history (recoverable via Ctrl+3).
+func (m *Manager) CloseAll() {
+	m.mu.Lock()
+	list := make([]*PinWindow, 0, len(m.pins))
+	for _, p := range m.pins {
+		list = append(list, p)
+	}
+	m.mu.Unlock()
+	host.Do(func() {
+		for _, p := range list {
+			p.CloseToHistory()
+		}
+	})
+}
+
+// DestroyAll permanently deletes every open pin.
+func (m *Manager) DestroyAll() {
+	m.mu.Lock()
+	list := make([]*PinWindow, 0, len(m.pins))
+	for _, p := range m.pins {
+		list = append(list, p)
+	}
+	m.mu.Unlock()
+	host.Do(func() {
+		for _, p := range list {
+			p.Destroy()
+		}
+	})
+}
+
+// HideOrShowAll toggles visibility of all open pins (`隐藏/显示所有贴图窗口`).
+func (m *Manager) HideOrShowAll() {
+	m.mu.Lock()
+	m.allHidden = !m.allHidden
+	hide := m.allHidden
+	list := make([]*PinWindow, 0, len(m.pins))
+	for _, p := range m.pins {
+		list = append(list, p)
+	}
+	m.mu.Unlock()
+	host.Do(func() {
+		for _, p := range list {
+			p.SetHidden(hide)
+		}
+	})
+}
+
+// IsAllHidden reports whether pins are globally hidden.
+func (m *Manager) IsAllHidden() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.allHidden
+}
+
+// HideOrShowExcept hides/restores all pins except keepIDs (`V` key or shake-hide-others).
+func (m *Manager) HideOrShowExcept(keepID int64) {
+	m.mu.Lock()
+	anyOtherVisible := false
+	list := make([]*PinWindow, 0, len(m.pins))
+	for id, p := range m.pins {
+		list = append(list, p)
+		if id != keepID && !m.selectedIDs[id] && p.rec.State == StateOpen {
+			anyOtherVisible = true
+		}
+	}
+	selCopy := make(map[int64]bool, len(m.selectedIDs))
+	for k, v := range m.selectedIDs {
+		selCopy[k] = v
+	}
+	m.mu.Unlock()
+
+	host.Do(func() {
+		for _, p := range list {
+			if p.rec.ID == keepID || selCopy[p.rec.ID] {
+				continue
+			}
+			p.SetHidden(anyOtherVisible)
+		}
+	})
+}
+
+// ToggleClickThroughUnderCursor toggles mouse click-through on the pin under cursor (or disables on all pins).
+func (m *Manager) ToggleClickThroughUnderCursor() {
+	var pt win.POINT
+	win.GetCursorPos(&pt)
+	m.mu.Lock()
+	list := make([]*PinWindow, 0, len(m.pins))
+	for _, p := range m.pins {
+		list = append(list, p)
+	}
+	m.mu.Unlock()
+
+	host.Do(func() {
+		for _, p := range list {
+			if p.win == nil || p.win.Closed() {
+				continue
+			}
+			b := p.win.BoundsPx()
+			if int(pt.X) >= b.Min.X && int(pt.X) < b.Max.X && int(pt.Y) >= b.Min.Y && int(pt.Y) < b.Max.Y {
+				p.SetClickThrough(!p.clickThrough)
+				return
+			}
+		}
+		// Cursor not over any pin -> disable click-through on all pins.
+		for _, p := range list {
+			if p.clickThrough {
+				p.SetClickThrough(false)
+			}
+		}
+	})
+}
+
+// SetAllThumbnailMode turns Thumbnail/ROI mode on or off for all non-window pins.
+func (m *Manager) SetAllThumbnailMode(on bool) {
+	m.mu.Lock()
+	list := make([]*PinWindow, 0, len(m.pins))
+	for _, p := range m.pins {
+		if p.rec.Kind != KindWindow {
+			list = append(list, p)
+		}
+	}
+	m.mu.Unlock()
+	host.Do(func() {
+		for _, p := range list {
+			p.SetThumbnailMode(on)
+		}
+	})
+}
+
+// SaveAllImagesTo exports every active image/formula/dynamic pin as numbered PNGs in folder.
+func (m *Manager) SaveAllImagesTo(folder string) (int, error) {
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	list := make([]*PinWindow, 0, len(m.pins))
+	for _, p := range m.pins {
+		list = append(list, p)
+	}
+	m.mu.Unlock()
+	saved := 0
+	for i, p := range list {
+		img := p.ExportImage(true)
+		if img == nil {
+			continue
+		}
+		target := filepath.Join(folder, fmt.Sprintf("SnipGlyph_Pin_%02d.png", i+1))
+		if _, err := save.WriteImage(target, img, save.FormatPNG, save.EncodeOptions{Quality: 100}, save.ConflictSuffix); err == nil {
+			saved++
+		}
+	}
+	return saved, nil
+}
+
+func (m *Manager) defaultPos(w, h int, bounds capture.Rect) (int, int) {
+	if !bounds.Empty() {
+		return bounds.Left, bounds.Top
+	}
+	mon := capture.MonitorUnderCursorRect()
+	return mon.Left + max(20, (mon.Dx()-w)/2), mon.Top + max(20, (mon.Dy()-h)/2)
+}
+
+func (m *Manager) registerPin(p *PinWindow) {
+	m.mu.Lock()
+	m.pins[p.rec.ID] = p
+	m.mu.Unlock()
+}
+
+func (m *Manager) unregisterPin(id int64) {
+	m.mu.Lock()
+	delete(m.pins, id)
+	delete(m.selectedIDs, id)
+	m.mu.Unlock()
+}
+
+func (m *Manager) toggleSelectPin(id int64) {
+	m.mu.Lock()
+	if m.selectedIDs[id] {
+		delete(m.selectedIDs, id)
+	} else {
+		m.selectedIDs[id] = true
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) openStitchForSelection(primary *PinWindow) {
+	if m.opts.OnOpenStitch == nil {
+		return
+	}
+	m.mu.Lock()
+	var imgs []*image.NRGBA
+	if len(m.selectedIDs) > 1 {
+		for id := range m.selectedIDs {
+			if p := m.pins[id]; p != nil {
+				if im := p.ExportImage(true); im != nil {
+					imgs = append(imgs, im)
+				}
+			}
+		}
+	}
+	m.mu.Unlock()
+	if len(imgs) == 0 && primary != nil {
+		if im := primary.ExportImage(true); im != nil {
+			imgs = append(imgs, im)
+		}
+	}
+	if len(imgs) > 0 {
+		go m.opts.OnOpenStitch(imgs)
+	}
+}
+
+// ShowGroupSwitcherHUD opens a quick Fluent overlay listing all groups (`Ctrl+\``).
+func (m *Manager) ShowGroupSwitcherHUD() {
+	groups, err := m.store.Groups(m.opts.GroupSortMode)
+	if err != nil || len(groups) == 0 {
+		return
+	}
+	host.Do(func() {
+		if m.groupHUD != nil && !m.groupHUD.Closed() {
+			m.groupHUD.Close()
+		}
+		th := theme.Current()
+		w, h := 280, min(420, 44+len(groups)*38)
+		curID := m.ActiveGroupID()
+		var hud *host.Window
+		hud, _ = host.NewWindow(host.WindowConfig{
+			Title:       "切换贴图组",
+			WidthDIP:    w,
+			HeightDIP:   h,
+			Frameless:   true,
+			OwnedHidden: true,
+			TopMost:     true,
+			Backdrop:    host.BackdropAcrylic,
+			Dark:        th.Dark,
+			Round:       host.RoundDefault,
+			OnEvent: func(ev host.Event) {
+				if ev.Kind == host.EventKeyDown && ev.VK == 0x1B {
+					hud.FadeClose(th.ReducedMotion, nil)
+					return
+				}
+				if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
+					idx := int((ev.Y - 36) / 36)
+					if idx >= 0 && idx < len(groups) {
+						gid := groups[idx].ID
+						hud.FadeClose(th.ReducedMotion, nil)
+						go m.SwitchGroup(gid)
+					}
+				}
+			},
+			OnRender: func(c *gfx.Canvas, now time.Time) bool {
+				curTh := theme.Current()
+				pal := curTh.Palette
+				if !hud.Transparent() {
+					c.FillRect(c.Bounds(), pal.WindowBg)
+				}
+				c.DrawText("贴图分组 (点击切换)", gfx.Rect{X: 12, Y: 8, W: float32(w - 24), H: 24}, gfx.TextStyle{
+					Family: curTh.FontSans, Size: 12.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter,
+				}, pal.Ink2)
+				y := float32(36)
+				for _, g := range groups {
+					row := gfx.Rect{X: 8, Y: y, W: float32(w - 16), H: 32}
+					if g.ID == curID {
+						c.FillRoundedRect(row, 6, pal.SelectedBg)
+					}
+					c.DrawText(fmt.Sprintf("%s  (%d/%d)", g.Name, g.UnclosedCount, g.TotalCount), row.Inset(10, 0), gfx.TextStyle{
+						Family: curTh.FontSans, Size: 13, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true,
+					}, pal.Ink)
+					y += 36
+				}
+				return false
+			},
+		})
+		if hud != nil {
+			m.groupHUD = hud
+			hud.FadeShow(true, th.ReducedMotion)
+		}
+	})
+}
