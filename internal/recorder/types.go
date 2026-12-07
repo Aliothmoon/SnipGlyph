@@ -1,0 +1,457 @@
+package recorder
+
+import (
+	"compress/zlib"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+// Mode selects Normal (playback & non-destructive editing) vs Quick Record (direct MP4).
+type Mode int
+
+const (
+	ModeNormal Mode = iota
+	ModeQuickMP4
+)
+
+// QualityPreset maps to H.264 target bitrate tiers (Light / Standard / Original).
+type QualityPreset int
+
+const (
+	QualityLight QualityPreset = iota
+	QualityStandard
+	QualityOriginal
+)
+
+// BitrateBps returns an appropriate H.264 bitrate for width x height x fps.
+func (q QualityPreset) BitrateBps(w, h, fps int) uint32 {
+	pixelsPerSec := float64(max(1, w*h)) * float64(max(5, fps))
+	bpp := 0.14 // Standard
+	switch q {
+	case QualityLight:
+		bpp = 0.07
+	case QualityOriginal:
+		bpp = 0.30
+	}
+	br := uint32(pixelsPerSec * bpp)
+	if br < 800_000 {
+		br = 800_000
+	}
+	if br > 35_000_000 {
+		br = 35_000_000
+	}
+	return br
+}
+
+// ToolbarOverlapMode controls how the recording HUD behaves when overlapping the capture region.
+type ToolbarOverlapMode int
+
+const (
+	ToolbarOverlapAsk ToolbarOverlapMode = iota
+	ToolbarOverlapAlwaysShow
+	ToolbarOverlapAlwaysHide
+)
+
+// ExportFormat selects the rendered video/animation output container.
+type ExportFormat string
+
+const (
+	FormatMP4  ExportFormat = "mp4"
+	FormatGIF  ExportFormat = "gif"
+	FormatWebP ExportFormat = "webp"
+)
+
+// Canonical PCM format shared by WASAPI system loopback, microphone, mixer, and Media Foundation AAC.
+const (
+	AudioSampleRate = 48000
+	AudioChannels   = 2
+	AudioBits       = 16
+)
+
+// Config defines recording session settings matching standard/3.7 defaults.
+type Config struct {
+	Mode               Mode
+	FPS                int // 5, 16, 24 (default), 30, 60
+	DelaySec           int // 0, 1, 2, 3, 5, 10
+	Quality            QualityPreset
+	RecordSystemAudio  bool
+	RecordMic          bool
+	RecordInputEvents  bool
+	UseHardwareAccel   bool // Windows default false (with TestHardwareAccel probe)
+	ToolbarOverlap     ToolbarOverlapMode
+	RecoveryRootDir    string
+	QuickOutputPath    string
+}
+
+// DefaultConfig returns recording defaults.
+func DefaultConfig() Config {
+	return Config{
+		Mode:              ModeNormal,
+		FPS:               24,
+		DelaySec:          0,
+		Quality:           QualityStandard,
+		RecordSystemAudio: true,
+		RecordMic:         true,
+		RecordInputEvents: true,
+		UseHardwareAccel:  false,
+		ToolbarOverlap:    ToolbarOverlapAlwaysHide,
+	}
+}
+
+// InputEventKind distinguishes mouse movement, clicks, wheel scrolls, and keystrokes.
+type InputEventKind uint8
+
+const (
+	EventMouseMove InputEventKind = iota
+	EventMouseDown
+	EventMouseUp
+	EventMouseWheel
+	EventKeyDown
+)
+
+// KeyCategory classifies recorded keystrokes so playback can toggle each category independently.
+type KeyCategory uint8
+
+const (
+	KeyCatChar KeyCategory = iota
+	KeyCatModifier
+	KeyCatCombo
+	KeyCatOther
+)
+
+// InputEvent is a non-destructive timestamped mouse or keyboard event recorded alongside frames.
+type InputEvent struct {
+	TimestampMs int64          `json:"ts_ms"`
+	Kind        InputEventKind `json:"kind"`
+	X           int            `json:"x,omitempty"`      // Relative to capture rect left
+	Y           int            `json:"y,omitempty"`      // Relative to capture rect top
+	Button      uint8          `json:"button,omitempty"` // 1=Left, 2=Right, 3=Middle
+	WheelDelta  int            `json:"wheel,omitempty"`
+	VK          uint32         `json:"vk,omitempty"`
+	KeyLabel    string         `json:"key,omitempty"`
+	KeyCat      KeyCategory    `json:"cat,omitempty"`
+}
+
+// ProgressStyle controls the playback/export timeline overlay.
+type ProgressStyle int
+
+const (
+	ProgressNone ProgressStyle = iota
+	ProgressBar
+	ProgressText
+	ProgressBoth
+)
+
+// WebcamConfig controls one of up to 2 optional PiP webcam overlays.
+type WebcamConfig struct {
+	Enabled     bool        `json:"enabled"`
+	DeviceIndex int         `json:"device_index"`
+	Circle      bool        `json:"circle"`
+	X           int         `json:"x"`
+	Y           int         `json:"y"`
+	Width       int         `json:"width"`
+	Height      int         `json:"height"`
+	BorderWidth int         `json:"border_width"`
+	BorderColor color.NRGBA `json:"border_color"`
+	RotateDeg   int         `json:"rotate_deg"` // 0, 90, 180, 270
+	MirrorH     bool        `json:"mirror_h"`
+}
+
+// OverlayStyle configures non-destructive mouse, keystroke, progress, and dual-webcam overlays.
+type OverlayStyle struct {
+	ShowCursor        bool
+	CursorScale       float64 // 0.5.. 3.0
+	ShowClickRipple   bool
+	SimplifyMouseAnim bool
+	SmoothCursor      bool
+
+	ShowKeys        bool
+	ShowKeyChar     bool
+	ShowKeyModifier bool
+	ShowKeyCombo    bool
+	ShowKeyOther    bool
+	KeyHistoryCount int // 1..10, default 5
+	KeyDurationSec  int // 1..10, default 2
+	KeyMergeChars   int // 1..50, default 5
+
+	Progress ProgressStyle
+	Webcams  [2]WebcamConfig
+}
+
+// DefaultOverlayStyle returns default non-destructive overlay settings.
+func DefaultOverlayStyle() OverlayStyle {
+	return OverlayStyle{
+		ShowCursor:      true,
+		CursorScale:     1.0,
+		ShowClickRipple: true,
+		SmoothCursor:    true,
+		ShowKeys:        true,
+		ShowKeyChar:     true,
+		ShowKeyModifier: true,
+		ShowKeyCombo:    true,
+		ShowKeyOther:    true,
+		KeyHistoryCount: 5,
+		KeyDurationSec:  2,
+		KeyMergeChars:   5,
+		Progress:        ProgressNone,
+	}
+}
+
+// CropInsets defines 4-edge spatial cropping in pixels from each side of the recorded frame.
+type CropInsets struct {
+	Left   int `json:"left"`
+	Top    int `json:"top"`
+	Right  int `json:"right"`
+	Bottom int `json:"bottom"`
+}
+
+// EditParams captures all non-destructive adjustments configured in the Playback & Edit window.
+type EditParams struct {
+	TrimStartMs      int64
+	TrimEndMs        int64 // 0 = full duration
+	Crop             CropInsets
+	Speed            float64 // 0.2.. 2.0 (default 1.0)
+	SystemGain       float64 // 0.0.. 2.0 (default 1.0)
+	SystemMuted      bool
+	MicGain          float64 // 0.0.. 2.0 (default 1.0)
+	MicMuted         bool
+	Quality          QualityPreset
+	UseHardwareAccel bool
+	Overlay          OverlayStyle
+}
+
+// DefaultEditParams returns non-destructive neutral defaults.
+func DefaultEditParams(durationMs int64) EditParams {
+	return EditParams{
+		TrimStartMs: 0,
+		TrimEndMs:   durationMs,
+		Speed:       1.0,
+		SystemGain:  1.0,
+		MicGain:     1.0,
+		Quality:     QualityStandard,
+		Overlay:     DefaultOverlayStyle(),
+	}
+}
+
+// FrameIndexEntry locates one zlib-compressed NRGBA frame inside `frames.zbin`.
+type FrameIndexEntry struct {
+	TimestampMs int64 `json:"ts_ms"`
+	Offset      int64 `json:"offset"`
+	Length      int64 `json:"length"`
+}
+
+// SessionManifest is written incrementally so crashed recordings can be recovered on next launch.
+type SessionManifest struct {
+	ID          string            `json:"id"`
+	CreatedAt   time.Time         `json:"created_at"`
+	Width       int               `json:"width"`
+	Height      int               `json:"height"`
+	FPS         int               `json:"fps"`
+	DurationMs  int64             `json:"duration_ms"`
+	Completed   bool              `json:"completed"`
+	HasSysAudio bool              `json:"has_sys_audio"`
+	HasMicAudio bool              `json:"has_mic_audio"`
+	Frames      []FrameIndexEntry `json:"frames"`
+}
+
+// SessionArchive stores a recorded session on disk (compressed frames + dual PCM tracks + events.json)
+// allowing instant scrubbing, non-destructive editing, and crash recovery.
+type SessionArchive struct {
+	Dir      string
+	Manifest SessionManifest
+	Events   []InputEvent
+
+	frameFile *os.File
+}
+
+// CreateArchive initializes a new disk-backed recording archive inside `rootDir`.
+func CreateArchive(rootDir string, width, height, fps int) (*SessionArchive, error) {
+	if rootDir == "" {
+		rootDir = filepath.Join(os.TempDir(), "snipglyph_recordings")
+	}
+	id := fmt.Sprintf("rec_%d", time.Now().UnixNano())
+	dir := filepath.Join(rootDir, id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.Create(filepath.Join(dir, "frames.zbin"))
+	if err != nil {
+		return nil, err
+	}
+	a := &SessionArchive{
+		Dir: dir,
+		Manifest: SessionManifest{
+			ID:        id,
+			CreatedAt: time.Now(),
+			Width:     width,
+			Height:    height,
+			FPS:       max(5, fps),
+		},
+		frameFile: f,
+	}
+	_ = a.SaveManifest()
+	return a, nil
+}
+
+// AppendFrame compresses and appends a captured NRGBA frame at `tsMs`.
+func (a *SessionArchive) AppendFrame(tsMs int64, img *image.NRGBA) error {
+	if a.frameFile == nil || img == nil {
+		return nil
+	}
+	off, err := a.frameFile.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	zw, err := zlib.NewWriterLevel(a.frameFile, zlib.BestSpeed)
+	if err != nil {
+		return err
+	}
+	if _, err := zw.Write(img.Pix); err != nil {
+		_ = zw.Close()
+		return err
+	}
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	endOff, _ := a.frameFile.Seek(0, io.SeekCurrent)
+	a.Manifest.Frames = append(a.Manifest.Frames, FrameIndexEntry{
+		TimestampMs: tsMs,
+		Offset:      off,
+		Length:      endOff - off,
+	})
+	if tsMs > a.Manifest.DurationMs {
+		a.Manifest.DurationMs = tsMs
+	}
+	return nil
+}
+
+// ReadFrame decodes frame index `idx` from disk into a fresh *image.NRGBA.
+func (a *SessionArchive) ReadFrame(idx int) (*image.NRGBA, int64, error) {
+	if idx < 0 || idx >= len(a.Manifest.Frames) {
+		return nil, 0, fmt.Errorf("recorder: frame index %d out of range", idx)
+	}
+	ent := a.Manifest.Frames[idx]
+	f := a.frameFile
+	var opened *os.File
+	if f == nil {
+		var err error
+		opened, err = os.Open(filepath.Join(a.Dir, "frames.zbin"))
+		if err != nil {
+			return nil, 0, err
+		}
+		defer opened.Close()
+		f = opened
+	}
+	sr := io.NewSectionReader(f, ent.Offset, ent.Length)
+	zr, err := zlib.NewReader(sr)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer zr.Close()
+	img := image.NewNRGBA(image.Rect(0, 0, a.Manifest.Width, a.Manifest.Height))
+	if _, err := io.ReadFull(zr, img.Pix); err != nil {
+		return nil, 0, err
+	}
+	return img, ent.TimestampMs, nil
+}
+
+// FrameIndexAtMs returns the closest frame index at or before `tsMs`.
+func (a *SessionArchive) FrameIndexAtMs(tsMs int64) int {
+	n := len(a.Manifest.Frames)
+	if n == 0 {
+		return -1
+	}
+	i := sort.Search(n, func(k int) bool { return a.Manifest.Frames[k].TimestampMs > tsMs })
+	if i == 0 {
+		return 0
+	}
+	return i - 1
+}
+
+// SystemAudioPath returns the disk path of the system loopback PCM file.
+func (a *SessionArchive) SystemAudioPath() string { return filepath.Join(a.Dir, "system.pcm") }
+
+// MicAudioPath returns the disk path of the microphone PCM file.
+func (a *SessionArchive) MicAudioPath() string { return filepath.Join(a.Dir, "mic.pcm") }
+
+// SaveManifest writes `manifest.json` and `events.json` for crash recovery.
+func (a *SessionArchive) SaveManifest() error {
+	raw, err := json.MarshalIndent(a.Manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(a.Dir, "manifest.json"), raw, 0o644); err != nil {
+		return err
+	}
+	evRaw, err := json.Marshal(a.Events)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(a.Dir, "events.json"), evRaw, 0o644)
+}
+
+// Close closes the open frame file handle without deleting the archive (call Cleanup to delete).
+func (a *SessionArchive) Close() error {
+	if a.frameFile != nil {
+		err := a.frameFile.Close()
+		a.frameFile = nil
+		return err
+	}
+	return nil
+}
+
+// Cleanup closes and deletes the temporary recording archive directory.
+func (a *SessionArchive) Cleanup() error {
+	_ = a.Close()
+	if a.Dir != "" {
+		return os.RemoveAll(a.Dir)
+	}
+	return nil
+}
+
+// OpenArchive reloads a persisted recording session (e.g., after crash recovery).
+func OpenArchive(dir string) (*SessionArchive, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return nil, err
+	}
+	var man SessionManifest
+	if err := json.Unmarshal(raw, &man); err != nil {
+		return nil, err
+	}
+	var evs []InputEvent
+	if evRaw, err := os.ReadFile(filepath.Join(dir, "events.json")); err == nil {
+		_ = json.Unmarshal(evRaw, &evs)
+	}
+	return &SessionArchive{
+		Dir:      dir,
+		Manifest: man,
+		Events:   evs,
+	}, nil
+}
+
+// ListRecoverableSessions returns archive directories under `rootDir` that have recorded frames.
+func ListRecoverableSessions(rootDir string) []string {
+	entries, err := os.ReadDir(rootDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(rootDir, e.Name())
+		if a, err := OpenArchive(dir); err == nil && len(a.Manifest.Frames) > 0 {
+			out = append(out, dir)
+		}
+	}
+	return out
+}
