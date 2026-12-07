@@ -1,0 +1,661 @@
+package ai
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// ProviderKind selects the AI / translation backend.
+type ProviderKind string
+
+const (
+	ProviderOpenAI ProviderKind = "openai" // OpenAI-compatible VLM (GPT-4o, Claude, DeepSeek, Qwen-VL, Gemini, Ollama)
+	ProviderBaidu  ProviderKind = "baidu"  // Baidu Fanyi API
+	ProviderYoudao ProviderKind = "youdao" // Youdao Zhiyun API
+)
+
+// Config holds user-configured credentials and endpoints (encrypted at rest via DPAPI in config.Secret).
+type Config struct {
+	Provider   ProviderKind `json:"provider"`
+	BaseURL    string       `json:"base_url"`   // Default: https://api.openai.com/v1
+	APIKey     string       `json:"api_key"`    // OpenAI-compatible bearer token
+	Model      string       `json:"model"`      // Default: gpt-4o-mini (or qwen2.5-vl / llama3.2-vision on Ollama)
+	AppID      string       `json:"app_id"`     // Baidu / Youdao AppID
+	AppSecret  string       `json:"app_secret"` // Baidu / Youdao Secret Key
+	TimeoutSec int          `json:"timeout_sec"`
+}
+
+// DefaultConfig returns sensible defaults ready for OpenAI-compatible or local Ollama endpoints.
+func DefaultConfig() Config {
+	return Config{
+		Provider:   ProviderOpenAI,
+		BaseURL:    "https://api.openai.com/v1",
+		Model:      "gpt-4o-mini",
+		TimeoutSec: 45,
+	}
+}
+
+// Language represents one of the 17 target languages (plus Auto).
+type Language struct {
+	Code       string
+	Name       string
+	BaiduCode  string
+	YoudaoCode string
+}
+
+// SupportedLanguages lists all 17 target languages from translation specification.
+var SupportedLanguages = []Language{
+	{Code: "zh", Name: "简体中文", BaiduCode: "zh", YoudaoCode: "zh-CHS"},
+	{Code: "zh-TW", Name: "繁體中文", BaiduCode: "cht", YoudaoCode: "zh-CHT"},
+	{Code: "en", Name: "English", BaiduCode: "en", YoudaoCode: "en"},
+	{Code: "ja", Name: "日本語", BaiduCode: "jp", YoudaoCode: "ja"},
+	{Code: "ko", Name: "한국어", BaiduCode: "kor", YoudaoCode: "ko"},
+	{Code: "fr", Name: "Français", BaiduCode: "fra", YoudaoCode: "fr"},
+	{Code: "de", Name: "Deutsch", BaiduCode: "de", YoudaoCode: "de"},
+	{Code: "es", Name: "Español", BaiduCode: "spa", YoudaoCode: "es"},
+	{Code: "ru", Name: "Русский", BaiduCode: "ru", YoudaoCode: "ru"},
+	{Code: "pt", Name: "Português", BaiduCode: "pt", YoudaoCode: "pt"},
+	{Code: "it", Name: "Italiano", BaiduCode: "it", YoudaoCode: "it"},
+	{Code: "ar", Name: "العربية", BaiduCode: "ara", YoudaoCode: "ar"},
+	{Code: "th", Name: "ไทย", BaiduCode: "th", YoudaoCode: "th"},
+	{Code: "vi", Name: "Tiếng Việt", BaiduCode: "vie", YoudaoCode: "vi"},
+	{Code: "id", Name: "Bahasa Indonesia", BaiduCode: "id", YoudaoCode: "id"},
+	{Code: "nl", Name: "Nederlands", BaiduCode: "nl", YoudaoCode: "nl"},
+	{Code: "pl", Name: "Polski", BaiduCode: "pl", YoudaoCode: "pl"},
+}
+
+// LookupLanguage resolves a language code to its Language descriptor.
+func LookupLanguage(code string) Language {
+	for _, l := range SupportedLanguages {
+		if strings.EqualFold(l.Code, code) {
+			return l
+		}
+	}
+	return SupportedLanguages[2] // English fallback
+}
+
+// DetectSimpleLanguage performs fast script-based language detection for automatic fallback routing.
+func DetectSimpleLanguage(text string) string {
+	var han, kana, hangul, cyrillic, arabic, thai, latin int
+	for _, r := range text {
+		switch {
+		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
+			kana++
+		case unicode.In(r, unicode.Hangul):
+			hangul++
+		case unicode.In(r, unicode.Han):
+			han++
+		case unicode.In(r, unicode.Cyrillic):
+			cyrillic++
+		case unicode.In(r, unicode.Arabic):
+			arabic++
+		case unicode.In(r, unicode.Thai):
+			thai++
+		case unicode.In(r, unicode.Latin):
+			latin++
+		}
+	}
+	if kana > 0 && kana*3 >= han {
+		return "ja"
+	}
+	if hangul > 0 && hangul >= han {
+		return "ko"
+	}
+	if han > 0 && han*2 >= latin {
+		return "zh"
+	}
+	if cyrillic > latin {
+		return "ru"
+	}
+	if arabic > latin {
+		return "ar"
+	}
+	if thai > latin {
+		return "th"
+	}
+	return "en"
+}
+
+// ResolveTargetLanguage applies fallback-language rule: if detected source language
+// equals primary target, automatically switch to fallback (default "en", or "zh" if primary == "en").
+func ResolveTargetLanguage(sampleText, primary, fallback string) (from, to string) {
+	detected := DetectSimpleLanguage(sampleText)
+	if primary == "" {
+		primary = "zh"
+	}
+	if fallback == "" {
+		if primary == "en" {
+			fallback = "zh"
+		} else {
+			fallback = "en"
+		}
+	}
+	if strings.EqualFold(detected, primary) || (strings.HasPrefix(primary, "zh") && detected == "zh") {
+		return detected, fallback
+	}
+	return detected, primary
+}
+
+// CellMerge describes a rectangular merged cell range (0-based inclusive).
+type CellMerge struct {
+	R0 int `json:"r0"`
+	C0 int `json:"c0"`
+	R1 int `json:"r1"`
+	C1 int `json:"c1"`
+}
+
+// TableResult holds a recognized spreadsheet table.
+type TableResult struct {
+	Rows   [][]string  `json:"rows"`
+	Merges []CellMerge `json:"merges,omitempty"`
+}
+
+// FormulaItem represents one mathematical formula recognized from an image.
+type FormulaItem struct {
+	LaTeX   string `json:"latex"`
+	Display bool   `json:"display"`
+}
+
+// DocumentResult holds Markdown output from Document Recognition.
+type DocumentResult struct {
+	Markdown string `json:"markdown"`
+}
+
+// TranslateBlock maps one OCR line box to its original and translated strings.
+type TranslateBlock struct {
+	Box        image.Rectangle `json:"box"`
+	Source     string          `json:"source"`
+	Translated string          `json:"translated"`
+}
+
+// Table recognition image limits matching standard.
+const (
+	MaxTableWidthPx  = 8000
+	MaxTableHeightPx = 30000
+)
+
+var (
+	ErrUnconfigured = errors.New("ai: provider API key / endpoint not configured")
+	ErrImageTooBig  = errors.New("ai: image exceeds table recognition size limit (8000x30000 px)")
+)
+
+// Client calls the configured pluggable AI/translation provider.
+type Client struct {
+	cfg  Config
+	http *http.Client
+}
+
+// NewClient constructs a pluggable AI/translation Client.
+func NewClient(cfg Config) *Client {
+	if cfg.TimeoutSec <= 0 {
+		cfg.TimeoutSec = 45
+	}
+	if cfg.BaseURL == "" && cfg.Provider == ProviderOpenAI {
+		cfg.BaseURL = "https://api.openai.com/v1"
+	}
+	if cfg.Model == "" && cfg.Provider == ProviderOpenAI {
+		cfg.Model = "gpt-4o-mini"
+	}
+	return &Client{
+		cfg:  cfg,
+		http: &http.Client{Timeout: time.Duration(cfg.TimeoutSec) * time.Second},
+	}
+}
+
+// TranslateText translates plain text via OpenAI-compatible VLM, Baidu, or Youdao.
+func (c *Client) TranslateText(ctx context.Context, text, from, to string) (string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", nil
+	}
+	switch c.cfg.Provider {
+	case ProviderBaidu:
+		return c.translateBaidu(ctx, text, from, to)
+	case ProviderYoudao:
+		return c.translateYoudao(ctx, text, from, to)
+	default:
+		lang := LookupLanguage(to)
+		prompt := fmt.Sprintf("Translate the following text into %s (%s). Output ONLY the translation without explanation or markdown fences:\n\n%s", lang.Name, lang.Code, text)
+		return c.chatCompletion(ctx, prompt, nil)
+	}
+}
+
+// TranslateBlocks translates a slice of OCR text blocks while preserving 1:1 block correspondence
+// for in-place Image-to-Image translation.
+func (c *Client) TranslateBlocks(ctx context.Context, blocks []TranslateBlock, from, to string) ([]TranslateBlock, error) {
+	if len(blocks) == 0 {
+		return nil, nil
+	}
+	out := append([]TranslateBlock(nil), blocks...)
+	// Join with unique sentinel lines so Baidu/Youdao/OpenAI preserve exact block boundaries in a single call!
+	var lines []string
+	for i, b := range out {
+		clean := strings.ReplaceAll(strings.TrimSpace(b.Source), "\n", " ")
+		lines = append(lines, fmt.Sprintf("[%d] %s", i, clean))
+	}
+	if c.cfg.Provider == ProviderOpenAI {
+		lang := LookupLanguage(to)
+		prompt := fmt.Sprintf(
+			"Translate each numbered line below into %s (%s). Return ONLY a JSON string array with exactly %d translated strings in the same order:\n%s",
+			lang.Name, lang.Code, len(out), strings.Join(lines, "\n"),
+		)
+		raw, err := c.chatCompletion(ctx, prompt, nil)
+		if err != nil {
+			return nil, err
+		}
+		var arr []string
+		if err := json.Unmarshal([]byte(extractJSONPayload(raw)), &arr); err == nil && len(arr) == len(out) {
+			for i := range out {
+				out[i].Translated = strings.TrimSpace(arr[i])
+			}
+			return out, nil
+		}
+		// Fallback line-by-line parse.
+		respLines := strings.Split(strings.TrimSpace(raw), "\n")
+		for i := range out {
+			if i < len(respLines) {
+				out[i].Translated = stripLinePrefix(respLines[i])
+			} else {
+				out[i].Translated = out[i].Source
+			}
+		}
+		return out, nil
+	}
+
+	// Baidu / Youdao: newline-separated batch preserves 1:1 line order!
+	var rawLines []string
+	for _, b := range out {
+		rawLines = append(rawLines, strings.ReplaceAll(strings.TrimSpace(b.Source), "\n", " "))
+	}
+	tr, err := c.TranslateText(ctx, strings.Join(rawLines, "\n"), from, to)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Split(tr, "\n")
+	for i := range out {
+		if i < len(parts) && strings.TrimSpace(parts[i]) != "" {
+			out[i].Translated = strings.TrimSpace(parts[i])
+		} else {
+			out[i].Translated = out[i].Source
+		}
+	}
+	return out, nil
+}
+
+// RecognizeTable extracts a structured table (rows + merged cell ranges) from an image via multimodal VLM.
+func (c *Client) RecognizeTable(ctx context.Context, img *image.NRGBA) (TableResult, error) {
+	if img == nil || img.Bounds().Empty() {
+		return TableResult{}, errors.New("ai: empty image")
+	}
+	if img.Bounds().Dx() > MaxTableWidthPx || img.Bounds().Dy() > MaxTableHeightPx {
+		return TableResult{}, ErrImageTooBig
+	}
+	prompt := `Extract the table in this image into strict JSON with schema: {"rows":[["cell1","cell2"]],"merges":[{"r0":0,"c0":0,"r1":0,"c1":1}]}. Every row must have the same number of columns. Output JSON only.`
+	raw, err := c.chatCompletion(ctx, prompt, img)
+	if err != nil {
+		return TableResult{}, err
+	}
+	var res TableResult
+	if err := json.Unmarshal([]byte(extractJSONPayload(raw)), &res); err == nil && len(res.Rows) > 0 {
+		normalizeTableRows(&res)
+		return res, nil
+	}
+	// Graceful fallback: parse Markdown pipe table if model ignored JSON instruction.
+	res = parseMarkdownTable(raw)
+	if len(res.Rows) == 0 {
+		return TableResult{}, fmt.Errorf("ai: could not parse table from model response")
+	}
+	normalizeTableRows(&res)
+	return res, nil
+}
+
+// RecognizeFormulas extracts one or more mathematical formulas as pure LaTeX via multimodal VLM.
+func (c *Client) RecognizeFormulas(ctx context.Context, img *image.NRGBA) ([]FormulaItem, error) {
+	if img == nil || img.Bounds().Empty() {
+		return nil, errors.New("ai: empty image")
+	}
+	prompt := `Recognize all mathematical formulas in this image. Return ONLY a JSON array of objects [{"latex":"...","display":true}] with pure LaTeX (do NOT wrap in $ or \[ delimiters).`
+	raw, err := c.chatCompletion(ctx, prompt, img)
+	if err != nil {
+		return nil, err
+	}
+	var items []FormulaItem
+	if err := json.Unmarshal([]byte(extractJSONPayload(raw)), &items); err == nil && len(items) > 0 {
+		for i := range items {
+			items[i].LaTeX = trimMathDelimiters(items[i].LaTeX)
+		}
+		return items, nil
+	}
+	// Fallback: treat trimmed response as single formula.
+	clean := trimMathDelimiters(raw)
+	if clean == "" {
+		return nil, errors.New("ai: empty formula response")
+	}
+	return []FormulaItem{{LaTeX: clean, Display: true}}, nil
+}
+
+// RecognizeDocument converts a document/page screenshot into clean Markdown with inline/display LaTeX math.
+func (c *Client) RecognizeDocument(ctx context.Context, img *image.NRGBA) (DocumentResult, error) {
+	if img == nil || img.Bounds().Empty() {
+		return DocumentResult{}, errors.New("ai: empty image")
+	}
+	prompt := `Convert this document image faithfully into clean GitHub-flavored Markdown. Preserve headings, lists, tables, and wrap inline math in $...$ and display equations in $$...$$. Output Markdown only.`
+	raw, err := c.chatCompletion(ctx, prompt, img)
+	if err != nil {
+		return DocumentResult{}, err
+	}
+	md := strings.TrimSpace(raw)
+	md = strings.TrimPrefix(md, "```markdown")
+	md = strings.TrimPrefix(md, "```md")
+	md = strings.TrimPrefix(md, "```")
+	md = strings.TrimSuffix(md, "```")
+	return DocumentResult{Markdown: strings.TrimSpace(md)}, nil
+}
+
+// ---------- OpenAI-Compatible Multimodal Chat Completions ----------
+
+func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.NRGBA) (string, error) {
+	base := strings.TrimRight(c.cfg.BaseURL, "/")
+	if base == "" {
+		return "", ErrUnconfigured
+	}
+	// Allow keyless local Ollama (localhost / 127.0.0.1); require APIKey for remote endpoints.
+	isLocal := strings.Contains(base, "localhost") || strings.Contains(base, "127.0.0.1")
+	if !isLocal && strings.TrimSpace(c.cfg.APIKey) == "" {
+		return "", ErrUnconfigured
+	}
+
+	var userContent any
+	if img != nil {
+		var pngBuf bytes.Buffer
+		if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&pngBuf, img); err != nil {
+			return "", err
+		}
+		dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+		userContent = []map[string]any{
+			{"type": "text", "text": prompt},
+			{"type": "image_url", "image_url": map[string]string{"url": dataURI}},
+		}
+	} else {
+		userContent = prompt
+	}
+
+	reqBody := map[string]any{
+		"model": c.cfg.Model,
+		"messages": []map[string]any{
+			{"role": "user", "content": userContent},
+		},
+		"temperature": 0.1,
+	}
+	rawBody, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", err
+	}
+	endpoint := base + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("ai: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", err
+	}
+	if len(parsed.Choices) == 0 {
+		return "", errors.New("ai: empty choices in completion response")
+	}
+	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
+}
+
+// ---------- Baidu Fanyi API ----------
+
+func (c *Client) translateBaidu(ctx context.Context, text, from, to string) (string, error) {
+	if c.cfg.AppID == "" || c.cfg.AppSecret == "" {
+		return "", ErrUnconfigured
+	}
+	endpoint := c.cfg.BaseURL
+	if endpoint == "" || strings.Contains(endpoint, "openai.com") {
+		endpoint = "https://fanyi-api.baidu.com/api/trans/vip/translate"
+	}
+	fromCode := "auto"
+	if from != "" && from != "auto" {
+		fromCode = LookupLanguage(from).BaiduCode
+	}
+	toCode := LookupLanguage(to).BaiduCode
+	salt := strconv.FormatInt(time.Now().UnixNano(), 10)
+	sum := md5.Sum([]byte(c.cfg.AppID + text + salt + c.cfg.AppSecret))
+	sign := hex.EncodeToString(sum[:])
+
+	form := url.Values{
+		"q":     {text},
+		"from":  {fromCode},
+		"to":    {toCode},
+		"appid": {c.cfg.AppID},
+		"salt":  {salt},
+		"sign":  {sign},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var res struct {
+		ErrorCode   string `json:"error_code"`
+		ErrorMsg    string `json:"error_msg"`
+		TransResult []struct {
+			Dst string `json:"dst"`
+		} `json:"trans_result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return "", err
+	}
+	if res.ErrorCode != "" && res.ErrorCode != "52000" {
+		return "", fmt.Errorf("baidu translate error %s: %s", res.ErrorCode, res.ErrorMsg)
+	}
+	var out []string
+	for _, item := range res.TransResult {
+		out = append(out, item.Dst)
+	}
+	return strings.Join(out, "\n"), nil
+}
+
+// ---------- Youdao Zhiyun API v3 ----------
+
+func (c *Client) translateYoudao(ctx context.Context, text, from, to string) (string, error) {
+	if c.cfg.AppID == "" || c.cfg.AppSecret == "" {
+		return "", ErrUnconfigured
+	}
+	endpoint := c.cfg.BaseURL
+	if endpoint == "" || strings.Contains(endpoint, "openai.com") {
+		endpoint = "https://openapi.youdao.com/api"
+	}
+	fromCode := "auto"
+	if from != "" && from != "auto" {
+		fromCode = LookupLanguage(from).YoudaoCode
+	}
+	toCode := LookupLanguage(to).YoudaoCode
+	salt := strconv.FormatInt(time.Now().UnixNano(), 10)
+	curtime := strconv.FormatInt(time.Now().Unix(), 10)
+	sign := YoudaoSignV3(c.cfg.AppID, text, salt, curtime, c.cfg.AppSecret)
+
+	form := url.Values{
+		"q":        {text},
+		"from":     {fromCode},
+		"to":       {toCode},
+		"appKey":   {c.cfg.AppID},
+		"salt":     {salt},
+		"sign":     {sign},
+		"signType": {"v3"},
+		"curtime":  {curtime},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var res struct {
+		ErrorCode   string   `json:"errorCode"`
+		Translation []string `json:"translation"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return "", err
+	}
+	if res.ErrorCode != "0" {
+		return "", fmt.Errorf("youdao translate error %s", res.ErrorCode)
+	}
+	return strings.Join(res.Translation, "\n"), nil
+}
+
+// YoudaoSignV3 computes Youdao OpenAPI v3 SHA-256 signature.
+func YoudaoSignV3(appKey, q, salt, curtime, secret string) string {
+	runes := []rune(q)
+	input := q
+	if len(runes) > 20 {
+		input = string(runes[:10]) + strconv.Itoa(len(runes)) + string(runes[len(runes)-10:])
+	}
+	sum := sha256.Sum256([]byte(appKey + input + salt + curtime + secret))
+	return hex.EncodeToString(sum[:])
+}
+
+// ---------- Parsing Helpers ----------
+
+func extractJSONPayload(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.Index(s, "```"); idx >= 0 {
+		rest := s[idx+3:]
+		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+			rest = rest[nl+1:]
+		}
+		if end := strings.Index(rest, "```"); end >= 0 {
+			s = strings.TrimSpace(rest[:end])
+		}
+	}
+	objIdx := strings.IndexByte(s, '{')
+	arrIdx := strings.IndexByte(s, '[')
+	start := -1
+	var endCh byte
+	if arrIdx >= 0 && (objIdx < 0 || arrIdx < objIdx) {
+		start, endCh = arrIdx, ']'
+	} else if objIdx >= 0 {
+		start, endCh = objIdx, '}'
+	}
+	if start >= 0 {
+		if end := strings.LastIndexByte(s, endCh); end > start {
+			return s[start : end+1]
+		}
+	}
+	return s
+}
+
+func stripLinePrefix(line string) string {
+	s := strings.TrimSpace(line)
+	if strings.HasPrefix(s, "[") {
+		if idx := strings.IndexByte(s, ']'); idx > 0 && idx < 6 {
+			s = strings.TrimSpace(s[idx+1:])
+		}
+	}
+	return s
+}
+
+func trimMathDelimiters(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "```latex")
+	s = strings.TrimPrefix(s, "```tex")
+	s = strings.TrimPrefix(s, "```")
+	s = strings.TrimSuffix(s, "```")
+	s = strings.TrimSpace(s)
+	for _, pair := range [][2]string{{"$$", "$$"}, {"\\[", "\\]"}, {"\\(", "\\)"}, {"$", "$"}} {
+		if strings.HasPrefix(s, pair[0]) && strings.HasSuffix(s, pair[1]) && len(s) > len(pair[0])+len(pair[1]) {
+			s = strings.TrimSpace(s[len(pair[0]) : len(s)-len(pair[1])])
+		}
+	}
+	return s
+}
+
+func parseMarkdownTable(raw string) TableResult {
+	var res TableResult
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.Contains(line, "|") {
+			continue
+		}
+		line = strings.Trim(line, "|")
+		parts := strings.Split(line, "|")
+		isSep := true
+		row := make([]string, len(parts))
+		for i, p := range parts {
+			cell := strings.TrimSpace(p)
+			row[i] = cell
+			if strings.Trim(cell, "-: ") != "" {
+				isSep = false
+			}
+		}
+		if isSep {
+			continue
+		}
+		res.Rows = append(res.Rows, row)
+	}
+	return res
+}
+
+func normalizeTableRows(res *TableResult) {
+	maxCols := 0
+	for _, r := range res.Rows {
+		if len(r) > maxCols {
+			maxCols = len(r)
+		}
+	}
+	for i := range res.Rows {
+		for len(res.Rows[i]) < maxCols {
+			res.Rows[i] = append(res.Rows[i], "")
+		}
+	}
+}
