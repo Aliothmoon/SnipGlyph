@@ -190,6 +190,11 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 		return nil, err
 	}
 	p.win = w
+	p.tooltip.OnWake = func() {
+		if !p.gone() {
+			p.win.Invalidate()
+		}
+	}
 	p.unsub = theme.Subscribe(func(t *theme.Theme) {
 		Post(func() {
 			if !p.disposed && p.win != nil {
@@ -482,7 +487,7 @@ func (p *Popup) layout(w, h float32) {
 		p.trCardR = gfx.Rect{X: pad, Y: p.srcCardR.Bottom() + 10, W: w - 2*pad, H: availH - 10 - half}
 	}
 
-	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 72, Y: p.srcCardR.Y + 8, W: 64, H: 24}
+	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 86, Y: p.srcCardR.Y + 8, W: 78, H: 24}
 	p.source.SetBounds(gfx.Rect{
 		X: p.srcCardR.X + 12,
 		Y: p.srcCardR.Y + 34,
@@ -491,7 +496,7 @@ func (p *Popup) layout(w, h float32) {
 	})
 
 	if p.expanded {
-		p.copyRes.Bounds = gfx.Rect{X: p.trCardR.Right() - 72, Y: p.trCardR.Y + 8, W: 64, H: 24}
+		p.copyRes.Bounds = gfx.Rect{X: p.trCardR.Right() - 86, Y: p.trCardR.Y + 8, W: 78, H: 24}
 		if len(p.opts.Engines) > 0 {
 			p.engineDD.Bounds = gfx.Rect{X: p.copyRes.Bounds.X - 118, Y: p.trCardR.Y + 6, W: 110, H: 26}
 		} else {

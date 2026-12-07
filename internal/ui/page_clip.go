@@ -1059,7 +1059,7 @@ func (p *clipPage) layout(area gfx.Rect) {
 		rx := area.X + leftW + 12
 		rw := max(220, area.Right()-rx)
 		p.prevCard = gfx.Rect{X: rx, Y: y, W: rw, H: bodyH}
-		p.copyBt.Bounds = gfx.Rect{X: p.prevCard.Right() - 72, Y: p.prevCard.Y + 8, W: 64, H: 24}
+		p.copyBt.Bounds = gfx.Rect{X: p.prevCard.Right() - 86, Y: p.prevCard.Y + 8, W: 78, H: 24}
 		if sel, ok := p.selected(); ok && sel.Kind == cliphist.Text && p.editing == 0 {
 			p.translateBt.Bounds = gfx.Rect{X: p.copyBt.Bounds.X - 78, Y: p.prevCard.Y + 8, W: 74, H: 24}
 		} else {
@@ -1109,8 +1109,8 @@ func (p *clipPage) layout(area gfx.Rect) {
 			x -= 76
 			p.pasteBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 76, H: 30}
 			if sel, ok := p.selected(); ok && sel.Rich {
-				x -= 84
-				p.pastePlainBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 78, H: 30}
+				x -= 114
+				p.pastePlainBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 108, H: 30}
 			} else {
 				p.pastePlainBt.Bounds = gfx.Rect{}
 			}
@@ -1151,7 +1151,7 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 				p.endEdit(false)
 				return true, true
 			}
-			if ev.VK == 0x0D && ev.Mods.Ctrl {
+			if (ev.VK == 0x0D || ev.VK == 'S') && ev.Mods.Ctrl {
 				p.endEdit(true)
 				return true, true
 			}

@@ -274,11 +274,15 @@ func ShowCountdown(ctx context.Context, sec float64) error {
 	// If host GPU loop is running, display a sleek non-activating countdown pill window.
 	if host.Device() != nil {
 		canceled := make(chan struct{})
+		cancelOnce := sync.Once{}
+		triggerCancel := func() {
+			cancelOnce.Do(func() { close(canceled) })
+		}
 		var winHUD *host.Window
 		host.Do(func() {
 			th := theme.Current()
-			mon := MonitorUnderCursorRect()
-			wDIP, hDIP := 230, 38
+			wa, monDPI := host.WorkAreaForPoint(host.CursorPos())
+			wDIP, hDIP := 242, 38
 			w, err := host.NewWindow(host.WindowConfig{
 				Title:              "SnipGlyph Countdown",
 				WidthDIP:           wDIP,
@@ -291,8 +295,12 @@ func ShowCountdown(ctx context.Context, sec float64) error {
 				DisableTransitions: true,
 				Backdrop:           host.BackdropAcrylic,
 				Dark:               th.Dark,
-				Round:              host.RoundSmall,
+				Round:              host.RoundDefault,
 				OnRender: func(c *gfx.Canvas, now time.Time) bool {
+					if keyDown(win.VK_ESCAPE) {
+						triggerCancel()
+						return false
+					}
 					rem := time.Until(deadline).Seconds()
 					if rem < 0 {
 						rem = 0
@@ -300,28 +308,27 @@ func ShowCountdown(ctx context.Context, sec float64) error {
 					pal := th.Palette
 					b := c.Bounds()
 					c.DrawFluentSurface(b, 8, pal.Flyout, pal.Accent, pal.Bevel, th.Dark)
-					txt := fmt.Sprintf("延时截图 %.1fs  (点击取消)", rem)
+					txt := fmt.Sprintf("延时截图 %.1fs  (Esc / 点击取消)", rem)
 					c.DrawText(txt, b, gfx.TextStyle{Family: th.FontSans, Size: 12.5, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
 					return rem > 0
 				},
 				OnEvent: func(ev host.Event) {
 					if (ev.Kind == host.EventMouseDown) || (ev.Kind == host.EventKeyDown && ev.VK == 0x1B) {
-						select {
-						case <-canceled:
-						default:
-							close(canceled)
-						}
+						triggerCancel()
 					}
 				},
 			})
 			if err == nil {
 				winHUD = w
 				host.SetExcludedFromCapture(w.HWND(), true)
-				dpi := w.DPI()
+				dpi := monDPI
+				if dpi < 72 {
+					dpi = w.DPI()
+				}
 				wPx := wDIP * dpi / 96
 				hPx := hDIP * dpi / 96
-				x := mon.Left + (mon.Dx()-wPx)/2
-				y := mon.Top + int(24*float32(dpi)/96.0)
+				x := wa.Min.X + (wa.Dx()-wPx)/2
+				y := wa.Min.Y + int(24*float32(dpi)/96.0)
 				w.SetBoundsPx(x, y, wPx, hPx)
 				w.Show(false)
 			}

@@ -14,7 +14,9 @@ import (
 	"path/filepath"
 	"time"
 
+	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
@@ -64,11 +66,14 @@ type WorkbenchView struct {
 	dragGapStart   float32
 	dragGapOrigPx  int
 
-	// UI buttons hit map & layer scroll
+	// UI buttons hit map & layer/inspector scroll
 	hits        []uiHit
 	hot         string
 	layerScroll int
+	rightScroll float32
+	rightMaxScr float32
 	leftRect    gfx.Rect
+	rightRect   gfx.Rect
 
 	invalidate func()
 }
@@ -186,6 +191,17 @@ func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area
 		}
 
 	case host.EventMouseWheel:
+		if v.rightRect.Contains(ev.X, ev.Y) && v.rightMaxScr > 0 {
+			old := v.rightScroll
+			delta := (float32(-ev.WheelDelta) / 120.0) * 44.0
+			v.rightScroll = max(0, min(v.rightMaxScr, v.rightScroll+delta))
+			if v.rightScroll != old {
+				if v.invalidate != nil {
+					v.invalidate()
+				}
+				return true, true
+			}
+		}
 		if v.leftRect.Contains(ev.X, ev.Y) {
 			v.doc.mu.Lock()
 			n := len(v.doc.Items)
@@ -282,6 +298,9 @@ func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area
 			v.draggingID = 0
 			v.draggingGapIdx = -1
 			v.activeGuides = nil
+			if win != nil {
+				win.ReleaseCapture()
+			}
 			if v.invalidate != nil {
 				v.invalidate()
 			}
@@ -312,6 +331,9 @@ func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area
 						} else {
 							v.dragGapStart = ev.Y
 						}
+						if win != nil {
+							win.SetCapture()
+						}
 						return true, false
 					}
 				}
@@ -335,6 +357,9 @@ func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area
 					v.draggingID = hit.ID
 					v.dragStartX, v.dragStartY = ev.X, ev.Y
 					v.dragItemX0, v.dragItemY0 = hit.X, hit.Y
+					if win != nil {
+						win.SetCapture()
+					}
 				}
 				v.doc.mu.Unlock()
 				if v.invalidate != nil {
@@ -556,46 +581,35 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	v.hits = v.hits[:0]
 
 	leftW := float32(196)
-	rightW := float32(236)
+	rightW := float32(238)
 	if area.W < 720 {
-		leftW = 150
-		rightW = 196
+		leftW = 154
+		rightW = 200
 	}
 	centerRect := gfx.Rect{X: area.X + leftW + 8, Y: area.Y + 8, W: max(120, area.W-leftW-rightW-16), H: max(120, area.H-16)}
 	leftRect := gfx.Rect{X: area.X + 8, Y: area.Y + 8, W: leftW - 8, H: area.H - 16}
 	rightRect := gfx.Rect{X: area.X + area.W - rightW, Y: area.Y + 8, W: rightW - 8, H: area.H - 16}
+	v.leftRect = leftRect
+	v.rightRect = rightRect
 
-	addBtn := func(id string, idx int, r gfx.Rect, label string, active, primary, disabled bool) {
-		v.hits = append(v.hits, uiHit{id: id, idx: idx, rect: r})
-		bg := pal.Control
-		fg := pal.Ink
-		if primary {
-			bg = pal.Accent
-			fg = gfx.RGBA(255, 255, 255, 1)
-		} else if active {
-			bg = pal.SelectedBg
-			fg = pal.Accent
-		} else if v.hot == fmt.Sprintf("%s:%d", id, idx) && !disabled {
-			bg = pal.ControlHover
+	addBtn := func(id string, idx int, r gfx.Rect, label string, ic icons.ID, active, primary, danger, disabled bool) {
+		if !disabled {
+			v.hits = append(v.hits, uiHit{id: id, idx: idx, rect: r})
 		}
-		if disabled {
-			fg = pal.Ink3
-		}
-		c.FillRoundedRect(r, 5, bg)
-		c.DrawText(label, r, gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
+		isHot := v.hot == fmt.Sprintf("%s:%d", id, idx) && !disabled
+		widget.DrawPillButton(c, th, r, label, ic, isHot, active, primary, danger, disabled)
 	}
 
 	// ---- Left pane: Layer list (Z-order & order) ----
-	v.leftRect = leftRect
-	c.FillRoundedRect(leftRect, 8, pal.Layer)
-	c.StrokeRoundedRect(leftRect, 8, pal.Stroke, 1)
+	c.FillRoundedRect(leftRect, theme.RadiusCard, pal.Layer)
+	c.StrokeRoundedRect(leftRect, theme.RadiusCard, pal.Stroke, 1)
 	c.DrawText("图片列表 / 图层", gfx.Rect{X: leftRect.X + 10, Y: leftRect.Y + 8, W: leftRect.W - 20, H: 20},
 		gfx.TextStyle{Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink)
 
 	topBtnW := (leftRect.W - 24) / 3
-	addBtn("import", 0, gfx.Rect{X: leftRect.X + 8, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "导入", false, false, false)
-	addBtn("paste", 0, gfx.Rect{X: leftRect.X + 12 + topBtnW, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "粘贴", false, false, false)
-	addBtn("clear", 0, gfx.Rect{X: leftRect.X + 16 + topBtnW*2, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "清空", false, false, false)
+	addBtn("import", 0, gfx.Rect{X: leftRect.X + 8, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "导入", icons.None, false, false, false, false)
+	addBtn("paste", 0, gfx.Rect{X: leftRect.X + 12 + topBtnW, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "粘贴", icons.None, false, false, false, false)
+	addBtn("clear", 0, gfx.Rect{X: leftRect.X + 16 + topBtnW*2, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "清空", icons.None, false, false, false, false)
 
 	v.doc.mu.Lock()
 	itemsCopy := append([]*Item(nil), v.doc.Items...)
@@ -616,35 +630,35 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			bg = pal.SelectedBg
 		}
 		c.FillRoundedRect(rowR, 5, bg)
-		c.DrawText(fmt.Sprintf("%d. %s", i+1, it.Label), gfx.Rect{X: rowR.X + 6, Y: rowR.Y, W: rowR.W - 66, H: rowR.H},
-			gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink)
-		addBtn("item_up", i, gfx.Rect{X: rowR.X + rowR.W - 60, Y: rowR.Y + 3, W: 18, H: 22}, "↑", false, false, i == 0)
-		addBtn("item_dn", i, gfx.Rect{X: rowR.X + rowR.W - 40, Y: rowR.Y + 3, W: 18, H: 22}, "↓", false, false, i == len(itemsCopy)-1)
-		addBtn("item_del", i, gfx.Rect{X: rowR.X + rowR.W - 20, Y: rowR.Y + 3, W: 18, H: 22}, "✕", false, false, false)
+		c.StrokeRoundedRect(rowR, 5, pal.Stroke, 1)
+		c.DrawText(fmt.Sprintf("%d. %s", i+1, it.Label), gfx.Rect{X: rowR.X + 6, Y: rowR.Y, W: rowR.W - 72, H: rowR.H},
+			gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink)
+		addBtn("item_up", i, gfx.Rect{X: rowR.X + rowR.W - 64, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.ChevronUp, false, false, false, i == 0)
+		addBtn("item_dn", i, gfx.Rect{X: rowR.X + rowR.W - 43, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.ChevronDown, false, false, false, i == len(itemsCopy)-1)
+		addBtn("item_del", i, gfx.Rect{X: rowR.X + rowR.W - 22, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.Close, false, false, true, false)
 		ly += 32
 	}
 
 	// ---- Center pane: Live GPU preview + smart snap guides ----
-	c.FillRoundedRect(centerRect, 8, pal.Layer)
-	c.StrokeRoundedRect(centerRect, 8, pal.Stroke, 1)
+	c.FillRoundedRect(centerRect, theme.RadiusCard, pal.Layer)
+	c.StrokeRoundedRect(centerRect, theme.RadiusCard, pal.Stroke, 1)
 	caps := v.doc.Capabilities()
 
 	if len(itemsCopy) == 0 {
-		c.DrawText("按 Ctrl+V 粘贴图片、从截图/贴图按 Alt+D 导入，或拖入本地图片开始拼图", centerRect,
+		c.DrawText("按 Ctrl+V 粘贴图片、从截图/贴图按 Alt+D 导入，或拖入本地图片开始拼图", centerRect.Inset(16, 16),
 			gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true}, pal.Ink2)
 	} else {
 		if v.previewDirty || v.previewBmp == nil {
 			v.previewDirty = false
 			com.Release(&v.previewBmp)
 			if rendered, err := v.doc.Render(); err == nil && rendered != nil {
-				// Downscale preview texture if huge (>2048px) so GPU upload stays instant!
 				tex := rendered
 				if rendered.Bounds().Dx() > 2048 || rendered.Bounds().Dy() > 2048 {
 					sc := min(2048.0/float64(rendered.Bounds().Dx()), 2048.0/float64(rendered.Bounds().Dy()))
 					tw := max(1, int(float64(rendered.Bounds().Dx())*sc))
-					th := max(1, int(float64(rendered.Bounds().Dy())*sc))
-					small := image.NewNRGBA(image.Rect(0, 0, tw, th))
-					blitScaledOver(small, rendered, 0, 0, tw, th)
+					tht := max(1, int(float64(rendered.Bounds().Dy())*sc))
+					small := image.NewNRGBA(image.Rect(0, 0, tw, tht))
+					blitScaledOver(small, rendered, 0, 0, tw, tht)
 					tex = small
 				}
 				if bmp, err := surf.NewBitmapFromNRGBA(tex.Bounds().Dx(), tex.Bounds().Dy(), tex.Pix); err == nil {
@@ -670,7 +684,6 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			c.DrawBitmap(v.previewBmp, v.previewRect, 1.0, false)
 			c.StrokeRect(v.previewRect, pal.StrokeStrong, 1)
 
-			// Draw live magnetic snap guides in LayoutFree!
 			for _, g := range v.activeGuides {
 				if g.Vertical {
 					gx := ox + float32(g.Pos)*sc
@@ -686,74 +699,102 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			footer += " (超 29,000 px 仅支持保存)"
 		}
 		c.DrawText(footer, gfx.Rect{X: centerRect.X + 10, Y: centerRect.Y + centerRect.H - 22, W: centerRect.W - 20, H: 18},
-			gfx.TextStyle{Family: th.FontMono, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink2)
+			gfx.TextStyle{Family: th.FontMono, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
 	}
 
-	// ---- Right pane: Layout, Spacing, Margin, Background, Export ----
-	c.FillRoundedRect(rightRect, 8, pal.Layer)
-	c.StrokeRoundedRect(rightRect, 8, pal.Stroke, 1)
+	// ---- Right pane: Scrollable Inspector + Pinned Bottom Export Bar (zero overlap at any window height!) ----
+	c.FillRoundedRect(rightRect, theme.RadiusCard, pal.Layer)
+	c.StrokeRoundedRect(rightRect, theme.RadiusCard, pal.Stroke, 1)
 	rx := rightRect.X + 10
 	rw := rightRect.W - 20
-	ry := rightRect.Y + 10
+	bw3 := (rw - 8) / 3
+	bw2 := (rw - 6) / 2
 
+	footerTop := rightRect.Bottom() - 74
+	inspClip := gfx.Rect{X: rightRect.X + 2, Y: rightRect.Y + 4, W: rightRect.W - 4, H: max(40, footerTop-rightRect.Y-8)}
+
+	contentH := float32(316)
+	if v.opts.OnRequestClose != nil {
+		contentH += 32
+	}
+	v.rightMaxScr = max(0, contentH-inspClip.H)
+	v.rightScroll = max(0, min(v.rightMaxScr, v.rightScroll))
+
+	c.PushClip(inspClip)
+	ry := rightRect.Y + 10 - v.rightScroll
+	addInspBtn := func(id string, r gfx.Rect, label string, active bool) {
+		vis := r.Bottom() > inspClip.Y && r.Y < inspClip.Bottom()
+		if vis {
+			// Clamp hit rect to visible inspector viewport so scrolled buttons never overlap bottom export CTAs!
+			hitY0 := max(r.Y, inspClip.Y)
+			hitY1 := min(r.Bottom(), inspClip.Bottom())
+			if hitY1 > hitY0 {
+				v.hits = append(v.hits, uiHit{id: id, idx: 0, rect: gfx.Rect{X: r.X, Y: hitY0, W: r.W, H: hitY1 - hitY0}})
+			}
+			isHot := v.hot == fmt.Sprintf("%s:0", id)
+			widget.DrawPillButton(c, th, r, label, icons.None, isHot, active, false, false, false)
+		}
+	}
 	secTitle := func(txt string) {
 		c.DrawText(txt, gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
-			gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
-		ry += 22
+			gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink2)
+		ry += 21
 	}
 
 	secTitle("布局模式")
-	bw3 := (rw - 8) / 3
-	addBtn("layout_v", 0, gfx.Rect{X: rx, Y: ry, W: bw3, H: 26}, "纵向", v.doc.Layout == LayoutVertical, false, false)
-	addBtn("layout_h", 0, gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 26}, "横向", v.doc.Layout == LayoutHorizontal, false, false)
-	addBtn("layout_f", 0, gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 26}, "自由", v.doc.Layout == LayoutFree, false, false)
-	ry += 34
+	addInspBtn("layout_v", gfx.Rect{X: rx, Y: ry, W: bw3, H: 26}, "纵向", v.doc.Layout == LayoutVertical)
+	addInspBtn("layout_h", gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 26}, "横向", v.doc.Layout == LayoutHorizontal)
+	addInspBtn("layout_f", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 26}, "自由", v.doc.Layout == LayoutFree)
+	ry += 33
 
 	if v.doc.Layout != LayoutFree {
 		secTitle("对齐方式")
-		addBtn("align_s", 0, gfx.Rect{X: rx, Y: ry, W: bw3, H: 26}, "起端", v.doc.Align == AlignStart, false, false)
-		addBtn("align_c", 0, gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 26}, "居中", v.doc.Align == AlignCenter, false, false)
-		addBtn("align_e", 0, gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 26}, "末端", v.doc.Align == AlignEnd, false, false)
-		ry += 34
+		addInspBtn("align_s", gfx.Rect{X: rx, Y: ry, W: bw3, H: 26}, "起端", v.doc.Align == AlignStart)
+		addInspBtn("align_c", gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 26}, "居中", v.doc.Align == AlignCenter)
+		addInspBtn("align_e", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 26}, "末端", v.doc.Align == AlignEnd)
+		ry += 33
 	} else {
 		secTitle("自由画布排版 (按住 Ctrl 禁吸附)")
-		addBtn("grid", 0, gfx.Rect{X: rx, Y: ry, W: rw, H: 26}, "自动网格排列", false, false, false)
-		ry += 34
+		addInspBtn("grid", gfx.Rect{X: rx, Y: ry, W: rw, H: 26}, "自动网格排列", false)
+		ry += 33
 	}
 
 	secTitle(fmt.Sprintf("图片间距: %d px (可拖动缝隙)", v.doc.UniformGap))
-	bw2 := (rw - 6) / 2
-	addBtn("gap_dec", 0, gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, "- 8px", false, false, false)
-	addBtn("gap_inc", 0, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, "+ 8px", false, false, false)
-	ry += 34
+	addInspBtn("gap_dec", gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, "- 8px", false)
+	addInspBtn("gap_inc", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, "+ 8px", false)
+	ry += 33
 
 	mt, _, _, _ := v.doc.Margin.Effective()
 	secTitle(fmt.Sprintf("画布外边距: %d px", mt))
-	addBtn("margin_dec", 0, gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, "- 8px", false, false, false)
-	addBtn("margin_inc", 0, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, "+ 8px", false, false, false)
-	ry += 34
+	addInspBtn("margin_dec", gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, "- 8px", false)
+	addInspBtn("margin_inc", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, "+ 8px", false)
+	ry += 33
 
 	secTitle("画布背景")
-	addBtn("bg_auto", 0, gfx.Rect{X: rx, Y: ry, W: bw2, H: 24}, "自动取色", v.doc.BgMode == BgAutoEdge, false, false)
-	addBtn("bg_trans", 0, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 24}, "透明", v.doc.BgMode == BgTransparent, false, false)
-	ry += 28
-	addBtn("bg_white", 0, gfx.Rect{X: rx, Y: ry, W: bw2, H: 24}, "纯白", v.doc.BgMode == BgWhite, false, false)
-	addBtn("bg_black", 0, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 24}, "纯黑", v.doc.BgMode == BgBlack, false, false)
-	ry += 34
+	addInspBtn("bg_auto", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, "自动取色", v.doc.BgMode == BgAutoEdge)
+	addInspBtn("bg_trans", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, "透明", v.doc.BgMode == BgTransparent)
+	ry += 29
+	addInspBtn("bg_white", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, "纯白", v.doc.BgMode == BgWhite)
+	addInspBtn("bg_black", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, "纯黑", v.doc.BgMode == BgBlack)
+	ry += 32
 
-	closeLbl := "导出后关闭: 关"
-	if v.doc.CloseAfterExport {
-		closeLbl = "导出后关闭: 开"
+	if v.opts.OnRequestClose != nil {
+		closeLbl := "导出后关闭: 关"
+		if v.doc.CloseAfterExport {
+			closeLbl = "导出后关闭: 开"
+		}
+		addInspBtn("close_after", gfx.Rect{X: rx, Y: ry, W: rw, H: 26}, closeLbl, v.doc.CloseAfterExport)
 	}
-	addBtn("close_after", 0, gfx.Rect{X: rx, Y: ry, W: rw, H: 24}, closeLbl, v.doc.CloseAfterExport, false, false)
+	c.PopClip()
 
-	// Bottom export action bar.
-	by := rightRect.Y + rightRect.H - 68
-	addBtn("edit", 0, gfx.Rect{X: rx, Y: by, W: bw2, H: 28}, "标注编辑", false, false, !caps.CanCopyEdit)
-	addBtn("pin", 0, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 28}, "贴到屏幕", false, false, !caps.CanCopyEdit)
+	// Subtle divider + Pinned bottom export action bar.
+	c.Line(rx, footerTop, rx+rw, footerTop, pal.Stroke, 1, false)
+	by := footerTop + 6
+	addBtn("edit", 0, gfx.Rect{X: rx, Y: by, W: bw2, H: 28}, "标注编辑", icons.Edit, false, false, false, !caps.CanCopyEdit || len(itemsCopy) == 0)
+	addBtn("pin", 0, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 28}, "贴到屏幕", icons.Pin, false, false, false, !caps.CanCopyEdit || len(itemsCopy) == 0)
 	by += 32
-	addBtn("copy", 0, gfx.Rect{X: rx, Y: by, W: bw2, H: 28}, "复制", false, false, !caps.CanCopyEdit)
-	addBtn("save", 0, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 28}, "保存", false, true, len(itemsCopy) == 0)
+	addBtn("copy", 0, gfx.Rect{X: rx, Y: by, W: bw2, H: 28}, "复制", icons.Copy, false, false, false, !caps.CanCopyEdit || len(itemsCopy) == 0)
+	addBtn("save", 0, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 28}, "保存", icons.Save, false, true, false, len(itemsCopy) == 0)
 }
 
 // OpenWorkbench launches the Stitching Workbench in a standalone Fluent 2 Mica window (e.g., via Alt+D).
@@ -761,11 +802,28 @@ func OpenWorkbench(opts WorkbenchOptions) (*host.Window, *WorkbenchView, error) 
 	th := theme.Current()
 	var win *host.Window
 	var view *WorkbenchView
-	opts.OnRequestClose = func() {
+	tb := widget.NewTitleBar("SnipGlyph 拼图工作台", icons.Stitch)
+	tb.ShowMin = true
+	tb.ShowMax = true
+
+	closeWin := func() {
 		if win != nil && !win.Closed() {
-			win.Close()
+			win.FadeClose(theme.Current().ReducedMotion, nil)
 		}
 	}
+	tb.OnClose = closeWin
+	tb.OnMinimize = func() {
+		if win != nil {
+			win.Minimize()
+		}
+	}
+	tb.OnMaximize = func() {
+		if win != nil {
+			win.ToggleMaximize()
+		}
+	}
+
+	opts.OnRequestClose = closeWin
 	view = NewWorkbenchView(opts, func() {
 		if win != nil && !win.Closed() {
 			win.Invalidate()
@@ -773,24 +831,45 @@ func OpenWorkbench(opts WorkbenchOptions) (*host.Window, *WorkbenchView, error) 
 	})
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:     "SnipGlyph 拼图工作台",
-		WidthDIP:  1040,
-		HeightDIP: 680,
-		Resizable: true,
-		Backdrop:  host.BackdropMica,
-		Dark:      th.Dark,
-		Round:     host.RoundDefault,
+		Title:        "SnipGlyph 拼图工作台",
+		WidthDIP:     1040,
+		HeightDIP:    680,
+		MinWidthDIP:  760,
+		MinHeightDIP: 480,
+		Resizable:    true,
+		Maximizable:  true,
+		Frameless:    true,
+		Backdrop:     th.HostBackdrop,
+		Dark:         th.Dark,
+		Round:        host.RoundDefault,
+		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
 		OnRender: func(c *gfx.Canvas, now time.Time) bool {
-			c.FillRect(c.Bounds(), theme.Current().Palette.WindowBg)
-			view.Render(c, win.Surface(), c.Bounds(), now)
-			return false
+			curTh := theme.Current()
+			tb.Layout(c.Width(), win.Maximized())
+			if !win.Transparent() {
+				c.FillRect(c.Bounds(), curTh.Palette.WindowBg)
+			}
+			anim := tb.Draw(c, curTh, now)
+			body := gfx.Rect{X: 0, Y: tb.Height, W: c.Width(), H: max(120, c.Height()-tb.Height)}
+			view.Render(c, win.Surface(), body, now)
+			return anim
 		},
 		OnEvent: func(ev host.Event) {
+			curTh := theme.Current()
+			if c, d := tb.HandleEvent(win, ev, curTh); c || d {
+				if d {
+					win.Invalidate()
+				}
+				if c {
+					return
+				}
+			}
 			if ev.Kind == host.EventKeyDown && ev.VK == 0x1B {
-				win.Close()
+				closeWin()
 				return
 			}
-			view.HandleEventWithWin(win, ev, gfx.Rect{W: win.Surface().WidthDIP(), H: win.Surface().HeightDIP()})
+			body := gfx.Rect{X: 0, Y: tb.Height, W: win.WidthDIP(), H: max(120, win.HeightDIP()-tb.Height)}
+			view.HandleEventWithWin(win, ev, body)
 		},
 		OnDropFiles: func(paths []string) {
 			view.AddFiles(paths)
@@ -803,6 +882,7 @@ func OpenWorkbench(opts WorkbenchOptions) (*host.Window, *WorkbenchView, error) 
 		},
 	})
 	if err != nil {
+		view.Release()
 		return nil, nil, err
 	}
 	win.FadeShow(true, th.ReducedMotion)

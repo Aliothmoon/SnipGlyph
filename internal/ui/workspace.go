@@ -222,6 +222,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		return nil, err
 	}
 	ws.win = w
+	ws.tooltip.OnWake = ws.invalidate
 
 	ws.clipP = newClipPage(ws)
 	ws.histP = newHistoryPage(ws)
@@ -360,11 +361,11 @@ func (ws *Workspace) OpenQuickClip() {
 	wasOnScreen := ws.win.ActuallyVisible() || ws.win.Minimized()
 	if !wasOnScreen {
 		work, dpi := host.WorkAreaForPoint(host.CursorPos())
-		cur := ws.win.BoundsPx()
-		wPx, hPx := cur.Dx(), cur.Dy()
-		if wPx < 400 || hPx < 300 {
-			wPx, hPx = workspaceDefaultW*dpi/96, workspaceDefaultH*dpi/96
+		wDIP, hDIP := int(ws.win.WidthDIP()), int(ws.win.HeightDIP())
+		if wDIP < 400 || hDIP < 300 {
+			wDIP, hDIP = workspaceDefaultW, workspaceDefaultH
 		}
+		wPx, hPx := wDIP*dpi/96, hDIP*dpi/96
 		b := centerIn(work, wPx, hPx)
 		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
 	}
@@ -390,11 +391,11 @@ func (ws *Workspace) OpenPage(p Page) {
 	wasOnScreen := ws.win.ActuallyVisible() || ws.win.Minimized()
 	if !wasOnScreen {
 		work, dpi := host.WorkAreaForPoint(host.CursorPos())
-		cur := ws.win.BoundsPx()
-		wPx, hPx := cur.Dx(), cur.Dy()
-		if wPx < 400 || hPx < 300 {
-			wPx, hPx = workspaceDefaultW*dpi/96, workspaceDefaultH*dpi/96
+		wDIP, hDIP := int(ws.win.WidthDIP()), int(ws.win.HeightDIP())
+		if wDIP < 400 || hDIP < 300 {
+			wDIP, hDIP = workspaceDefaultW, workspaceDefaultH
 		}
+		wPx, hPx := wDIP*dpi/96, hDIP*dpi/96
 		b := centerIn(work, wPx, hPx)
 		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
 	}
@@ -541,10 +542,15 @@ func (ws *Workspace) layout(w, h float32) {
 	btnY := (workspaceTitleH - btnH) * 0.5
 	ws.navToggleBt.Bounds = gfx.Rect{X: 10, Y: btnY, W: 32, H: btnH}
 
-	rx := w - 8
-	rx -= btnW
-	ws.closeBt.Bounds = gfx.Rect{X: rx, Y: btnY, W: btnW, H: btnH}
-	rx -= btnW + 2
+	var rx float32
+	if ws.win.Maximized() {
+		ws.closeBt.Bounds = gfx.Rect{X: w - 44, Y: 0, W: 44, H: workspaceTitleH}
+		rx = w - 44 - btnW - 2
+	} else {
+		rx = w - 8 - btnW
+		ws.closeBt.Bounds = gfx.Rect{X: rx, Y: btnY, W: btnW, H: btnH}
+		rx -= btnW + 2
+	}
 	if ws.win.Maximized() {
 		ws.maxBt.Icon = icons.Restore
 	} else {

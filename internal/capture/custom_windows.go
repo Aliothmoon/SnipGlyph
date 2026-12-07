@@ -74,7 +74,7 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 	btnLast := widget.Button{Kind: widget.ButtonStandard, Text: "上次截图区域", Tooltip: "填入上次截图的尺寸与位置"}
 	btnSwap := widget.Button{Kind: widget.ButtonStandard, Text: "交换宽高", Tooltip: "互换宽度与高度"}
 	btnAddPreset := widget.Button{Kind: widget.ButtonSubtle, Text: "+ 存为预设", Tooltip: "保存当前参数为尺寸预设"}
-	btnCancel := widget.Button{Kind: widget.ButtonStandard, Text: "取消  [Esc]"}
+	btnCancel := widget.Button{Kind: widget.ButtonStandard, Text: "取消", Tooltip: "关闭对话框  [Esc]"}
 	btnStart := widget.Button{Kind: widget.ButtonPrimary, Text: "开始截图", Tooltip: "立即或按延时开始截图  [Enter]"}
 
 	var win *host.Window
@@ -267,7 +267,7 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 		Frameless:   true,
 		OwnedHidden: true,
 		TopMost:     true,
-		Backdrop:    host.BackdropMica,
+		Backdrop:    th.HostBackdrop,
 		Dark:        th.Dark,
 		Round:       host.RoundDefault,
 		OnHitTest: func(x, y float32) host.HitResult {

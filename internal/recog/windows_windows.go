@@ -58,16 +58,11 @@ func rememberedSize(key string, defW, defH int) (int, int) {
 }
 
 func saveWindowSize(key string, w *host.Window) {
-	if w == nil || w.Closed() {
+	if w == nil || w.Closed() || w.Maximized() || w.Minimized() {
 		return
 	}
-	b := w.BoundsPx()
-	scale := float64(w.DPI()) / 96.0
-	if scale <= 0 {
-		scale = 1
-	}
 	winSizeMu.Lock()
-	winSizes[key] = [2]int{int(math.Round(float64(b.Dx()) / scale)), int(math.Round(float64(b.Dy()) / scale))}
+	winSizes[key] = [2]int{int(w.WidthDIP()), int(w.HeightDIP())}
 	winSizeMu.Unlock()
 }
 
@@ -173,12 +168,12 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 		Title:        "SnipGlyph 文字与条码识别",
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
-		MinWidthDIP:  640,
+		MinWidthDIP:  760,
 		MinHeightDIP: 380,
 		Resizable:    true,
 		Maximizable:  true,
 		Frameless:    true,
-		Backdrop:     host.BackdropMica,
+		Backdrop:     th.HostBackdrop,
 		Dark:         th.Dark,
 		Round:        host.RoundDefault,
 		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
@@ -196,16 +191,7 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 			hits = hits[:0]
 			addBtn := func(id string, idx int, r gfx.Rect, lbl string, active, primary bool) {
 				hits = append(hits, hitBtn{id: id, idx: idx, rect: r})
-				bg, fg := pal.Control, pal.Ink
-				if primary {
-					bg, fg = pal.Accent, gfx.RGBA(255, 255, 255, 1)
-				} else if active {
-					bg, fg = pal.SelectedBg, pal.Accent
-				} else if hot == fmt.Sprintf("%s:%d", id, idx) {
-					bg = pal.ControlHover
-				}
-				c.FillRoundedRect(r, 5, bg)
-				c.DrawText(lbl, r, gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
+				widget.DrawPillButton(c, th, r, lbl, icons.None, hot == fmt.Sprintf("%s:%d", id, idx), active, primary, false, false)
 			}
 
 			paraLbl := [3]string{"智能分段", "合并换行", "保留换行"}[opts.ParaMode%3]
@@ -460,17 +446,18 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 		scrollY   float32
 		maxScroll float32
 	)
+	wDIP, hDIP := rememberedSize("barcode", 560, 400)
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
 		Title:        "SnipGlyph 条码与二维码识别",
-		WidthDIP:     560,
-		HeightDIP:    400,
+		WidthDIP:     wDIP,
+		HeightDIP:    hDIP,
 		MinWidthDIP:  420,
 		MinHeightDIP: 280,
 		Resizable:    true,
 		Maximizable:  true,
 		Frameless:    true,
-		Backdrop:     host.BackdropMica,
+		Backdrop:     th.HostBackdrop,
 		Dark:         th.Dark,
 		Round:        host.RoundDefault,
 		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
@@ -508,23 +495,13 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 				c.DrawText(hit.Text, gfx.Rect{X: card.X + 10, Y: card.Y + 26, W: card.W - 140, H: 32},
 					gfx.TextStyle{Family: th.FontSans, Size: 12, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink)
 
-				cpR := gfx.Rect{X: card.X + card.W - 64, Y: card.Y + 19, W: 54, H: 28}
+				cpR := gfx.Rect{X: card.X + card.W - 68, Y: card.Y + 19, W: 58, H: 28}
 				btns = append(btns, hitBtn{id: "copy", idx: i, rect: cpR})
-				cpBg := pal.Accent
-				if hot == fmt.Sprintf("copy:%d", i) {
-					cpBg = pal.AccentHover
-				}
-				c.FillRoundedRect(cpR, 5, cpBg)
-				c.DrawText("复制", cpR, gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, gfx.RGBA(255, 255, 255, 1))
+				widget.DrawPillButton(c, th, cpR, "复制", icons.None, hot == fmt.Sprintf("copy:%d", i), false, true, false, false)
 				if strings.HasPrefix(hit.Text, "http://") || strings.HasPrefix(hit.Text, "https://") {
-					opR := gfx.Rect{X: card.X + card.W - 124, Y: card.Y + 19, W: 54, H: 28}
+					opR := gfx.Rect{X: card.X + card.W - 132, Y: card.Y + 19, W: 58, H: 28}
 					btns = append(btns, hitBtn{id: "open", idx: i, rect: opR})
-					opBg := pal.Control
-					if hot == fmt.Sprintf("open:%d", i) {
-						opBg = pal.ControlHover
-					}
-					c.FillRoundedRect(opR, 5, opBg)
-					c.DrawText("打开", opR, gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink)
+					widget.DrawPillButton(c, th, opR, "打开", icons.None, hot == fmt.Sprintf("open:%d", i), false, false, false, false)
 				}
 			}
 			c.PopClip()
@@ -588,6 +565,7 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 				}
 			}
 		},
+		OnDestroy: func() { saveWindowSize("barcode", win) },
 	})
 	if err != nil {
 		return nil, err
@@ -721,12 +699,12 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		Title:        "SnipGlyph AI 截图与原位翻译",
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
-		MinWidthDIP:  680,
+		MinWidthDIP:  780,
 		MinHeightDIP: 400,
 		Resizable:    true,
 		Maximizable:  true,
 		Frameless:    true,
-		Backdrop:     host.BackdropMica,
+		Backdrop:     th.HostBackdrop,
 		Dark:         th.Dark,
 		Round:        host.RoundDefault,
 		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
@@ -756,16 +734,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			hits = hits[:0]
 			addBtn := func(id string, idx int, r gfx.Rect, lbl string, active, primary bool) {
 				hits = append(hits, hitBtn{id: id, idx: idx, rect: r})
-				bg, fg := pal.Control, pal.Ink
-				if primary {
-					bg, fg = pal.Accent, gfx.RGBA(255, 255, 255, 1)
-				} else if active {
-					bg, fg = pal.SelectedBg, pal.Accent
-				} else if hot == fmt.Sprintf("%s:%d", id, idx) {
-					bg = pal.ControlHover
-				}
-				c.FillRoundedRect(r, 5, bg)
-				c.DrawText(lbl, r, gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
+				widget.DrawPillButton(c, th, r, lbl, icons.None, hot == fmt.Sprintf("%s:%d", id, idx), active, primary, false, false)
 			}
 
 			lang := ai.SupportedLanguages[li]
@@ -1012,12 +981,12 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 		Title:        "SnipGlyph 表格识别与编辑",
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
-		MinWidthDIP:  680,
+		MinWidthDIP:  780,
 		MinHeightDIP: 400,
 		Resizable:    true,
 		Maximizable:  true,
 		Frameless:    true,
-		Backdrop:     host.BackdropMica,
+		Backdrop:     th.HostBackdrop,
 		Dark:         th.Dark,
 		Round:        host.RoundDefault,
 		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
@@ -1043,16 +1012,7 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 			hits = hits[:0]
 			addBtn := func(id string, idx int, r gfx.Rect, lbl string, active, primary bool) {
 				hits = append(hits, hitBtn{id: id, idx: idx, rect: r})
-				bg, fg := pal.Control, pal.Ink
-				if primary {
-					bg, fg = pal.Accent, gfx.RGBA(255, 255, 255, 1)
-				} else if active {
-					bg, fg = pal.SelectedBg, pal.Accent
-				} else if hot == fmt.Sprintf("%s:%d", id, idx) {
-					bg = pal.ControlHover
-				}
-				c.FillRoundedRect(r, 5, bg)
-				c.DrawText(lbl, r, gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
+				widget.DrawPillButton(c, th, r, lbl, icons.None, hot == fmt.Sprintf("%s:%d", id, idx), active, primary, false, false)
 			}
 
 			x := float32(12)
@@ -1370,12 +1330,12 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 		Title:        "SnipGlyph 公式识别",
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
-		MinWidthDIP:  680,
+		MinWidthDIP:  780,
 		MinHeightDIP: 380,
 		Resizable:    true,
 		Maximizable:  true,
 		Frameless:    true,
-		Backdrop:     host.BackdropMica,
+		Backdrop:     th.HostBackdrop,
 		Dark:         th.Dark,
 		Round:        host.RoundDefault,
 		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
@@ -1407,16 +1367,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 			hits = hits[:0]
 			addBtn := func(id string, i int, r gfx.Rect, lbl string, active, primary bool) {
 				hits = append(hits, hitBtn{id: id, idx: i, rect: r})
-				bg, fg := pal.Control, pal.Ink
-				if primary {
-					bg, fg = pal.Accent, gfx.RGBA(255, 255, 255, 1)
-				} else if active {
-					bg, fg = pal.SelectedBg, pal.Accent
-				} else if hot == fmt.Sprintf("%s:%d", id, i) {
-					bg = pal.ControlHover
-				}
-				c.FillRoundedRect(r, 5, bg)
-				c.DrawText(lbl, r, gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
+				widget.DrawPillButton(c, th, r, lbl, icons.None, hot == fmt.Sprintf("%s:%d", id, i), active, primary, false, false)
 			}
 
 			addBtn("delim", 0, gfx.Rect{X: 12, Y: barY, W: 118, H: 28}, "定界: "+DelimiterLabels[dl%7], true, false)
@@ -1461,7 +1412,8 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 					if th.Dark {
 						col = 0xF8FAFCFF
 					}
-					if bgra, err := native.MathToBGRA(curLatex, true, 36, 1.5, col); err == nil {
+					dpiSc := max(float32(1.0), float32(win.DPI())/96.0)
+					if bgra, err := native.MathToBGRA(curLatex, true, 36, 1.5*dpiSc, col); err == nil {
 						im := capture.BGRAToNRGBA(bgra.Pix, bgra.Width, bgra.Height, false)
 						com.Release(&previewBmp)
 						if bmp, err := win.Surface().NewBitmapFromNRGBA(im.Bounds().Dx(), im.Bounds().Dy(), im.Pix); err == nil {
@@ -1470,8 +1422,9 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 					}
 				}
 				if previewBmp != nil {
+					dpiSc := max(float32(1.0), float32(win.DPI())/96.0)
 					sz := previewBmp.GetPixelSize()
-					iw, ih := float32(sz.Width), float32(sz.Height)
+					iw, ih := float32(sz.Width)/dpiSc, float32(sz.Height)/dpiSc
 					sc := float32(math.Min(float64(prevR.W-24)/float64(max(1, iw)), float64(prevR.H-24)/float64(max(1, ih))))
 					if sc > 1 {
 						sc = 1
@@ -1679,12 +1632,12 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 		Title:        "SnipGlyph 文档识别",
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
-		MinWidthDIP:  680,
+		MinWidthDIP:  780,
 		MinHeightDIP: 400,
 		Resizable:    true,
 		Maximizable:  true,
 		Frameless:    true,
-		Backdrop:     host.BackdropMica,
+		Backdrop:     th.HostBackdrop,
 		Dark:         th.Dark,
 		Round:        host.RoundDefault,
 		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
@@ -1714,16 +1667,7 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 			hits = hits[:0]
 			addBtn := func(id string, r gfx.Rect, lbl string, active, primary bool) {
 				hits = append(hits, hitBtn{id: id, rect: r})
-				bg, fg := pal.Control, pal.Ink
-				if primary {
-					bg, fg = pal.Accent, gfx.RGBA(255, 255, 255, 1)
-				} else if active {
-					bg, fg = pal.SelectedBg, pal.Accent
-				} else if hot == id {
-					bg = pal.ControlHover
-				}
-				c.FillRoundedRect(r, 5, bg)
-				c.DrawText(lbl, r, gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
+				widget.DrawPillButton(c, th, r, lbl, icons.None, hot == id, active, primary, false, false)
 			}
 
 			addBtn("mode_prev", gfx.Rect{X: 12, Y: barY, W: 76, H: 28}, "渲染预览", prevMode, false)
@@ -1743,13 +1687,14 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 			if busy {
 				c.DrawText(st, body, gfx.TextStyle{Family: th.FontSans, Size: 13.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
 			} else if prevMode && native.Available() && md != "" {
-				bw := max(320, int(body.W-24))
-				if needRender || blitzBmp == nil || absInt(bw-lastBodyW) > 12 {
-					lastBodyW = bw
-					ubw := uint32(bw)
-					if sess, err := native.NewHTMLSession(md, true, ubw, 1.0, th.Dark); err == nil {
-						_, mh, _ := sess.Measure(ubw, 1.0)
-						rh := uint32(min(4096, max(int(body.H-24), mh+24)))
+				dpiSc := max(float32(1.0), float32(win.DPI())/96.0)
+				bwPx := max(320, int((body.W-24)*dpiSc))
+				if needRender || blitzBmp == nil || absInt(bwPx-lastBodyW) > 16 {
+					lastBodyW = bwPx
+					ubw := uint32(bwPx)
+					if sess, err := native.NewHTMLSession(md, true, ubw, dpiSc, th.Dark); err == nil {
+						_, mh, _ := sess.Measure(ubw, dpiSc)
+						rh := uint32(min(6144, max(int((body.H-24)*dpiSc), mh+int(24*dpiSc))))
 						if bgra, err := sess.RenderBGRA(ubw, rh, 0); err == nil {
 							im := capture.BGRAToNRGBA(bgra.Pix, bgra.Width, bgra.Height, true)
 							com.Release(&blitzBmp)
@@ -1762,10 +1707,11 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 				}
 				if blitzBmp != nil {
 					sz := blitzBmp.GetPixelSize()
-					maxScroll = max(0, float32(sz.Height)-(body.H-24))
+					dipW, dipH := float32(sz.Width)/dpiSc, float32(sz.Height)/dpiSc
+					maxScroll = max(0, dipH-(body.H-24))
 					scrollY = clampScroll(scrollY, 0, maxScroll)
 					c.PushClip(gfx.Rect{X: body.X + 8, Y: body.Y + 8, W: body.W - 16, H: body.H - 16})
-					c.DrawBitmap(blitzBmp, gfx.Rect{X: body.X + 12, Y: body.Y + 12 - scrollY, W: float32(sz.Width), H: float32(sz.Height)}, 1.0, false)
+					c.DrawBitmap(blitzBmp, gfx.Rect{X: body.X + 12, Y: body.Y + 12 - scrollY, W: dipW, H: dipH}, 1.0, false)
 					c.PopClip()
 				}
 			} else {

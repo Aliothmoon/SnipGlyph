@@ -91,8 +91,9 @@ func TestWindowDirectCompositionAndRender(t *testing.T) {
 				}
 				w.Close()
 
-				// Regression test: Minimize -> Tray Left-Click Restore -> Minimize -> Taskbar Right-Click Close (WM_CLOSE) -> Tray Restore!
+				// Regression test: Default monitor centering + OnDestroy execution + Minimize/Restore/Close!
 				var w2 *Window
+				destroyCalls := 0
 				w2, err = NewWindow(WindowConfig{
 					Title:      "SnipGlyph Minimize Test",
 					WidthDIP:   480,
@@ -104,6 +105,9 @@ func TestWindowDirectCompositionAndRender(t *testing.T) {
 						w2.FadeHide(false)
 						return false
 					},
+					OnDestroy: func() {
+						destroyCalls++
+					},
 					OnRender: func(c *gfx.Canvas, _ time.Time) bool {
 						c.FillRect(c.Bounds(), gfx.RGB(30, 32, 38))
 						return false
@@ -111,6 +115,14 @@ func TestWindowDirectCompositionAndRender(t *testing.T) {
 				})
 				if err != nil {
 					errCh <- err
+					Exit(0)
+					return
+				}
+				initB := w2.BoundsPx()
+				wa, _ := WorkAreaForPoint(CursorPos())
+				if !wa.Empty() && (initB.Min.X <= wa.Min.X+16 || initB.Min.Y <= wa.Min.Y+16) {
+					errCh <- errHost("expected non-PopupStyle window to spawn centered on cursor monitor, not at (0,0)")
+					w2.Close()
 					Exit(0)
 					return
 				}
@@ -149,6 +161,9 @@ func TestWindowDirectCompositionAndRender(t *testing.T) {
 					return
 				}
 				w2.Close()
+				if destroyCalls != 1 {
+					errCh <- errHost("expected OnDestroy to run exactly once on Close()")
+				}
 				Exit(0)
 			})
 		}()

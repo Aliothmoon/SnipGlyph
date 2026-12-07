@@ -339,7 +339,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.aiProvDD.OnChange = func(int) { markDirty() }
 	p.aiBaseURL = text.New(text.Config{Placeholder: "https://api.openai.com/v1 或 http://localhost:11434/v1", OnChange: func(string) { markDirty() }})
 	p.aiModel = text.New(text.Config{Placeholder: "gpt-4o-mini / qwen2.5-vl", OnChange: func(string) { markDirty() }})
-	p.aiKey = text.New(text.Config{Placeholder: "API Key (本地 Ollama 可留空)", Password: true, OnChange: func(string) { markDirty() }})
+	p.aiKey = text.New(text.Config{Placeholder: "API Key (本地 Ollama 可留空)", Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
 	p.expConfBt = widget.Button{Kind: widget.ButtonStandard, Text: "导出 .sgconf", OnClick: func() {
 		cfg, err := p.collect()
 		if err != nil {
@@ -676,12 +676,13 @@ func (p *settingsPage) close() {
 	p.baiduID.Close()
 	p.baiduKey.Close()
 	p.proxyURL.Close()
+	p.aiBaseURL.Close()
+	p.aiModel.Close()
+	p.aiKey.Close()
 }
 
 func (p *settingsPage) statusSummary() (hint, count string, isErr bool) {
-	if p.statusText != "" {
-		return p.statusText, "", p.statusErr
-	}
+	// Action bar directly above the bottom status bar already displays p.statusText.
 	return "", "", false
 }
 

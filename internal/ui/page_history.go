@@ -378,11 +378,11 @@ func (h *historyPage) layout(area gfx.Rect) {
 	resH := cardsH - 10 - srcH
 
 	h.srcCardR = gfx.Rect{X: rightX, Y: y, W: rightW, H: srcH}
-	h.copySrcBt.Bounds = gfx.Rect{X: h.srcCardR.Right() - 72, Y: h.srcCardR.Y + 8, W: 64, H: 24}
+	h.copySrcBt.Bounds = gfx.Rect{X: h.srcCardR.Right() - 86, Y: h.srcCardR.Y + 8, W: 78, H: 24}
 	h.srcView.SetBounds(gfx.Rect{X: h.srcCardR.X + 12, Y: h.srcCardR.Y + 34, W: max(40, rightW-24), H: max(20, srcH-42)})
 
 	h.resCardR = gfx.Rect{X: rightX, Y: h.srcCardR.Bottom() + 10, W: rightW, H: resH}
-	h.copyResBt.Bounds = gfx.Rect{X: h.resCardR.Right() - 72, Y: h.resCardR.Y + 8, W: 64, H: 24}
+	h.copyResBt.Bounds = gfx.Rect{X: h.resCardR.Right() - 86, Y: h.resCardR.Y + 8, W: 78, H: 24}
 	h.resView.SetBounds(gfx.Rect{X: h.resCardR.X + 12, Y: h.resCardR.Y + 34, W: max(40, rightW-24), H: max(20, resH-42)})
 
 	h.detailFoot = gfx.Rect{X: rightX, Y: h.resCardR.Bottom() + 8, W: rightW, H: 32}

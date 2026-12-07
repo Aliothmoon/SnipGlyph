@@ -35,7 +35,8 @@ type ManagerOptions struct {
 	OpacityStepPct    int
 	RestoreByCreated  bool
 	RestoreOnStartup  bool
-	HideSourceOnWin   bool
+	HideSourceOnWin      bool
+	UnpinnedShowsTaskbar bool
 	GroupSortMode     string
 	OnOCR             func(img *image.NRGBA)
 	OnTranslate       func(img *image.NRGBA, text string)

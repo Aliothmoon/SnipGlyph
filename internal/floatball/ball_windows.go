@@ -220,7 +220,7 @@ func (c *Controller) showOnUI() error {
 		NoActivate:  true,
 		Backdrop:    host.BackdropAcrylic,
 		Dark:        th.Dark,
-		Round:       host.RoundSmall,
+		Round:       host.RoundDefault,
 		OnDropFiles: func(paths []string) { c.HandleDroppedFiles(paths) },
 		OnRender:    c.render,
 		OnEvent:     c.handleEvent,
@@ -228,9 +228,17 @@ func (c *Controller) showOnUI() error {
 	if err != nil {
 		return err
 	}
-	dpi := win.DPI()
-	wPx, hPx := scalePx(wDIP, dpi), scalePx(hDIP, dpi)
 	x, y := cfg.X, cfg.Y
+	dpi := win.DPI()
+	if x >= 0 {
+		if targetWA, targetDPI := host.WorkAreaForPoint(image.Pt(x, y)); !targetWA.Empty() {
+			wa = targetWA
+			if targetDPI >= 72 {
+				dpi = targetDPI
+			}
+		}
+	}
+	wPx, hPx := scalePx(wDIP, dpi), scalePx(hDIP, dpi)
 	if x < 0 {
 		x = wa.Max.X - wPx - 12
 	}
@@ -689,7 +697,7 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 		if edge == -1 {
 			chev = icons.ChevronRight
 		}
-		icons.Draw(cv, chev, gfx.Rect{X: (w - 10) * 0.5, Y: (h - 10) * 0.5, W: 10, H: 10}, gfx.Hex(0xFFFFFF, 1))
+		icons.Draw(cv, chev, gfx.Rect{X: (w - 10) * 0.5, Y: (h - 10) * 0.5, W: 10, H: 10}, pal.OnAccent)
 		return false
 	}
 
@@ -700,7 +708,7 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 		c.hits = append(c.hits, fbHit{id: "capture", label: "区域截图 (拖拽移动 · 右键菜单)", rect: gfx.Rect{W: w, H: h}})
 		c.mu.Unlock()
 		cv.FillCircle(w*0.5, h*0.5, 15, pal.Accent)
-		icons.Draw(cv, icons.Camera, gfx.Rect{X: (w - 17) * 0.5, Y: (h - 17) * 0.5, W: 17, H: 17}, gfx.Hex(0xFFFFFF, 1))
+		icons.Draw(cv, icons.Camera, gfx.Rect{X: (w - 17) * 0.5, Y: (h - 17) * 0.5, W: 17, H: 17}, pal.OnAccent)
 		return false
 	}
 

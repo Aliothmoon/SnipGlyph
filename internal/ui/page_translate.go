@@ -357,7 +357,7 @@ func (p *translatePage) layout(r gfx.Rect) {
 	p.srcCardR = gfx.Rect{X: r.X, Y: bodyY, W: colW, H: bodyH}
 	p.resCardR = gfx.Rect{X: p.srcCardR.Right() + gap, Y: bodyY, W: r.W - colW - gap, H: bodyH}
 
-	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 72, Y: p.srcCardR.Y + 8, W: 64, H: 24}
+	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 86, Y: p.srcCardR.Y + 8, W: 78, H: 24}
 	p.clearSrc.Bounds = gfx.Rect{X: p.copySrc.Bounds.X - 30, Y: p.srcCardR.Y + 8, W: 26, H: 24}
 	p.source.SetBounds(gfx.Rect{
 		X: p.srcCardR.X + 12,
@@ -366,7 +366,7 @@ func (p *translatePage) layout(r gfx.Rect) {
 		H: max(40, p.srcCardR.H-48),
 	})
 
-	p.copyRes.Bounds = gfx.Rect{X: p.resCardR.Right() - 72, Y: p.resCardR.Y + 8, W: 64, H: 24}
+	p.copyRes.Bounds = gfx.Rect{X: p.resCardR.Right() - 86, Y: p.resCardR.Y + 8, W: 78, H: 24}
 	p.result.SetBounds(gfx.Rect{
 		X: p.resCardR.X + 12,
 		Y: p.resCardR.Y + 38,

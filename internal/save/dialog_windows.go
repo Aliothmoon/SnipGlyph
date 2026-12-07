@@ -509,7 +509,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 		Resizable:    true,
 		Frameless:    true,
 		TopMost:      topMost,
-		Backdrop:     host.BackdropMica,
+		Backdrop:     th.HostBackdrop,
 		Dark:         th.Dark,
 		Round:        host.RoundDefault,
 		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
@@ -517,6 +517,16 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 		OnEvent: func(ev host.Event) {
 			curTh := theme.Current()
 			now := time.Now()
+			for _, dd := range []*widget.Dropdown{ddFmt, ddPreset} {
+				if c, d := dd.HandleOverlayEvent(win, ev, curTh, win.HeightDIP()); c || d {
+					if d {
+						win.Invalidate()
+					}
+					if c {
+						return
+					}
+				}
+			}
 			if ev.Kind == host.EventKeyDown {
 				switch ev.VK {
 				case 0x1B: // Esc
@@ -543,16 +553,6 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 					focusedEd = allEds[nextIdx]
 					win.Invalidate()
 					return
-				}
-			}
-			for _, dd := range []*widget.Dropdown{ddFmt, ddPreset} {
-				if c, d := dd.HandleOverlayEvent(win, ev, curTh, win.HeightDIP()); c || d {
-					if d {
-						win.Invalidate()
-					}
-					if c {
-						return
-					}
 				}
 			}
 			if c, d := tb.HandleEvent(win, ev, curTh); c || d {
@@ -647,7 +647,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 
 			pvRect := gfx.Rect{X: 14, Y: tb.Height + 10, W: w - 348, H: h - tb.Height - 66}
 			c.FillRoundedRect(pvRect, 8, pal.Layer)
-			c.StrokeRoundedRect(pvRect.Inset(0.5, 0.5), 8, pal.Stroke, 1)
+			c.StrokeRoundedRect(pvRect, 8, pal.Stroke, 1)
 
 			if previewBmp == nil && win.Surface() != nil {
 				previewBmp, _ = win.Surface().NewBitmapFromNRGBA(origW, origH, opts.Image.Pix)
@@ -666,12 +666,14 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 			eb := estBytes
 			estMu.Unlock()
 			infoTxt := fmt.Sprintf("%d × %d px  ·  预估 %.1f KB  ·  %s", outW, outH, float64(eb)/1024.0, curDir)
+			infoCol := pal.Ink2
 			if statusMsg != "" {
 				infoTxt = statusMsg
+				infoCol = pal.Danger
 			}
 			c.DrawText(infoTxt, gfx.Rect{X: pvRect.X + 10, Y: pvRect.Bottom() - 26, W: pvRect.W - 20, H: 22}, gfx.TextStyle{
-				Family: curTh.FontSans, Size: 11.5, Weight: 400, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
-			}, pal.Ink2)
+				Family: curTh.FontSans, Size: 11.5, Weight: 400, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
+			}, infoCol)
 
 			rx := w - 320
 			lbl := func(t string, y float32) {
@@ -687,7 +689,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 			qTxt := fmt.Sprintf("压缩质量: %d%%", quality)
 			if !formatHasLossyQuality(saveFormats[ddFmt.Selected]) {
 				qCol = pal.Ink3
-				qTxt = "无损格式 (无需质量压缩)"
+				qTxt = "压缩质量: 无损"
 			}
 			c.DrawText(qTxt, gfx.Rect{X: rx, Y: btnQMinus.Bounds.Y, W: 116, H: 28}, gfx.TextStyle{
 				Family: curTh.FontSans, Size: 12, Weight: 400, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true,

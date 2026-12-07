@@ -248,13 +248,17 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		WidthDIP:    max(48, w),
 		HeightDIP:   max(36, h),
 		Frameless:   true,
-		OwnedHidden: rec.TopMost,
+		OwnedHidden: rec.TopMost || !m.opts.UnpinnedShowsTaskbar,
 		TopMost:     rec.TopMost,
 		Resizable:   !rec.Locked,
 		Backdrop:    host.BackdropMica,
 		Dark:        th.Dark,
 		Round:       host.RoundSmall,
 		OnDropFiles: func(paths []string) { _ = m.PinFiles(paths) },
+		OnCloseRequest: func() bool {
+			p.CloseToHistory()
+			return false
+		},
 		OnEvent:     p.handleEvent,
 		OnRender:    p.render,
 		OnDestroy: func() {
@@ -566,7 +570,7 @@ func (p *PinWindow) openAnnotBar() {
 		DisableTransitions: true,
 		Backdrop:           host.BackdropAcrylic,
 		Dark:               th.Dark,
-		Round:              host.RoundSmall,
+		Round:              host.RoundDefault,
 		OnRender: func(c *gfx.Canvas, _ time.Time) bool {
 			return p.renderAnnotBar(c, ab)
 		},
@@ -2299,17 +2303,14 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 	add := func(lbl, sc string, ic icons.ID, fn func()) {
 		items = append(items, widget.MenuItem{Text: lbl, Shortcut: sc, Icon: ic, OnClick: fn})
 	}
-	checkLbl := func(on bool, lbl string) string {
-		if on {
-			return "✓ " + lbl
-		}
-		return lbl
+	addCheck := func(on bool, lbl, sc string, ic icons.ID, fn func()) {
+		items = append(items, widget.MenuItem{Text: lbl, Shortcut: sc, Icon: ic, Checked: on, OnClick: fn})
 	}
 	sep := func() { items = append(items, widget.MenuItem{Separator: true}) }
 
 	// Topmost item: permanent highlight border toggle (default checked on new pins)
 	isHi := p.highlighted || p.mgr.selectedIDs[p.rec.ID]
-	add(checkLbl(isHi, "高亮边框"), "", icons.Rect, func() {
+	addCheck(isHi, "高亮边框", "", icons.Rect, func() {
 		if p.highlighted || p.mgr.selectedIDs[p.rec.ID] {
 			p.highlighted = false
 			delete(p.mgr.selectedIDs, p.rec.ID)
@@ -2397,7 +2398,7 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 					go p.mgr.opts.OnOpenSave(p.ExportImage(true))
 				}
 			})
-			add(checkLbl(p.annotating, "贴图标注工具栏"), "Space", icons.Pencil, func() { p.setAnnotating(!p.annotating) })
+			addCheck(p.annotating, "贴图标注工具栏", "Space", icons.Pencil, func() { p.setAnnotating(!p.annotating) })
 			add("打开独立标注编辑器...", "", icons.ImageEditor, func() {
 				_, _ = annotate.OpenImageEditor(annotate.EditorOptions{
 					Title:  "标注贴图 · SnipGlyph",
@@ -2442,7 +2443,7 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 				})
 			}
 		} else if p.rec.Kind == KindText {
-			add(checkLbl(p.rec.IgnoreFmt, "纯文本模式 (忽略格式)"), "F", icons.Text, func() { p.rec.IgnoreFmt = !p.rec.IgnoreFmt; p.win.Invalidate() })
+			addCheck(p.rec.IgnoreFmt, "纯文本模式 (忽略格式)", "F", icons.Text, func() { p.rec.IgnoreFmt = !p.rec.IgnoreFmt; p.win.Invalidate() })
 			add("翻译文本", "", icons.Translate, func() {
 				if p.mgr.opts.OnTranslate != nil {
 					go p.mgr.opts.OnTranslate(nil, p.rec.TextBody)
@@ -2452,12 +2453,12 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 		sep()
 	}
 
-	add(checkLbl(p.rec.Shadow, "窗口阴影"), "W", icons.ShadowEffect, func() { p.handleKeyDown(host.Event{VK: 'W'}) })
-	add(checkLbl(p.rec.TopMost, "窗口置顶"), "T", icons.Topmost, func() { p.handleKeyDown(host.Event{VK: 'T'}) })
-	add(checkLbl(p.rec.Locked, "锁定贴图"), "L", icons.Lock, func() { p.handleKeyDown(host.Event{VK: 'L'}) })
-	add(checkLbl(p.clickThrough, "鼠标穿透"), "Ctrl+Shift+T", icons.Eye, func() { p.SetClickThrough(!p.clickThrough) })
+	addCheck(p.rec.Shadow, "窗口阴影", "W", icons.ShadowEffect, func() { p.handleKeyDown(host.Event{VK: 'W'}) })
+	addCheck(p.rec.TopMost, "窗口置顶", "T", icons.Topmost, func() { p.handleKeyDown(host.Event{VK: 'T'}) })
+	addCheck(p.rec.Locked, "锁定贴图", "L", icons.Lock, func() { p.handleKeyDown(host.Event{VK: 'L'}) })
+	addCheck(p.clickThrough, "鼠标穿透", "Ctrl+Shift+T", icons.Eye, func() { p.SetClickThrough(!p.clickThrough) })
 	if p.rec.Kind != KindWindow {
-		add(checkLbl(p.roiMode, "缩略图视口模式"), "R", icons.Crop, func() { p.SetThumbnailMode(!p.roiMode) })
+		addCheck(p.roiMode, "缩略图视口模式", "R", icons.Crop, func() { p.SetThumbnailMode(!p.roiMode) })
 	}
 	add("隐藏此贴图", "B", icons.EyeOff, func() { p.SetHidden(true) })
 	add("切换贴图分组...", "Ctrl+`", icons.PanelLeft, func() { p.mgr.ShowGroupSwitcherHUD() })

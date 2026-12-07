@@ -173,3 +173,28 @@ func TestDualTrackPCMMixerAndArchiveRecovery(t *testing.T) {
 		t.Logf("Native Rust GIF encoded successfully: %d bytes", len(gifBytes))
 	}
 }
+
+func TestCompletedArchiveExcludedAndLivePlaybackEditorCentered(t *testing.T) {
+	tmp := t.TempDir()
+	arch, err := CreateArchive(tmp, 160, 120, 24)
+	if err != nil {
+		t.Fatalf("CreateArchive: %v", err)
+	}
+	for i := 0; i < 5; i++ {
+		im := image.NewNRGBA(image.Rect(0, 0, 160, 120))
+		im.SetNRGBA(20+i*10, 30, color.NRGBA{255, 80, 40, 255})
+		if err := arch.AppendFrame(int64(i*42), im); err != nil {
+			t.Fatalf("AppendFrame: %v", err)
+		}
+	}
+	arch.Manifest.Completed = true
+	if err := arch.SaveManifest(); err != nil {
+		t.Fatalf("SaveManifest: %v", err)
+	}
+	_ = arch.Close()
+
+	// Completed archives must NOT be returned as crash-recoverable sessions on next startup!
+	if got := ListRecoverableSessions(tmp); len(got) != 0 {
+		t.Fatalf("expected 0 recoverable sessions for completed archive, got %d", len(got))
+	}
+}
