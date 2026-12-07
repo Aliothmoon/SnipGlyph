@@ -9,7 +9,7 @@ import (
 func requireNative(t *testing.T) {
 	t.Helper()
 	if !Available() {
-		t.Skipf("snipglyph_native.dll not built yet: %v", LoadError())
+		t.Skipf("snipglyph native engine unavailable (built with CGO_ENABLED=0?): %v", LoadError())
 	}
 }
 

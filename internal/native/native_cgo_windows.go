@@ -1,0 +1,591 @@
+//go:build windows && cgo
+
+package native
+
+/*
+#cgo LDFLAGS: ${SRCDIR}/../../native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a -lunwind -lbcrypt -ladvapi32 -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp
+#include <stdint.h>
+#include <stddef.h>
+
+extern uint32_t sg_abi_version(void);
+extern void sg_free(uint8_t* ptr, size_t len);
+extern int32_t sg_last_error(uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_math_is_formula(const uint8_t* text_ptr, size_t text_len);
+extern int32_t sg_math_to_svg(
+    const uint8_t* latex_ptr, size_t latex_len,
+    uint32_t display_mode, uint32_t font_size_px, uint32_t color_rgba,
+    uint8_t** out_ptr, size_t* out_len);
+extern int32_t sg_math_to_bgra(
+    const uint8_t* latex_ptr, size_t latex_len,
+    uint32_t display_mode, uint32_t font_size_px, uint32_t dpi_scale_x100, uint32_t color_rgba,
+    uint32_t* out_w, uint32_t* out_h,
+    uint8_t** out_ptr, size_t* out_len);
+extern int32_t sg_math_convert(
+    const uint8_t* latex_ptr, size_t latex_len,
+    uint32_t target_fmt, uint32_t display_mode,
+    uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_markdown_to_html(
+    const uint8_t* md_ptr, size_t md_len,
+    uint32_t render_math_svg, uint32_t dark_mode,
+    uint8_t** out_ptr, size_t* out_len);
+extern int32_t sg_html_create(
+    const uint8_t* content_ptr, size_t content_len,
+    uint32_t is_markdown, uint32_t max_width_px, uint32_t dpi_scale_x100, uint32_t dark_mode,
+    uint64_t* out_handle);
+extern int32_t sg_html_destroy(uint64_t handle);
+extern int32_t sg_html_measure(
+    uint64_t handle, uint32_t max_width_px, uint32_t dpi_scale_x100,
+    uint32_t* out_w, uint32_t* out_h);
+extern int32_t sg_html_render_bgra(
+    uint64_t handle, uint32_t width_px, uint32_t height_px, int32_t scroll_y_px,
+    uint32_t* out_w, uint32_t* out_h,
+    uint8_t** out_ptr, size_t* out_len);
+extern int32_t sg_html_pointer(
+    uint64_t handle, uint32_t kind, int32_t x_px, int32_t y_px,
+    uint32_t buttons, uint32_t mods);
+extern int32_t sg_html_get_selected_text(
+    uint64_t handle, uint8_t** out_ptr, size_t* out_len);
+extern int32_t sg_html_get_plain_text(
+    uint64_t handle, uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_svg_to_bgra(
+    const uint8_t* svg_ptr, size_t svg_len,
+    uint32_t target_w, uint32_t target_h, uint32_t scale_x100,
+    uint32_t* out_w, uint32_t* out_h,
+    uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_barcode_decode_bgra(
+    const uint8_t* bgra_ptr, uint32_t width, uint32_t height, uint32_t qr_only,
+    uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_encode_webp_bgra(
+    const uint8_t* bgra_ptr, uint32_t width, uint32_t height, uint32_t quality,
+    const uint8_t* exif_ptr, size_t exif_len,
+    uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_gif_begin(
+    uint32_t width, uint32_t height, uint32_t repeat_count, uint64_t* out_handle);
+extern int32_t sg_gif_add_frame_bgra(
+    uint64_t handle, const uint8_t* bgra_ptr, size_t byte_len,
+    uint32_t delay_cs, uint32_t speed);
+extern int32_t sg_gif_finish(
+    uint64_t handle, uint8_t** out_ptr, size_t* out_len);
+extern int32_t sg_gif_abort(uint64_t handle);
+*/
+import "C"
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"unsafe"
+)
+
+var (
+	abiOnce sync.Once
+	abiErr  error
+)
+
+func checkABI() error {
+	abiOnce.Do(func() {
+		ver := uint32(C.sg_abi_version())
+		if ver != expectedABIVersion {
+			abiErr = fmt.Errorf("snipglyph_native ABI mismatch: got %d want %d", ver, expectedABIVersion)
+		}
+	})
+	return abiErr
+}
+
+// Available reports whether the statically linked Rust native engine is ready.
+func Available() bool {
+	return checkABI() == nil
+}
+
+// LoadError returns any ABI verification error for the statically linked native engine.
+func LoadError() error {
+	return checkABI()
+}
+
+func takeBytes(ptr *C.uint8_t, n C.size_t) []byte {
+	if ptr == nil || n == 0 {
+		if ptr != nil {
+			C.sg_free(ptr, n)
+		}
+		return nil
+	}
+	defer C.sg_free(ptr, n)
+	src := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(n))
+	out := make([]byte, len(src))
+	copy(out, src)
+	return out
+}
+
+func errFrom(op string, code C.int32_t) error {
+	var ptr *C.uint8_t
+	var n C.size_t
+	C.sg_last_error(&ptr, &n)
+	msg := string(takeBytes(ptr, n))
+	if msg == "" {
+		return fmt.Errorf("native %s failed (code=%d)", op, int32(code))
+	}
+	return fmt.Errorf("native %s: %s", op, msg)
+}
+
+func cSlicePtrLen(b []byte) (*C.uint8_t, C.size_t) {
+	if len(b) == 0 {
+		return nil, 0
+	}
+	return (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(b))), C.size_t(len(b))
+}
+
+func cStrPtrLen(s string) (*C.uint8_t, C.size_t) {
+	if len(s) == 0 {
+		return nil, 0
+	}
+	return (*C.uint8_t)(unsafe.Pointer(unsafe.StringData(s))), C.size_t(len(s))
+}
+
+func cBoolU32(b bool) C.uint32_t {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ---------- Formula Engine ----------
+
+// IsFormula reports whether text is a recognizable LaTeX math formula.
+func IsFormula(text string) bool {
+	if err := checkABI(); err != nil {
+		return false
+	}
+	p, n := cStrPtrLen(text)
+	r := C.sg_math_is_formula(p, n)
+	runtime.KeepAlive(text)
+	return int32(r) == 1
+}
+
+// MathToSVG renders a LaTeX formula into a self-contained path-only SVG document.
+func MathToSVG(latex string, displayMode bool, fontSizePx uint32, colorRGBA uint32) (string, error) {
+	if err := checkABI(); err != nil {
+		return "", err
+	}
+	p, n := cStrPtrLen(latex)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	r := C.sg_math_to_svg(
+		p, n,
+		cBoolU32(displayMode),
+		C.uint32_t(fontSizePx),
+		C.uint32_t(colorRGBA),
+		&outPtr,
+		&outLen,
+	)
+	runtime.KeepAlive(latex)
+	if r != 0 {
+		return "", errFrom("math_to_svg", r)
+	}
+	return string(takeBytes(outPtr, outLen)), nil
+}
+
+// MathToBGRA renders a LaTeX formula into a premultiplied BGRA8888 bitmap.
+func MathToBGRA(latex string, displayMode bool, fontSizePx uint32, dpiScale float32, colorRGBA uint32) (BGRAImage, error) {
+	if err := checkABI(); err != nil {
+		return BGRAImage{}, err
+	}
+	p, n := cStrPtrLen(latex)
+	var outW, outH C.uint32_t
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	scaleX100 := uint32(dpiScale * 100)
+	if scaleX100 == 0 {
+		scaleX100 = 100
+	}
+	r := C.sg_math_to_bgra(
+		p, n,
+		cBoolU32(displayMode),
+		C.uint32_t(fontSizePx),
+		C.uint32_t(scaleX100),
+		C.uint32_t(colorRGBA),
+		&outW,
+		&outH,
+		&outPtr,
+		&outLen,
+	)
+	runtime.KeepAlive(latex)
+	if r != 0 {
+		return BGRAImage{}, errFrom("math_to_bgra", r)
+	}
+	return BGRAImage{
+		Width:  int(outW),
+		Height: int(outH),
+		Pix:    takeBytes(outPtr, outLen),
+	}, nil
+}
+
+// ConvertMath converts LaTeX to MathML, Word OMML, Typst, or AsciiMath.
+func ConvertMath(latex string, target MathFormat, displayMode bool) (string, error) {
+	if err := checkABI(); err != nil {
+		return "", err
+	}
+	p, n := cStrPtrLen(latex)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	r := C.sg_math_convert(
+		p, n,
+		C.uint32_t(target),
+		cBoolU32(displayMode),
+		&outPtr,
+		&outLen,
+	)
+	runtime.KeepAlive(latex)
+	if r != 0 {
+		return "", errFrom("math_convert", r)
+	}
+	return string(takeBytes(outPtr, outLen)), nil
+}
+
+// ---------- HTML & Markdown Engine (Blitz 0.3) ----------
+
+// MarkdownToHTML converts Markdown (optionally rendering $...$/$$...$$ via RaTeX SVG) to styled HTML.
+func MarkdownToHTML(md string, renderMathSVG, darkMode bool) (string, error) {
+	if err := checkABI(); err != nil {
+		return "", err
+	}
+	p, n := cStrPtrLen(md)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	r := C.sg_markdown_to_html(
+		p, n,
+		cBoolU32(renderMathSVG),
+		cBoolU32(darkMode),
+		&outPtr,
+		&outLen,
+	)
+	runtime.KeepAlive(md)
+	if r != 0 {
+		return "", errFrom("markdown_to_html", r)
+	}
+	return string(takeBytes(outPtr, outLen)), nil
+}
+
+// HTMLSession wraps a live Blitz DOM document for rendering and interactive text selection.
+type HTMLSession struct {
+	handle uint64
+}
+
+// NewHTMLSession creates a Blitz document from raw HTML or Markdown.
+func NewHTMLSession(content string, isMarkdown bool, maxWidthPx uint32, dpiScale float32, darkMode bool) (*HTMLSession, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	p, n := cStrPtrLen(content)
+	scaleX100 := uint32(dpiScale * 100)
+	if scaleX100 == 0 {
+		scaleX100 = 100
+	}
+	var handle C.uint64_t
+	r := C.sg_html_create(
+		p, n,
+		cBoolU32(isMarkdown),
+		C.uint32_t(maxWidthPx),
+		C.uint32_t(scaleX100),
+		cBoolU32(darkMode),
+		&handle,
+	)
+	runtime.KeepAlive(content)
+	if r != 0 {
+		return nil, errFrom("html_create", r)
+	}
+	return &HTMLSession{handle: uint64(handle)}, nil
+}
+
+// Close frees the underlying Blitz document.
+func (s *HTMLSession) Close() error {
+	if s == nil || s.handle == 0 {
+		return nil
+	}
+	h := s.handle
+	s.handle = 0
+	r := C.sg_html_destroy(C.uint64_t(h))
+	if r != 0 {
+		return errFrom("html_destroy", r)
+	}
+	return nil
+}
+
+// Measure computes the document's laid-out physical pixel dimensions for maxWidthPx.
+func (s *HTMLSession) Measure(maxWidthPx uint32, dpiScale float32) (widthPx, heightPx int, err error) {
+	if s == nil || s.handle == 0 {
+		return 0, 0, errors.New("closed html session")
+	}
+	scaleX100 := uint32(dpiScale * 100)
+	if scaleX100 == 0 {
+		scaleX100 = 100
+	}
+	var w, h C.uint32_t
+	r := C.sg_html_measure(
+		C.uint64_t(s.handle),
+		C.uint32_t(maxWidthPx),
+		C.uint32_t(scaleX100),
+		&w,
+		&h,
+	)
+	if r != 0 {
+		return 0, 0, errFrom("html_measure", r)
+	}
+	return int(w), int(h), nil
+}
+
+// RenderBGRA rasterizes the Blitz viewport to premultiplied BGRA8888 pixels.
+func (s *HTMLSession) RenderBGRA(widthPx, heightPx uint32, scrollYPx int32) (BGRAImage, error) {
+	if s == nil || s.handle == 0 {
+		return BGRAImage{}, errors.New("closed html session")
+	}
+	var outW, outH C.uint32_t
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	r := C.sg_html_render_bgra(
+		C.uint64_t(s.handle),
+		C.uint32_t(widthPx),
+		C.uint32_t(heightPx),
+		C.int32_t(scrollYPx),
+		&outW,
+		&outH,
+		&outPtr,
+		&outLen,
+	)
+	if r != 0 {
+		return BGRAImage{}, errFrom("html_render_bgra", r)
+	}
+	return BGRAImage{
+		Width:  int(outW),
+		Height: int(outH),
+		Pix:    takeBytes(outPtr, outLen),
+	}, nil
+}
+
+// Pointer forwards a pointer event (physical pixels) for Blitz native text selection.
+func (s *HTMLSession) Pointer(kind PointerKind, xPx, yPx int32, buttonsMask, modsMask uint32) error {
+	if s == nil || s.handle == 0 {
+		return errors.New("closed html session")
+	}
+	r := C.sg_html_pointer(
+		C.uint64_t(s.handle),
+		C.uint32_t(kind),
+		C.int32_t(xPx),
+		C.int32_t(yPx),
+		C.uint32_t(buttonsMask),
+		C.uint32_t(modsMask),
+	)
+	if r != 0 {
+		return errFrom("html_pointer", r)
+	}
+	return nil
+}
+
+// SelectedText returns the currently selected text in the Blitz DOM.
+func (s *HTMLSession) SelectedText() (string, error) {
+	if s == nil || s.handle == 0 {
+		return "", errors.New("closed html session")
+	}
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	r := C.sg_html_get_selected_text(C.uint64_t(s.handle), &outPtr, &outLen)
+	if r != 0 {
+		return "", errFrom("html_get_selected_text", r)
+	}
+	return string(takeBytes(outPtr, outLen)), nil
+}
+
+// PlainText returns the stripped plain-text version of the document.
+func (s *HTMLSession) PlainText() (string, error) {
+	if s == nil || s.handle == 0 {
+		return "", errors.New("closed html session")
+	}
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	r := C.sg_html_get_plain_text(C.uint64_t(s.handle), &outPtr, &outLen)
+	if r != 0 {
+		return "", errFrom("html_get_plain_text", r)
+	}
+	return string(takeBytes(outPtr, outLen)), nil
+}
+
+// ---------- General SVG Rasterizer (resvg 0.50) ----------
+
+// SVGToBGRA rasterizes SVG bytes into premultiplied BGRA8888 pixels.
+func SVGToBGRA(svg []byte, targetW, targetH uint32, scale float32) (BGRAImage, error) {
+	if err := checkABI(); err != nil {
+		return BGRAImage{}, err
+	}
+	p, n := cSlicePtrLen(svg)
+	scaleX100 := uint32(scale * 100)
+	if scaleX100 == 0 {
+		scaleX100 = 100
+	}
+	var outW, outH C.uint32_t
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	r := C.sg_svg_to_bgra(
+		p, n,
+		C.uint32_t(targetW),
+		C.uint32_t(targetH),
+		C.uint32_t(scaleX100),
+		&outW,
+		&outH,
+		&outPtr,
+		&outLen,
+	)
+	runtime.KeepAlive(svg)
+	if r != 0 {
+		return BGRAImage{}, errFrom("svg_to_bgra", r)
+	}
+	return BGRAImage{
+		Width:  int(outW),
+		Height: int(outH),
+		Pix:    takeBytes(outPtr, outLen),
+	}, nil
+}
+
+// ---------- Industrial Barcodes & QR (rxing 0.9) ----------
+
+// DecodeBarcodesBGRA decodes QR codes and/or 20+ industrial barcodes from BGRA pixels.
+func DecodeBarcodesBGRA(bgra []byte, width, height int, qrOnly bool) ([]BarcodeHit, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if width <= 0 || height <= 0 || len(bgra) < width*height*4 {
+		return nil, errors.New("invalid BGRA dimensions")
+	}
+	p, _ := cSlicePtrLen(bgra)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	r := C.sg_barcode_decode_bgra(
+		p,
+		C.uint32_t(width),
+		C.uint32_t(height),
+		cBoolU32(qrOnly),
+		&outPtr,
+		&outLen,
+	)
+	runtime.KeepAlive(bgra)
+	if r != 0 {
+		return nil, errFrom("barcode_decode_bgra", r)
+	}
+	raw := takeBytes(outPtr, outLen)
+	var hits []BarcodeHit
+	if err := json.Unmarshal(raw, &hits); err != nil {
+		return nil, fmt.Errorf("barcode json decode: %w", err)
+	}
+	return hits, nil
+}
+
+// ---------- WebP & Animated GIF Encoders ----------
+
+// EncodeWebPBGRA encodes BGRA pixels to WebP (quality >= 100 = lossless, 1..99 = lossy).
+func EncodeWebPBGRA(bgra []byte, width, height int, quality int, exif []byte) ([]byte, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if width <= 0 || height <= 0 || len(bgra) < width*height*4 {
+		return nil, errors.New("invalid BGRA dimensions")
+	}
+	p, _ := cSlicePtrLen(bgra)
+	ep, en := cSlicePtrLen(exif)
+	if quality < 1 {
+		quality = 1
+	}
+	if quality > 100 {
+		quality = 100
+	}
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	r := C.sg_encode_webp_bgra(
+		p,
+		C.uint32_t(width),
+		C.uint32_t(height),
+		C.uint32_t(quality),
+		ep, en,
+		&outPtr,
+		&outLen,
+	)
+	runtime.KeepAlive(bgra)
+	runtime.KeepAlive(exif)
+	if r != 0 {
+		return nil, errFrom("encode_webp_bgra", r)
+	}
+	return takeBytes(outPtr, outLen), nil
+}
+
+// GIFEncoder streams BGRA frames into a quantized animated GIF.
+type GIFEncoder struct {
+	handle uint64
+}
+
+// NewGIFEncoder starts a streaming animated GIF (repeatCount=0 loops forever).
+func NewGIFEncoder(width, height int, repeatCount uint32) (*GIFEncoder, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	var handle C.uint64_t
+	r := C.sg_gif_begin(
+		C.uint32_t(width),
+		C.uint32_t(height),
+		C.uint32_t(repeatCount),
+		&handle,
+	)
+	if r != 0 {
+		return nil, errFrom("gif_begin", r)
+	}
+	return &GIFEncoder{handle: uint64(handle)}, nil
+}
+
+// AddFrameBGRA appends a frame (delayCS in 10ms ticks, speed 1..30 where 10 is balanced).
+func (g *GIFEncoder) AddFrameBGRA(bgra []byte, delayCS, speed uint32) error {
+	if g == nil || g.handle == 0 {
+		return errors.New("closed gif encoder")
+	}
+	p, n := cSlicePtrLen(bgra)
+	r := C.sg_gif_add_frame_bgra(
+		C.uint64_t(g.handle),
+		p, n,
+		C.uint32_t(delayCS),
+		C.uint32_t(speed),
+	)
+	runtime.KeepAlive(bgra)
+	if r != 0 {
+		return errFrom("gif_add_frame_bgra", r)
+	}
+	return nil
+}
+
+// Finish flushes and returns the complete GIF file bytes.
+func (g *GIFEncoder) Finish() ([]byte, error) {
+	if g == nil || g.handle == 0 {
+		return nil, errors.New("closed gif encoder")
+	}
+	h := g.handle
+	g.handle = 0
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	r := C.sg_gif_finish(C.uint64_t(h), &outPtr, &outLen)
+	if r != 0 {
+		return nil, errFrom("gif_finish", r)
+	}
+	return takeBytes(outPtr, outLen), nil
+}
+
+// Abort releases an unfinished GIF encoder session.
+func (g *GIFEncoder) Abort() {
+	if g == nil || g.handle == 0 {
+		return
+	}
+	h := g.handle
+	g.handle = 0
+	C.sg_gif_abort(C.uint64_t(h))
+}

@@ -1,0 +1,59 @@
+//go:build windows && !cgo
+
+package native
+
+// Available reports false when built with CGO_ENABLED=0 (without static libsnipglyph_native.a).
+func Available() bool { return false }
+
+// LoadError returns ErrUnavailable when built without CGO static linking.
+func LoadError() error { return ErrUnavailable }
+
+func IsFormula(string) bool { return false }
+
+func MathToSVG(string, bool, uint32, uint32) (string, error) {
+	return "", ErrUnavailable
+}
+
+func MathToBGRA(string, bool, uint32, float32, uint32) (BGRAImage, error) {
+	return BGRAImage{}, ErrUnavailable
+}
+
+func ConvertMath(string, MathFormat, bool) (string, error) {
+	return "", ErrUnavailable
+}
+
+func MarkdownToHTML(string, bool, bool) (string, error) {
+	return "", ErrUnavailable
+}
+
+type HTMLSession struct{}
+
+func NewHTMLSession(string, bool, uint32, float32, bool) (*HTMLSession, error) {
+	return nil, ErrUnavailable
+}
+
+func (*HTMLSession) Close() error                                         { return nil }
+func (*HTMLSession) Measure(uint32, float32) (int, int, error)            { return 0, 0, ErrUnavailable }
+func (*HTMLSession) RenderBGRA(uint32, uint32, int32) (BGRAImage, error)  { return BGRAImage{}, ErrUnavailable }
+func (*HTMLSession) Pointer(PointerKind, int32, int32, uint32, uint32) error { return ErrUnavailable }
+func (*HTMLSession) SelectedText() (string, error)                        { return "", ErrUnavailable }
+func (*HTMLSession) PlainText() (string, error)                           { return "", ErrUnavailable }
+
+func SVGToBGRA([]byte, uint32, uint32, float32) (BGRAImage, error) {
+	return BGRAImage{}, ErrUnavailable
+}
+
+func DecodeBarcodesBGRA([]byte, int, int, bool) ([]BarcodeHit, error) {
+	return nil, ErrUnavailable
+}
+
+func EncodeWebPBGRA([]byte, int, int, int, []byte) ([]byte, error) {
+	return nil, ErrUnavailable
+}
+
+type GIFEncoder struct{}
+
+func NewGIFEncoder(int, int, uint32) (*GIFEncoder, error)       { return nil, ErrUnavailable }
+func (*GIFEncoder) AddFrameBGRA([]byte, uint32, uint32) error   { return ErrUnavailable }
+func (*GIFEncoder) Finish() ([]byte, error)                     { return nil, ErrUnavailable }
+func (*GIFEncoder) Abort()                                      {}
