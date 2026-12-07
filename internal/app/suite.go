@@ -92,9 +92,9 @@ func (a *App) initSuite() {
 			case "pin":
 				a.trigger(PinClipboard)
 			case "longshot":
-				go a.startLongShot(capture.MonitorUnderCursorRect())
+				go a.selectAndStartLongShot()
 			case "record":
-				go a.startRecorder(capture.MonitorUnderCursorRect())
+				go a.selectAndStartRecorder()
 			case "ocr":
 				a.trigger(ScreenshotOCR)
 			case "translate":
@@ -473,6 +473,37 @@ func (a *App) runGlobalMouseAction(action hook.GlobalMouseActionID, r capture.Re
 		res.Action = capture.ActionFormulaOCR
 	}
 	a.dispatchCaptureResult(res)
+}
+
+// selectRegionForTool opens the dimmed-surround interactive box selector (auto-highlighting
+// windows under the cursor or drag-framing any custom box; right-click / Esc cancels).
+func (a *App) selectRegionForTool() (capture.Rect, bool) {
+	if !a.busy.CompareAndSwap(false, true) {
+		return capture.Rect{}, false
+	}
+	defer a.busy.Store(false)
+
+	if a.floatBall != nil {
+		a.floatBall.SetCaptureActive(true)
+		defer a.floatBall.SetCaptureActive(false)
+	}
+	shot, err := capture.Select(ui.Context())
+	if err != nil || shot.Bounds.Empty() {
+		return capture.Rect{}, false
+	}
+	return shot.Bounds, true
+}
+
+func (a *App) selectAndStartLongShot() {
+	if r, ok := a.selectRegionForTool(); ok {
+		a.startLongShot(r)
+	}
+}
+
+func (a *App) selectAndStartRecorder() {
+	if r, ok := a.selectRegionForTool(); ok {
+		a.startRecorder(r)
+	}
 }
 
 func (a *App) startLongShot(r capture.Rect) {

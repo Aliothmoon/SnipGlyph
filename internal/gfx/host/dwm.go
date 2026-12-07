@@ -83,6 +83,7 @@ const (
 	BackdropAcrylic
 	BackdropMicaAlt
 	BackdropOpaque
+	BackdropTransparent // True per-pixel DirectComposition alpha without Mica/Acrylic blur or DWM border
 )
 
 // RoundMode selects the Windows 11 DWM corner radius preference.
@@ -230,6 +231,23 @@ func ApplyChrome(hwnd uintptr, dark bool, backdrop BackdropMode, round RoundMode
 		darkVal = 1
 	}
 	procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkVal)), 4)
+
+	if backdrop == BackdropTransparent {
+		if SupportsMica() {
+			var bt uint32 = dwmsbtNone
+			procDwmSetWindowAttribute.Call(hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&bt)), 4)
+		}
+		if SupportsWin11Corners() {
+			corner := dwmwcpDoNotRound
+			procDwmSetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&corner)), 4)
+			var borderNone uint32 = 0xFFFFFFFE // DWMWA_COLOR_NONE
+			procDwmSetWindowAttribute.Call(hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&borderNone)), 4)
+		}
+		SetShadowEnabled(hwnd, false)
+		m := margins{Left: -1, Right: -1, Top: -1, Bottom: -1}
+		procDwmExtendFrameIntoClient.Call(hwnd, uintptr(unsafe.Pointer(&m)))
+		return true
+	}
 
 	if SupportsWin11Corners() {
 		var corner uint32 = dwmwcpRound

@@ -264,11 +264,16 @@ func (o *overlay) ensureScratch(ref win.HDC, w, h int) bool {
 
 func registerClass() error {
 	classOnce.Do(func() {
+		initCaptureCursors()
+		hCur := curHiCrosshair
+		if hCur == 0 {
+			hCur = win.LoadCursor(0, win.MAKEINTRESOURCE(win.IDC_CROSS))
+		}
 		className16, _ = windows.UTF16PtrFromString("SnipGlyphCapture")
 		wc := win.WNDCLASSEX{
 			LpfnWndProc:   wndProcCB,
 			HInstance:     win.GetModuleHandle(nil),
-			HCursor:       win.LoadCursor(0, win.MAKEINTRESOURCE(win.IDC_CROSS)),
+			HCursor:       hCur,
 			LpszClassName: className16,
 		}
 		wc.CbSize = uint32(unsafe.Sizeof(wc))
@@ -372,7 +377,8 @@ func (o *overlay) mouseMove(x, y int) {
 	o.invalidateRect(prevLoupe)
 	o.invalidateRect(o.loupeRect())
 
-	if o.pressed && !o.dragging && (abs(x-o.pressX) > clickSlop || abs(y-o.pressY) > clickSlop) {
+	slop := max(clickSlop, int(6*o.scale+0.5))
+	if o.pressed && !o.dragging && (abs(x-o.pressX) > slop || abs(y-o.pressY) > slop) {
 		o.dragging = true
 	}
 	if o.dragging {

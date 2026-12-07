@@ -55,6 +55,8 @@ type LiveSession struct {
 	stopped      bool
 	stopCh       chan struct{}
 
+	maskWin      *host.Window
+	maskOrigin   image.Point
 	hudWin       *host.Window
 	hits         []recHit
 	hot          string
@@ -120,10 +122,38 @@ func (s *LiveSession) TogglePause() {
 	if s.hudWin != nil && !s.hudWin.Closed() {
 		s.hudWin.Invalidate()
 	}
+	if s.maskWin != nil && !s.maskWin.Closed() {
+		s.maskWin.Invalidate()
+	}
 }
 
 func (s *LiveSession) openHUD() error {
 	th := theme.Current()
+
+	// 0. Fullscreen click-through dimmed mask + live recording frame (WDA-excluded from capture).
+	vs := capture.VirtualScreen()
+	s.maskOrigin = image.Pt(vs.Left, vs.Top)
+	if maskWin, maskErr := host.NewWindow(host.WindowConfig{
+		Title:              "SnipGlyph Recorder Mask",
+		WidthDIP:           max(320, vs.Dx()),
+		HeightDIP:          max(240, vs.Dy()),
+		Frameless:          true,
+		PopupStyle:         true,
+		ToolWindow:         true,
+		OwnedHidden:        true,
+		TopMost:            true,
+		NoActivate:         true,
+		ClickThrough:       true,
+		DisableTransitions: true,
+		Backdrop:           host.BackdropTransparent,
+		Dark:               true,
+		Round:              host.RoundNone,
+		OnRender:           s.renderMaskOverlay,
+	}); maskErr == nil && maskWin != nil {
+		s.maskWin = maskWin
+		s.maskWin.SetBoundsPx(vs.Left, vs.Top, vs.Dx(), vs.Dy())
+		longshot.SetWindowExcludedFromCapture(uintptr(s.maskWin.HWND()), true)
+	}
 	rw := s.rect.Right - s.rect.Left
 	barW, barH := 386, 42
 	var err error
@@ -165,6 +195,9 @@ func (s *LiveSession) openHUD() error {
 	s.hudWin.SetBoundsPx(barX, barY, wPx, hPx)
 	if s.cfg.ToolbarOverlap != ToolbarOverlapAlwaysShow {
 		longshot.SetWindowExcludedFromCapture(uintptr(s.hudWin.HWND()), true)
+	}
+	if s.maskWin != nil {
+		s.maskWin.Show(false)
 	}
 	s.hudWin.FadeShow(true, th.ReducedMotion)
 	return nil
@@ -278,6 +311,9 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 	host.Do(func() {
 		if s.hudWin != nil && !s.hudWin.Closed() {
 			s.hudWin.Close()
+		}
+		if s.maskWin != nil && !s.maskWin.Closed() {
+			s.maskWin.Close()
 		}
 	})
 
@@ -1015,4 +1051,97 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	addBtn("exp_mp4", "导出 MP4", gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 30}, false, true)
 
 	return playing || exporting
+}
+
+func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
+	if s.maskWin == nil {
+		return false
+	}
+	w, h := c.Width(), c.Height()
+	scale := float32(s.maskWin.DPI()) / 96.0
+	if scale <= 0 {
+		scale = 1
+	}
+
+	hx := float32(s.rect.Left-s.maskOrigin.X) / scale
+	hy := float32(s.rect.Top-s.maskOrigin.Y) / scale
+	hw := float32(s.rect.Right-s.rect.Left) / scale
+	hh := float32(s.rect.Bottom-s.rect.Top) / scale
+
+	// 4 outer dimmed shadow quadrants around the recorded region.
+	dim := gfx.RGBA(0, 0, 0, 0.44)
+	if hy > 0 {
+		c.FillRect(gfx.Rect{X: 0, Y: 0, W: w, H: hy}, dim)
+	}
+	if bot := hy + hh; bot < h {
+		c.FillRect(gfx.Rect{X: 0, Y: bot, W: w, H: h - bot}, dim)
+	}
+	if hx > 0 {
+		c.FillRect(gfx.Rect{X: 0, Y: max(0, hy), W: hx, H: min(hh, h-max(0, hy))}, dim)
+	}
+	if rt := hx + hw; rt < w {
+		c.FillRect(gfx.Rect{X: rt, Y: max(0, hy), W: w - rt, H: min(hh, h-max(0, hy))}, dim)
+	}
+
+	s.mu.Lock()
+	rem := s.countdownRem
+	paused := s.paused
+	s.mu.Unlock()
+
+	accent := gfx.RGBA(239, 68, 68, 1) // Recording Red
+	badgeTxt := fmt.Sprintf("录屏中  %d×%d", s.rect.Dx(), s.rect.Dy())
+	if rem > 0 {
+		accent = gfx.RGBA(4, 133, 247, 1) // Countdown Brand Blue
+		badgeTxt = fmt.Sprintf("准备录屏 (%ds)  %d×%d", rem, s.rect.Dx(), s.rect.Dy())
+	} else if paused {
+		accent = gfx.RGBA(245, 158, 11, 1) // Paused Amber
+		badgeTxt = fmt.Sprintf("录屏已暂停  %d×%d", s.rect.Dx(), s.rect.Dy())
+	}
+
+	// Outer halo + crisp 2 DIP border + 4 bold L-corner brackets strictly OUTSIDE s.rect.
+	hole := gfx.Rect{X: hx, Y: hy, W: hw, H: hh}
+	c.StrokeRect(hole.Inset(-2.5, -2.5), accent.WithAlpha(0.28), 3.0)
+	c.StrokeRect(hole.Inset(-1.0, -1.0), accent, 2.0)
+
+	arm := min(float32(16), min(hw, hh)*0.25)
+	if arm >= 6 {
+		ox0, oy0 := hx-1.5, hy-1.5
+		ox1, oy1 := hx+hw+1.5, hy+hh+1.5
+		bw := float32(3.0)
+		c.Line(ox0, oy0, ox0+arm, oy0, accent, bw, true)
+		c.Line(ox0, oy0, ox0, oy0+arm, accent, bw, true)
+		c.Line(ox1-arm, oy0, ox1, oy0, accent, bw, true)
+		c.Line(ox1, oy0, ox1, oy0+arm, accent, bw, true)
+		c.Line(ox0, oy1-arm, ox0, oy1, accent, bw, true)
+		c.Line(ox0, oy1, ox0+arm, oy1, accent, bw, true)
+		c.Line(ox1-arm, oy1, ox1, oy1, accent, bw, true)
+		c.Line(ox1, oy1-arm, ox1, oy1, accent, bw, true)
+	}
+
+	th := theme.Current()
+	pillW := float32(188)
+	pillH := float32(24)
+	pillY := hy - pillH - 6
+	if pillY >= 4 {
+		pillX := max(4, min(hx, w-pillW-4))
+		pillR := gfx.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}
+		c.FillRoundedRect(pillR, 6, gfx.RGBA(18, 20, 26, 0.86))
+		c.StrokeRoundedRect(pillR, 6, accent.WithAlpha(0.65), 1)
+		c.FillCircle(pillR.X+11, pillR.Y+pillH*0.5, 3.8, accent)
+		c.DrawText(badgeTxt, gfx.Rect{X: pillR.X + 20, Y: pillR.Y, W: pillR.W - 26, H: pillH},
+			gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true},
+			gfx.RGBA(248, 250, 252, 1))
+	}
+
+	// Centered visual countdown card during 3..2..1 countdown (WDA-excluded so never recorded!).
+	if rem > 0 && hw >= 100 && hh >= 80 {
+		cdW, cdH := float32(88), float32(88)
+		cdR := gfx.Rect{X: hx + (hw-cdW)*0.5, Y: hy + (hh-cdH)*0.5, W: cdW, H: cdH}
+		c.FillRoundedRect(cdR, 18, gfx.RGBA(15, 18, 24, 0.82))
+		c.StrokeRoundedRect(cdR, 18, accent.WithAlpha(0.8), 2)
+		c.DrawText(fmt.Sprintf("%d", rem), cdR,
+			gfx.TextStyle{Family: th.FontMono, Size: 42, Weight: 700, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true},
+			gfx.RGBA(255, 255, 255, 1))
+	}
+	return false
 }

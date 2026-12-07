@@ -391,6 +391,8 @@ func (a *App) menu() []ui.MenuItem {
 		item(RestoreClosedPin),
 		item(SwitchPinGroup),
 		{},
+		{Text: "滚动长截图...", OnClick: func() { go a.selectAndStartLongShot() }},
+		{Text: "屏幕录制 (GIF/MP4)...", OnClick: func() { go a.selectAndStartRecorder() }},
 		item(ScreenshotOCR),
 		item(SilentOCR),
 		item(ScreenshotTranslate),

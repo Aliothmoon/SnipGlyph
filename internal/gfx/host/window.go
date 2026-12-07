@@ -137,6 +137,7 @@ type WindowConfig struct {
 	DisableTransitions bool // set DWMWA_TRANSITIONS_FORCEDISABLED (for snappy popup menus)
 	TopMost            bool
 	NoActivate         bool
+	ClickThrough       bool // WS_EX_LAYERED | WS_EX_TRANSPARENT mouse/wheel passthrough overlay
 	PopupStyle         bool // WS_POPUP without WS_CAPTION (for floating flyouts/menus/toasts)
 	Backdrop     BackdropMode
 	Dark         bool
@@ -349,6 +350,9 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 		return nil, fmt.Errorf("create gpu surface: %w", err)
 	}
 	w.surf = surf
+	if cfg.ClickThrough {
+		w.SetClickThrough(true)
+	}
 	// Keep the window's default Windows IMM32/TSF context attached so Microsoft
 	// Pinyin and third-party IMEs activate naturally on WM_SETFOCUS.
 	return w, nil
@@ -538,6 +542,28 @@ func (w *Window) SetResizable(resizable bool, edgeDIP float32) {
 	w.cfg.Resizable = resizable
 	if edgeDIP > 0 {
 		w.cfg.ResizeEdgeDIP = edgeDIP
+	}
+}
+
+// SetClickThrough enables or disables cross-process mouse & scroll-wheel passthrough
+// (WS_EX_LAYERED | WS_EX_TRANSPARENT) while preserving full DirectComposition rendering.
+func (w *Window) SetClickThrough(on bool) {
+	if w == nil || w.closed || w.hwnd == 0 {
+		return
+	}
+	w.cfg.ClickThrough = on
+	const wsExTransparent = 0x00000020
+	ex, _, _ := procGetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
+	if on {
+		ex |= wsExLayered | wsExTransparent | wsExNoActivate
+		procSetWindowLongPtrW.Call(w.hwnd, gwlExStyle, ex)
+		procSetLayeredWindowAttributes.Call(w.hwnd, 0, 255, lwaAlpha)
+	} else {
+		ex &^= wsExTransparent
+		if !w.fade.ownsLayered {
+			ex &^= wsExLayered
+		}
+		procSetWindowLongPtrW.Call(w.hwnd, gwlExStyle, ex)
 	}
 }
 
