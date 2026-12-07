@@ -155,11 +155,24 @@ func TestWorkspaceUnifiedAllPagesGPU(t *testing.T) {
 		ws.clipP.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x28}, theme.Current())
 		selAfterDown = ws.clipP.sel
 		ws.clipP.setSel(0, false)
+		// Trigger inline clipboard text translation via Ctrl+T
+		ws.clipP.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x54, Mods: host.Modifiers{Ctrl: true}}, theme.Current())
+	})
+	time.Sleep(220 * time.Millisecond)
+	var inlineTrOpen bool
+	var inlineTrText string
+	Do(func() {
+		inlineTrOpen = ws.clipP.trOpen
+		inlineTrText = ws.clipP.trResultEd.Text()
+		snapWindowIfRequested(t, ws.win, "workspace_clip_translated.png")
 		ws.clipP.startEdit(clipIDs["plain"])
 		editID = ws.clipP.editing
 		ws.clipP.endEdit(false)
 		ws.clipP.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x0D}, theme.Current())
 	})
+	if !inlineTrOpen || inlineTrText == "" {
+		t.Fatalf("inline clipboard translate failed: open=%v text=%q", inlineTrOpen, inlineTrText)
+	}
 	if clipCount != 4 {
 		t.Fatalf("clip items = %d, want 4", clipCount)
 	}

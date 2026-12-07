@@ -320,6 +320,7 @@ func (ws *Workspace) OpenQuickClip() {
 	ws.clipP.editing = 0
 	ws.clipP.onPrompt = nil
 	ws.clipP.query = ""
+	ws.clipP.clearInlineTranslate()
 	ws.page = PageClipboard
 	ws.nav.Select(int(PageClipboard), th)
 	ws.syncSearchForPage()
@@ -373,6 +374,13 @@ func (ws *Workspace) OpenInTranslate(source, translation string) {
 	ws.transP.LoadText(source, translation)
 }
 
+// OpenInTranslateAndRun switches to the Translate Workbench and immediately translates source.
+func (ws *Workspace) OpenInTranslateAndRun(source string) {
+	ws.OpenPage(PageTranslate)
+	ws.transP.LoadText(source, "")
+	ws.transP.startTranslate()
+}
+
 // Hide dismisses the unified workspace smoothly back to the system tray.
 func (ws *Workspace) Hide() { ws.hideMode(false) }
 
@@ -389,6 +397,7 @@ func (ws *Workspace) hideMode(immediate bool) {
 	}
 	ws.search.Focus(ws.win, false, true)
 	ws.clipP.previewEd.Focus(ws.win, false, true)
+	ws.clipP.trResultEd.Focus(ws.win, false, true)
 	ws.transP.source.Focus(ws.win, false, true)
 	ws.quickMode = false
 

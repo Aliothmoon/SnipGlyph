@@ -215,8 +215,10 @@ type Catalog struct {
 	ClipMenuCopy         string
 	ClipMenuPin          string
 	ClipMenuUnpin        string
-	ClipMenuEdit         string
-	ClipMenuMoveTo       string
+	ClipMenuTranslate     string
+	ClipMenuOpenTranslate string
+	ClipMenuEdit          string
+	ClipMenuMoveTo        string
 	ClipMenuCopyTo       string
 	ClipMenuNoOtherTabs  string
 	ClipMenuDelete       string
@@ -446,7 +448,7 @@ var zhCN = Catalog{
 	ClipHeader:           "剪贴板历史",
 	ClipDefaultTab:       "剪贴板",
 	ClipSearchCue:        "搜索当前标签，空格分隔多个关键字",
-	ClipHint:             "Enter 粘贴 · Shift+Enter 纯文本 · Ctrl+P 置顶 · F2 编辑 · Del 删除 · 右键更多",
+	ClipHint:             "Enter 粘贴 · Ctrl+T 翻译 · Ctrl+P 置顶 · F2 编辑 · Del 删除 · 右键更多",
 	ClipEditHint:         "Ctrl+S 保存 · Esc 取消（保存后去掉原有格式）",
 	ClipPromptHint:       "Enter 确定 · Esc 取消",
 	ClipReadFailed:       "读取剪贴板记录失败：%s",
@@ -466,8 +468,10 @@ var zhCN = Catalog{
 	ClipMenuCopy:         "复制\tCtrl+C",
 	ClipMenuPin:          "置顶\tCtrl+P",
 	ClipMenuUnpin:        "取消置顶\tCtrl+P",
-	ClipMenuEdit:         "编辑\tF2",
-	ClipMenuMoveTo:       "移动到",
+	ClipMenuTranslate:     "翻译",
+	ClipMenuOpenTranslate: "在翻译页打开",
+	ClipMenuEdit:          "编辑\tF2",
+	ClipMenuMoveTo:        "移动到",
 	ClipMenuCopyTo:       "复制到",
 	ClipMenuNoOtherTabs:  "（没有其他标签，点标签栏的 + 新建）",
 	ClipMenuDelete:       "删除\tDel",
@@ -718,7 +722,7 @@ var enUS = Catalog{
 	ClipHeader:           "Clipboard History",
 	ClipDefaultTab:       "Clipboard",
 	ClipSearchCue:        "Search current tab, space-separated terms",
-	ClipHint:             "Enter Paste · Shift+Enter Plain · Ctrl+P Pin · F2 Edit · Del Delete · Right-click More",
+	ClipHint:             "Enter Paste · Ctrl+T Translate · Ctrl+P Pin · F2 Edit · Del Delete · Right-click More",
 	ClipEditHint:         "Ctrl+S Save · Esc Cancel (clears rich formatting)",
 	ClipPromptHint:       "Enter Confirm · Esc Cancel",
 	ClipReadFailed:       "Failed to load clipboard items: %s",
@@ -738,8 +742,10 @@ var enUS = Catalog{
 	ClipMenuCopy:         "Copy\tCtrl+C",
 	ClipMenuPin:          "Pin\tCtrl+P",
 	ClipMenuUnpin:        "Unpin\tCtrl+P",
-	ClipMenuEdit:         "Edit\tF2",
-	ClipMenuMoveTo:       "Move to",
+	ClipMenuTranslate:     "Translate",
+	ClipMenuOpenTranslate: "Open in Translate",
+	ClipMenuEdit:          "Edit\tF2",
+	ClipMenuMoveTo:        "Move to",
 	ClipMenuCopyTo:       "Copy to",
 	ClipMenuNoOtherTabs:  "(No other tabs; click + on the tab bar)",
 	ClipMenuDelete:       "Delete\tDel",
