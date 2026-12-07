@@ -90,6 +90,65 @@ func TestWindowDirectCompositionAndRender(t *testing.T) {
 					errCh <- errFadeDidNotFinish
 				}
 				w.Close()
+
+				// Regression test: Minimize -> Tray Left-Click Restore -> Minimize -> Taskbar Right-Click Close (WM_CLOSE) -> Tray Restore!
+				var w2 *Window
+				w2, err = NewWindow(WindowConfig{
+					Title:      "SnipGlyph Minimize Test",
+					WidthDIP:   480,
+					HeightDIP:  320,
+					Frameless:  true,
+					NoActivate: true,
+					Backdrop:   BackdropMica,
+					OnCloseRequest: func() bool {
+						w2.FadeHide(false)
+						return false
+					},
+					OnRender: func(c *gfx.Canvas, _ time.Time) bool {
+						c.FillRect(c.Bounds(), gfx.RGB(30, 32, 38))
+						return false
+					},
+				})
+				if err != nil {
+					errCh <- err
+					Exit(0)
+					return
+				}
+				w2.SetPosition(120, 120)
+				w2.Show(false)
+				w2.Minimize()
+				if !w2.Minimized() || w2.Visible() {
+					errCh <- errHost("expected Minimized()=true and Visible()=false after Minimize()")
+					w2.Close()
+					Exit(0)
+					return
+				}
+				// 1. Simulate tray left-click while minimized -> must un-minimize via SW_RESTORE!
+				w2.FadeShow(false, false)
+				if w2.Minimized() || !w2.Visible() || w2.BoundsPx().Dx() < 300 {
+					errCh <- errHost("expected FadeShow on minimized window to restore normal bounds")
+					w2.Close()
+					Exit(0)
+					return
+				}
+				// 2. Minimize again -> simulate taskbar right-click "Close window" (WM_CLOSE) -> must hide taskbar entry!
+				w2.Minimize()
+				procSendMessageW.Call(w2.hwnd, wmClose, 0, 0)
+				if w2.ActuallyVisible() {
+					errCh <- errHost("expected WM_CLOSE while minimized to hide window from taskbar")
+					w2.Close()
+					Exit(0)
+					return
+				}
+				// 3. Simulate tray left-click after taskbar close while iconic -> must restore full normal bounds!
+				w2.FadeShow(false, false)
+				if w2.Minimized() || !w2.Visible() || w2.BoundsPx().Dx() < 300 {
+					errCh <- errHost("expected FadeShow after minimized taskbar close to restore normal bounds")
+					w2.Close()
+					Exit(0)
+					return
+				}
+				w2.Close()
 				Exit(0)
 			})
 		}()

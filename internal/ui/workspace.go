@@ -357,7 +357,7 @@ func (ws *Workspace) OpenQuickClip() {
 	_ = ws.clipP.loadTabs(ws.clipP.tabID())
 	ws.clipP.reload(0)
 
-	wasOnScreen := ws.win.ActuallyVisible()
+	wasOnScreen := ws.win.ActuallyVisible() || ws.win.Minimized()
 	if !wasOnScreen {
 		work, dpi := host.WorkAreaForPoint(host.CursorPos())
 		cur := ws.win.BoundsPx()
@@ -387,7 +387,7 @@ func (ws *Workspace) OpenPage(p Page) {
 	ws.win.SetTheme(th.Dark, th.HostBackdrop, th.Palette.WindowBg)
 	ws.win.SetTopMost(ws.pinned)
 
-	wasOnScreen := ws.win.ActuallyVisible()
+	wasOnScreen := ws.win.ActuallyVisible() || ws.win.Minimized()
 	if !wasOnScreen {
 		work, dpi := host.WorkAreaForPoint(host.CursorPos())
 		cur := ws.win.BoundsPx()

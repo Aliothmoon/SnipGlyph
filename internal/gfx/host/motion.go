@@ -78,6 +78,24 @@ func (w *Window) FadeShowCustom(activate, reducedMotion bool, fullDur time.Durat
 	if w == nil || w.closed {
 		return false
 	}
+	if w.Minimized() {
+		// Un-minimize via SW_RESTORE so Windows restores exact pre-minimize bounds
+		// with its native taskbar fly-up animation instead of staying iconic at (-32000,-32000).
+		w.cancelFadeToSolid()
+		w.restoreTransitionsAfterFade()
+		w.visible = true
+		w.minimized = false
+		procShowWindow.Call(w.hwnd, swRestore)
+		w.RenderNow()
+		if activate && !w.cfg.NoActivate {
+			procSetForegroundWindow.Call(w.hwnd)
+			procSetFocus.Call(w.hwnd)
+		}
+		if onStep != nil {
+			onStep(1, true)
+		}
+		return true
+	}
 	if reducedMotion || fullDur <= 0 {
 		w.Show(activate)
 		if onStep != nil {
@@ -174,9 +192,11 @@ func (w *Window) startLeaveFade(goal fadeGoal, reducedMotion bool, fullDur time.
 		}
 		return
 	}
-	if !w.visible || w.minimized {
+	if !w.visible || w.Minimized() {
 		if goal == fadeClose {
 			w.Close()
+		} else if goal == fadeHide {
+			w.Hide()
 		}
 		if onDone != nil {
 			onDone()

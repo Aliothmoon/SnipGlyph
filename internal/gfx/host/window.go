@@ -366,7 +366,19 @@ func (w *Window) HeightPx() int        { return w.heightPx }
 func (w *Window) WidthDIP() float32    { return float32(w.widthPx) * 96.0 / float32(w.dpi) }
 func (w *Window) HeightDIP() float32   { return float32(w.heightPx) * 96.0 / float32(w.dpi) }
 func (w *Window) Visible() bool {
-	return w != nil && w.visible && !w.closed && w.fade.goal != fadeHide && w.fade.goal != fadeClose
+	return w != nil && w.visible && !w.Minimized() && !w.closed && w.fade.goal != fadeHide && w.fade.goal != fadeClose
+}
+
+// Minimized reports whether the HWND is currently iconic / minimized to the taskbar.
+func (w *Window) Minimized() bool {
+	if w == nil || w.closed || w.hwnd == 0 {
+		return false
+	}
+	if w.minimized {
+		return true
+	}
+	iconic, _, _ := procIsIconic.Call(w.hwnd)
+	return iconic != 0
 }
 
 // ActuallyVisible reports whether the underlying HWND is currently shown on screen
@@ -598,19 +610,25 @@ func (w *Window) Show(activate bool) {
 	}
 	w.cancelFadeToSolid()
 	wasVisible := w.visible
+	wasMin := w.Minimized()
 	w.visible = true
 	w.minimized = false
+	if wasMin {
+		procShowWindow.Call(w.hwnd, swRestore)
+	}
 	w.RenderNow()
-	if !wasVisible {
+	if !wasVisible && !wasMin {
 		// Wait for DWM to latch the freshly committed DirectComposition frame
 		// before ShowWindow starts the Windows 11 transition (zero blank-frame flash).
 		procDwmFlush.Call()
 	}
 	if activate && !w.cfg.NoActivate {
-		procShowWindow.Call(w.hwnd, swShow)
+		if !wasMin {
+			procShowWindow.Call(w.hwnd, swShow)
+		}
 		procSetForegroundWindow.Call(w.hwnd)
 		procSetFocus.Call(w.hwnd)
-	} else {
+	} else if !wasMin {
 		procShowWindow.Call(w.hwnd, swShowNoActivate)
 	}
 	if w.animating || w.dirty {
