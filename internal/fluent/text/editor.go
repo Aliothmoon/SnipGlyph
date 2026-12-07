@@ -182,19 +182,24 @@ func (e *Editor) Focus(win *host.Window, on bool, reducedMotion bool) {
 	if on {
 		e.resetBlink()
 		e.focusBar.To(1, motion.DurFastIndicator, motion.FluentDecel, reducedMotion)
-		if win != nil && !e.cfg.ReadOnly && !e.cfg.Password {
-			win.SetIMEEnabled(true)
-			e.syncIMECaret(win)
-		} else if win != nil {
-			win.SetIMEEnabled(false)
+		if win != nil {
+			if e.cfg.Password {
+				win.SetIMEEnabled(false)
+			} else if !e.cfg.ReadOnly {
+				win.SetIMEEnabled(true)
+				e.syncIMECaret(win)
+			}
 		}
 	} else {
+		if len(e.imeComp) > 0 && win != nil {
+			win.CancelIME()
+		}
 		e.imeComp = nil
 		e.imeCursor = 0
 		e.invalidateLayout()
 		e.focusBar.To(0, motion.DurFastIndicator, motion.FluentDecel, reducedMotion)
-		if win != nil {
-			win.SetIMEEnabled(false)
+		if e.cfg.Password && win != nil {
+			win.SetIMEEnabled(true)
 		}
 	}
 }
@@ -621,7 +626,7 @@ func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 	case host.EventIMEUpdate:
 		if e.focused && !e.cfg.ReadOnly {
 			e.imeComp = []rune(ev.Text)
-			e.imeCursor = ev.CursorPos
+			e.imeCursor = max(0, min(ev.CursorPos, len(e.imeComp)))
 			e.invalidateLayout()
 			e.keepCaretVisible(host.Device(), th, now)
 			e.syncIMECaret(win)
@@ -963,9 +968,21 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		}
 	}
 
-	// Text content
+	// Text content + IME pre-edit underline
 	if tl != nil && (len(e.runes) > 0 || len(e.imeComp) > 0) {
 		c.DrawTextLayout(gfx.Point{X: originX, Y: originY}, tl, pal.Ink)
+		if len(e.imeComp) > 0 {
+			disp, compStart, compLen := e.displayRunes()
+			if compLen > 0 {
+				uStart := runeIndexToUTF16(disp, compStart)
+				uLen := runeIndexToUTF16(disp, compStart+compLen) - uStart
+				if rects, err := tl.HitTestTextRange(uStart, uLen, originX, originY); err == nil {
+					for _, rm := range rects {
+						c.Line(rm.Left, rm.Top+rm.Height-1, rm.Left+rm.Width, rm.Top+rm.Height-1, pal.Accent, 1.5, false)
+					}
+				}
+			}
+		}
 	}
 
 	// Caret (blinks smoothly at 530ms half-period when focused and editable)

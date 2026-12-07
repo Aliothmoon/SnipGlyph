@@ -46,7 +46,8 @@ var (
 	procTrackMouseEvent       = modUser32.NewProc("TrackMouseEvent")
 	procScreenToClient        = modUser32.NewProc("ScreenToClient")
 	procClientToScreen        = modUser32.NewProc("ClientToScreen")
-	procSetFocus              = modUser32.NewProc("SetFocus")
+	procGetFocus               = modUser32.NewProc("GetFocus")
+	procSetFocus               = modUser32.NewProc("SetFocus")
 	procGetKeyState           = modUser32.NewProc("GetKeyState")
 	procSendMessageW          = modUser32.NewProc("SendMessageW")
 	procReleaseCaptureAndDrag = modUser32.NewProc("ReleaseCapture")
@@ -88,6 +89,7 @@ const (
 	wmIMEStartComposition         = 0x010D
 	wmIMEEndComposition           = 0x010E
 	wmIMEComposition              = 0x010F
+	wmIMESetContext               = 0x0281
 	wmSysCommand                  = 0x0112
 	wmMouseMove                   = 0x0200
 	wmLButtonDown                 = 0x0201

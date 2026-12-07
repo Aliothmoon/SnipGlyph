@@ -23,6 +23,9 @@ var (
 const (
 	iaceDefault = 0x0010
 
+	iscShowUICompositionWindow = 0x80000000
+	iscShowUICandidateWindow   = 0x00000001
+
 	cfsPoint   = 0x0002
 	cfsForcePos = 0x0020
 	cfsExclude = 0x0080
@@ -53,8 +56,20 @@ type candidateForm struct {
 // Disabling IME when no text input is focused prevents Chinese IMEs from
 // swallowing navigation keys and single-key shortcuts.
 func SetIMEEnabled(hwnd uintptr, enabled bool) {
+	if hwnd == 0 {
+		return
+	}
 	if enabled {
+		if himc, _, _ := procImmGetContext.Call(hwnd); himc != 0 {
+			procImmReleaseContext.Call(hwnd, himc)
+			return
+		}
 		procImmAssociateContextEx.Call(hwnd, 0, iaceDefault)
+		// If hwnd already holds keyboard focus, notify Windows TSF/IMM32 that
+		// the restored IME context is active immediately without requiring a focus toggle.
+		if focused, _, _ := procGetFocus.Call(); focused == hwnd {
+			procDefWindowProcW.Call(hwnd, wmIMESetContext, 1, iscShowUICandidateWindow)
+		}
 		return
 	}
 	if himc, _, _ := procImmGetContext.Call(hwnd); himc != 0 {

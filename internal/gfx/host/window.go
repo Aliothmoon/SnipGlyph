@@ -339,8 +339,8 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 		return nil, fmt.Errorf("create gpu surface: %w", err)
 	}
 	w.surf = surf
-	// Disable IME by default until a text input focuses.
-	SetIMEEnabled(hwnd, false)
+	// Keep the window's default Windows IMM32/TSF context attached so Microsoft
+	// Pinyin and third-party IMEs activate naturally on WM_SETFOCUS.
 	return w, nil
 }
 
@@ -525,6 +525,12 @@ func (w *Window) SetIMECaretDIP(xDIP, yDIP, lineHDIP float32) {
 	}
 	scale := float32(w.dpi) / 96.0
 	SetIMECaret(w.hwnd, int32(xDIP*scale), int32(yDIP*scale), int32(lineHDIP*scale))
+}
+
+func (w *Window) CancelIME() {
+	if w != nil && !w.closed {
+		CancelIMEComposition(w.hwnd)
+	}
 }
 
 // Show renders an initial frame BEFORE revealing the window so there is zero
@@ -842,6 +848,10 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 
 	case wmKeyDown, wmSysKeyDown:
+		// VK_PROCESSKEY (0xE5) means the IME consumed this keystroke; let DefWindowProc handle it.
+		if uint32(wp) == 0xE5 {
+			break
+		}
 		w.emit(Event{
 			Kind:     EventKeyDown,
 			VK:       uint32(wp),
@@ -853,6 +863,9 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 
 	case wmKeyUp, wmSysKeyUp:
+		if uint32(wp) == 0xE5 {
+			break
+		}
 		w.emit(Event{
 			Kind:     EventKeyUp,
 			VK:       uint32(wp),
@@ -867,23 +880,36 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		w.emit(Event{Kind: EventChar, Rune: rune(wp), Mods: currentModifiers()})
 		return 0
 
+	case wmIMESetContext:
+		// Hide the legacy floating GDI composition box (we paint inline pre-edit text
+		// with DirectWrite), while keeping the modern Win11 candidate list active.
+		lp &^= iscShowUICompositionWindow
+		r1, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
+		return r1
+
 	case wmIMEStartComposition:
 		w.emit(Event{Kind: EventIMEStart})
 		return 0
 
 	case wmIMEComposition:
-		comp, cursor, hasComp, result, hasResult := readIMEComposition(hwnd, lp)
-		if hasResult {
-			w.emit(Event{Kind: EventIMECommit, Text: result})
+		if lp == 0 {
+			w.emit(Event{Kind: EventIMEUpdate, Text: "", CursorPos: 0})
+			break
 		}
-		if hasComp {
-			w.emit(Event{Kind: EventIMEUpdate, Text: comp, CursorPos: cursor})
+		if lp&(gcsResultStr|gcsCompStr) != 0 {
+			comp, cursor, hasComp, result, hasResult := readIMEComposition(hwnd, lp)
+			if hasResult {
+				w.emit(Event{Kind: EventIMECommit, Text: result})
+			}
+			if hasComp {
+				w.emit(Event{Kind: EventIMEUpdate, Text: comp, CursorPos: cursor})
+			}
+			return 0
 		}
-		return 0
 
 	case wmIMEEndComposition:
 		w.emit(Event{Kind: EventIMEEnd})
-		return 0
+		// Fall through to DefWindowProcW so TSF/IMM finalizes candidate UI cleanly.
 
 	case wmActivate:
 		if (wp & 0xFFFF) == 0 {
@@ -891,15 +917,15 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		} else {
 			w.emit(Event{Kind: EventActivate})
 		}
-		return 0
+		// Fall through to DefWindowProcW so Windows activates keyboard focus & TSF IME.
 
 	case wmSetFocus:
 		w.emit(Event{Kind: EventFocus})
-		return 0
+		// Fall through to DefWindowProcW so Windows TSF (Microsoft Pinyin) attaches to hwnd.
 
 	case wmKillFocus:
 		w.emit(Event{Kind: EventBlur})
-		return 0
+		// Fall through to DefWindowProcW so Windows TSF detaches cleanly.
 
 	case wmClose:
 		if w.cfg.OnCloseRequest != nil && !w.cfg.OnCloseRequest() {

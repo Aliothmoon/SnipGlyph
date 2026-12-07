@@ -178,6 +178,9 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 					}
 				}
 			}
+			if ws.win != nil {
+				ws.win.SetIMEEnabled(!on)
+			}
 			if ws.opts.ListenKeys != nil {
 				ws.opts.ListenKeys(on)
 			}
