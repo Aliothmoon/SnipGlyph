@@ -1,6 +1,10 @@
 package ocr
 
-import "image"
+import (
+	"image"
+
+	"SnipGlyph/internal/simd"
+)
 
 // Image is a top-down 32-bit BGRA bitmap without row padding.
 type Image struct {
@@ -11,7 +15,21 @@ type Image struct {
 // FromImage converts src to BGRA.
 func FromImage(src image.Image) Image {
 	b := src.Bounds()
-	out := Image{Width: b.Dx(), Height: b.Dy(), Pix: make([]byte, b.Dx()*b.Dy()*4)}
+	w, h := b.Dx(), b.Dy()
+	out := Image{Width: w, Height: h, Pix: make([]byte, w*h*4)}
+	if w <= 0 || h <= 0 {
+		return out
+	}
+	switch s := src.(type) {
+	case *image.NRGBA:
+		off := (b.Min.Y-s.Rect.Min.Y)*s.Stride + (b.Min.X-s.Rect.Min.X)*4
+		simd.SwizzleBGRADims(out.Pix, w*4, s.Pix[off:], s.Stride, w, h, false)
+		return out
+	case *image.RGBA:
+		off := (b.Min.Y-s.Rect.Min.Y)*s.Stride + (b.Min.X-s.Rect.Min.X)*4
+		simd.SwizzleBGRADims(out.Pix, w*4, s.Pix[off:], s.Stride, w, h, false)
+		return out
+	}
 	i := 0
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
@@ -63,8 +81,11 @@ func shrink(img Image, k int) Image {
 			var sum [4]int
 			for dy := 0; dy < k; dy++ {
 				row := ((y*k+dy)*img.Width + x*k) * 4
-				for dx := 0; dx < k*4; dx++ {
-					sum[dx%4] += int(img.Pix[row+dx])
+				for dx := 0; dx < k*4; dx += 4 {
+					sum[0] += int(img.Pix[row+dx])
+					sum[1] += int(img.Pix[row+dx+1])
+					sum[2] += int(img.Pix[row+dx+2])
+					sum[3] += int(img.Pix[row+dx+3])
 				}
 			}
 			o := (y*w + x) * 4

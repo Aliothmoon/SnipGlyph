@@ -4,10 +4,26 @@ package gfx
 
 import (
 	"fmt"
+	"math"
 	"sync/atomic"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"SnipGlyph/internal/gfx/com"
 )
+
+type layoutCacheKey struct {
+	style TextStyle
+	text  string
+	wHalf int32
+	hHalf int32
+}
+
+type cachedTextLayout struct {
+	tl *com.IDWriteTextLayout
+	w  float32
+	h  float32
+}
 
 // TextAlign controls horizontal text alignment.
 type TextAlign uint8
@@ -62,6 +78,8 @@ type Device struct {
 	epoch      atomic.Uint64
 	formats    map[TextStyle]*com.IDWriteTextFormat
 	ellipsis   map[TextStyle]*com.IDWriteInlineObject
+	curLayouts map[layoutCacheKey]cachedTextLayout
+	oldLayouts map[layoutCacheKey]cachedTextLayout
 	preferWARP bool
 }
 
@@ -70,6 +88,8 @@ func NewDevice(preferWARP bool) (*Device, error) {
 	d := &Device{
 		formats:    make(map[TextStyle]*com.IDWriteTextFormat),
 		ellipsis:   make(map[TextStyle]*com.IDWriteInlineObject),
+		curLayouts: make(map[layoutCacheKey]cachedTextLayout, 256),
+		oldLayouts: make(map[layoutCacheKey]cachedTextLayout),
 		preferWARP: preferWARP,
 	}
 	if err := d.init(); err != nil {
@@ -211,7 +231,125 @@ func (d *Device) TextFormat(style TextStyle) (*com.IDWriteTextFormat, error) {
 	return tf, nil
 }
 
+func quantHalfDIP(v float32) int32 {
+	if v <= 0 {
+		return 0
+	}
+	if v > 1e6 {
+		return 2_000_000
+	}
+	return int32(math.Round(float64(v) * 2.0))
+}
+
+func encodeUTF16Into(dst []uint16, s string) []uint16 {
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			dst = append(dst, uint16(c))
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		dst = utf16.AppendRune(dst, r)
+		i += sz
+	}
+	return dst
+}
+
+// cachedTextLayout returns a cached IDWriteTextLayout (owned by Device — caller MUST NOT Release it),
+// populating width/height metrics lazily when needMetrics is true.
+func (d *Device) cachedTextLayout(text string, style TextStyle, maxW, maxH float32, needMetrics bool) (*com.IDWriteTextLayout, float32, float32) {
+	if d == nil || d.DWrite == nil || text == "" {
+		return nil, 0, 0
+	}
+	if len(text) > 1024 {
+		tl, err := d.CreateTextLayout(text, style, maxW, maxH)
+		if err != nil || tl == nil {
+			return nil, 0, 0
+		}
+		var mw, mh float32
+		if needMetrics {
+			if m, err := tl.GetMetrics(); err == nil {
+				mw, mh = m.WidthIncludingTrailingWhitespace, m.Height
+			}
+		}
+		key := layoutCacheKey{style: style, text: text, wHalf: quantHalfDIP(maxW), hHalf: quantHalfDIP(maxH)}
+		d.storeCachedLayout(key, cachedTextLayout{tl: tl, w: mw, h: mh})
+		return tl, mw, mh
+	}
+
+	key := layoutCacheKey{
+		style: style,
+		text:  text,
+		wHalf: quantHalfDIP(maxW),
+		hHalf: quantHalfDIP(maxH),
+	}
+	if ent, ok := d.curLayouts[key]; ok {
+		if needMetrics && ent.w < 0 {
+			if m, err := ent.tl.GetMetrics(); err == nil {
+				ent.w, ent.h = m.WidthIncludingTrailingWhitespace, m.Height
+				d.curLayouts[key] = ent
+			}
+		}
+		return ent.tl, max(0, ent.w), max(0, ent.h)
+	}
+	if ent, ok := d.oldLayouts[key]; ok {
+		delete(d.oldLayouts, key)
+		if needMetrics && ent.w < 0 {
+			if m, err := ent.tl.GetMetrics(); err == nil {
+				ent.w, ent.h = m.WidthIncludingTrailingWhitespace, m.Height
+			}
+		}
+		d.storeCachedLayout(key, ent)
+		return ent.tl, max(0, ent.w), max(0, ent.h)
+	}
+
+	qw := float32(key.wHalf) * 0.5
+	qh := float32(key.hHalf) * 0.5
+	if qw <= 0 {
+		qw = maxW
+	}
+	if qh <= 0 {
+		qh = maxH
+	}
+	tl, err := d.CreateTextLayout(text, style, qw, qh)
+	if err != nil || tl == nil {
+		return nil, 0, 0
+	}
+	ent := cachedTextLayout{tl: tl, w: -1, h: -1}
+	if needMetrics {
+		if m, err := tl.GetMetrics(); err == nil {
+			ent.w, ent.h = m.WidthIncludingTrailingWhitespace, m.Height
+		} else {
+			ent.w, ent.h = 0, style.Size*1.4
+		}
+	}
+	d.storeCachedLayout(key, ent)
+	return ent.tl, max(0, ent.w), max(0, ent.h)
+}
+
+func (d *Device) storeCachedLayout(key layoutCacheKey, ent cachedTextLayout) {
+	const maxGenSize = 512
+	if len(d.curLayouts) >= maxGenSize {
+		for k, old := range d.oldLayouts {
+			com.Release(&old.tl)
+			delete(d.oldLayouts, k)
+		}
+		d.oldLayouts = d.curLayouts
+		d.curLayouts = make(map[layoutCacheKey]cachedTextLayout, maxGenSize)
+	}
+	d.curLayouts[key] = ent
+}
+
 func (d *Device) releaseAll() {
+	for k, v := range d.curLayouts {
+		com.Release(&v.tl)
+		delete(d.curLayouts, k)
+	}
+	for k, v := range d.oldLayouts {
+		com.Release(&v.tl)
+		delete(d.oldLayouts, k)
+	}
 	for k, v := range d.ellipsis {
 		com.Release(&v)
 		delete(d.ellipsis, k)

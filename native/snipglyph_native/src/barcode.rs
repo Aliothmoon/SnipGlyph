@@ -28,15 +28,16 @@ pub fn decode_barcodes_bgra(
         return Err("invalid image buffer size".to_string());
     }
 
-    // Convert BGRA8888 -> Luma8 (green-weighted fast BT.601 luminance).
-    let pixel_count = (width as usize) * (height as usize);
-    let mut luma = Vec::with_capacity(pixel_count);
-    for px in bgra[..expected].chunks_exact(4) {
-        let b = px[0] as u32;
-        let g = px[1] as u32;
-        let r = px[2] as u32;
-        luma.push(((r * 77 + g * 150 + b * 29) >> 8) as u8);
-    }
+    // Convert BGRA8888 -> Luma8 (auto-vectorized BT.601 luminance without per-pixel capacity checks).
+    let luma: Vec<u8> = bgra[..expected]
+        .chunks_exact(4)
+        .map(|px| {
+            let b = px[0] as u32;
+            let g = px[1] as u32;
+            let r = px[2] as u32;
+            ((r * 77 + g * 150 + b * 29) >> 8) as u8
+        })
+        .collect();
 
     let mut hints = DecodeHints::default();
     hints.TryHarder = Some(true);

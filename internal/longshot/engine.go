@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"SnipGlyph/internal/simd"
 )
 
 // Direction selects vertical (top-to-bottom) or horizontal (left-to-right) stitching.
@@ -129,6 +131,10 @@ type Stitcher struct {
 	// Head trim offset applied logically via J key (in pixels from start of spilled+active).
 	headTrim int
 
+	// Cached 1D line signatures for activePix (updated incrementally on append/trim/spill).
+	activeSig []lineSig
+	// Reusable canonicalization buffer for incoming frames (zero per-frame heap allocation).
+	scratchCanon []byte
 	// Last captured frame (transposed into canonical axis: mainLen = viewportLen, cross = crossLen).
 	lastFrame []byte
 	// Position of the live viewport within the total [0.. spilledLen+activeLen) coordinate space.
@@ -184,6 +190,7 @@ func (s *Stitcher) Reset() {
 	s.stickyTail = 0
 	s.activePix = nil
 	s.activeLen = 0
+	s.activeSig = nil
 	s.headTrim = 0
 	s.lastFrame = nil
 	s.viewportPos = 0
@@ -252,7 +259,9 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		return MatchResult{Matched: false, FailMessage: "无效画面"}
 	}
 
-	canon, mainLen, crossLen := canonicalizeFrame(frame, s.cfg.Direction)
+	var mainLen, crossLen int
+	s.scratchCanon, mainLen, crossLen = canonicalizeFrameInto(s.scratchCanon, frame, s.cfg.Direction)
+	canon := s.scratchCanon
 
 	// First frame seeds the canvas.
 	if s.frameCount == 0 || s.crossLen != crossLen || s.viewportLen != mainLen {
@@ -262,9 +271,14 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		s.stickyHead = 0
 		s.stickyTail = 0
 		s.headTrim = 0
-		s.activePix = append([]byte(nil), canon...)
+		s.activePix = append(s.activePix[:0], canon...)
 		s.activeLen = mainLen
-		s.lastFrame = append([]byte(nil), canon...)
+		scrollM := s.cfg.ScrollbarMarginPx
+		if scrollM > crossLen/4 {
+			scrollM = 0
+		}
+		s.activeSig = computeLineSignaturesInto(s.activeSig[:0], s.activePix, mainLen, crossLen, crossLen-scrollM)
+		s.lastFrame = append(s.lastFrame[:0], canon...)
 		s.viewportPos = 0
 		s.frameCount = 1
 		s.failStreak = 0
@@ -339,9 +353,12 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		minOverlap = innerLen
 	}
 
-	// Precompute 1D row/line signatures for fast coarse filtering.
+	// Precompute 1D row/line signatures for incoming frame; reuse cached incremental s.activeSig!
 	frameSig := computeLineSignatures(canon, mainLen, crossLen, matchCross)
-	activeSig := computeLineSignatures(s.activePix, s.activeLen, crossLen, matchCross)
+	if len(s.activeSig) != s.activeLen {
+		s.activeSig = computeLineSignaturesInto(s.activeSig[:0], s.activePix, s.activeLen, crossLen, matchCross)
+	}
+	activeSig := s.activeSig
 
 	// Search range for `candVP` (position of frame line 0 inside activePix):
 	// Backward search: up to 3 viewports before relVP.
@@ -401,15 +418,26 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		}
 	}
 
-	// Fine pass: refine +/- 2 lines around each top coarse candidate using full 2D pixel comparison.
-	checked := make(map[int]struct{}, 48)
+	// Fine pass: refine +/- 2 lines around each top coarse candidate using stack-allocated dedup list.
+	var checked [48]int
+	checkedN := 0
 	for i := 0; i < topCount; i++ {
 		base := topCands[i].vp
 		for candVP := max(minCandVP, base-2); candVP <= min(maxCandVP, base+2); candVP++ {
-			if _, ok := checked[candVP]; ok {
+			dup := false
+			for k := 0; k < checkedN; k++ {
+				if checked[k] == candVP {
+					dup = true
+					break
+				}
+			}
+			if dup {
 				continue
 			}
-			checked[candVP] = struct{}{}
+			if checkedN < len(checked) {
+				checked[checkedN] = candVP
+				checkedN++
+			}
 			ovStart := innerStart
 			ovEnd := innerEnd
 			if candVP+ovEnd > s.activeLen {
@@ -488,6 +516,15 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		}
 		copy(s.activePix[writeDstLine*lineStride:neededActiveLen*lineStride], canon[writeFromInFrame*lineStride:mainLen*lineStride])
 		s.activeLen = neededActiveLen
+		// Incrementally update activeSig only for [writeDstLine .. neededActiveLen)!
+		if cap(s.activeSig) < neededActiveLen {
+			grownSig := make([]lineSig, neededActiveLen, max(neededActiveLen, cap(s.activeSig)*2))
+			copy(grownSig, s.activeSig)
+			s.activeSig = grownSig
+		} else {
+			s.activeSig = s.activeSig[:neededActiveLen]
+		}
+		copy(s.activeSig[writeDstLine:neededActiveLen], frameSig[writeFromInFrame:mainLen])
 		changed = true
 
 		// Check if we crossed UltraLongThreshold and need to spill oldest lines to disk.
@@ -500,9 +537,15 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		if trimTo < s.activeLen && trimTo >= mainLen {
 			s.activeLen = trimTo
 			s.activePix = s.activePix[:s.activeLen*lineStride]
+			if len(s.activeSig) >= s.activeLen {
+				s.activeSig = s.activeSig[:s.activeLen]
+			}
 			// Restore current frame's bottom footer cleanly.
 			if s.stickyTail > 0 && s.activeLen >= s.stickyTail {
 				copy(s.activePix[(s.activeLen-s.stickyTail)*lineStride:], canon[(mainLen-s.stickyTail)*lineStride:])
+				if len(s.activeSig) == s.activeLen {
+					copy(s.activeSig[s.activeLen-s.stickyTail:], frameSig[mainLen-s.stickyTail:])
+				}
 			}
 			changed = true
 		}
@@ -553,6 +596,9 @@ func (s *Stitcher) TrimTail(px int) bool {
 	}
 	s.activeLen -= px
 	s.activePix = s.activePix[:s.activeLen*s.crossLen*4]
+	if len(s.activeSig) > s.activeLen {
+		s.activeSig = s.activeSig[:s.activeLen]
+	}
 	if s.viewportPos+s.viewportLen > s.rawTotalLenLocked() {
 		s.viewportPos = max(s.headTrim, s.rawTotalLenLocked()-s.viewportLen)
 	}
@@ -588,6 +634,12 @@ func (s *Stitcher) spillExcessLocked() error {
 		return err
 	}
 	copy(s.activePix, s.activePix[spillBytes:s.activeLen*lineStride])
+	if len(s.activeSig) == s.activeLen {
+		copy(s.activeSig, s.activeSig[toSpill:s.activeLen])
+		s.activeSig = s.activeSig[:s.activeLen-toSpill]
+	} else {
+		s.activeSig = nil
+	}
 	s.activeLen -= toSpill
 	s.activePix = s.activePix[:s.activeLen*lineStride]
 	s.spilledLen += toSpill
@@ -652,12 +704,19 @@ func (s *Stitcher) PreviewThumbnail(maxW, maxH int) (*image.NRGBA, image.Rectang
 	}
 
 	if s.cfg.Direction == DirVertical {
+		sxOff := make([]int, tw)
+		invScale := 1.0 / scale
+		for x := 0; x < tw; x++ {
+			sxOff[x] = min(s.crossLen-1, int(float64(x)*invScale)) * 4
+		}
 		for y := 0; y < th; y++ {
-			srcLine := min(total-1, int(float64(y)/scale))
+			srcLine := min(total-1, int(float64(y)*invScale))
 			line := readLine(srcLine)
+			dRow := out.Pix[y*out.Stride:]
 			for x := 0; x < tw; x++ {
-				sx := min(s.crossLen-1, int(float64(x)/scale))
-				copy(out.Pix[y*out.Stride+x*4:y*out.Stride+x*4+4], line[sx*4:sx*4+4])
+				so := sxOff[x]
+				do := x * 4
+				dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = line[so], line[so+1], line[so+2], line[so+3]
 			}
 		}
 		vpY0 := int(math.Round(float64(max(0, s.viewportPos-s.headTrim)) * scale))
@@ -665,13 +724,19 @@ func (s *Stitcher) PreviewThumbnail(maxW, maxH int) (*image.NRGBA, image.Rectang
 		return out, image.Rect(0, vpY0, tw, max(vpY0+2, vpY1))
 	}
 
-	// Horizontal mode.
+	// Horizontal mode: precompute syOff once.
+	invScale := 1.0 / scale
+	syOff := make([]int, th)
+	for y := 0; y < th; y++ {
+		syOff[y] = min(s.crossLen-1, int(float64(y)*invScale)) * 4
+	}
 	for x := 0; x < tw; x++ {
-		srcLine := min(total-1, int(float64(x)/scale))
+		srcLine := min(total-1, int(float64(x)*invScale))
 		line := readLine(srcLine)
 		for y := 0; y < th; y++ {
-			sy := min(s.crossLen-1, int(float64(y)/scale))
-			copy(out.Pix[y*out.Stride+x*4:y*out.Stride+x*4+4], line[sy*4:sy*4+4])
+			so := syOff[y]
+			do := y*out.Stride + x*4
+			out.Pix[do], out.Pix[do+1], out.Pix[do+2], out.Pix[do+3] = line[so], line[so+1], line[so+2], line[so+3]
 		}
 	}
 	vpX0 := int(math.Round(float64(max(0, s.viewportPos-s.headTrim)) * scale))
@@ -716,7 +781,7 @@ func (s *Stitcher) SaveToFile(path string, jpgQuality int) error {
 		raw := s.activePix[s.headTrim*s.crossLen*4 : s.activeLen*s.crossLen*4]
 		srcImg = decanonicalize(raw, total, s.crossLen, s.cfg.Direction)
 	} else {
-		blockLines := 1
+		blockLines := 64
 		if s.cfg.Direction == DirHorizontal {
 			blockLines = 256
 		}
@@ -729,6 +794,7 @@ func (s *Stitcher) SaveToFile(path string, jpgQuality int) error {
 			blockLines: blockLines,
 			cacheStart: -1,
 			cacheBuf:   make([]byte, s.crossLen*4*blockLines),
+			bandStartY: -1,
 		}
 	}
 
@@ -766,9 +832,15 @@ type streamingStitchImage struct {
 	cacheStart int
 	cacheCount int
 	cacheBuf   []byte
+
+	// Horizontal row-band transpose cache (prevents O(crossLen * spillSize) disk re-reads!).
+	bandStartY int
+	bandRows   int
+	bandBuf    []byte
 }
 
 func (m *streamingStitchImage) ColorModel() color.Model { return color.NRGBAModel }
+func (m *streamingStitchImage) Opaque() bool            { return true }
 
 func (m *streamingStitchImage) Bounds() image.Rectangle {
 	if m.dir == DirHorizontal {
@@ -781,11 +853,72 @@ func (m *streamingStitchImage) At(x, y int) color.Color {
 	return m.NRGBAAt(x, y)
 }
 
-func (m *streamingStitchImage) NRGBAAt(x, y int) color.NRGBA {
-	mainIdx, crossIdx := y, x
-	if m.dir == DirHorizontal {
-		mainIdx, crossIdx = x, y
+func (m *streamingStitchImage) fillHorizBand(y int) {
+	const targetBandBytes = 32 * 1024 * 1024 // ~32 MB max RAM band
+	bandH := min(m.crossLen, max(32, targetBandBytes/max(4, m.total*4)))
+	startY := (y / bandH) * bandH
+	rows := min(bandH, m.crossLen-startY)
+	need := m.total * rows * 4
+	if cap(m.bandBuf) < need {
+		m.bandBuf = make([]byte, need)
+	} else {
+		m.bandBuf = m.bandBuf[:need]
 	}
+	m.bandStartY = startY
+	m.bandRows = rows
+
+	dstStride := m.total * 4
+	colOffBytes := startY * 4
+	colSpanBytes := rows * 4
+
+	for mainIdx := 0; mainIdx < m.total; mainIdx++ {
+		rawIdx := m.s.headTrim + mainIdx
+		var colSlice []byte
+		if rawIdx < m.s.spilledLen && m.s.spillFile != nil {
+			if m.cacheStart < 0 || rawIdx < m.cacheStart || rawIdx >= m.cacheStart+m.cacheCount {
+				bl := max(1, m.blockLines)
+				st := (rawIdx / bl) * bl
+				cnt := min(bl, m.s.spilledLen-st)
+				_, _ = m.s.spillFile.ReadAt(m.cacheBuf[:cnt*m.lineStride], int64(st)*int64(m.lineStride))
+				m.cacheStart = st
+				m.cacheCount = cnt
+			}
+			base := (rawIdx - m.cacheStart) * m.lineStride
+			colSlice = m.cacheBuf[base+colOffBytes : base+colOffBytes+colSpanBytes]
+		} else {
+			actIdx := rawIdx - m.s.spilledLen
+			if actIdx >= 0 && actIdx < m.s.activeLen {
+				base := actIdx * m.lineStride
+				colSlice = m.s.activePix[base+colOffBytes : base+colOffBytes+colSpanBytes]
+			}
+		}
+		if len(colSlice) < colSpanBytes {
+			continue
+		}
+		for dy := 0; dy < rows; dy++ {
+			so := dy * 4
+			do := dy*dstStride + mainIdx*4
+			m.bandBuf[do] = colSlice[so]
+			m.bandBuf[do+1] = colSlice[so+1]
+			m.bandBuf[do+2] = colSlice[so+2]
+			m.bandBuf[do+3] = colSlice[so+3]
+		}
+	}
+}
+
+func (m *streamingStitchImage) NRGBAAt(x, y int) color.NRGBA {
+	if m.dir == DirHorizontal {
+		if x < 0 || x >= m.total || y < 0 || y >= m.crossLen {
+			return color.NRGBA{}
+		}
+		if m.bandStartY < 0 || y < m.bandStartY || y >= m.bandStartY+m.bandRows {
+			m.fillHorizBand(y)
+		}
+		o := (y-m.bandStartY)*m.total*4 + x*4
+		return color.NRGBA{R: m.bandBuf[o], G: m.bandBuf[o+1], B: m.bandBuf[o+2], A: m.bandBuf[o+3]}
+	}
+
+	mainIdx, crossIdx := y, x
 	if mainIdx < 0 || mainIdx >= m.total || crossIdx < 0 || crossIdx >= m.crossLen {
 		return color.NRGBA{}
 	}
@@ -814,29 +947,33 @@ func (m *streamingStitchImage) NRGBAAt(x, y int) color.NRGBA {
 // ---------- Canonical Axis Helpers & Fast Matching Primitives ----------
 
 func canonicalizeFrame(img *image.NRGBA, dir Direction) (pix []byte, mainLen, crossLen int) {
+	return canonicalizeFrameInto(nil, img, dir)
+}
+
+func canonicalizeFrameInto(dst []byte, img *image.NRGBA, dir Direction) (pix []byte, mainLen, crossLen int) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
+	need := w * h * 4
+	if cap(dst) < need {
+		dst = make([]byte, need)
+	} else {
+		dst = dst[:need]
+	}
 	if dir == DirVertical {
-		out := make([]byte, w*h*4)
-		for y := 0; y < h; y++ {
-			copy(out[y*w*4:(y+1)*w*4], img.Pix[y*img.Stride:y*img.Stride+w*4])
+		if img.Stride == w*4 && b.Min.X == 0 && b.Min.Y == 0 {
+			copy(dst, img.Pix[:need])
+		} else {
+			for y := 0; y < h; y++ {
+				so := (b.Min.Y-img.Rect.Min.Y+y)*img.Stride + (b.Min.X-img.Rect.Min.X)*4
+				copy(dst[y*w*4:(y+1)*w*4], img.Pix[so:so+w*4])
+			}
 		}
-		return out, h, w
+		return dst, h, w
 	}
-	// Horizontal: transpose so each column x becomes a contiguous "line" of height h.
-	out := make([]byte, w*h*4)
-	for x := 0; x < w; x++ {
-		dstLine := x * h * 4
-		for y := 0; y < h; y++ {
-			so := y*img.Stride + x*4
-			do := dstLine + y*4
-			out[do] = img.Pix[so]
-			out[do+1] = img.Pix[so+1]
-			out[do+2] = img.Pix[so+2]
-			out[do+3] = img.Pix[so+3]
-		}
-	}
-	return out, w, h
+	// Horizontal: L1D-blocked 32x32 uint32 matrix transpose (w x h -> w lines of h pixels).
+	so := (b.Min.Y-img.Rect.Min.Y)*img.Stride + (b.Min.X-img.Rect.Min.X)*4
+	simd.Transpose32(dst, h*4, img.Pix[so:], img.Stride, w, h)
+	return dst, w, h
 }
 
 func decanonicalize(canon []byte, mainLen, crossLen int, dir Direction) *image.NRGBA {
@@ -846,17 +983,8 @@ func decanonicalize(canon []byte, mainLen, crossLen int, dir Direction) *image.N
 		return img
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, mainLen, crossLen))
-	for x := 0; x < mainLen; x++ {
-		srcLine := x * crossLen * 4
-		for y := 0; y < crossLen; y++ {
-			so := srcLine + y*4
-			do := y*img.Stride + x*4
-			img.Pix[do] = canon[so]
-			img.Pix[do+1] = canon[so+1]
-			img.Pix[do+2] = canon[so+2]
-			img.Pix[do+3] = canon[so+3]
-		}
-	}
+	// Horizontal: L1D-blocked 32x32 uint32 matrix transpose (mainLen x crossLen -> crossLen rows of mainLen pixels).
+	simd.Transpose32(img.Pix, img.Stride, canon, crossLen*4, crossLen, mainLen)
 	return img
 }
 
@@ -869,7 +997,17 @@ type lineSig struct {
 }
 
 func computeLineSignatures(pix []byte, lines, crossLen, matchCross int) []lineSig {
-	sigs := make([]lineSig, lines)
+	return computeLineSignaturesInto(nil, pix, lines, crossLen, matchCross)
+}
+
+func computeLineSignaturesInto(dst []lineSig, pix []byte, lines, crossLen, matchCross int) []lineSig {
+	var sigs []lineSig
+	if cap(dst) < lines {
+		sigs = make([]lineSig, lines)
+	} else {
+		sigs = dst[:lines]
+		clear(sigs)
+	}
 	stride := crossLen * 4
 	step := max(1, matchCross/96)
 	t1 := matchCross / 3

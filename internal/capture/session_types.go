@@ -3,6 +3,7 @@
 package capture
 
 import (
+	"errors"
 	"image"
 	"syscall"
 	"unsafe"
@@ -112,29 +113,102 @@ func VirtualScreen() Rect {
 	return vs
 }
 
-// DirectGrab immediately captures screenRect (physical pixels) with no interactive overlay
-// (used by Global Mouse gestures, JS scripts directScreenShot, and LongShot/Recorder).
-func DirectGrab(screenRect Rect, includeCursor bool) (*image.NRGBA, []byte, error) {
-	var cur *FrozenCursor
-	if includeCursor {
-		cur = captureFrozenCursor()
-	}
+// RegionGrabber reuses a single region-sized DIBSection and *image.NRGBA across
+// high-frequency captures (LongShot 12.5 Hz, Screen Recorder 30-60 Hz), avoiding
+// full-desktop kernel file mappings and unused dim-buffer goroutine storms.
+type RegionGrabber struct {
+	rect Rect
+	dib  dib
+	img  *image.NRGBA
+}
+
+// NewRegionGrabber creates a persistent screen-region grabber for screenRect.
+func NewRegionGrabber(screenRect Rect) (*RegionGrabber, error) {
 	vs := VirtualScreen()
 	r := screenRect.Intersect(vs)
 	if r.Empty() {
 		r = vs
 	}
-	f, err := grab(vs)
+	screen := win.GetDC(0)
+	if screen == 0 {
+		return nil, errors.New("GetDC(screen) failed")
+	}
+	defer win.ReleaseDC(0, screen)
+
+	g := &RegionGrabber{
+		rect: r,
+		img:  image.NewNRGBA(image.Rect(0, 0, r.Dx(), r.Dy())),
+	}
+	if err := g.dib.init(screen, r.Dx(), r.Dy()); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+// Rect returns the clamped physical screen rectangle captured by g.
+func (g *RegionGrabber) Rect() Rect { return g.rect }
+
+// Grab captures the region directly into g's reusable *image.NRGBA buffer.
+// If captureLayered is true, win.CAPTUREBLT is included.
+func (g *RegionGrabber) Grab(includeCursor, captureLayered bool) (*image.NRGBA, error) {
+	if g == nil || g.dib.dc == 0 {
+		return nil, errors.New("region grabber closed")
+	}
+	var cur *FrozenCursor
+	if includeCursor {
+		cur = captureFrozenCursor()
+	}
+	screen := win.GetDC(0)
+	if screen == 0 {
+		return nil, errors.New("GetDC(screen) failed")
+	}
+	rop := uint32(win.SRCCOPY)
+	if captureLayered {
+		rop |= win.CAPTUREBLT
+	}
+	ok := win.BitBlt(g.dib.dc, 0, 0, int32(g.rect.Dx()), int32(g.rect.Dy()), screen, int32(g.rect.Left), int32(g.rect.Top), rop)
+	win.ReleaseDC(0, screen)
+	if !ok {
+		return nil, errors.New("BitBlt(region) failed")
+	}
+	BGRAToNRGBAInto(g.img, g.dib.pix, true)
+	if includeCursor && cur != nil {
+		blendFrozenCursor(g.img, g.rect, cur)
+	}
+	return g.img, nil
+}
+
+// Close releases the underlying GDI DIBSection and kernel file mapping.
+func (g *RegionGrabber) Close() {
+	if g != nil {
+		g.dib.close()
+		g.img = nil
+	}
+}
+
+// DirectGrab immediately captures screenRect (physical pixels) with no interactive overlay
+// (used by Global Mouse gestures, JS scripts directScreenShot, and one-shot captures),
+// allocating only a single region-sized DIBSection instead of two full-desktop DIBs.
+func DirectGrab(screenRect Rect, includeCursor bool) (*image.NRGBA, []byte, error) {
+	g, err := NewRegionGrabber(screenRect)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer f.close()
-	rel := r.Add(-vs.Left, -vs.Top)
-	bgra := f.crop(rel)
-	img := BGRAToNRGBA(bgra, rel.Dx(), rel.Dy(), true)
-	if includeCursor && cur != nil {
-		blendFrozenCursor(img, r, cur)
+	defer g.Close()
+	if _, err := g.Grab(includeCursor, true); err != nil {
+		return nil, nil, err
+	}
+	img := g.img
+	g.img = nil
+	var bgra []byte
+	if includeCursor {
 		bgra = NRGBAToBGRA(img)
+	} else {
+		bgra = make([]byte, len(g.dib.pix))
+		copy(bgra, g.dib.pix)
+		for i := 3; i < len(bgra); i += 4 {
+			bgra[i] = 0xFF
+		}
 	}
 	return img, bgra, nil
 }

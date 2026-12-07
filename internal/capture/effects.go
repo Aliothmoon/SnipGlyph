@@ -4,6 +4,9 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"sort"
+
+	"SnipGlyph/internal/simd"
 )
 
 // VisualEffect selects the optional outer decoration applied to a capture.
@@ -28,17 +31,21 @@ type EffectOptions struct {
 // BGRAToNRGBA converts top-down BGRA (opaque or premultiplied/straight alpha) into *image.NRGBA.
 func BGRAToNRGBA(bgra []byte, w, h int, forceOpaque bool) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	for i := 0; i < w*h*4 && i+3 < len(bgra); i += 4 {
-		img.Pix[i] = bgra[i+2]
-		img.Pix[i+1] = bgra[i+1]
-		img.Pix[i+2] = bgra[i]
-		if forceOpaque {
-			img.Pix[i+3] = 255
-		} else {
-			img.Pix[i+3] = bgra[i+3]
-		}
-	}
+	BGRAToNRGBAInto(img, bgra, forceOpaque)
 	return img
+}
+
+// BGRAToNRGBAInto swizzles top-down BGRA bytes into an existing *image.NRGBA with zero allocations.
+func BGRAToNRGBAInto(dst *image.NRGBA, bgra []byte, forceOpaque bool) {
+	if dst == nil {
+		return
+	}
+	b := dst.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 || len(bgra) < w*h*4 {
+		return
+	}
+	simd.SwizzleBGRADims(dst.Pix, dst.Stride, bgra, w*4, w, h, forceOpaque)
 }
 
 // NRGBAToBGRA converts *image.NRGBA into top-down BGRA bytes.
@@ -46,17 +53,21 @@ func NRGBAToBGRA(img *image.NRGBA) []byte {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	out := make([]byte, w*h*4)
-	for y := 0; y < h; y++ {
-		src := img.Pix[y*img.Stride : y*img.Stride+w*4]
-		dst := out[y*w*4 : (y+1)*w*4]
-		for x := 0; x < w*4; x += 4 {
-			dst[x] = src[x+2]
-			dst[x+1] = src[x+1]
-			dst[x+2] = src[x]
-			dst[x+3] = src[x+3]
-		}
-	}
+	NRGBAToBGRAInto(out, img)
 	return out
+}
+
+// NRGBAToBGRAInto converts *image.NRGBA into caller-provided top-down BGRA bytes with zero allocations.
+func NRGBAToBGRAInto(dst []byte, img *image.NRGBA) {
+	if img == nil {
+		return
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 || len(dst) < w*h*4 {
+		return
+	}
+	simd.SwizzleBGRADims(dst, w*4, img.Pix, img.Stride, w, h, false)
 }
 
 // ApplyEffects applies rounded corners, border/shadow, and optional HDPI downscaling.
@@ -188,72 +199,118 @@ func applyDropShadow(src *image.NRGBA, blurRadius, cornerRadius int, col color.N
 	dw, dh := sw+pad*2, sh+pad*2+offY
 	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
 
-	// Build silhouette alpha buffer positioned at (pad, pad+offY).
-	alpha := make([]float64, dw*dh)
+	// Build 8-bit silhouette alpha buffer positioned at (pad, pad+offY) — 16x smaller than []float64!
+	alpha := make([]uint8, dw*dh)
 	for y := 0; y < sh; y++ {
+		sRow := src.Pix[y*src.Stride:]
+		aRow := alpha[(y+pad+offY)*dw+pad:]
 		for x := 0; x < sw; x++ {
-			a := float64(src.Pix[y*src.Stride+x*4+3]) / 255.0
-			alpha[(y+pad+offY)*dw+(x+pad)] = a
+			aRow[x] = sRow[x*4+3]
 		}
 	}
-	// 3-pass separable box blur approximates Gaussian shadow smoothly.
-	boxBlur1D(alpha, dw, dh, max(1, blurRadius/2))
-	boxBlur1D(alpha, dw, dh, max(1, blurRadius/2))
-	boxBlur1D(alpha, dw, dh, max(1, blurRadius/2))
 
-	ca := float64(col.A) / 255.0
+	// 3-pass separable box blur using a single reusable scratch buffer & row-major L1D column accumulator!
+	r := max(1, blurRadius/2)
+	tmp := make([]uint8, dw*dh)
+	colSums := make([]uint32, dw)
+	boxBlurAlphaPass(alpha, tmp, colSums, dw, dh, r)
+	boxBlurAlphaPass(alpha, tmp, colSums, dw, dh, r)
+	boxBlurAlphaPass(alpha, tmp, colSums, dw, dh, r)
+
+	ca := uint32(col.A)
 	for y := 0; y < dh; y++ {
+		aRow := alpha[y*dw : (y+1)*dw]
+		dRow := dst.Pix[y*dst.Stride:]
 		for x := 0; x < dw; x++ {
-			a := clamp01(alpha[y*dw+x] * ca)
-			if a <= 0 {
+			av := uint32(aRow[x])
+			if av == 0 {
 				continue
 			}
-			do := y*dst.Stride + x*4
-			dst.Pix[do] = col.R
-			dst.Pix[do+1] = col.G
-			dst.Pix[do+2] = col.B
-			dst.Pix[do+3] = byte(math.Round(a * 255))
+			t := av*ca + 128
+			sa := byte((t + (t >> 8)) >> 8)
+			if sa == 0 {
+				continue
+			}
+			do := x * 4
+			dRow[do] = col.R
+			dRow[do+1] = col.G
+			dRow[do+2] = col.B
+			dRow[do+3] = sa
 		}
 	}
-	// Composite sharp image on top at (pad, pad).
+
+	// Composite sharp image on top at (pad, pad), fast-copying opaque interior spans.
+	cr := max(0, cornerRadius)
 	for y := 0; y < sh; y++ {
+		sRow := src.Pix[y*src.Stride : y*src.Stride+sw*4]
+		dRow := dst.Pix[(y+pad)*dst.Stride+pad*4 : (y+pad)*dst.Stride+(pad+sw)*4]
+		if y >= cr && y < sh-cr {
+			allOpaque := true
+			for i := 3; i < len(sRow); i += 4 {
+				if sRow[i] != 255 {
+					allOpaque = false
+					break
+				}
+			}
+			if allOpaque {
+				copy(dRow, sRow)
+				continue
+			}
+		}
 		for x := 0; x < sw; x++ {
-			so := y*src.Stride + x*4
-			do := (y+pad)*dst.Stride + (x+pad)*4
-			blendOver(dst.Pix[do:do+4], src.Pix[so:so+4])
+			o := x * 4
+			sa := sRow[o+3]
+			if sa == 255 {
+				dRow[o], dRow[o+1], dRow[o+2], dRow[o+3] = sRow[o], sRow[o+1], sRow[o+2], 255
+			} else if sa > 0 {
+				blendOver(dRow[o:o+4], sRow[o:o+4])
+			}
 		}
 	}
-	_ = cornerRadius
 	return dst
 }
 
-func boxBlur1D(buf []float64, w, h, r int) {
+func boxBlurAlphaPass(buf, tmp []uint8, colSums []uint32, w, h, r int) {
 	if r <= 0 || w <= 0 || h <= 0 {
 		return
 	}
-	tmp := make([]float64, len(buf))
-	div := float64(2*r + 1)
-	// Horizontal pass.
+	div := uint32(2*r + 1)
+	recip := ((uint32(1) << 24) + div/2) / div
+
+	// 1. Horizontal pass: buf -> tmp (row-major)
 	for y := 0; y < h; y++ {
-		row := y * w
-		sum := 0.0
-		for k := -r; k <= r; k++ {
-			sum += buf[row+clampInt(k, 0, w-1)]
+		sRow := buf[y*w : (y+1)*w]
+		dRow := tmp[y*w : (y+1)*w]
+		sum := uint32(sRow[0]) * uint32(r+1)
+		for k := 1; k <= r; k++ {
+			sum += uint32(sRow[min(k, w-1)])
 		}
 		for x := 0; x < w; x++ {
-			tmp[row+x] = sum / div
-			sum += buf[row+clampInt(x+r+1, 0, w-1)] - buf[row+clampInt(x-r, 0, w-1)]
+			dRow[x] = uint8((sum * recip) >> 24)
+			addIdx := min(x+r+1, w-1)
+			subIdx := max(x-r, 0)
+			sum += uint32(sRow[addIdx]) - uint32(sRow[subIdx])
 		}
 	}
-	// Vertical pass.
+
+	// 2. Vertical pass: tmp -> buf (PURE ROW-MAJOR via L1D-resident colSums!)
+	firstRow := tmp[:w]
 	for x := 0; x < w; x++ {
-		sum := 0.0
-		for k := -r; k <= r; k++ {
-			sum += tmp[clampInt(k, 0, h-1)*w+x]
+		colSums[x] = uint32(firstRow[x]) * uint32(r+1)
+	}
+	for k := 1; k <= r; k++ {
+		kRow := tmp[min(k, h-1)*w : (min(k, h-1)+1)*w]
+		for x := 0; x < w; x++ {
+			colSums[x] += uint32(kRow[x])
 		}
-		for y := 0; y < h; y++ {
-			buf[y*w+x] = sum / div
-			sum += tmp[clampInt(y+r+1, 0, h-1)*w+x] - tmp[clampInt(y-r, 0, h-1)*w+x]
+	}
+	for y := 0; y < h; y++ {
+		outRow := buf[y*w : (y+1)*w]
+		addRow := tmp[min(y+r+1, h-1)*w : (min(y+r+1, h-1)+1)*w]
+		subRow := tmp[max(y-r, 0)*w : (max(y-r, 0)+1)*w]
+		for x := 0; x < w; x++ {
+			outRow[x] = uint8((colSums[x] * recip) >> 24)
+			colSums[x] += uint32(addRow[x]) - uint32(subRow[x])
 		}
 	}
 }
@@ -318,30 +375,102 @@ type PointF struct {
 
 // ApplyPolygonMask masks img so pixels outside the union/subtract polygon list become transparent.
 // subtract[i] == true carves out polygon[i]; false unions polygon[i].
+// Uses O(H*V + W*H) scanline X-intersection span filling instead of O(W*H*V) per-pixel ray casting.
 func ApplyPolygonMask(img *image.NRGBA, polys [][]PointF, subtract []bool) {
 	if img == nil || len(polys) == 0 {
 		return
 	}
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+
+	type polyMeta struct {
+		pts        []PointF
+		minY, maxY float64
+		sub        bool
+	}
+	valid := make([]polyMeta, 0, len(polys))
+	for i, p := range polys {
+		if len(p) < 3 {
+			continue
+		}
+		minY, maxY := p[0].Y, p[0].Y
+		for _, v := range p[1:] {
+			if v.Y < minY {
+				minY = v.Y
+			}
+			if v.Y > maxY {
+				maxY = v.Y
+			}
+		}
+		sub := i < len(subtract) && subtract[i]
+		valid = append(valid, polyMeta{pts: p, minY: minY, maxY: maxY, sub: sub})
+	}
+
+	insideRow := make([]uint8, w)
+	xHits := make([]float64, 0, 32)
+
 	for y := 0; y < h; y++ {
 		py := float64(y) + 0.5
-		for x := 0; x < w; x++ {
-			px := float64(x) + 0.5
-			inside := false
-			for i, poly := range polys {
-				if len(poly) < 3 {
-					continue
+		clear(insideRow)
+		anyHit := false
+		for _, pm := range valid {
+			if py < pm.minY || py > pm.maxY {
+				continue
+			}
+			xHits = xHits[:0]
+			pts := pm.pts
+			j := len(pts) - 1
+			for i := 0; i < len(pts); i++ {
+				xi, yi := pts[i].X, pts[i].Y
+				xj, yj := pts[j].X, pts[j].Y
+				if (yi > py) != (yj > py) {
+					xHits = append(xHits, xi+(xj-xi)*(py-yi)/(yj-yi))
 				}
-				if pointInPoly(px, py, poly) {
-					if i < len(subtract) && subtract[i] {
-						inside = false
-					} else {
-						inside = true
+				j = i
+			}
+			if len(xHits) < 2 {
+				continue
+			}
+			if len(xHits) <= 16 {
+				for a := 1; a < len(xHits); a++ {
+					v := xHits[a]
+					b := a - 1
+					for b >= 0 && xHits[b] > v {
+						xHits[b+1] = xHits[b]
+						b--
+					}
+					xHits[b+1] = v
+				}
+			} else {
+				sort.Float64s(xHits)
+			}
+			val := uint8(1)
+			if pm.sub {
+				val = 0
+			}
+			for k := 0; k+1 < len(xHits); k += 2 {
+				x0 := max(0, int(math.Ceil(xHits[k]-0.5)))
+				x1 := min(w-1, int(math.Floor(xHits[k+1]-0.5)))
+				if x0 <= x1 {
+					anyHit = true
+					for x := x0; x <= x1; x++ {
+						insideRow[x] = val
 					}
 				}
 			}
-			if !inside {
-				img.Pix[y*img.Stride+x*4+3] = 0
+		}
+		row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		if !anyHit {
+			for x := 0; x < w; x++ {
+				row[x*4+3] = 0
+			}
+			continue
+		}
+		for x := 0; x < w; x++ {
+			if insideRow[x] == 0 {
+				row[x*4+3] = 0
 			}
 		}
 	}

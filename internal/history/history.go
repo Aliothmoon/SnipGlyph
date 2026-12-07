@@ -102,7 +102,7 @@ func Open(path string, limit int) (*Store, error) {
 		limit = DefaultLimit
 	}
 	q := url.Values{}
-	for _, p := range []string{"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)"} {
+	for _, p := range []string{"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "temp_store(MEMORY)", "mmap_size(33554432)", "cache_size(-4000)"} {
 		q.Add("_pragma", p)
 	}
 	// A plain path (not a file: URI) is used as is; the driver strips the query.

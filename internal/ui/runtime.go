@@ -114,7 +114,7 @@ func ago(t, now time.Time) string {
 		return fmt.Sprintf(tr.AgoMinutes, int(d/time.Minute))
 	case y1 == y2 && m1 == m2 && d1 == d2:
 		return t.Format("15:04")
-	case now.AddDate(0, 0, -1).Format("20060102") == t.Format("20060102"):
+	case isSameDay(now.AddDate(0, 0, -1), y1, m1, d1):
 		return fmt.Sprintf(tr.AgoYesterday, t.Format("15:04"))
 	case y1 == y2:
 		return t.Format("01-02")
@@ -123,6 +123,11 @@ func ago(t, now time.Time) string {
 }
 
 // shortTime formats a translation history entry timestamp.
+func isSameDay(ref time.Time, y int, m time.Month, d int) bool {
+	ry, rm, rd := ref.Date()
+	return ry == y && rm == m && rd == d
+}
+
 func shortTime(t, now time.Time) string {
 	y1, m1, d1 := t.Date()
 	y2, m2, d2 := now.Date()

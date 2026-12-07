@@ -2613,9 +2613,8 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 				keepAnim = true
 			}
 			if p.bmpDirty || p.bmp == nil {
-				com.Release(&p.bmp)
 				frm := p.frames[p.frameIdx]
-				p.bmp, _ = p.win.Surface().NewBitmapFromNRGBA(frm.Bounds().Dx(), frm.Bounds().Dy(), frm.Pix)
+				_ = p.win.Surface().UpdateBitmapFromNRGBA(&p.bmp, frm.Bounds().Dx(), frm.Bounds().Dy(), frm.Stride, frm.Pix)
 				p.bmpDirty = false
 			}
 			if p.bmp != nil {
@@ -2625,9 +2624,8 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 
 	default: // KindImage, KindFormula
 		if p.bmpDirty || p.bmp == nil {
-			com.Release(&p.bmp)
 			if im := p.ExportImage(true); im != nil {
-				p.bmp, _ = p.win.Surface().NewBitmapFromNRGBA(im.Bounds().Dx(), im.Bounds().Dy(), im.Pix)
+				_ = p.win.Surface().UpdateBitmapFromNRGBA(&p.bmp, im.Bounds().Dx(), im.Bounds().Dy(), im.Stride, im.Pix)
 			}
 			p.bmpDirty = false
 		}

@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/color"
 	"math/bits"
+
+	"SnipGlyph/internal/simd"
 )
 
 // Compression values of BITMAPINFOHEADER.
@@ -175,6 +177,54 @@ func EncodeDIB(img image.Image) []byte {
 	le.PutUint32(out[16:], biRGB)
 	le.PutUint32(out[20:], uint32(stride*h))
 	pix := out[infoHeaderSize:]
+	switch src := img.(type) {
+	case *image.NRGBA:
+		ox := b.Min.X - src.Rect.Min.X
+		oy := b.Min.Y - src.Rect.Min.Y
+		for y := 0; y < h; y++ {
+			row := pix[(h-1-y)*stride:]
+			sRow := src.Pix[(oy+y)*src.Stride+ox*4 : (oy+y)*src.Stride+(ox+w)*4]
+			if opaque {
+				for x := 0; x < w; x++ {
+					so, do := x*4, x*3
+					row[do], row[do+1], row[do+2] = sRow[so+2], sRow[so+1], sRow[so]
+				}
+			} else {
+				simd.SwizzleBGRA(row[:w*4], sRow, false)
+			}
+		}
+		return out
+	case *image.RGBA:
+		ox := b.Min.X - src.Rect.Min.X
+		oy := b.Min.Y - src.Rect.Min.Y
+		for y := 0; y < h; y++ {
+			row := pix[(h-1-y)*stride:]
+			sRow := src.Pix[(oy+y)*src.Stride+ox*4 : (oy+y)*src.Stride+(ox+w)*4]
+			if opaque {
+				for x := 0; x < w; x++ {
+					so, do := x*4, x*3
+					row[do], row[do+1], row[do+2] = sRow[so+2], sRow[so+1], sRow[so]
+				}
+			} else {
+				for x := 0; x < w; x++ {
+					so, do := x*4, x*4
+					a := sRow[so+3]
+					if a == 255 {
+						row[do], row[do+1], row[do+2], row[do+3] = sRow[so+2], sRow[so+1], sRow[so], 255
+					} else if a == 0 {
+						row[do], row[do+1], row[do+2], row[do+3] = 0, 0, 0, 0
+					} else {
+						row[do] = uint8(min(255, (uint32(sRow[so+2])*255+uint32(a)/2)/uint32(a)))
+						row[do+1] = uint8(min(255, (uint32(sRow[so+1])*255+uint32(a)/2)/uint32(a)))
+						row[do+2] = uint8(min(255, (uint32(sRow[so])*255+uint32(a)/2)/uint32(a)))
+						row[do+3] = a
+					}
+				}
+			}
+		}
+		return out
+	}
+
 	for y := range h {
 		row := pix[(h-1-y)*stride:]
 		for x := range w {
@@ -190,6 +240,30 @@ func EncodeDIB(img image.Image) []byte {
 }
 
 func isOpaque(img image.Image) bool {
+	if nrgba, ok := img.(*image.NRGBA); ok {
+		b := nrgba.Bounds()
+		w, h := b.Dx(), b.Dy()
+		if w <= 0 || h <= 0 {
+			return true
+		}
+		ox := b.Min.X - nrgba.Rect.Min.X
+		oy := b.Min.Y - nrgba.Rect.Min.Y
+		for y := 0; y < h; y++ {
+			sRow := nrgba.Pix[(oy+y)*nrgba.Stride+ox*4 : (oy+y)*nrgba.Stride+(ox+w)*4]
+			i := 0
+			for ; i+8 <= len(sRow); i += 8 {
+				if (binary.LittleEndian.Uint64(sRow[i:]) & 0xFF000000FF000000) != 0xFF000000FF000000 {
+					return false
+				}
+			}
+			for ; i+4 <= len(sRow); i += 4 {
+				if sRow[i+3] != 0xFF {
+					return false
+				}
+			}
+		}
+		return true
+	}
 	if o, ok := img.(interface{ Opaque() bool }); ok {
 		return o.Opaque()
 	}

@@ -343,6 +343,11 @@ func (s *Session) captureLoop() {
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
 
+	grabber, _ := capture.NewRegionGrabber(s.rect)
+	if grabber != nil {
+		defer grabber.Close()
+	}
+
 	autoTick := 0
 	for {
 		select {
@@ -371,7 +376,15 @@ func (s *Session) captureLoop() {
 				}
 			}
 
-			img, _, err := capture.DirectGrab(s.rect, false)
+			var (
+				img *image.NRGBA
+				err error
+			)
+			if grabber != nil {
+				img, err = grabber.Grab(false, !s.cfg.ExcludeToolbarWDA)
+			} else {
+				img, _, err = capture.DirectGrab(s.rect, false)
+			}
 			if err != nil || img == nil {
 				continue
 			}

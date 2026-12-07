@@ -68,21 +68,77 @@ func ColorPinCopyEntries(c color.NRGBA) []CopyEntry {
 //     %LabL, %LabA, %LabB (CIE Lab), %OkL, %OkA, %OkB (Oklab), %OklchL, %OklchC, %OklchH (Oklch), %XyzX, %XyzY, %XyzZ (XYZ).
 //   - %% outputs a literal '%'.
 func Format(tmpl string, c color.NRGBA) string {
-	h, sv, v := RGBToHSV(c.R, c.G, c.B)
-	_, sl, l := RGBToHSL(c.R, c.G, c.B)
-	cy, ma, ye, ke := RGBToCMYK(c.R, c.G, c.B)
-	_, _, hsiI := RGBToHSI(c.R, c.G, c.B)
-	xx, yy, zz := RGBToXYZ(c.R, c.G, c.B)
-	labL, labA, labB := XYZToLab(xx, yy, zz)
-	okL, okA, okB := RGBToOklab(c.R, c.G, c.B)
-	okC := math.Hypot(okA, okB)
-	okH := math.Atan2(okB, okA) * 180.0 / math.Pi
-	if okH < 0 {
-		okH += 360.0
+	var (
+		hasHSV, hasHSL, hasCMYK, hasHSI, hasXYZ, hasLab, hasOklab bool
+		h, sv, v                                                  float64
+		sl, l                                                     float64
+		cy, ma, ye, ke                                            float64
+		hsiI                                                      float64
+		xx, yy, zz                                                float64
+		labL, labA, labB                                          float64
+		okL, okA, okB, okC, okH                                   float64
+	)
+	ensureHSV := func() {
+		if !hasHSV {
+			h, sv, v = RGBToHSV(c.R, c.G, c.B)
+			hasHSV = true
+		}
+	}
+	ensureHSL := func() {
+		if !hasHSL {
+			var hh float64
+			hh, sl, l = RGBToHSL(c.R, c.G, c.B)
+			if !hasHSV {
+				h = hh
+			}
+			hasHSL = true
+		}
+	}
+	ensureCMYK := func() {
+		if !hasCMYK {
+			cy, ma, ye, ke = RGBToCMYK(c.R, c.G, c.B)
+			hasCMYK = true
+		}
+	}
+	ensureHSI := func() {
+		if !hasHSI {
+			hsiI = (float64(c.R) + float64(c.G) + float64(c.B)) / (3.0 * 255.0)
+			hasHSI = true
+		}
+	}
+	ensureXYZ := func() {
+		if !hasXYZ {
+			xx, yy, zz = RGBToXYZ(c.R, c.G, c.B)
+			hasXYZ = true
+		}
+	}
+	ensureLab := func() {
+		if !hasLab {
+			ensureXYZ()
+			labL, labA, labB = XYZToLab(xx, yy, zz)
+			hasLab = true
+		}
+	}
+	ensureOklab := func() {
+		if !hasOklab {
+			okL, okA, okB = RGBToOklab(c.R, c.G, c.B)
+			okC = math.Hypot(okA, okB)
+			okH = math.Atan2(okB, okA) * 180.0 / math.Pi
+			if okH < 0 {
+				okH += 360.0
+			}
+			hasOklab = true
+		}
 	}
 
 	var b strings.Builder
-	b.Grow(len(tmpl) + 16)
+	b.Grow(len(tmpl) + 8)
+	var numBuf [24]byte
+	writeInt := func(n int) {
+		s := strconv.AppendInt(numBuf[:0], int64(n), 10)
+		b.Write(s)
+	}
+
 	for i := 0; i < len(tmpl); {
 		if tmpl[i] != '%' {
 			b.WriteByte(tmpl[i])
@@ -96,7 +152,6 @@ func Format(tmpl string, c color.NRGBA) string {
 		}
 		rem := tmpl[i+1:]
 
-		// Channel tokens with optional suffix (Re/Gr/Bl/Al).
 		if len(rem) >= 2 {
 			tok := rem[:2]
 			var ch byte
@@ -120,15 +175,107 @@ func Format(tmpl string, c color.NRGBA) string {
 					suf = rem[2]
 					advance = 4
 				}
-				b.WriteString(formatChannel(ch, suf))
+				writeChannel(&b, ch, suf, numBuf[:0])
 				i += advance
 				continue
 			}
 		}
 
-		// Extended multi-char tokens (longest match first).
-		if val, consumed, ok := matchExtendedToken(rem, h, sl, l, sv, v, cy, ma, ye, ke, hsiI, xx, yy, zz, labL, labA, labB, okL, okA, okB, okC, okH, c); ok {
-			b.WriteString(val)
+		consumed := 0
+		switch {
+		case strings.HasPrefix(rem, "OklchL"):
+			ensureOklab()
+			b.Write(strconv.AppendFloat(numBuf[:0], okL, 'f', 3, 64))
+			consumed = 6
+		case strings.HasPrefix(rem, "OklchC"):
+			ensureOklab()
+			b.Write(strconv.AppendFloat(numBuf[:0], okC, 'f', 3, 64))
+			consumed = 6
+		case strings.HasPrefix(rem, "OklchH"):
+			ensureOklab()
+			b.Write(strconv.AppendFloat(numBuf[:0], okH, 'f', 1, 64))
+			consumed = 6
+		case strings.HasPrefix(rem, "LabL"):
+			ensureLab()
+			b.Write(strconv.AppendFloat(numBuf[:0], labL, 'f', 1, 64))
+			consumed = 4
+		case strings.HasPrefix(rem, "LabA"):
+			ensureLab()
+			b.Write(strconv.AppendFloat(numBuf[:0], labA, 'f', 1, 64))
+			consumed = 4
+		case strings.HasPrefix(rem, "LabB"):
+			ensureLab()
+			b.Write(strconv.AppendFloat(numBuf[:0], labB, 'f', 1, 64))
+			consumed = 4
+		case strings.HasPrefix(rem, "HsiI"):
+			ensureHSI()
+			writeInt(int(math.Round(hsiI * 100)))
+			consumed = 4
+		case strings.HasPrefix(rem, "XyzX"):
+			ensureXYZ()
+			b.Write(strconv.AppendFloat(numBuf[:0], xx*100, 'f', 2, 64))
+			consumed = 4
+		case strings.HasPrefix(rem, "XyzY"):
+			ensureXYZ()
+			b.Write(strconv.AppendFloat(numBuf[:0], yy*100, 'f', 2, 64))
+			consumed = 4
+		case strings.HasPrefix(rem, "XyzZ"):
+			ensureXYZ()
+			b.Write(strconv.AppendFloat(numBuf[:0], zz*100, 'f', 2, 64))
+			consumed = 4
+		case strings.HasPrefix(rem, "OkL"):
+			ensureOklab()
+			b.Write(strconv.AppendFloat(numBuf[:0], okL, 'f', 3, 64))
+			consumed = 3
+		case strings.HasPrefix(rem, "OkA"):
+			ensureOklab()
+			b.Write(strconv.AppendFloat(numBuf[:0], okA, 'f', 3, 64))
+			consumed = 3
+		case strings.HasPrefix(rem, "OkB"):
+			ensureOklab()
+			b.Write(strconv.AppendFloat(numBuf[:0], okB, 'f', 3, 64))
+			consumed = 3
+		case strings.HasPrefix(rem, "Hu"):
+			ensureHSV()
+			writeInt(int(math.Round(h)))
+			consumed = 2
+		case strings.HasPrefix(rem, "Sl"):
+			ensureHSL()
+			writeInt(int(math.Round(sl * 100)))
+			consumed = 2
+		case strings.HasPrefix(rem, "Li"):
+			ensureHSL()
+			writeInt(int(math.Round(l * 100)))
+			consumed = 2
+		case strings.HasPrefix(rem, "Sb"):
+			ensureHSV()
+			writeInt(int(math.Round(sv * 100)))
+			consumed = 2
+		case strings.HasPrefix(rem, "Va"):
+			ensureHSV()
+			writeInt(int(math.Round(v * 100)))
+			consumed = 2
+		case strings.HasPrefix(rem, "Na"):
+			b.WriteString(NearestCSSName(c.R, c.G, c.B))
+			consumed = 2
+		case strings.HasPrefix(rem, "Cy"):
+			ensureCMYK()
+			writeInt(int(math.Round(cy * 100)))
+			consumed = 2
+		case strings.HasPrefix(rem, "Ma"):
+			ensureCMYK()
+			writeInt(int(math.Round(ma * 100)))
+			consumed = 2
+		case strings.HasPrefix(rem, "Ye"):
+			ensureCMYK()
+			writeInt(int(math.Round(ye * 100)))
+			consumed = 2
+		case strings.HasPrefix(rem, "Ke"):
+			ensureCMYK()
+			writeInt(int(math.Round(ke * 100)))
+			consumed = 2
+		}
+		if consumed > 0 {
 			i += 1 + consumed
 			continue
 		}
@@ -147,68 +294,34 @@ func isChannelSuffix(ch byte) bool {
 	return false
 }
 
-func formatChannel(v byte, suf byte) string {
+const (
+	hexLowerDigits = "0123456789abcdef"
+	hexUpperDigits = "0123456789ABCDEF"
+)
+
+func writeChannel(b *strings.Builder, v byte, suf byte, scratch []byte) {
 	switch suf {
 	case 'x':
-		return fmt.Sprintf("%02x", v)
+		b.WriteByte(hexLowerDigits[v>>4])
+		b.WriteByte(hexLowerDigits[v&0x0F])
 	case 'X':
-		return fmt.Sprintf("%02X", v)
+		b.WriteByte(hexUpperDigits[v>>4])
+		b.WriteByte(hexUpperDigits[v&0x0F])
 	case 'h':
-		return fmt.Sprintf("%x", v>>4)
+		b.WriteByte(hexLowerDigits[v>>4])
 	case 'H':
-		return fmt.Sprintf("%X", v>>4)
+		b.WriteByte(hexUpperDigits[v>>4])
 	case 'f':
-		return fmt.Sprintf("%.3f", float64(v)/255.0)
+		b.Write(strconv.AppendFloat(scratch, float64(v)/255.0, 'f', 3, 64))
 	case 'F':
-		s := fmt.Sprintf("%.3f", float64(v)/255.0)
-		return strings.TrimPrefix(s, "0")
-	default: // 'b' or none
-		return strconv.Itoa(int(v))
-	}
-}
-
-func matchExtendedToken(
-	rem string,
-	h, sl, l, sv, v float64,
-	cy, ma, ye, ke, hsiI float64,
-	xx, yy, zz, labL, labA, labB float64,
-	okL, okA, okB, okC, okH float64,
-	c color.NRGBA,
-) (string, int, bool) {
-	prefixes := []struct {
-		key string
-		val func() string
-	}{
-		{"OklchL", func() string { return fmt.Sprintf("%.3f", okL) }},
-		{"OklchC", func() string { return fmt.Sprintf("%.3f", okC) }},
-		{"OklchH", func() string { return fmt.Sprintf("%.1f", okH) }},
-		{"LabL", func() string { return fmt.Sprintf("%.1f", labL) }},
-		{"LabA", func() string { return fmt.Sprintf("%.1f", labA) }},
-		{"LabB", func() string { return fmt.Sprintf("%.1f", labB) }},
-		{"HsiI", func() string { return strconv.Itoa(int(math.Round(hsiI * 100))) }},
-		{"XyzX", func() string { return fmt.Sprintf("%.2f", xx*100) }},
-		{"XyzY", func() string { return fmt.Sprintf("%.2f", yy*100) }},
-		{"XyzZ", func() string { return fmt.Sprintf("%.2f", zz*100) }},
-		{"OkL", func() string { return fmt.Sprintf("%.3f", okL) }},
-		{"OkA", func() string { return fmt.Sprintf("%.3f", okA) }},
-		{"OkB", func() string { return fmt.Sprintf("%.3f", okB) }},
-		{"Hu", func() string { return strconv.Itoa(int(math.Round(h))) }},
-		{"Sl", func() string { return strconv.Itoa(int(math.Round(sl * 100))) }},
-		{"Li", func() string { return strconv.Itoa(int(math.Round(l * 100))) }},
-		{"Sb", func() string { return strconv.Itoa(int(math.Round(sv * 100))) }},
-		{"Va", func() string { return strconv.Itoa(int(math.Round(v * 100))) }},
-		{"Na", func() string { return NearestCSSName(c.R, c.G, c.B) }},
-		{"Cy", func() string { return strconv.Itoa(int(math.Round(cy * 100))) }},
-		{"Ma", func() string { return strconv.Itoa(int(math.Round(ma * 100))) }},
-		{"Ye", func() string { return strconv.Itoa(int(math.Round(ye * 100))) }},
-		{"Ke", func() string { return strconv.Itoa(int(math.Round(ke * 100))) }},
-	}
-	for _, p := range prefixes {
-		if strings.HasPrefix(rem, p.key) {
-			return p.val(), len(p.key), true
+		buf := strconv.AppendFloat(scratch, float64(v)/255.0, 'f', 3, 64)
+		if len(buf) > 1 && buf[0] == '0' {
+			buf = buf[1:]
 		}
+		b.Write(buf)
+	default:
+		b.Write(strconv.AppendInt(scratch, int64(v), 10))
 	}
-	return "", 0, false
 }
 
 // ParseColor parses supported clipboard color strings:
@@ -523,12 +636,10 @@ func RGBToHSI(r, g, b byte) (h, s, i float64) {
 	return h, s, i
 }
 
+var srgbLinearLUT [256]float64
+
 func srgbLinear(v byte) float64 {
-	f := float64(v) / 255.0
-	if f <= 0.04045 {
-		return f / 12.92
-	}
-	return math.Pow((f+0.055)/1.055, 2.4)
+	return srgbLinearLUT[v]
 }
 
 func RGBToXYZ(r, g, b byte) (x, y, z float64) {
@@ -566,18 +677,54 @@ func RGBToOklab(r, g, b byte) (l, a, okb float64) {
 	return
 }
 
-// NearestCSSName returns the exact or closest CSS named color.
+type cssColorEntry struct {
+	r, g, b byte
+	name    string
+}
+
+var cssColorSlice []cssColorEntry
+
+func init() {
+	for i := 0; i < 256; i++ {
+		f := float64(i) / 255.0
+		if f <= 0.04045 {
+			srgbLinearLUT[i] = f / 12.92
+		} else {
+			srgbLinearLUT[i] = math.Pow((f+0.055)/1.055, 2.4)
+		}
+	}
+	cssColorSlice = make([]cssColorEntry, 0, len(cssNamedColors))
+	for name, col := range cssNamedColors {
+		cssColorSlice = append(cssColorSlice, cssColorEntry{r: col.R, g: col.G, b: col.B, name: name})
+	}
+	for i := 1; i < len(cssColorSlice); i++ {
+		cur := cssColorSlice[i]
+		j := i - 1
+		for j >= 0 && cssColorSlice[j].name > cur.name {
+			cssColorSlice[j+1] = cssColorSlice[j]
+			j--
+		}
+		cssColorSlice[j+1] = cur
+	}
+}
+
+// NearestCSSName returns the exact or closest CSS named color using a flat cache-friendly slice scan.
 func NearestCSSName(r, g, b byte) string {
 	bestName := "black"
 	bestDist := math.MaxInt
-	for name, col := range cssNamedColors {
-		dr := int(r) - int(col.R)
-		dg := int(g) - int(col.G)
-		db := int(b) - int(col.B)
+	ri, gi, bi := int(r), int(g), int(b)
+	for i := range cssColorSlice {
+		e := &cssColorSlice[i]
+		dr := ri - int(e.r)
+		dg := gi - int(e.g)
+		db := bi - int(e.b)
 		d := dr*dr + dg*dg + db*db
-		if d < bestDist || (d == bestDist && name < bestName) {
+		if d < bestDist {
 			bestDist = d
-			bestName = name
+			bestName = e.name
+			if d == 0 {
+				return bestName
+			}
 		}
 	}
 	return bestName

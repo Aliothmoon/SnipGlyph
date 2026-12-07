@@ -5,24 +5,40 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"sort"
 	"strings"
 )
 
 // RenderFrame produces the final edited, cropped, and non-destructively overlaid frame
-// at original recording timestamp `tsMs` (in milliseconds).
+// at original recording timestamp `tsMs` (in milliseconds) without mutating `src`.
 func RenderFrame(src *image.NRGBA, tsMs int64, totalMs int64, events []InputEvent, edit EditParams, webcams []*image.NRGBA) *image.NRGBA {
 	if src == nil {
 		return nil
 	}
-	// Clone so we never mutate cached source frames.
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	canvas := image.NewNRGBA(image.Rect(0, 0, w, h))
-	copy(canvas.Pix, src.Pix)
+	if src.Stride == w*4 && b.Min.X == src.Rect.Min.X && b.Min.Y == src.Rect.Min.Y {
+		copy(canvas.Pix, src.Pix[:w*h*4])
+	} else {
+		for y := 0; y < h; y++ {
+			so := (b.Min.Y-src.Rect.Min.Y+y)*src.Stride + (b.Min.X-src.Rect.Min.X)*4
+			copy(canvas.Pix[y*canvas.Stride:y*canvas.Stride+w*4], src.Pix[so:so+w*4])
+		}
+	}
+	return RenderFrameInPlace(canvas, tsMs, totalMs, events, edit, webcams)
+}
 
+// RenderFrameInPlace renders overlays directly onto `canvas` (must have origin (0,0))
+// and applies spatial 4-edge cropping via a zero-copy SubImage view!
+func RenderFrameInPlace(canvas *image.NRGBA, tsMs int64, totalMs int64, events []InputEvent, edit EditParams, webcams []*image.NRGBA) *image.NRGBA {
+	if canvas == nil {
+		return nil
+	}
+	b := canvas.Bounds()
+	w, h := b.Dx(), b.Dy()
 	style := edit.Overlay
 
-	// 1. Optional Dual Webcam PiP overlays (up to 2).
 	for i := 0; i < len(style.Webcams) && i < 2; i++ {
 		wc := style.Webcams[i]
 		if !wc.Enabled || i >= len(webcams) || webcams[i] == nil {
@@ -30,33 +46,24 @@ func RenderFrame(src *image.NRGBA, tsMs int64, totalMs int64, events []InputEven
 		}
 		drawWebcamOverlay(canvas, webcams[i], wc)
 	}
-
-	// 2. Non-destructive Mouse cursor & click/wheel ripples.
 	if style.ShowCursor {
 		drawMouseOverlay(canvas, tsMs, events, style)
 	}
-
-	// 3. Non-destructive Keystroke HUD pills.
 	if style.ShowKeys {
 		drawKeystrokeOverlay(canvas, tsMs, events, style)
 	}
-
-	// 4. Progress / countdown bar overlay.
 	if style.Progress != ProgressNone && totalMs > 0 {
 		drawProgressOverlay(canvas, tsMs, totalMs, style.Progress)
 	}
 
-	// 5. Spatial 4-edge crop (applied last so coordinates stay in capture-rect space during overlay).
 	crop := sanitizeCrop(edit.Crop, w, h)
 	if crop.Left > 0 || crop.Top > 0 || crop.Right > 0 || crop.Bottom > 0 {
-		cw := w - crop.Left - crop.Right
-		ch := h - crop.Top - crop.Bottom
-		cropped := image.NewNRGBA(image.Rect(0, 0, cw, ch))
-		for y := 0; y < ch; y++ {
-			so := (crop.Top+y)*canvas.Stride + crop.Left*4
-			copy(cropped.Pix[y*cropped.Stride:y*cropped.Stride+cw*4], canvas.Pix[so:so+cw*4])
+		sub := canvas.SubImage(image.Rect(crop.Left, crop.Top, w-crop.Right, h-crop.Bottom)).(*image.NRGBA)
+		return &image.NRGBA{
+			Pix:    sub.Pix,
+			Stride: sub.Stride,
+			Rect:   image.Rect(0, 0, w-crop.Left-crop.Right, h-crop.Top-crop.Bottom),
 		}
-		return cropped
 	}
 	return canvas
 }
@@ -83,48 +90,60 @@ func sanitizeCrop(c CropInsets, w, h int) CropInsets {
 	return c
 }
 
-// ComputeCursorPosition computes the cursor position at `tsMs`, applying optional temporal smoothing.
+func isMouseEvent(k InputEventKind) bool {
+	return k == EventMouseMove || k == EventMouseDown || k == EventMouseUp || k == EventMouseWheel
+}
+
+// ComputeCursorPosition computes the cursor position at `tsMs` in O(log E) via binary search
+// (zero slice allocations per frame!), applying optional Gaussian temporal smoothing.
 func ComputeCursorPosition(tsMs int64, events []InputEvent, smooth bool) (x, y float64, ok bool) {
-	var pts []InputEvent
-	for _, ev := range events {
-		if ev.Kind == EventMouseMove || ev.Kind == EventMouseDown || ev.Kind == EventMouseUp || ev.Kind == EventMouseWheel {
-			pts = append(pts, ev)
-		}
-	}
-	if len(pts) == 0 {
+	n := len(events)
+	if n == 0 {
 		return 0, 0, false
 	}
-	if !smooth {
-		// Find latest event <= tsMs.
-		var latest *InputEvent
-		for i := range pts {
-			if pts[i].TimestampMs <= tsMs {
-				latest = &pts[i]
-			} else {
-				break
+
+	findLatestAtOrBefore := func(t int64) (float64, float64, bool) {
+		idx := sort.Search(n, func(i int) bool { return events[i].TimestampMs > t })
+		for i := idx - 1; i >= 0; i-- {
+			if isMouseEvent(events[i].Kind) {
+				return float64(events[i].X), float64(events[i].Y), true
 			}
 		}
-		if latest == nil {
-			return float64(pts[0].X), float64(pts[0].Y), true
+		for i := idx; i < n; i++ {
+			if isMouseEvent(events[i].Kind) {
+				return float64(events[i].X), float64(events[i].Y), true
+			}
 		}
-		return float64(latest.X), float64(latest.Y), true
+		return 0, 0, false
 	}
 
-	// Gaussian-weighted temporal smoothing (+/- 90ms window) for silky cursor trajectory!
+	if !smooth {
+		return findLatestAtOrBefore(tsMs)
+	}
+
 	const windowMs = 90.0
+	minTs := tsMs - int64(windowMs*2)
+	maxTs := tsMs + int64(windowMs*2)
+	startIdx := sort.Search(n, func(i int) bool { return events[i].TimestampMs >= minTs })
+
+	const invTwoSigmaSq = 1.0 / (2.0 * (windowMs * 0.5) * (windowMs * 0.5))
 	var wx, wy, wsum float64
-	for _, ev := range pts {
-		dt := math.Abs(float64(ev.TimestampMs - tsMs))
-		if dt > windowMs*2 {
+	for i := startIdx; i < n; i++ {
+		ev := events[i]
+		if ev.TimestampMs > maxTs {
+			break
+		}
+		if !isMouseEvent(ev.Kind) {
 			continue
 		}
-		weight := math.Exp(-(dt * dt) / (2 * (windowMs * 0.5) * (windowMs * 0.5)))
+		dt := float64(ev.TimestampMs - tsMs)
+		weight := math.Exp(-(dt * dt) * invTwoSigmaSq)
 		wx += float64(ev.X) * weight
 		wy += float64(ev.Y) * weight
 		wsum += weight
 	}
 	if wsum <= 1e-6 {
-		return ComputeCursorPosition(tsMs, events, false)
+		return findLatestAtOrBefore(tsMs)
 	}
 	return wx / wsum, wy / wsum, true
 }
@@ -136,9 +155,14 @@ func drawMouseOverlay(dst *image.NRGBA, tsMs int64, events []InputEvent, style O
 		scale = 1.0
 	}
 
-	// 1. Click & wheel ripples active at tsMs.
-	if style.ShowClickRipple {
-		for _, ev := range events {
+	if style.ShowClickRipple && len(events) > 0 {
+		minTs := tsMs - int64(rippleDurMs)
+		startIdx := sort.Search(len(events), func(i int) bool { return events[i].TimestampMs >= minTs })
+		for i := startIdx; i < len(events); i++ {
+			ev := events[i]
+			if ev.TimestampMs > tsMs {
+				break
+			}
 			dt := float64(tsMs - ev.TimestampMs)
 			if dt < 0 || dt > rippleDurMs {
 				continue
@@ -150,23 +174,21 @@ func drawMouseOverlay(dst *image.NRGBA, tsMs int64, events []InputEvent, style O
 			case EventMouseDown:
 				switch ev.Button {
 				case 2:
-					col = color.NRGBA{239, 68, 68, alpha} // Right click = red
+					col = color.NRGBA{239, 68, 68, alpha}
 				case 3:
-					col = color.NRGBA{34, 197, 94, alpha} // Middle click = green
+					col = color.NRGBA{34, 197, 94, alpha}
 				default:
-					col = color.NRGBA{59, 130, 246, alpha} // Left click = blue
+					col = color.NRGBA{59, 130, 246, alpha}
 				}
 			case EventMouseWheel:
-				col = color.NRGBA{245, 158, 11, alpha} // Wheel = amber
+				col = color.NRGBA{245, 158, 11, alpha}
 			default:
 				continue
 			}
 			if style.SimplifyMouseAnim {
-				// Simple solid translucent pulse dot.
 				r := (10 + 8*prog) * scale
 				fillCircleAlpha(dst, float64(ev.X), float64(ev.Y), r, color.NRGBA{col.R, col.G, col.B, alpha / 2})
 			} else {
-				// Expanding dual concentric ripple ring.
 				r1 := (6 + 24*prog) * scale
 				strokeCircleAlpha(dst, float64(ev.X), float64(ev.Y), r1, 2.5*scale, col)
 				if prog < 0.65 {
@@ -177,7 +199,6 @@ func drawMouseOverlay(dst *image.NRGBA, tsMs int64, events []InputEvent, style O
 		}
 	}
 
-	// 2. Cursor pointer arrow glyph.
 	cx, cy, ok := ComputeCursorPosition(tsMs, events, style.SmoothCursor)
 	if !ok {
 		return
@@ -219,12 +240,15 @@ func drawArrowCursor(dst *image.NRGBA, x0, y0 int, scale float64) {
 //   - Consecutive character merging (1..50 chars, default 5)
 //   - History cap (1..10 pills, default 5)
 func VisibleKeyPills(tsMs int64, events []InputEvent, style OverlayStyle) []string {
-	if !style.ShowKeys {
+	if !style.ShowKeys || len(events) == 0 {
 		return nil
 	}
 	durMs := int64(max(1, min(10, style.KeyDurationSec))) * 1000
 	histMax := max(1, min(10, style.KeyHistoryCount))
 	mergeMax := max(1, min(50, style.KeyMergeChars))
+
+	minTs := tsMs - durMs
+	startIdx := sort.Search(len(events), func(i int) bool { return events[i].TimestampMs >= minTs })
 
 	type pill struct {
 		text     string
@@ -232,8 +256,12 @@ func VisibleKeyPills(tsMs int64, events []InputEvent, style OverlayStyle) []stri
 		lastTsMs int64
 	}
 	var pills []pill
-	for _, ev := range events {
-		if ev.Kind != EventKeyDown || ev.TimestampMs > tsMs || tsMs-ev.TimestampMs > durMs {
+	for i := startIdx; i < len(events); i++ {
+		ev := events[i]
+		if ev.TimestampMs > tsMs {
+			break
+		}
+		if ev.Kind != EventKeyDown {
 			continue
 		}
 		switch ev.KeyCat {
@@ -500,7 +528,7 @@ func blendPixel(dst *image.NRGBA, x, y int, c color.NRGBA) {
 	if x < b.Min.X || x >= b.Max.X || y < b.Min.Y || y >= b.Max.Y || c.A == 0 {
 		return
 	}
-	o := (y-b.Min.Y)*dst.Stride + (x-b.Min.X)*4
+	o := (y-dst.Rect.Min.Y)*dst.Stride + (x-dst.Rect.Min.X)*4
 	if c.A == 255 {
 		dst.Pix[o] = c.R
 		dst.Pix[o+1] = c.G
@@ -508,17 +536,25 @@ func blendPixel(dst *image.NRGBA, x, y int, c color.NRGBA) {
 		dst.Pix[o+3] = 255
 		return
 	}
-	sa := float64(c.A) / 255.0
-	inv := 1.0 - sa
-	dst.Pix[o] = uint8(float64(c.R)*sa + float64(dst.Pix[o])*inv)
-	dst.Pix[o+1] = uint8(float64(c.G)*sa + float64(dst.Pix[o+1])*inv)
-	dst.Pix[o+2] = uint8(float64(c.B)*sa + float64(dst.Pix[o+2])*inv)
+	sa := uint32(c.A)
+	inv := 255 - sa
+	tr := uint32(c.R)*sa + uint32(dst.Pix[o])*inv + 128
+	tg := uint32(c.G)*sa + uint32(dst.Pix[o+1])*inv + 128
+	tb := uint32(c.B)*sa + uint32(dst.Pix[o+2])*inv + 128
+	dst.Pix[o] = byte((tr + (tr >> 8)) >> 8)
+	dst.Pix[o+1] = byte((tg + (tg >> 8)) >> 8)
+	dst.Pix[o+2] = byte((tb + (tb >> 8)) >> 8)
 	dst.Pix[o+3] = 255
 }
 
 func fillRectAlpha(dst *image.NRGBA, x0, y0, w, h int, c color.NRGBA) {
-	for y := y0; y < y0+h; y++ {
-		for x := x0; x < x0+w; x++ {
+	b := dst.Bounds()
+	xa := max(b.Min.X, x0)
+	xb := min(b.Max.X, x0+w)
+	ya := max(b.Min.Y, y0)
+	yb := min(b.Max.Y, y0+h)
+	for y := ya; y < yb; y++ {
+		for x := xa; x < xb; x++ {
 			blendPixel(dst, x, y, c)
 		}
 	}
@@ -526,7 +562,15 @@ func fillRectAlpha(dst *image.NRGBA, x0, y0, w, h int, c color.NRGBA) {
 
 func fillRoundedRectAlpha(dst *image.NRGBA, x0, y0, w, h, r int, c color.NRGBA) {
 	rf := float64(r)
+	r2 := rf * rf
 	for y := 0; y < h; y++ {
+		dy := 0.0
+		if y < r {
+			dy = rf - float64(y)
+		} else if y >= h-r {
+			dy = float64(y-(h-r)) + 1
+		}
+		dy2 := dy * dy
 		for x := 0; x < w; x++ {
 			dx := 0.0
 			if x < r {
@@ -534,13 +578,7 @@ func fillRoundedRectAlpha(dst *image.NRGBA, x0, y0, w, h, r int, c color.NRGBA) 
 			} else if x >= w-r {
 				dx = float64(x-(w-r)) + 1
 			}
-			dy := 0.0
-			if y < r {
-				dy = rf - float64(y)
-			} else if y >= h-r {
-				dy = float64(y-(h-r)) + 1
-			}
-			if dx*dx+dy*dy <= rf*rf {
+			if dx*dx+dy2 <= r2 {
 				blendPixel(dst, x0+x, y0+y, c)
 			}
 		}
@@ -563,9 +601,11 @@ func fillCircleAlpha(dst *image.NRGBA, cx, cy, r float64, c color.NRGBA) {
 	y0, y1 := int(math.Floor(cy-r)), int(math.Ceil(cy+r))
 	r2 := r * r
 	for y := y0; y <= y1; y++ {
+		dy := float64(y) - cy
+		dy2 := dy * dy
 		for x := x0; x <= x1; x++ {
-			dx, dy := float64(x)-cx, float64(y)-cy
-			if dx*dx+dy*dy <= r2 {
+			dx := float64(x) - cx
+			if dx*dx+dy2 <= r2 {
 				blendPixel(dst, x, y, c)
 			}
 		}
@@ -575,12 +615,17 @@ func fillCircleAlpha(dst *image.NRGBA, cx, cy, r float64, c color.NRGBA) {
 func strokeCircleAlpha(dst *image.NRGBA, cx, cy, r, width float64, c color.NRGBA) {
 	outer := r + width*0.5
 	inner := math.Max(0, r-width*0.5)
+	outer2 := outer * outer
+	inner2 := inner * inner
 	x0, x1 := int(math.Floor(cx-outer)), int(math.Ceil(cx+outer))
 	y0, y1 := int(math.Floor(cy-outer)), int(math.Ceil(cy+outer))
 	for y := y0; y <= y1; y++ {
+		dy := float64(y) - cy
+		dy2 := dy * dy
 		for x := x0; x <= x1; x++ {
-			d := math.Hypot(float64(x)-cx, float64(y)-cy)
-			if d >= inner && d <= outer {
+			dx := float64(x) - cx
+			d2 := dx*dx + dy2
+			if d2 >= inner2 && d2 <= outer2 {
 				blendPixel(dst, x, y, c)
 			}
 		}

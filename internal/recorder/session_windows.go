@@ -259,6 +259,12 @@ func (s *LiveSession) recordLoop() {
 		}
 	})
 
+	grabber, _ := capture.NewRegionGrabber(s.rect)
+	if grabber != nil {
+		defer grabber.Close()
+	}
+	captureLayered := s.cfg.ToolbarOverlap == ToolbarOverlapAlwaysShow
+
 	interval := time.Second / time.Duration(fps)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -276,17 +282,23 @@ func (s *LiveSession) recordLoop() {
 			if paused {
 				continue
 			}
-			img, _, err := capture.DirectGrab(s.rect, s.cfg.Mode == ModeQuickMP4)
+			var (
+				img *image.NRGBA
+				err error
+			)
+			if grabber != nil {
+				img, err = grabber.Grab(s.cfg.Mode == ModeQuickMP4, captureLayered)
+			} else {
+				img, _, err = capture.DirectGrab(s.rect, s.cfg.Mode == ModeQuickMP4)
+			}
 			if err != nil || img == nil {
 				continue
 			}
-			s.mu.Lock()
 			_ = s.archive.AppendFrame(tsMs, img)
 			manifestTick++
 			if manifestTick%fps == 0 {
 				_ = s.archive.SaveManifest()
 			}
-			s.mu.Unlock()
 			host.Post(func() {
 				if s.hudWin != nil && !s.hudWin.Closed() {
 					s.hudWin.Invalidate()
@@ -741,6 +753,9 @@ func (pe *PlaybackEditor) playbackWorker() {
 		lastSeq = 1
 	}
 
+	var decodeBufs [2]*image.NRGBA
+	bufSlot := 0
+
 	fps := max(10, min(60, pe.archive.Manifest.FPS))
 	tickInterval := time.Second / time.Duration(fps)
 	if tickInterval < 16*time.Millisecond {
@@ -784,7 +799,7 @@ func (pe *PlaybackEditor) playbackWorker() {
 			pe.playPosMs += dtSec * 1000.0 * ed.Speed
 			endMs := float64(ed.TrimEndMs)
 			startMs := float64(ed.TrimStartMs)
-			if endMs <= startMs || endMs > float64(dur) {
+			if endMs <= startMs {
 				endMs = float64(dur)
 			}
 			if pe.playPosMs > endMs || pe.playPosMs < startMs {
@@ -802,8 +817,11 @@ func (pe *PlaybackEditor) playbackWorker() {
 		idx := pe.archive.FrameIndexAtMs(curTs)
 		needDecode := idx >= 0 && (idx != lastIdx || seq != lastSeq)
 		if needDecode {
-			if raw, ts, err := pe.archive.ReadFrame(idx); err == nil && raw != nil {
-				rendered := RenderFrame(raw, ts, dur, pe.archive.Events, ed, nil)
+			raw, ts, err := pe.archive.ReadFrameInto(idx, decodeBufs[bufSlot])
+			if err == nil && raw != nil {
+				decodeBufs[bufSlot] = raw
+				rendered := RenderFrameInPlace(raw, ts, dur, pe.archive.Events, ed, nil)
+				bufSlot ^= 1
 				lastIdx = idx
 				lastSeq = seq
 				pe.mu.Lock()
@@ -1164,10 +1182,9 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	c.FillRoundedRect(videoArea, theme.RadiusCard, pal.Layer)
 	c.StrokeRoundedRect(videoArea, theme.RadiusCard, pal.Stroke, 1)
 	if pending != nil && pe.win != nil && pe.win.Surface() != nil {
-		com.Release(&pe.frameBmp)
-		if bmp, err := pe.win.Surface().NewBitmapFromNRGBA(pending.Bounds().Dx(), pending.Bounds().Dy(), pending.Pix); err == nil {
-			pe.frameBmp = bmp
-		}
+		pb := pending.Bounds()
+		off := (pb.Min.Y-pending.Rect.Min.Y)*pending.Stride + (pb.Min.X-pending.Rect.Min.X)*4
+		_ = pe.win.Surface().UpdateBitmapFromNRGBA(&pe.frameBmp, pb.Dx(), pb.Dy(), pending.Stride, pending.Pix[off:])
 	}
 	if pe.frameBmp != nil {
 		bw := float32(max(1, pe.archive.Manifest.Width-ed.Crop.Left-ed.Crop.Right))

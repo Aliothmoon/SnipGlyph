@@ -236,7 +236,10 @@ func currentModMask() ModMask {
 }
 
 func globalMouseProc(code int32, wParam uintptr, ms *msllHK) uintptr {
-	if code >= 0 && ms != nil {
+	if code >= 0 && ms != nil &&
+		(wParam == wmLBtnDnHK || wParam == wmLBtnUpHK ||
+			wParam == wmRBtnDnHK || wParam == wmRBtnUpHK ||
+			wParam == wmMBtnDnHK || wParam == wmMBtnUpHK) {
 		activeGMu.Lock()
 		gm := activeGM
 		activeGMu.Unlock()

@@ -86,6 +86,7 @@ CREATE TABLE items (
 	png     BLOB
 );
 CREATE INDEX items_order ON items(tab, pinned DESC, used DESC);
+CREATE INDEX items_used ON items(used DESC);
 CREATE INDEX items_hash ON items(tab, hash);
 CREATE VIRTUAL TABLE items_fts USING fts5(
 	text, content='items', content_rowid='id', tokenize='trigram'
@@ -110,7 +111,7 @@ func Open(path string, limit int) (*Store, error) {
 		limit = DefaultLimit
 	}
 	q := url.Values{}
-	for _, p := range []string{"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)"} {
+	for _, p := range []string{"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "temp_store(MEMORY)", "mmap_size(134217728)", "cache_size(-16000)"} {
 		q.Add("_pragma", p)
 	}
 	db, err := sql.Open("sqlite", path+"?"+q.Encode())
@@ -143,6 +144,7 @@ func (s *Store) migrate() error {
 		}
 		return tx.Commit()
 	case 1:
+		_, _ = s.db.Exec("CREATE INDEX IF NOT EXISTS items_used ON items(used DESC)")
 		return nil
 	}
 	return fmt.Errorf("database version %d is newer than this program", version)
@@ -175,6 +177,7 @@ func (s *Store) Record(ctx context.Context, it Item) (int64, error) {
 	}
 	defer tx.Rollback()
 	var id int64
+	inserted := false
 	err = tx.QueryRowContext(ctx, `SELECT id FROM items WHERE tab = ? AND hash = ? LIMIT 1`, DefaultTab, it.Hash).Scan(&id)
 	switch {
 	case err == nil:
@@ -183,14 +186,17 @@ func (s *Store) Record(ctx context.Context, it Item) (int64, error) {
 			it.HTML, it.RTF, it.PNG, it.Thumb, it.Width, it.Height, it.Source, nextUsed(ctx, tx), id)
 	case errors.Is(err, sql.ErrNoRows):
 		id, err = insert(ctx, tx, DefaultTab, it)
+		inserted = true
 	}
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM items WHERE id IN (
-		SELECT id FROM items WHERE tab = ? AND pinned = 0 ORDER BY used DESC, id DESC LIMIT -1 OFFSET ?)`,
-		DefaultTab, s.currentLimit()); err != nil {
-		return 0, err
+	if inserted {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM items WHERE id IN (
+			SELECT id FROM items WHERE tab = ? AND pinned = 0 ORDER BY used DESC, id DESC LIMIT -1 OFFSET ?)`,
+			DefaultTab, s.currentLimit()); err != nil {
+			return 0, err
+		}
 	}
 	return id, tx.Commit()
 }

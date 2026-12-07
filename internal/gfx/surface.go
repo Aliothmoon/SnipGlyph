@@ -22,10 +22,12 @@ type Surface struct {
 	visual    *com.IDCompositionVisual
 	backBuf   *com.ID2D1Bitmap1
 
-	widthPx  int
-	heightPx int
-	dpi      int
-	epoch    uint64
+	widthPx       int
+	heightPx      int
+	dpi           int
+	epoch         uint64
+	canvas        Canvas
+	uploadScratch []byte
 }
 
 // NewSurface creates and attaches a DirectComposition + premultiplied-alpha
@@ -199,7 +201,7 @@ func (s *Surface) HeightDIP() float32 {
 	return float32(s.heightPx) * 96.0 / float32(s.dpi)
 }
 
-// BeginFrame starts a Direct2D frame and clears the swap chain backbuffer.
+// BeginFrame starts a Direct2D frame and clears the swap chain backbuffer with zero heap allocations.
 func (s *Surface) BeginFrame(clearTransparent bool, opaqueBg Color) *Canvas {
 	s.dc.BeginDraw()
 	id := com.MatrixIdentity()
@@ -209,13 +211,16 @@ func (s *Surface) BeginFrame(clearTransparent bool, opaqueBg Color) *Canvas {
 		clr = opaqueBg.D2D()
 	}
 	s.dc.Clear(&clr)
-	return &Canvas{
-		surf:  s,
-		dc:    s.dc,
-		brush: s.brush,
-		dev:   s.dev,
-		dpi:   float32(s.dpi),
-	}
+	s.canvas.surf = s
+	s.canvas.dc = s.dc
+	s.canvas.brush = s.brush
+	s.canvas.dev = s.dev
+	s.canvas.d2dFactory = nil
+	s.canvas.roundStroke = nil
+	s.canvas.dpi = float32(s.dpi)
+	s.canvas.clipGeos = s.canvas.clipGeos[:0]
+	s.canvas.xform = s.canvas.xform[:0]
+	return &s.canvas
 }
 
 // EndFrame finishes Direct2D drawing, presents the swap chain, and commits the

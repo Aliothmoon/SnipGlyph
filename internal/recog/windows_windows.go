@@ -132,11 +132,6 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 	formatted, spans := FormatOCR(res, opts)
 
 	var barcodes []native.BarcodeHit
-	if img != nil && native.Available() {
-		if hits, err := native.DecodeBarcodesBGRA(capture.NRGBAToBGRA(img), img.Bounds().Dx(), img.Bounds().Dy(), false); err == nil {
-			barcodes = hits
-		}
-	}
 
 	var (
 		win       *host.Window
@@ -430,6 +425,19 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 		return nil, err
 	}
 	win.FadeShow(true, th.ReducedMotion)
+	if img != nil && native.Available() {
+		go func(srcImg *image.NRGBA) {
+			hits, err := native.DecodeBarcodesBGRA(capture.NRGBAToBGRA(srcImg), srcImg.Bounds().Dx(), srcImg.Bounds().Dy(), false)
+			if err == nil && len(hits) > 0 {
+				host.Post(func() {
+					if win != nil && !win.Closed() {
+						barcodes = hits
+						win.Invalidate()
+					}
+				})
+			}
+		}(img)
+	}
 	return win, nil
 }
 
@@ -1414,9 +1422,8 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 					}
 					dpiSc := max(float32(1.0), float32(win.DPI())/96.0)
 					if bgra, err := native.MathToBGRA(curLatex, true, 36, 1.5*dpiSc, col); err == nil {
-						im := capture.BGRAToNRGBA(bgra.Pix, bgra.Width, bgra.Height, false)
 						com.Release(&previewBmp)
-						if bmp, err := win.Surface().NewBitmapFromNRGBA(im.Bounds().Dx(), im.Bounds().Dy(), im.Pix); err == nil {
+						if bmp, err := win.Surface().NewBitmapFromPremulBGRA(bgra.Width, bgra.Height, bgra.Pix); err == nil {
 							previewBmp = bmp
 						}
 					}
@@ -1696,9 +1703,8 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 						_, mh, _ := sess.Measure(ubw, dpiSc)
 						rh := uint32(min(6144, max(int((body.H-24)*dpiSc), mh+int(24*dpiSc))))
 						if bgra, err := sess.RenderBGRA(ubw, rh, 0); err == nil {
-							im := capture.BGRAToNRGBA(bgra.Pix, bgra.Width, bgra.Height, true)
 							com.Release(&blitzBmp)
-							if bmp, err := win.Surface().NewBitmapFromNRGBA(im.Bounds().Dx(), im.Bounds().Dy(), im.Pix); err == nil {
+							if bmp, err := win.Surface().NewBitmapFromPremulBGRA(bgra.Width, bgra.Height, bgra.Pix); err == nil {
 								blitzBmp = bmp
 							}
 						}

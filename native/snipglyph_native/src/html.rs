@@ -436,6 +436,9 @@ fn measure_local(
         .ok_or_else(|| "invalid html handle".to_string())?;
     let scale = (dpi_scale_x100 as f32 / 100.0).clamp(0.5, 4.0);
     let w = max_width_px.clamp(80, 4096);
+    if w == sess.width_px && (scale - sess.scale).abs() < 1e-4 {
+        return Ok((sess.width_px, sess.height_px));
+    }
     let scheme = if sess.dark_mode {
         ColorScheme::Dark
     } else {

@@ -4,10 +4,10 @@ package gfx
 
 import (
 	"math"
-	"unicode/utf16"
 	"unsafe"
 
 	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/simd"
 )
 
 // Canvas is the per-frame GPU drawing context in DIP coordinates.
@@ -199,11 +199,10 @@ func (c *Canvas) DrawText(text string, r Rect, style TextStyle, col Color) {
 	if c.dev == nil || text == "" || col.A <= 0 || r.W <= 0 || r.H <= 0 {
 		return
 	}
-	tl, err := c.dev.CreateTextLayout(text, style, r.W, r.H)
-	if err != nil || tl == nil {
+	tl, _, _ := c.dev.cachedTextLayout(text, style, r.W, r.H, false)
+	if tl == nil {
 		return
 	}
-	defer com.Release(&tl)
 	opts := com.D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | com.D2D1_DRAW_TEXT_OPTIONS_CLIP
 	c.dc.DrawTextLayout(com.D2D1_POINT_2F{X: r.X, Y: r.Y}, tl, c.setBrush(col), opts)
 }
@@ -370,21 +369,16 @@ func mulMatrix(a, b com.D2D1_MATRIX_3X2_F) com.D2D1_MATRIX_3X2_F {
 	}
 }
 
-// MeasureText returns the measured width and height of text under style.
+// MeasureText returns the measured width and height of text under style using a two-generation DirectWrite layout cache.
 func (d *Device) MeasureText(text string, style TextStyle, maxW, maxH float32) (w, h float32) {
 	if text == "" {
 		return 0, style.Size * 1.4
 	}
-	tl, err := d.CreateTextLayout(text, style, maxW, maxH)
-	if err != nil || tl == nil {
+	tl, mw, mh := d.cachedTextLayout(text, style, maxW, maxH, true)
+	if tl == nil {
 		return 0, style.Size * 1.4
 	}
-	defer com.Release(&tl)
-	m, err := tl.GetMetrics()
-	if err != nil {
-		return 0, style.Size * 1.4
-	}
-	return m.WidthIncludingTrailingWhitespace, m.Height
+	return mw, mh
 }
 
 // CreateTextLayout builds a DirectWrite text layout with optional tabular
@@ -394,7 +388,8 @@ func (d *Device) CreateTextLayout(text string, style TextStyle, maxW, maxH float
 	if err != nil {
 		return nil, err
 	}
-	u16 := utf16.Encode([]rune(text))
+	var stackU16 [128]uint16
+	u16 := encodeUTF16Into(stackU16[:0], text)
 	tl, err := d.DWrite.CreateTextLayoutUTF16(u16, tf, maxW, maxH)
 	if err != nil {
 		return nil, err
@@ -405,22 +400,39 @@ func (d *Device) CreateTextLayout(text string, style TextStyle, maxW, maxH float
 	return tl, nil
 }
 
+func (s *Surface) prepPremulUpload(w, h, stride int, nrgba []byte) []byte {
+	need := w * h * 4
+	if cap(s.uploadScratch) < need {
+		s.uploadScratch = make([]byte, need)
+	} else {
+		s.uploadScratch = s.uploadScratch[:need]
+	}
+	if stride == w*4 {
+		simd.PremultiplyNRGBAToBGRA(s.uploadScratch, nrgba[:need])
+	} else {
+		for y := 0; y < h; y++ {
+			simd.PremultiplyNRGBAToBGRA(s.uploadScratch[y*w*4:(y+1)*w*4], nrgba[y*stride:y*stride+w*4])
+		}
+	}
+	return s.uploadScratch
+}
+
 // NewBitmapFromNRGBA uploads straight-alpha image pixels as a premultiplied
-// BGRA GPU bitmap on this surface's Direct2D device context.
+// BGRA GPU bitmap on this surface's Direct2D device context using AVX2 SIMD
+// and a reusable per-surface upload buffer (zero heap allocations after warmup).
 func (s *Surface) NewBitmapFromNRGBA(w, h int, nrgba []byte) (*com.ID2D1Bitmap1, error) {
 	if w <= 0 || h <= 0 || len(nrgba) < w*h*4 {
 		return nil, nil
 	}
-	bgra := make([]byte, w*h*4)
-	for i := 0; i < w*h*4; i += 4 {
-		r := uint32(nrgba[i])
-		g := uint32(nrgba[i+1])
-		b := uint32(nrgba[i+2])
-		a := uint32(nrgba[i+3])
-		bgra[i] = byte((b*a + 127) / 255)
-		bgra[i+1] = byte((g*a + 127) / 255)
-		bgra[i+2] = byte((r*a + 127) / 255)
-		bgra[i+3] = byte(a)
+	bgra := s.prepPremulUpload(w, h, w*4, nrgba)
+	return s.NewBitmapFromPremulBGRA(w, h, bgra)
+}
+
+// NewBitmapFromPremulBGRA uploads already-premultiplied BGRA8888 pixels directly
+// to Direct2D with zero swizzling and zero intermediate allocations.
+func (s *Surface) NewBitmapFromPremulBGRA(w, h int, bgra []byte) (*com.ID2D1Bitmap1, error) {
+	if w <= 0 || h <= 0 || len(bgra) < w*h*4 {
+		return nil, nil
 	}
 	props := com.D2D1_BITMAP_PROPERTIES1{
 		PixelFormat: com.D2D1_PIXEL_FORMAT{
@@ -437,4 +449,35 @@ func (s *Surface) NewBitmapFromNRGBA(w, h int, nrgba []byte) (*com.ID2D1Bitmap1,
 		uint32(w*4),
 		&props,
 	)
+}
+
+// UpdateBitmapFromNRGBA updates *bmp in-place via ID2D1Bitmap1::CopyFromMemory
+// when dimensions match, recreating the D3D11 texture only on first upload or resize.
+func (s *Surface) UpdateBitmapFromNRGBA(bmp **com.ID2D1Bitmap1, w, h, stride int, nrgba []byte) error {
+	if bmp == nil || w <= 0 || h <= 0 {
+		return nil
+	}
+	if stride <= 0 {
+		stride = w * 4
+	}
+	if len(nrgba) < (h-1)*stride+w*4 {
+		return nil
+	}
+	bgra := s.prepPremulUpload(w, h, stride, nrgba)
+	if *bmp != nil {
+		sz := (*bmp).GetPixelSize()
+		if int(sz.Width) == w && int(sz.Height) == h {
+			hr := (*bmp).CopyFromMemory(nil, unsafe.Pointer(&bgra[0]), uint32(w*4))
+			if !hr.Failed() {
+				return nil
+			}
+		}
+		com.Release(bmp)
+	}
+	created, err := s.NewBitmapFromPremulBGRA(w, h, bgra)
+	if err != nil {
+		return err
+	}
+	*bmp = created
+	return nil
 }

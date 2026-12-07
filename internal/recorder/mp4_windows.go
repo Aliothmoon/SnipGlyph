@@ -66,55 +66,89 @@ var (
 	mfAudioFormatPCM                  = guid{0x00000001, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 )
 
-// nrgbaToNV12 converts an NRGBA image to BT.601 studio-swing NV12 (Y plane + interleaved UV plane).
+// nrgbaToNV12 converts an NRGBA image to BT.601 studio-swing NV12 (Y plane + interleaved UV plane)
+// in a single L1-cache-fused 2x2 block pass (reading each pixel once instead of twice, with zero inner branches).
 func nrgbaToNV12(dst []byte, evenW, evenH int, img *image.NRGBA) {
 	b := img.Bounds()
 	sw, sh := b.Dx(), b.Dy()
+	if sw <= 0 || sh <= 0 || evenW <= 0 || evenH <= 0 {
+		return
+	}
 	yPlane := dst[:evenW*evenH]
 	uvPlane := dst[evenW*evenH : evenW*evenH*3/2]
+	ox := (b.Min.X - img.Rect.Min.X) * 4
+	oy := b.Min.Y - img.Rect.Min.Y
 
-	for y := 0; y < evenH; y++ {
-		sy := min(sh-1, y)
-		row := img.Pix[sy*img.Stride:]
-		yRow := yPlane[y*evenW:]
-		for x := 0; x < evenW; x++ {
-			sx := min(sw-1, x)
-			o := sx * 4
-			r, g, bv := int(row[o]), int(row[o+1]), int(row[o+2])
-			yv := ((66*r + 129*g + 25*bv + 128) >> 8) + 16
-			if yv < 16 {
-				yv = 16
-			} else if yv > 235 {
-				yv = 235
-			}
-			yRow[x] = byte(yv)
+	fastW := min(evenW, sw) &^ 1
+	fastH := min(evenH, sh) &^ 1
+
+	for y := 0; y < fastH; y += 2 {
+		r0 := img.Pix[(oy+y)*img.Stride+ox : (oy+y)*img.Stride+ox+fastW*4]
+		r1 := img.Pix[(oy+y+1)*img.Stride+ox : (oy+y+1)*img.Stride+ox+fastW*4]
+		yRow0 := yPlane[y*evenW : y*evenW+fastW]
+		yRow1 := yPlane[(y+1)*evenW : (y+1)*evenW+fastW]
+		uvRow := uvPlane[(y>>1)*evenW : (y>>1)*evenW+fastW]
+
+		for x := 0; x < fastW; x += 2 {
+			o := x * 4
+			r00, g00, b00 := int(r0[o]), int(r0[o+1]), int(r0[o+2])
+			r01, g01, b01 := int(r0[o+4]), int(r0[o+5]), int(r0[o+6])
+			r10, g10, b10 := int(r1[o]), int(r1[o+1]), int(r1[o+2])
+			r11, g11, b11 := int(r1[o+4]), int(r1[o+5]), int(r1[o+6])
+
+			yRow0[x] = byte(((66*r00 + 129*g00 + 25*b00 + 128) >> 8) + 16)
+			yRow0[x+1] = byte(((66*r01 + 129*g01 + 25*b01 + 128) >> 8) + 16)
+			yRow1[x] = byte(((66*r10 + 129*g10 + 25*b10 + 128) >> 8) + 16)
+			yRow1[x+1] = byte(((66*r11 + 129*g11 + 25*b11 + 128) >> 8) + 16)
+
+			ra := (r00 + r01 + r10 + r11 + 2) >> 2
+			ga := (g00 + g01 + g10 + g11 + 2) >> 2
+			ba := (b00 + b01 + b10 + b11 + 2) >> 2
+			uvRow[x] = byte(((-38*ra - 74*ga + 112*ba + 128) >> 8) + 128)
+			uvRow[x+1] = byte(((112*ra - 94*ga - 18*ba + 128) >> 8) + 128)
 		}
 	}
-	for y := 0; y < evenH; y += 2 {
-		sy0, sy1 := min(sh-1, y), min(sh-1, y+1)
-		r0 := img.Pix[sy0*img.Stride:]
-		r1 := img.Pix[sy1*img.Stride:]
-		uvRow := uvPlane[(y/2)*evenW:]
-		for x := 0; x < evenW; x += 2 {
-			sx0, sx1 := min(sw-1, x), min(sw-1, x+1)
-			o00, o01, o10, o11 := sx0*4, sx1*4, sx0*4, sx1*4
-			r := (int(r0[o00]) + int(r0[o01]) + int(r1[o10]) + int(r1[o11]) + 2) >> 2
-			g := (int(r0[o00+1]) + int(r0[o01+1]) + int(r1[o10+1]) + int(r1[o11+1]) + 2) >> 2
-			bv := (int(r0[o00+2]) + int(r0[o01+2]) + int(r1[o10+2]) + int(r1[o11+2]) + 2) >> 2
-			u := ((-38*r - 74*g + 112*bv + 128) >> 8) + 128
-			v := ((112*r - 94*g - 18*bv + 128) >> 8) + 128
-			if u < 16 {
-				u = 16
-			} else if u > 240 {
-				u = 240
+
+	if fastW < evenW || fastH < evenH {
+		for y := 0; y < evenH; y++ {
+			xStart := 0
+			if y < fastH {
+				xStart = fastW
 			}
-			if v < 16 {
-				v = 16
-			} else if v > 240 {
-				v = 240
+			if xStart >= evenW {
+				continue
 			}
-			uvRow[x] = byte(u)
-			uvRow[x+1] = byte(v)
+			sy := min(sh-1, y)
+			row := img.Pix[(oy+sy)*img.Stride+ox:]
+			yRow := yPlane[y*evenW:]
+			for x := xStart; x < evenW; x++ {
+				sx := min(sw-1, x)
+				o := sx * 4
+				r, g, bv := int(row[o]), int(row[o+1]), int(row[o+2])
+				yRow[x] = byte(((66*r + 129*g + 25*bv + 128) >> 8) + 16)
+			}
+		}
+		for y := 0; y < evenH; y += 2 {
+			xStart := 0
+			if y < fastH {
+				xStart = fastW
+			}
+			if xStart >= evenW {
+				continue
+			}
+			sy0, sy1 := min(sh-1, y), min(sh-1, y+1)
+			r0 := img.Pix[(oy+sy0)*img.Stride+ox:]
+			r1 := img.Pix[(oy+sy1)*img.Stride+ox:]
+			uvRow := uvPlane[(y>>1)*evenW:]
+			for x := xStart; x < evenW; x += 2 {
+				sx0, sx1 := min(sw-1, x), min(sw-1, x+1)
+				o0, o1 := sx0*4, sx1*4
+				ra := (int(r0[o0]) + int(r0[o1]) + int(r1[o0]) + int(r1[o1]) + 2) >> 2
+				ga := (int(r0[o0+1]) + int(r0[o1+1]) + int(r1[o0+1]) + int(r1[o1+1]) + 2) >> 2
+				ba := (int(r0[o0+2]) + int(r0[o1+2]) + int(r1[o0+2]) + int(r1[o1+2]) + 2) >> 2
+				uvRow[x] = byte(((-38*ra - 74*ga + 112*ba + 128) >> 8) + 128)
+				uvRow[x+1] = byte(((112*ra - 94*ga - 18*ba + 128) >> 8) + 128)
+			}
 		}
 	}
 }
@@ -507,14 +541,13 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 		indices = []int{archive.FrameIndexAtMs(trimStart)}
 	}
 
-	// Inspect first rendered frame to get exact post-crop output dimensions.
-	firstRaw, firstTs, err := archive.ReadFrame(indices[0])
-	if err != nil {
-		return err
-	}
-	firstRendered := RenderFrame(firstRaw, firstTs, archive.Manifest.DurationMs, archive.Events, edit, nil)
-	outW, outH := firstRendered.Bounds().Dx(), firstRendered.Bounds().Dy()
+	// Compute exact post-crop output dimensions in O(1) without touching disk!
+	crop := sanitizeCrop(edit.Crop, archive.Manifest.Width, archive.Manifest.Height)
+	outW := max(2, archive.Manifest.Width-crop.Left-crop.Right)
+	outH := max(2, archive.Manifest.Height-crop.Top-crop.Bottom)
 	fps := max(5, archive.Manifest.FPS)
+	var rawBuf *image.NRGBA
+	var bgraBuf []byte
 
 	switch format {
 	case FormatGIF:
@@ -525,13 +558,15 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 		if err != nil {
 			return err
 		}
+		bgraBuf = make([]byte, outW*outH*4)
 		for pos, fi := range indices {
-			raw, ts, err := archive.ReadFrame(fi)
+			var ts int64
+			rawBuf, ts, err = archive.ReadFrameInto(fi, rawBuf)
 			if err != nil {
 				enc.Abort()
 				return err
 			}
-			frame := RenderFrame(raw, ts, archive.Manifest.DurationMs, archive.Events, edit, nil)
+			frame := RenderFrameInPlace(rawBuf, ts, archive.Manifest.DurationMs, archive.Events, edit, nil)
 			var nextTs int64
 			if pos+1 < len(indices) {
 				nextTs = archive.Manifest.Frames[indices[pos+1]].TimestampMs
@@ -540,8 +575,8 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 			}
 			delayMs := math.Max(20, float64(max(int64(16), nextTs-ts))/speed)
 			delayCS := uint32(math.Max(2, math.Round(delayMs/10.0)))
-			bgra := capture.NRGBAToBGRA(frame)
-			if err := enc.AddFrameBGRA(bgra, delayCS, 10); err != nil {
+			capture.NRGBAToBGRAInto(bgraBuf, frame)
+			if err := enc.AddFrameBGRA(bgraBuf, delayCS, 10); err != nil {
 				enc.Abort()
 				return err
 			}
@@ -562,7 +597,13 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 		if !native.Available() {
 			return errors.New("recorder: native DLL unavailable for WebP encoding")
 		}
-		// Encode hero/first edited frame as lossless/high-quality WebP (with fallback to GIF for multi-frame).
+		var firstTs int64
+		var err error
+		rawBuf, firstTs, err = archive.ReadFrameInto(indices[0], rawBuf)
+		if err != nil {
+			return err
+		}
+		firstRendered := RenderFrameInPlace(rawBuf, firstTs, archive.Manifest.DurationMs, archive.Events, edit, nil)
 		bgra := capture.NRGBAToBGRA(firstRendered)
 		data, err := native.EncodeWebPBGRA(bgra, outW, outH, 85, nil)
 		if err != nil {
@@ -588,7 +629,6 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 		hw := edit.UseHardwareAccel
 		w, err := NewMP4Writer(outPath, outW, outH, fps, bitrate, len(mixedPCM) > 0, hw)
 		if err != nil && hw {
-			// Automatic fallback to software H.264 if GPU encoder fails.
 			w, err = NewMP4Writer(outPath, outW, outH, fps, bitrate, len(mixedPCM) > 0, false)
 		}
 		if err != nil {
@@ -599,12 +639,13 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 		defaultDurHns := int64(10_000_000 / fps)
 		var lastOutHns int64 = -1
 		for pos, fi := range indices {
-			raw, ts, err := archive.ReadFrame(fi)
+			var ts int64
+			rawBuf, ts, err = archive.ReadFrameInto(fi, rawBuf)
 			if err != nil {
 				w.Abort()
 				return err
 			}
-			frame := RenderFrame(raw, ts, archive.Manifest.DurationMs, archive.Events, edit, nil)
+			frame := RenderFrameInPlace(rawBuf, ts, archive.Manifest.DurationMs, archive.Events, edit, nil)
 			outHns := int64(math.Round((float64(ts-baseTs) / speed) * 10_000.0))
 			if outHns <= lastOutHns {
 				outHns = lastOutHns + defaultDurHns/2

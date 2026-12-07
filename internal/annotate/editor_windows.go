@@ -1004,9 +1004,8 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 			c.StrokeRoundedRect(stage, 8, pal.Stroke, 1)
 
 			if bmpDirty && win.Surface() != nil {
-				com.Release(&bmp)
 				comp := renderFinal(true)
-				bmp, _ = win.Surface().NewBitmapFromNRGBA(comp.Bounds().Dx(), comp.Bounds().Dy(), comp.Pix)
+				_ = win.Surface().UpdateBitmapFromNRGBA(&bmp, comp.Bounds().Dx(), comp.Bounds().Dy(), comp.Stride, comp.Pix)
 				bmpDirty = false
 			}
 			if bmp != nil {

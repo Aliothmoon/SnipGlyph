@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
+
+	"SnipGlyph/internal/simd"
 	"math"
 	"os"
 	"path/filepath"
@@ -183,6 +186,9 @@ type Document struct {
 	CanvasH    int
 	GapHandles []GapHandle
 
+	cachedAutoBg color.NRGBA
+	autoBgValid  bool
+
 	undoStack []docSnapshot
 	redoStack []docSnapshot
 }
@@ -347,6 +353,7 @@ func (d *Document) AddImage(img *image.NRGBA, label, sourcePath string) *Item {
 		it.Y = prev.Y + 32
 	}
 	d.Items = append(d.Items, it)
+	d.autoBgValid = false
 	d.syncPerGapsLocked()
 	d.relayoutLocked()
 	return it
@@ -368,6 +375,7 @@ func (d *Document) RemoveByID(id int64) bool {
 	}
 	d.pushUndoLocked()
 	d.Items = append(d.Items[:idx], d.Items[idx+1:]...)
+	d.autoBgValid = false
 	d.syncPerGapsLocked()
 	d.relayoutLocked()
 	return true
@@ -406,6 +414,13 @@ func (d *Document) SetUniformGap(gap int, resetOverrides bool) {
 	d.relayoutLocked()
 }
 
+// BeginUndoSnapshot records a single undo checkpoint at the start of an interactive drag.
+func (d *Document) BeginUndoSnapshot() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pushUndoLocked()
+}
+
 // SetPerGap sets an explicit gap in pixels between Items[gapIdx] and Items[gapIdx+1].
 func (d *Document) SetPerGap(gapIdx, px int) {
 	if px < 0 {
@@ -419,6 +434,22 @@ func (d *Document) SetPerGap(gapIdx, px int) {
 	}
 	d.pushUndoLocked()
 	d.PerGaps[gapIdx] = px
+	d.relayoutLocked()
+}
+
+// SetPerGapLive updates PerGaps[gapIdx] during continuous mouse drag without flooding the undo stack.
+func (d *Document) SetPerGapLive(gapIdx, px int) {
+	if px < 0 {
+		px = 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.syncPerGapsLocked()
+	if gapIdx < 0 || gapIdx >= len(d.PerGaps) {
+		return
+	}
+	d.PerGaps[gapIdx] = px
+	d.Dirty = true
 	d.relayoutLocked()
 }
 
@@ -868,56 +899,80 @@ func (d *Document) AutoArrangeGrid(cols int, gap int) {
 // quantized color, giving automatic harmonious backgrounds for light or dark app screenshots.
 func SampleAutoEdgeColor(items []*Item) color.NRGBA {
 	type bucket struct {
-		count int
+		count   int32
 		r, g, b int64
 	}
-	hist := make(map[uint32]*bucket, 64)
-	addPix := func(c color.NRGBA) {
-		if c.A < 200 {
+	var keys [128]uint16
+	var bks [128]bucket
+	nBk := 0
+
+	addPix := func(r, g, b, a byte) {
+		if a < 200 {
 			return
 		}
-		key := (uint32(c.R>>3) << 10) | (uint32(c.G>>3) << 5) | uint32(c.B>>3)
-		bk := hist[key]
-		if bk == nil {
-			bk = &bucket{}
-			hist[key] = bk
+		key := (uint16(r>>3) << 10) | (uint16(g>>3) << 5) | uint16(b>>3)
+		idx := -1
+		for i := 0; i < nBk; i++ {
+			if keys[i] == key {
+				idx = i
+				break
+			}
 		}
-		bk.count++
-		bk.r += int64(c.R)
-		bk.g += int64(c.G)
-		bk.b += int64(c.B)
+		if idx < 0 {
+			if nBk < len(bks) {
+				idx = nBk
+				keys[idx] = key
+				bks[idx] = bucket{}
+				nBk++
+			} else {
+				return
+			}
+		}
+		bks[idx].count++
+		bks[idx].r += int64(r)
+		bks[idx].g += int64(g)
+		bks[idx].b += int64(b)
 	}
 
 	for _, it := range items {
 		if it == nil || it.Image == nil {
 			continue
 		}
-		b := it.Image.Bounds()
+		img := it.Image
+		b := img.Bounds()
 		w, h := b.Dx(), b.Dy()
 		if w == 0 || h == 0 {
 			continue
 		}
 		stepX := max(1, w/64)
 		stepY := max(1, h/64)
+		topOff := (b.Min.Y-img.Rect.Min.Y)*img.Stride + (b.Min.X-img.Rect.Min.X)*4
+		botOff := (b.Max.Y-1-img.Rect.Min.Y)*img.Stride + (b.Min.X-img.Rect.Min.X)*4
 		for x := 0; x < w; x += stepX {
-			addPix(it.Image.NRGBAAt(b.Min.X+x, b.Min.Y))
-			addPix(it.Image.NRGBAAt(b.Min.X+x, b.Max.Y-1))
+			o := x * 4
+			addPix(img.Pix[topOff+o], img.Pix[topOff+o+1], img.Pix[topOff+o+2], img.Pix[topOff+o+3])
+			addPix(img.Pix[botOff+o], img.Pix[botOff+o+1], img.Pix[botOff+o+2], img.Pix[botOff+o+3])
 		}
 		for y := 0; y < h; y += stepY {
-			addPix(it.Image.NRGBAAt(b.Min.X, b.Min.Y+y))
-			addPix(it.Image.NRGBAAt(b.Max.X-1, b.Min.Y+y))
+			ro := (b.Min.Y-img.Rect.Min.Y+y)*img.Stride + (b.Min.X-img.Rect.Min.X)*4
+			roR := ro + (w-1)*4
+			addPix(img.Pix[ro], img.Pix[ro+1], img.Pix[ro+2], img.Pix[ro+3])
+			addPix(img.Pix[roR], img.Pix[roR+1], img.Pix[roR+2], img.Pix[roR+3])
 		}
 	}
 
-	var best *bucket
-	for _, bk := range hist {
-		if best == nil || bk.count > best.count {
-			best = bk
+	bestIdx := -1
+	var bestCnt int32
+	for i := 0; i < nBk; i++ {
+		if bks[i].count > bestCnt {
+			bestCnt = bks[i].count
+			bestIdx = i
 		}
 	}
-	if best == nil || best.count == 0 {
+	if bestIdx < 0 || bestCnt == 0 {
 		return color.NRGBA{255, 255, 255, 255}
 	}
+	best := &bks[bestIdx]
 	return color.NRGBA{
 		R: uint8(best.r / int64(best.count)),
 		G: uint8(best.g / int64(best.count)),
@@ -938,7 +993,11 @@ func (d *Document) resolvedBgLocked() color.NRGBA {
 	case BgTransparent:
 		return color.NRGBA{0, 0, 0, 0}
 	case BgAutoEdge:
-		return SampleAutoEdgeColor(d.Items)
+		if !d.autoBgValid {
+			d.cachedAutoBg = SampleAutoEdgeColor(d.Items)
+			d.autoBgValid = true
+		}
+		return d.cachedAutoBg
 	case BgBlack:
 		return color.NRGBA{0, 0, 0, 255}
 	case BgCustom:
@@ -979,16 +1038,7 @@ func (d *Document) Render() (*image.NRGBA, error) {
 	out := image.NewNRGBA(image.Rect(0, 0, d.CanvasW, d.CanvasH))
 	bg := d.resolvedBgLocked()
 	if bg.A > 0 {
-		for y := 0; y < d.CanvasH; y++ {
-			row := out.Pix[y*out.Stride:]
-			for x := 0; x < d.CanvasW; x++ {
-				o := x * 4
-				row[o] = bg.R
-				row[o+1] = bg.G
-				row[o+2] = bg.B
-				row[o+3] = bg.A
-			}
-		}
+		simd.FillRGBA32(out.Pix, bg.R, bg.G, bg.B, bg.A)
 	}
 	for _, it := range d.Items {
 		if it.Image == nil {
@@ -1006,60 +1056,138 @@ func blitScaledOver(dst, src *image.NRGBA, dx, dy, dw, dh int) {
 	if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 {
 		return
 	}
-	for y := 0; y < dh; y++ {
-		ty := dy + y
-		if ty < db.Min.Y || ty >= db.Max.Y {
-			continue
+	if dw == sw && dh == sh {
+		x0 := max(0, db.Min.X-dx)
+		y0 := max(0, db.Min.Y-dy)
+		x1 := min(sw, db.Max.X-dx)
+		y1 := min(sh, db.Max.Y-dy)
+		if x0 >= x1 || y0 >= y1 {
+			return
 		}
-		syf := (float64(y)+0.5)*float64(sh)/float64(dh) - 0.5
-		sy0 := int(math.Floor(syf))
-		fy := syf - float64(sy0)
-		sy1 := min(sh-1, max(0, sy0+1))
-		sy0 = min(sh-1, max(0, sy0))
-
-		for x := 0; x < dw; x++ {
-			tx := dx + x
-			if tx < db.Min.X || tx >= db.Max.X {
+		spanW := x1 - x0
+		spanBytes := spanW * 4
+		sBaseX := (sb.Min.X - src.Rect.Min.X + x0) * 4
+		dBaseX := (dx + x0 - db.Min.X) * 4
+		for y := y0; y < y1; y++ {
+			sRow := src.Pix[(sb.Min.Y-src.Rect.Min.Y+y)*src.Stride+sBaseX : (sb.Min.Y-src.Rect.Min.Y+y)*src.Stride+sBaseX+spanBytes]
+			dRow := dst.Pix[(dy+y-db.Min.Y)*dst.Stride+dBaseX : (dy+y-db.Min.Y)*dst.Stride+dBaseX+spanBytes]
+			allOpaque := true
+			for i := 3; i < spanBytes; i += 4 {
+				if sRow[i] != 255 {
+					allOpaque = false
+					break
+				}
+			}
+			if allOpaque {
+				copy(dRow, sRow)
 				continue
 			}
-			sxf := (float64(x)+0.5)*float64(sw)/float64(dw) - 0.5
-			sx0 := int(math.Floor(sxf))
-			fx := sxf - float64(sx0)
-			sx1 := min(sw-1, max(0, sx0+1))
-			sx0 = min(sw-1, max(0, sx0))
-
-			c00 := src.NRGBAAt(sb.Min.X+sx0, sb.Min.Y+sy0)
-			c10 := src.NRGBAAt(sb.Min.X+sx1, sb.Min.Y+sy0)
-			c01 := src.NRGBAAt(sb.Min.X+sx0, sb.Min.Y+sy1)
-			c11 := src.NRGBAAt(sb.Min.X+sx1, sb.Min.Y+sy1)
-
-			w00 := (1 - fx) * (1 - fy)
-			w10 := fx * (1 - fy)
-			w01 := (1 - fx) * fy
-			w11 := fx * fy
-
-			sr := float64(c00.R)*w00 + float64(c10.R)*w10 + float64(c01.R)*w01 + float64(c11.R)*w11
-			sg := float64(c00.G)*w00 + float64(c10.G)*w10 + float64(c01.G)*w01 + float64(c11.G)*w11
-			sbv := float64(c00.B)*w00 + float64(c10.B)*w10 + float64(c01.B)*w01 + float64(c11.B)*w11
-			sa := (float64(c00.A)*w00 + float64(c10.A)*w10 + float64(c01.A)*w01 + float64(c11.A)*w11) / 255.0
-
-			do := (ty-db.Min.Y)*dst.Stride + (tx-db.Min.X)*4
-			if sa >= 0.999 {
-				dst.Pix[do] = uint8(math.Round(sr))
-				dst.Pix[do+1] = uint8(math.Round(sg))
-				dst.Pix[do+2] = uint8(math.Round(sbv))
-				dst.Pix[do+3] = 255
-			} else if sa > 0.001 {
-				da := float64(dst.Pix[do+3]) / 255.0
-				outA := sa + da*(1-sa)
-				if outA > 0 {
-					dst.Pix[do] = uint8(math.Round((sr*sa + float64(dst.Pix[do])*da*(1-sa)) / outA))
-					dst.Pix[do+1] = uint8(math.Round((sg*sa + float64(dst.Pix[do+1])*da*(1-sa)) / outA))
-					dst.Pix[do+2] = uint8(math.Round((sbv*sa + float64(dst.Pix[do+2])*da*(1-sa)) / outA))
-					dst.Pix[do+3] = uint8(math.Round(outA * 255))
+			for i := 0; i < spanBytes; i += 4 {
+				sa := uint32(sRow[i+3])
+				if sa == 255 {
+					dRow[i], dRow[i+1], dRow[i+2], dRow[i+3] = sRow[i], sRow[i+1], sRow[i+2], 255
+				} else if sa > 0 {
+					blendStraightNRGBA(dRow[i:i+4], sRow[i], sRow[i+1], sRow[i+2], byte(sa))
 				}
 			}
 		}
+		return
+	}
+
+	xStart := max(0, db.Min.X-dx)
+	xEnd := min(dw, db.Max.X-dx)
+	yStart := max(0, db.Min.Y-dy)
+	yEnd := min(dh, db.Max.Y-dy)
+	if xStart >= xEnd || yStart >= yEnd {
+		return
+	}
+	type xLutEntry struct {
+		off0 int32
+		off1 int32
+		fx   uint32
+	}
+	sOriginX := sb.Min.X - src.Rect.Min.X
+	sOriginY := sb.Min.Y - src.Rect.Min.Y
+	xLut := make([]xLutEntry, xEnd-xStart)
+	xScale := float64(sw) / float64(dw)
+	for x := xStart; x < xEnd; x++ {
+		sxf := (float64(x)+0.5)*xScale - 0.5
+		sx0 := int(math.Floor(sxf))
+		fx := uint32(math.Round((sxf - float64(sx0)) * 256.0))
+		if fx > 256 {
+			fx = 256
+		}
+		sx1 := min(sw-1, max(0, sx0+1))
+		sx0 = min(sw-1, max(0, sx0))
+		xLut[x-xStart] = xLutEntry{
+			off0: int32((sOriginX + sx0) * 4),
+			off1: int32((sOriginX + sx1) * 4),
+			fx:   fx,
+		}
+	}
+
+	yScale := float64(sh) / float64(dh)
+	dBaseX := (dx + xStart - db.Min.X) * 4
+	for y := yStart; y < yEnd; y++ {
+		syf := (float64(y)+0.5)*yScale - 0.5
+		sy0 := int(math.Floor(syf))
+		fy := uint32(math.Round((syf - float64(sy0)) * 256.0))
+		if fy > 256 {
+			fy = 256
+		}
+		ify := 256 - fy
+		sy1 := min(sh-1, max(0, sy0+1))
+		sy0 = min(sh-1, max(0, sy0))
+
+		r0 := src.Pix[(sOriginY+sy0)*src.Stride:]
+		r1 := src.Pix[(sOriginY+sy1)*src.Stride:]
+		dRow := dst.Pix[(dy+y-db.Min.Y)*dst.Stride+dBaseX:]
+
+		for i := range xLut {
+			e := xLut[i]
+			o0, o1 := e.off0, e.off1
+			fx, ifx := e.fx, 256-e.fx
+			w00 := ifx * ify
+			w10 := fx * ify
+			w01 := ifx * fy
+			w11 := fx * fy
+
+			sr := byte((uint32(r0[o0])*w00 + uint32(r0[o1])*w10 + uint32(r1[o0])*w01 + uint32(r1[o1])*w11 + 32768) >> 16)
+			sg := byte((uint32(r0[o0+1])*w00 + uint32(r0[o1+1])*w10 + uint32(r1[o0+1])*w01 + uint32(r1[o1+1])*w11 + 32768) >> 16)
+			sbv := byte((uint32(r0[o0+2])*w00 + uint32(r0[o1+2])*w10 + uint32(r1[o0+2])*w01 + uint32(r1[o1+2])*w11 + 32768) >> 16)
+			sa := byte((uint32(r0[o0+3])*w00 + uint32(r0[o1+3])*w10 + uint32(r1[o0+3])*w01 + uint32(r1[o1+3])*w11 + 32768) >> 16)
+
+			do := i * 4
+			if sa == 255 {
+				dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = sr, sg, sbv, 255
+			} else if sa > 0 {
+				blendStraightNRGBA(dRow[do:do+4], sr, sg, sbv, sa)
+			}
+		}
+	}
+}
+
+func blendStraightNRGBA(dst []byte, sr, sg, sb, sa byte) {
+	da := dst[3]
+	if da == 255 {
+		inv := uint32(255 - sa)
+		sa32 := uint32(sa)
+		tr := uint32(sr)*sa32 + uint32(dst[0])*inv + 128
+		tg := uint32(sg)*sa32 + uint32(dst[1])*inv + 128
+		tb := uint32(sb)*sa32 + uint32(dst[2])*inv + 128
+		dst[0] = byte((tr + (tr >> 8)) >> 8)
+		dst[1] = byte((tg + (tg >> 8)) >> 8)
+		dst[2] = byte((tb + (tb >> 8)) >> 8)
+		return
+	}
+	saf := float64(sa) / 255.0
+	daf := float64(da) / 255.0
+	outA := saf + daf*(1-saf)
+	if outA > 0 {
+		dst[0] = uint8(math.Round((float64(sr)*saf + float64(dst[0])*daf*(1-saf)) / outA))
+		dst[1] = uint8(math.Round((float64(sg)*saf + float64(dst[1])*daf*(1-saf)) / outA))
+		dst[2] = uint8(math.Round((float64(sb)*saf + float64(dst[2])*daf*(1-saf)) / outA))
+		dst[3] = uint8(math.Round(outA * 255))
 	}
 }
 
@@ -1216,10 +1344,6 @@ func toNRGBA(src image.Image) *image.NRGBA {
 	}
 	b := src.Bounds()
 	dst := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	for y := 0; y < b.Dy(); y++ {
-		for x := 0; x < b.Dx(); x++ {
-			dst.Set(x, y, src.At(b.Min.X+x, b.Min.Y+y))
-		}
-	}
+	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
 	return dst
 }

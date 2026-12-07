@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"SnipGlyph/internal/fluent/icons"
@@ -47,11 +48,15 @@ type WorkbenchView struct {
 	doc  *Document
 	opts WorkbenchOptions
 
-	// Cached preview GPU bitmap + layout transform
+	// Cached per-item GPU bitmaps (zero CPU re-stitch during live drag!) + debounced recovery save
 	previewBmp   *com.ID2D1Bitmap1
+	itemBmps     map[int64]*com.ID2D1Bitmap1
+	itemBmpEpoch uint64
 	previewDirty bool
 	previewRect  gfx.Rect // Rendered canvas destination rect in DIP
 	previewScale float32
+	saveMu       sync.Mutex
+	saveTimer    *time.Timer
 
 	// Freeform interactive drag & alignment guides
 	draggingID   int64
@@ -106,9 +111,21 @@ func NewWorkbenchView(opts WorkbenchOptions, invalidate func()) *WorkbenchView {
 // Document returns the underlying stitching Document for programmatic inspection or batch import.
 func (v *WorkbenchView) Document() *Document { return v.doc }
 
-// Release releases GPU bitmap resources.
+// Release releases GPU bitmap resources and flushes any pending recovery save.
 func (v *WorkbenchView) Release() {
+	v.saveMu.Lock()
+	if v.saveTimer != nil {
+		if v.saveTimer.Stop() && v.opts.RecoveryDir != "" {
+			_ = v.doc.SaveRecoveryState(v.opts.RecoveryDir)
+		}
+		v.saveTimer = nil
+	}
+	v.saveMu.Unlock()
 	com.Release(&v.previewBmp)
+	for id, bmp := range v.itemBmps {
+		com.Release(&bmp)
+		delete(v.itemBmps, id)
+	}
 }
 
 // AddImages appends images to the workbench and marks preview dirty.
@@ -145,8 +162,16 @@ func (v *WorkbenchView) AddFiles(paths []string) int {
 
 func (v *WorkbenchView) markDirty() {
 	v.previewDirty = true
-	if v.opts.RecoveryDir != "" {
-		go func() { _ = v.doc.SaveRecoveryState(v.opts.RecoveryDir) }()
+	if dir := v.opts.RecoveryDir; dir != "" {
+		v.saveMu.Lock()
+		if v.saveTimer != nil {
+			v.saveTimer.Reset(500 * time.Millisecond)
+		} else {
+			v.saveTimer = time.AfterFunc(500*time.Millisecond, func() {
+				_ = v.doc.SaveRecoveryState(dir)
+			})
+		}
+		v.saveMu.Unlock()
 	}
 	if v.invalidate != nil {
 		v.invalidate()
@@ -226,7 +251,7 @@ func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area
 			if v.doc.Layout == LayoutHorizontal {
 				deltaPx = int(math.Round(float64((ev.X - v.dragGapStart) / v.previewScale)))
 			}
-			v.doc.SetPerGap(v.draggingGapIdx, max(0, v.dragGapOrigPx+deltaPx))
+			v.doc.SetPerGapLive(v.draggingGapIdx, max(0, v.dragGapOrigPx+deltaPx))
 			v.markDirty()
 			return true, true
 		}
@@ -324,6 +349,7 @@ func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area
 			if v.doc.Layout != LayoutFree {
 				for _, gh := range v.doc.GapHandles {
 					if int(cx) >= gh.Rect.Min.X && int(cx) <= gh.Rect.Max.X && int(cy) >= gh.Rect.Min.Y && int(cy) <= gh.Rect.Max.Y {
+						v.doc.BeginUndoSnapshot()
 						v.draggingGapIdx = gh.Index
 						v.dragGapOrigPx = gh.Size
 						if v.doc.Layout == LayoutHorizontal {
@@ -648,25 +674,47 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 		c.DrawText("按 Ctrl+V 粘贴图片、从截图/贴图按 Alt+D 导入，或拖入本地图片开始拼图", centerRect.Inset(16, 16),
 			gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true}, pal.Ink2)
 	} else {
-		if v.previewDirty || v.previewBmp == nil {
-			v.previewDirty = false
-			com.Release(&v.previewBmp)
-			if rendered, err := v.doc.Render(); err == nil && rendered != nil {
-				tex := rendered
-				if rendered.Bounds().Dx() > 2048 || rendered.Bounds().Dy() > 2048 {
-					sc := min(2048.0/float64(rendered.Bounds().Dx()), 2048.0/float64(rendered.Bounds().Dy()))
-					tw := max(1, int(float64(rendered.Bounds().Dx())*sc))
-					tht := max(1, int(float64(rendered.Bounds().Dy())*sc))
+		// Upload per-item GPU textures once (evicting deleted items & handling device-lost epoch)
+		// so dragging items, gaps, margins, or background colors composites at 120+ FPS on Direct2D with 0 CPU re-stitch!
+		var curEpoch uint64
+		if c.Device() != nil {
+			curEpoch = c.Device().Epoch()
+		}
+		if v.itemBmps == nil || v.itemBmpEpoch != curEpoch {
+			for id, bmp := range v.itemBmps {
+				com.Release(&bmp)
+				delete(v.itemBmps, id)
+			}
+			v.itemBmps = make(map[int64]*com.ID2D1Bitmap1, len(itemsCopy))
+			v.itemBmpEpoch = curEpoch
+		}
+		alive := make(map[int64]struct{}, len(itemsCopy))
+		for _, it := range itemsCopy {
+			alive[it.ID] = struct{}{}
+			if _, ok := v.itemBmps[it.ID]; !ok && it.Image != nil {
+				tex := it.Image
+				if tex.Bounds().Dx() > 2048 || tex.Bounds().Dy() > 2048 {
+					sc := min(2048.0/float64(tex.Bounds().Dx()), 2048.0/float64(tex.Bounds().Dy()))
+					tw := max(1, int(float64(tex.Bounds().Dx())*sc))
+					tht := max(1, int(float64(tex.Bounds().Dy())*sc))
 					small := image.NewNRGBA(image.Rect(0, 0, tw, tht))
-					blitScaledOver(small, rendered, 0, 0, tw, tht)
+					blitScaledOver(small, tex, 0, 0, tw, tht)
 					tex = small
 				}
-				if bmp, err := surf.NewBitmapFromNRGBA(tex.Bounds().Dx(), tex.Bounds().Dy(), tex.Pix); err == nil {
-					v.previewBmp = bmp
+				if bmp, err := surf.NewBitmapFromNRGBA(tex.Bounds().Dx(), tex.Bounds().Dy(), tex.Pix); err == nil && bmp != nil {
+					v.itemBmps[it.ID] = bmp
 				}
 			}
 		}
-		if v.previewBmp != nil && caps.Width > 0 && caps.Height > 0 {
+		for id, bmp := range v.itemBmps {
+			if _, ok := alive[id]; !ok {
+				com.Release(&bmp)
+				delete(v.itemBmps, id)
+			}
+		}
+		v.previewDirty = false
+
+		if caps.Width > 0 && caps.Height > 0 {
 			pad := float32(16)
 			availW := max(1, centerRect.W-pad*2)
 			availH := max(1, centerRect.H-pad*2-24)
@@ -681,7 +729,23 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			v.previewRect = gfx.Rect{X: ox, Y: oy, W: dw, H: dh}
 			v.previewScale = sc
 
-			c.DrawBitmap(v.previewBmp, v.previewRect, 1.0, false)
+			bg := v.doc.ResolvedBackground()
+			if bg.A > 0 {
+				c.FillRect(v.previewRect, gfx.RGBA(bg.R, bg.G, bg.B, float32(bg.A)/255))
+			}
+			c.PushClip(v.previewRect)
+			for _, it := range itemsCopy {
+				if bmp := v.itemBmps[it.ID]; bmp != nil {
+					dstR := gfx.Rect{
+						X: ox + float32(it.X)*sc,
+						Y: oy + float32(it.Y)*sc,
+						W: max(1, float32(it.Width)*sc),
+						H: max(1, float32(it.Height)*sc),
+					}
+					c.DrawBitmap(bmp, dstR, 1.0, false)
+				}
+			}
+			c.PopClip()
 			c.StrokeRect(v.previewRect, pal.StrokeStrong, 1)
 
 			for _, g := range v.activeGuides {

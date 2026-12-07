@@ -32,18 +32,8 @@ pub fn encode_webp_bgra(
         return Err("invalid webp pixel buffer".to_string());
     }
 
-    let mut has_alpha = false;
-    let mut rgba = Vec::with_capacity(expected);
-    for px in bgra[..expected].chunks_exact(4) {
-        let a = px[3];
-        if a != 255 {
-            has_alpha = true;
-        }
-        rgba.push(px[2]);
-        rgba.push(px[1]);
-        rgba.push(px[0]);
-        rgba.push(a);
-    }
+    let src = &bgra[..expected];
+    let has_alpha = src.chunks_exact(4).any(|px| px[3] != 255);
 
     let mut out = Vec::new();
     let mut enc = WebPEncoder::new(&mut out);
@@ -60,14 +50,21 @@ pub fn encode_webp_bgra(
     }
 
     if has_alpha {
+        let mut rgba = vec![0u8; expected];
+        for (dst, px) in rgba.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            dst[0] = px[2];
+            dst[1] = px[1];
+            dst[2] = px[0];
+            dst[3] = px[3];
+        }
         enc.encode(&rgba, width, height, ColorType::Rgba8)
             .map_err(|e| format!("webp encode error: {e}"))?;
     } else {
-        let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
-        for px in rgba.chunks_exact(4) {
-            rgb.push(px[0]);
-            rgb.push(px[1]);
-            rgb.push(px[2]);
+        let mut rgb = vec![0u8; (width as usize) * (height as usize) * 3];
+        for (dst, px) in rgb.chunks_exact_mut(3).zip(src.chunks_exact(4)) {
+            dst[0] = px[2];
+            dst[1] = px[1];
+            dst[2] = px[0];
         }
         enc.encode(&rgb, width, height, ColorType::Rgb8)
             .map_err(|e| format!("webp encode error: {e}"))?;
@@ -112,26 +109,37 @@ pub fn gif_add_frame_bgra(
     delay_cs: u32,
     speed: u32,
 ) -> Result<(), String> {
+    let (w, h) = {
+        let guard = GIF_SESSIONS
+            .lock()
+            .map_err(|_| "gif mutex poisoned".to_string())?;
+        let sess = guard
+            .get(&handle)
+            .ok_or_else(|| "invalid gif handle".to_string())?;
+        (sess.width, sess.height)
+    };
+    let expected = (w as usize) * (h as usize) * 4;
+    if bgra.len() < expected {
+        return Err("gif frame buffer too short".to_string());
+    }
+    // Swizzle and run NeuQuant outside GIF_SESSIONS mutex!
+    let mut rgba = vec![0u8; expected];
+    for (dst, px) in rgba.chunks_exact_mut(4).zip(bgra[..expected].chunks_exact(4)) {
+        dst[0] = px[2];
+        dst[1] = px[1];
+        dst[2] = px[0];
+        dst[3] = px[3];
+    }
+    let spd = (speed as i32).clamp(1, 30);
+    let mut frame = gif::Frame::from_rgba_speed(w, h, &mut rgba, spd);
+    frame.delay = delay_cs.min(u16::MAX as u32) as u16;
+
     let mut guard = GIF_SESSIONS
         .lock()
         .map_err(|_| "gif mutex poisoned".to_string())?;
     let sess = guard
         .get_mut(&handle)
         .ok_or_else(|| "invalid gif handle".to_string())?;
-    let expected = (sess.width as usize) * (sess.height as usize) * 4;
-    if bgra.len() < expected {
-        return Err("gif frame buffer too short".to_string());
-    }
-    let mut rgba = Vec::with_capacity(expected);
-    for px in bgra[..expected].chunks_exact(4) {
-        rgba.push(px[2]);
-        rgba.push(px[1]);
-        rgba.push(px[0]);
-        rgba.push(px[3]);
-    }
-    let spd = (speed as i32).clamp(1, 30);
-    let mut frame = gif::Frame::from_rgba_speed(sess.width, sess.height, &mut rgba, spd);
-    frame.delay = delay_cs.min(u16::MAX as u32) as u16;
     sess.encoder
         .write_frame(&frame)
         .map_err(|e| format!("gif write_frame failed: {e}"))

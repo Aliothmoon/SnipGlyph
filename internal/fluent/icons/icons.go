@@ -7,6 +7,7 @@ package icons
 
 import (
 	"math"
+	"sync"
 
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
@@ -608,37 +609,103 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 	}
 }
 
+type polyGeoKey struct {
+	fac    *com.ID2D1Factory1
+	scaleQ uint16
+	flags  uint8
+	hash   uint64
+}
+
+var (
+	polyGeoMu    sync.Mutex
+	polyGeoCache = make(map[polyGeoKey]*com.ID2D1PathGeometry, 128)
+)
+
+func hashPolyPoints(pts [][2]float32) uint64 {
+	var h uint64 = 14695981039346656037
+	for _, pt := range pts {
+		ux := uint64(math.Float32bits(pt[0]))
+		uy := uint64(math.Float32bits(pt[1]))
+		h ^= ux
+		h *= 1099511628211
+		h ^= uy
+		h *= 1099511628211
+	}
+	return h
+}
+
 func drawPolyline(c *gfx.Canvas, ox, oy, scale, sw float32, col gfx.Color, filled bool, pts [][2]float32, closed bool) {
-	if len(pts) < 2 {
+	if len(pts) < 2 || col.A <= 0 {
 		return
 	}
 	fac := c.D2DFactory()
 	if fac == nil {
 		return
 	}
-	geo, err := fac.CreatePathGeometry()
-	if err != nil {
-		return
-	}
-	defer com.Release(&geo)
-	sink, err := geo.Open()
-	if err != nil {
-		return
-	}
-	beginMode := com.D2D1_FIGURE_BEGIN_HOLLOW
+	scaleQ := uint16(math.Round(float64(scale) * 64.0))
+	sc := float32(scaleQ) / 64.0
+	var flags uint8
 	if filled {
-		beginMode = com.D2D1_FIGURE_BEGIN_FILLED
+		flags |= 1
 	}
-	sink.BeginFigure(com.D2D1_POINT_2F{X: ox + pts[0][0]*scale, Y: oy + pts[0][1]*scale}, beginMode)
-	for _, pt := range pts[1:] {
-		sink.AddLine(com.D2D1_POINT_2F{X: ox + pt[0]*scale, Y: oy + pt[1]*scale})
-	}
-	endMode := com.D2D1_FIGURE_END_OPEN
 	if closed {
-		endMode = com.D2D1_FIGURE_END_CLOSED
+		flags |= 2
 	}
-	sink.EndFigure(endMode)
-	sink.Close()
-	com.Release(&sink)
+	key := polyGeoKey{
+		fac:    fac,
+		scaleQ: scaleQ,
+		flags:  flags,
+		hash:   hashPolyPoints(pts),
+	}
+
+	polyGeoMu.Lock()
+	geo := polyGeoCache[key]
+	if geo == nil && len(polyGeoCache) >= 512 {
+		for k, g := range polyGeoCache {
+			com.Release(&g)
+			delete(polyGeoCache, k)
+		}
+	}
+	polyGeoMu.Unlock()
+
+	if geo == nil {
+		built, err := fac.CreatePathGeometry()
+		if err != nil {
+			return
+		}
+		sink, err := built.Open()
+		if err != nil {
+			com.Release(&built)
+			return
+		}
+		beginMode := com.D2D1_FIGURE_BEGIN_HOLLOW
+		if filled {
+			beginMode = com.D2D1_FIGURE_BEGIN_FILLED
+		}
+		sink.BeginFigure(com.D2D1_POINT_2F{X: pts[0][0] * sc, Y: pts[0][1] * sc}, beginMode)
+		for _, pt := range pts[1:] {
+			sink.AddLine(com.D2D1_POINT_2F{X: pt[0] * sc, Y: pt[1] * sc})
+		}
+		endMode := com.D2D1_FIGURE_END_OPEN
+		if closed {
+			endMode = com.D2D1_FIGURE_END_CLOSED
+		}
+		sink.EndFigure(endMode)
+		sink.Close()
+		com.Release(&sink)
+
+		polyGeoMu.Lock()
+		if existing := polyGeoCache[key]; existing != nil {
+			com.Release(&built)
+			geo = existing
+		} else {
+			polyGeoCache[key] = built
+			geo = built
+		}
+		polyGeoMu.Unlock()
+	}
+
+	c.PushTransform(com.MatrixTranslation(ox, oy))
 	c.DrawPath(geo, col, sw, filled)
+	c.PopTransform()
 }

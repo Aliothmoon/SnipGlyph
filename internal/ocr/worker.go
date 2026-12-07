@@ -110,9 +110,12 @@ func ServeWorkerWith(r io.Reader, w io.Writer, opts WorkerOptions) error {
 		return err
 	}
 
-	br := bufio.NewReader(r)
+	br := bufio.NewReaderSize(r, 64*1024)
+	var frameBuf []byte
 	for {
-		frame, err := readFrame(br)
+		var err error
+		frameBuf, err = readFrameInto(br, frameBuf)
+		frame := frameBuf
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -198,15 +201,24 @@ func readJSON(r io.Reader, v any) error {
 }
 
 func readFrame(r io.Reader) ([]byte, error) {
+	return readFrameInto(r, nil)
+}
+
+func readFrameInto(r io.Reader, reuse []byte) ([]byte, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return nil, err // io.EOF only when the stream ends between frames
+		return nil, err
 	}
-	n := binary.LittleEndian.Uint32(hdr[:])
-	if n > maxFrame {
+	n := int(binary.LittleEndian.Uint32(hdr[:]))
+	if uint32(n) > maxFrame {
 		return nil, fmt.Errorf("frame of %d bytes exceeds limit", n)
 	}
-	p := make([]byte, n)
+	var p []byte
+	if cap(reuse) >= n {
+		p = reuse[:n]
+	} else {
+		p = make([]byte, n)
+	}
 	if _, err := io.ReadFull(r, p); err != nil {
 		return nil, fmt.Errorf("read frame: %w", io.ErrUnexpectedEOF)
 	}

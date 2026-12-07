@@ -30,7 +30,7 @@ var (
 // DetectPIITargets scans OCR text boxes and QR/barcode boxes to produce // Auto-Mosaic targets (7 categories: phone, email, IP, URL, nickname, avatar, QR code;
 // plain text/numbers are still clickable targets but not auto-masked).
 func DetectPIITargets(ocrBoxes []TextBox, codeBoxes []CodeBox, autoMaskPrivacy bool) []AutoMosaicTarget {
-	var out []AutoMosaicTarget
+	out := make([]AutoMosaicTarget, 0, len(codeBoxes)+len(ocrBoxes))
 
 	// 1. QR / Barcodes -> always privacy-masked when autoMaskPrivacy is ON.
 	for _, cb := range codeBoxes {
@@ -61,21 +61,31 @@ func DetectPIITargets(ocrBoxes []TextBox, codeBoxes []CodeBox, autoMaskPrivacy b
 }
 
 func classifyPII(text string) (PIICategory, bool) {
-	if reEmail.MatchString(text) {
+	hasAt := strings.IndexByte(text, '@') >= 0
+	if hasAt && reEmail.MatchString(text) {
 		return PIIEmail, true
 	}
-	if reURL.MatchString(text) {
+	hasDot := strings.IndexByte(text, '.') >= 0
+	if (hasDot || strings.IndexByte(text, ':') >= 0) && reURL.MatchString(text) {
 		return PIIURL, true
 	}
-	if m := reIPv4.FindString(text); m != "" {
-		if _, err := netip.ParseAddr(m); err == nil {
-			return PIIIP, true
+	digits := 0
+	for i := 0; i < len(text); i++ {
+		if text[i] >= '0' && text[i] <= '9' {
+			digits++
 		}
 	}
-	if reCNPhone.MatchString(text) || rePhone.MatchString(text) {
+	if digits >= 4 && hasDot {
+		if m := reIPv4.FindString(text); m != "" {
+			if _, err := netip.ParseAddr(m); err == nil {
+				return PIIIP, true
+			}
+		}
+	}
+	if digits >= 7 && (reCNPhone.MatchString(text) || rePhone.MatchString(text)) {
 		return PIIPhone, true
 	}
-	if reHandle.MatchString(text) {
+	if hasAt && reHandle.MatchString(text) {
 		return PIINickname, true
 	}
 	return PIIPlainText, false

@@ -631,12 +631,41 @@ func (h *historyPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect,
 	}
 }
 
+// preview collapses runs of whitespace and truncates at 120 runes in a single bounded pass
+// without scanning or allocating across multi-kilobyte OCR/translation payloads.
 func preview(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if rs := []rune(s); len(rs) > 120 {
-		return string(rs[:120]) + "…"
+	const limit = 120
+	var b strings.Builder
+	b.Grow(min(len(s), limit*3))
+	count := 0
+	inSpace := true
+	pendingSpace := false
+	for _, r := range s {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			if !inSpace {
+				pendingSpace = true
+				inSpace = true
+			}
+			continue
+		}
+		inSpace = false
+		if count >= limit {
+			b.WriteString("…")
+			return b.String()
+		}
+		if pendingSpace {
+			b.WriteByte(' ')
+			pendingSpace = false
+			count++
+			if count >= limit {
+				b.WriteString("…")
+				return b.String()
+			}
+		}
+		b.WriteRune(r)
+		count++
 	}
-	return s
+	return b.String()
 }
 
 func pWin(ws *Workspace) *host.Window { return ws.win }

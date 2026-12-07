@@ -5,6 +5,7 @@ package capture
 import (
 	"context"
 	"fmt"
+	"image"
 	"image/color"
 	"math"
 	"runtime"
@@ -122,13 +123,15 @@ type interactiveSession struct {
 	scratchW    int
 	scratchH    int
 
-	// Cached annotated selection bitmap for fast painting
+	// Cached annotated selection bitmap for zero-alloc live painting
 	annDib        dib
 	annDibW       int
 	annDibH       int
 	annDirty      bool
 	annBaseRect   Rect
 	annShowCursor bool
+	annBaseImg    *image.NRGBA
+	annWorkImg    *image.NRGBA
 
 	// State machine
 	stage      sessStage
@@ -2876,7 +2879,9 @@ func (s *interactiveSession) setSel(r Rect, animate bool) {
 		s.doc.TranslateAll(float32(s.sel.Left-r.Left), float32(s.sel.Top-r.Top))
 	}
 	s.sel = r
-	s.annDirty = true
+	if !r.Empty() && s.needsCompositedPreview(r.Add(-s.vs.Left, -s.vs.Top)) {
+		s.annDirty = true
+	}
 	if r.Empty() {
 		s.dispInit = false
 		s.invalidateAll()
@@ -2987,19 +2992,19 @@ func (s *interactiveSession) ensureAnnBitmap(ref win.HDC, r Rect) {
 		}
 		s.annDibW, s.annDibH = w, h
 	}
-	baseBGRA := s.f.crop(r)
-	baseImg := BGRAToNRGBA(baseBGRA, w, h, true)
-	if s.showCursor && s.frozenCur != nil {
-		blendFrozenCursor(baseImg, r.Add(s.vs.Left, s.vs.Top), s.frozenCur)
+	if s.annBaseImg == nil || s.annBaseRect != r || s.annShowCursor != s.showCursor {
+		s.annBaseImg = s.f.cropToNRGBA(s.annBaseImg, r)
+		if s.showCursor && s.frozenCur != nil {
+			blendFrozenCursor(s.annBaseImg, r.Add(s.vs.Left, s.vs.Top), s.frozenCur)
+		}
+		s.annBaseRect = r
+		s.annShowCursor = s.showCursor
 	}
-	comp := annotate.Composite(baseImg, s.doc, annotate.RenderOptions{
+	s.annWorkImg = annotate.CompositeInto(s.annWorkImg, s.annBaseImg, s.doc, annotate.RenderOptions{
 		IncludeWatermark: true,
 		Now:              time.Now(),
 	})
-	bgra := NRGBAToBGRA(comp)
-	copy(s.annDib.pix, bgra)
-	s.annBaseRect = r
-	s.annShowCursor = s.showCursor
+	NRGBAToBGRAInto(s.annDib.pix, s.annWorkImg)
 	s.annDirty = false
 }
 

@@ -603,24 +603,37 @@ func (d *Document) HitTestText(x, y float32) *Item {
 	return nil
 }
 
+var asciiAdvanceLUT = func() [128]float32 {
+	var t [128]float32
+	for i := 0; i < 128; i++ {
+		r := rune(i)
+		switch {
+		case r == '	':
+			t[i] = 1.60
+		case r == ' ':
+			t[i] = 0.31
+		case strings.ContainsRune("ilIjtfr1.,:;'!|()[]{}", r):
+			t[i] = 0.34
+		case strings.ContainsRune("WM@%&QGOD", r):
+			t[i] = 0.76
+		case (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'):
+			t[i] = 0.62
+		default:
+			t[i] = 0.56
+		}
+	}
+	return t
+}()
+
 // RuneAdvanceWidth estimates the horizontal glyph advance in Microsoft YaHei UI / Segoe UI
 // so CJK full-em characters, narrow punctuation, and proportional ASCII align with rendered SVG/DirectWrite glyphs.
 func RuneAdvanceWidth(r rune, fontSize float32, bold bool) float32 {
 	var factor float32
-	switch {
-	case r == '\t':
-		factor = 1.60
-	case r == ' ':
-		factor = 0.31
-	case r >= 0x1100: // CJK Han, Hiragana, Katakana, Hangul, Fullwidth punctuation, Symbols/Emoji
+	if r >= 0 && r < 128 {
+		factor = asciiAdvanceLUT[r]
+	} else if r >= 0x1100 {
 		factor = 1.02
-	case strings.ContainsRune("ilIjtfr1.,:;'!|()[]{}", r):
-		factor = 0.34
-	case strings.ContainsRune("WM@%&QGOD", r):
-		factor = 0.76
-	case (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'):
-		factor = 0.62
-	default:
+	} else {
 		factor = 0.56
 	}
 	if bold {

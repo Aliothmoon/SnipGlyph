@@ -34,7 +34,7 @@ func OpenStore(dbPath string, maxHistoryPerGroup int) (*Store, error) {
 	if err := os.MkdirAll(blobDir, 0o755); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(33554432)&_pragma=cache_size(-4000)")
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +42,7 @@ func OpenStore(dbPath string, maxHistoryPerGroup int) (*Store, error) {
 
 	schema := `
 PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
 CREATE TABLE IF NOT EXISTS pin_groups (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL UNIQUE,
@@ -76,6 +77,7 @@ CREATE TABLE IF NOT EXISTS pins (
 	closed_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_pins_group_state ON pins(group_id, state, closed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pins_group_state_created ON pins(group_id, state, created_at DESC);
 `
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()

@@ -1720,11 +1720,14 @@ func (p *clipPage) ensureThumb(it cliphist.Summary) *com.ID2D1Bitmap1 {
 func (p *clipPage) storeThumb(id int64, bmp *com.ID2D1Bitmap1, w, h int) {
 	p.thumbMu.Lock()
 	defer p.thumbMu.Unlock()
-	if old, ok := p.thumbs[id]; ok && old != nil {
+	old, existed := p.thumbs[id]
+	if existed && old != nil {
 		com.Release(&old.bmp)
 	}
 	p.thumbs[id] = &thumbEntry{bmp: bmp, epoch: host.Device().Epoch(), w: w, h: h}
-	p.thumbOrder = append(p.thumbOrder, id)
+	if !existed {
+		p.thumbOrder = append(p.thumbOrder, id)
+	}
 	for len(p.thumbOrder) > 64 {
 		evict := p.thumbOrder[0]
 		p.thumbOrder = p.thumbOrder[1:]

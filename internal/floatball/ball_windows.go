@@ -319,8 +319,11 @@ func (c *Controller) idleMonitorLoop() {
 			edge := c.tuckEdge
 			c.mu.Unlock()
 
-			if dragging || capturing {
+			if !cfg.Enabled || dragging || capturing {
 				continue
+			}
+			if !autoHid && !w.Visible() {
+				return
 			}
 
 			// Fullscreen auto-hide WITH automatic recovery when fullscreen ends!
