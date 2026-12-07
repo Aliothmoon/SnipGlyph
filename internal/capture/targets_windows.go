@@ -63,7 +63,7 @@ func onTopWindow(hwnd win.HWND, _ uintptr) uintptr {
 	if r.Dx() < 4 || r.Dy() < 4 {
 		return 1
 	}
-	w := window{rect: r}
+	w := window{hwnd: uintptr(hwnd), rect: r}
 	switch className(hwnd) {
 	case "Progman", "WorkerW":
 		w.desktop = true

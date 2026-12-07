@@ -1,0 +1,203 @@
+package save
+
+import (
+	"fmt"
+	"image"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Trigger identifies which capture action invoked auto-save (all 7 triggers).
+type Trigger string
+
+const (
+	TriggerCopy      Trigger = "copy"
+	TriggerPin       Trigger = "pin"
+	TriggerOCR       Trigger = "ocr"
+	TriggerTranslate Trigger = "translate"
+	TriggerSave      Trigger = "save"
+	TriggerLongShot  Trigger = "longshot"
+	TriggerEdit      Trigger = "edit"
+)
+
+// SizePreset is shared between Custom Screenshot (Alt+1) and the Modern Save Dialog.
+type SizePreset struct {
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	HasSize     bool   `json:"has_size"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+	LockAspect  bool   `json:"lock_aspect,omitempty"`
+	HasPos      bool   `json:"has_pos,omitempty"`
+	X           int    `json:"x,omitempty"`
+	Y           int    `json:"y,omitempty"`
+	DelaySec    float64 `json:"delay_sec,omitempty"`
+}
+
+// DefaultSizePresets returns 5 built-in screenshot/save size presets.
+func DefaultSizePresets() []SizePreset {
+	return []SizePreset{
+		{Title: "小红书笔记", Description: "3:4 竖版图文", HasSize: true, Width: 1080, Height: 1440, LockAspect: true},
+		{Title: "短视频", Description: "9:16 竖屏封面", HasSize: true, Width: 1080, Height: 1920, LockAspect: true},
+		{Title: "微信文章封面", Description: "2.35:1 公众号头图", HasSize: true, Width: 900, Height: 383, LockAspect: true},
+		{Title: "哔哩哔哩视频封面", Description: "16:10 B站封面", HasSize: true, Width: 1146, Height: 717, LockAspect: true},
+		{Title: "电商商品图", Description: "1:1 正方形主图", HasSize: true, Width: 800, Height: 800, LockAspect: true},
+	}
+}
+
+// AutoSaveConfig controls automatic saving and old-file cleanup.
+type AutoSaveConfig struct {
+	Enabled       bool
+	PathTemplate  string
+	Conflict      ConflictPolicy
+	CleanupDays   int // 0 disables cleanup; 1..365 cleans non-recursively by extension
+	EnabledTypes  map[Trigger]bool
+	Quality       int
+	WriteEXIF     bool
+}
+
+// AutoSaver deduplicates auto-saves within a single capture session ID.
+type AutoSaver struct {
+	mu      sync.Mutex
+	savedID map[string]string
+}
+
+// NewAutoSaver constructs a session-deduplicating AutoSaver.
+func NewAutoSaver() *AutoSaver {
+	return &AutoSaver{savedID: make(map[string]string)}
+}
+
+// MaybeSave writes img if cfg.Enabled and trigger is enabled, at most once per sessionID.
+func (a *AutoSaver) MaybeSave(sessionID string, trig Trigger, img *image.NRGBA, meta Meta, cfg AutoSaveConfig) (string, error) {
+	if !cfg.Enabled || img == nil {
+		return "", nil
+	}
+	if cfg.EnabledTypes != nil && !cfg.EnabledTypes[trig] {
+		return "", nil
+	}
+	a.mu.Lock()
+	if prev, ok := a.savedID[sessionID]; ok && sessionID != "" {
+		a.mu.Unlock()
+		return prev, nil
+	}
+	a.mu.Unlock()
+
+	if meta.Width == 0 {
+		meta.Width = img.Bounds().Dx()
+	}
+	if meta.Height == 0 {
+		meta.Height = img.Bounds().Dy()
+	}
+	if meta.Now.IsZero() {
+		meta.Now = time.Now()
+	}
+
+	tmpl := cfg.PathTemplate
+	if tmpl == "" {
+		tmpl = DefaultAutoSavePath()
+	}
+	target := ExpandTemplate(tmpl, meta, true)
+	finalPath, err := WriteImage(target, img, FormatFromExt(target), EncodeOptions{
+		Quality:   cfg.Quality,
+		WriteEXIF: cfg.WriteEXIF,
+		Now:       meta.Now,
+	}, cfg.Conflict)
+	if err != nil {
+		return "", err
+	}
+
+	if sessionID != "" {
+		a.mu.Lock()
+		a.savedID[sessionID] = finalPath
+		// Bound dedup map size.
+		if len(a.savedID) > 256 {
+			for k := range a.savedID {
+				if k != sessionID {
+					delete(a.savedID, k)
+					break
+				}
+			}
+		}
+		a.mu.Unlock()
+	}
+
+	if cfg.CleanupDays > 0 {
+		_ = CleanupOlderFiles(filepath.Dir(finalPath), filepath.Ext(finalPath), cfg.CleanupDays, meta.Now)
+	}
+	return finalPath, nil
+}
+
+// CleanupOlderFiles removes files in dir (non-recursively) matching ext whose mtime is older than days.
+func CleanupOlderFiles(dir, ext string, days int, now time.Time) error {
+	if days <= 0 || dir == "" || ext == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
+	wantExt := strings.ToLower(ext)
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if strings.ToLower(filepath.Ext(e.Name())) != wantExt {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+	return nil
+}
+
+// DefaultQuickSavePath returns the desktop Quick Save template.
+func DefaultQuickSavePath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Desktop", DefaultFilenameTemplate)
+}
+
+// DefaultAutoSavePath returns the Pictures\SnipGlyphAutoSave template.
+func DefaultAutoSavePath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Pictures", "SnipGlyphAutoSave", DefaultFilenameTemplate)
+}
+
+// DefaultQuickRecordPath returns the Videos MP4 template.
+func DefaultQuickRecordPath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Videos", "SnipGlyph_$yyyy-MM-dd_HH-mm-ss$.mp4")
+}
+
+// QuickSave writes img immediately using pathTemplate with no dialog.
+func QuickSave(pathTemplate string, img *image.NRGBA, meta Meta, quality int, writeEXIF bool, conflict ConflictPolicy) (string, error) {
+	if img == nil {
+		return "", fmt.Errorf("nil image")
+	}
+	if meta.Width == 0 {
+		meta.Width = img.Bounds().Dx()
+	}
+	if meta.Height == 0 {
+		meta.Height = img.Bounds().Dy()
+	}
+	if meta.Now.IsZero() {
+		meta.Now = time.Now()
+	}
+	if pathTemplate == "" {
+		pathTemplate = DefaultQuickSavePath()
+	}
+	target := ExpandTemplate(pathTemplate, meta, true)
+	return WriteImage(target, img, FormatFromExt(target), EncodeOptions{
+		Quality:   quality,
+		WriteEXIF: writeEXIF,
+		Now:       meta.Now,
+	}, conflict)
+}

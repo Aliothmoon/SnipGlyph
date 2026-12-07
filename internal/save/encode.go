@@ -1,0 +1,332 @@
+package save
+
+import (
+	"bytes"
+	"compress/zlib"
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/tiff"
+
+	"SnipGlyph/internal/native"
+)
+
+// Format selects the output container format.
+type Format string
+
+const (
+	FormatPNG  Format = "png"
+	FormatJPG  Format = "jpg"
+	FormatBMP  Format = "bmp"
+	FormatTIFF Format = "tiff"
+	FormatWebP Format = "webp"
+	FormatPDF  Format = "pdf"
+)
+
+// EncodeOptions configures image encoding and metadata embedding.
+type EncodeOptions struct {
+	Quality    int       // 1..100 (JPG/WebP; PNG/TIFF/BMP lossless)
+	WriteEXIF  bool      // Embed minimal EXIF (timestamp, software, dimensions)
+	AppVersion string    // Optional app version tag for EXIF
+	Now        time.Time // Timestamp for EXIF
+}
+
+// FormatFromExt infers a Format from a file extension or filename.
+func FormatFromExt(name string) Format {
+	switch strings.ToLower(strings.TrimPrefix(filepath.Ext(name), ".")) {
+	case "jpg", "jpeg":
+		return FormatJPG
+	case "bmp":
+		return FormatBMP
+	case "tif", "tiff":
+		return FormatTIFF
+	case "webp":
+		return FormatWebP
+	case "pdf":
+		return FormatPDF
+	default:
+		return FormatPNG
+	}
+}
+
+// Encode encodes img into format bytes.
+func Encode(img *image.NRGBA, format Format, opts EncodeOptions) ([]byte, error) {
+	if img == nil || img.Bounds().Empty() {
+		return nil, fmt.Errorf("empty image")
+	}
+	q := opts.Quality
+	if q <= 0 || q > 100 {
+		q = 95
+	}
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	ver := opts.AppVersion
+	if ver == "" {
+		ver = "SnipGlyph"
+	}
+	var exifBytes []byte
+	if opts.WriteEXIF {
+		exifBytes = buildMinimalEXIF(now, ver, img.Bounds().Dx(), img.Bounds().Dy())
+	}
+
+	switch format {
+	case FormatPNG:
+		var buf bytes.Buffer
+		enc := png.Encoder{CompressionLevel: png.DefaultCompression}
+		if err := enc.Encode(&buf, img); err != nil {
+			return nil, err
+		}
+		if len(exifBytes) > 0 {
+			return injectPNGEXIF(buf.Bytes(), exifBytes), nil
+		}
+		return buf.Bytes(), nil
+
+	case FormatJPG:
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: q}); err != nil {
+			return nil, err
+		}
+		if len(exifBytes) > 0 {
+			return injectJPEGEXIF(buf.Bytes(), exifBytes), nil
+		}
+		return buf.Bytes(), nil
+
+	case FormatBMP:
+		var buf bytes.Buffer
+		if err := bmp.Encode(&buf, img); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+
+	case FormatTIFF:
+		var buf bytes.Buffer
+		if err := tiff.Encode(&buf, img, &tiff.Options{Compression: tiff.Deflate, Predictor: true}); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+
+	case FormatWebP:
+		bgra := nrgbaToBGRA(img)
+		return native.EncodeWebPBGRA(bgra, img.Bounds().Dx(), img.Bounds().Dy(), q, exifBytes)
+
+	case FormatPDF:
+		return encodeSingleImagePDF(img)
+
+	default:
+		return nil, fmt.Errorf("unsupported format: %s", format)
+	}
+}
+
+// WriteImage encodes and writes img to path, creating parent directories and resolving conflicts.
+func WriteImage(targetPath string, img *image.NRGBA, format Format, opts EncodeOptions, conflict ConflictPolicy) (string, error) {
+	if format == "" {
+		format = FormatFromExt(targetPath)
+	}
+	finalPath := ResolveConflict(targetPath, conflict)
+	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
+		return "", err
+	}
+	data, err := Encode(img, format, opts)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(finalPath, data, 0o644); err != nil {
+		return "", err
+	}
+	return finalPath, nil
+}
+
+func nrgbaToBGRA(img *image.NRGBA) []byte {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	out := make([]byte, w*h*4)
+	for y := 0; y < h; y++ {
+		srcRow := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		dstRow := out[y*w*4 : (y+1)*w*4]
+		for x := 0; x < w*4; x += 4 {
+			dstRow[x] = srcRow[x+2]
+			dstRow[x+1] = srcRow[x+1]
+			dstRow[x+2] = srcRow[x]
+			dstRow[x+3] = srcRow[x+3]
+		}
+	}
+	return out
+}
+
+// buildMinimalEXIF creates a valid little-endian TIFF/EXIF payload with Software, DateTime, ImageWidth, ImageLength.
+func buildMinimalEXIF(now time.Time, software string, w, h int) []byte {
+	softBytes := append([]byte(software), 0)
+	dtBytes := append([]byte(now.Format("2006:01:02 15:04:05")), 0)
+
+	// Header (8) + IFD count (2) + 4 entries (48) + nextIFD (4) = 62 bytes before value heap.
+	const dataStart = 62
+	softOff := uint32(dataStart)
+	dtOff := softOff + uint32(len(softBytes))
+
+	var buf bytes.Buffer
+	buf.Write([]byte{'I', 'I'})
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(42))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(8))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(4))
+
+	writeEntry := func(tag, typ uint16, count, valOrOff uint32) {
+		_ = binary.Write(&buf, binary.LittleEndian, tag)
+		_ = binary.Write(&buf, binary.LittleEndian, typ)
+		_ = binary.Write(&buf, binary.LittleEndian, count)
+		_ = binary.Write(&buf, binary.LittleEndian, valOrOff)
+	}
+	// Tags must be ascending: 0x0100 ImageWidth, 0x0101 ImageLength, 0x0131 Software, 0x0132 DateTime
+	writeEntry(0x0100, 4, 1, uint32(w))
+	writeEntry(0x0101, 4, 1, uint32(h))
+	writeEntry(0x0131, 2, uint32(len(softBytes)), softOff)
+	writeEntry(0x0132, 2, uint32(len(dtBytes)), dtOff)
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0)) // next IFD
+	buf.Write(softBytes)
+	buf.Write(dtBytes)
+	return buf.Bytes()
+}
+
+// injectPNGEXIF inserts a PNG 1.5 eXIf chunk immediately after IHDR.
+func injectPNGEXIF(pngBytes, exif []byte) []byte {
+	// PNG signature (8) + IHDR chunk (4 len + 4 type + 13 data + 4 crc = 25) = 33 bytes.
+	if len(pngBytes) < 33 {
+		return pngBytes
+	}
+	var chunk bytes.Buffer
+	_ = binary.Write(&chunk, binary.BigEndian, uint32(len(exif)))
+	chunk.WriteString("eXIf")
+	chunk.Write(exif)
+	crc := crc32.NewIEEE()
+	_, _ = crc.Write([]byte("eXIf"))
+	_, _ = crc.Write(exif)
+	_ = binary.Write(&chunk, binary.BigEndian, crc.Sum32())
+
+	out := make([]byte, 0, len(pngBytes)+chunk.Len())
+	out = append(out, pngBytes[:33]...)
+	out = append(out, chunk.Bytes()...)
+	out = append(out, pngBytes[33:]...)
+	return out
+}
+
+// injectJPEGEXIF inserts an APP1 Exif\0\0 segment immediately after the SOI marker (0xFFD8).
+func injectJPEGEXIF(jpgBytes, exif []byte) []byte {
+	if len(jpgBytes) < 2 || jpgBytes[0] != 0xFF || jpgBytes[1] != 0xD8 {
+		return jpgBytes
+	}
+	payloadLen := 6 + len(exif) + 2
+	if payloadLen > 65535 {
+		return jpgBytes
+	}
+	var seg bytes.Buffer
+	seg.Write([]byte{0xFF, 0xE1})
+	_ = binary.Write(&seg, binary.BigEndian, uint16(payloadLen))
+	seg.Write([]byte{'E', 'x', 'i', 'f', 0, 0})
+	seg.Write(exif)
+
+	out := make([]byte, 0, len(jpgBytes)+seg.Len())
+	out = append(out, jpgBytes[:2]...)
+	out = append(out, seg.Bytes()...)
+	out = append(out, jpgBytes[2:]...)
+	return out
+}
+
+// encodeSingleImagePDF builds a clean, self-contained PDF 1.4 wrapping img losslessly (FlateDecode RGB + optional SMask alpha).
+func encodeSingleImagePDF(img *image.NRGBA) ([]byte, error) {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	rgb := make([]byte, w*h*3)
+	alpha := make([]byte, w*h)
+	hasAlpha := false
+	for y := 0; y < h; y++ {
+		row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		for x := 0; x < w; x++ {
+			rgb[(y*w+x)*3] = row[x*4]
+			rgb[(y*w+x)*3+1] = row[x*4+1]
+			rgb[(y*w+x)*3+2] = row[x*4+2]
+			a := row[x*4+3]
+			alpha[y*w+x] = a
+			if a != 255 {
+				hasAlpha = true
+			}
+		}
+	}
+
+	zCompress := func(in []byte) ([]byte, error) {
+		var zbuf bytes.Buffer
+		zw := zlib.NewWriter(&zbuf)
+		if _, err := zw.Write(in); err != nil {
+			return nil, err
+		}
+		if err := zw.Close(); err != nil {
+			return nil, err
+		}
+		return zbuf.Bytes(), nil
+	}
+
+	zRGB, err := zCompress(rgb)
+	if err != nil {
+		return nil, err
+	}
+	var zAlpha []byte
+	if hasAlpha {
+		zAlpha, err = zCompress(alpha)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Map 96 DPI pixels -> PDF 72 pt/in (0.75 pt per px).
+	ptW := float64(w) * 0.75
+	ptH := float64(h) * 0.75
+
+	var pdf bytes.Buffer
+	pdf.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+	var offsets []int
+	writeObj := func(id int, body string) {
+		offsets = append(offsets, pdf.Len())
+		fmt.Fprintf(&pdf, "%d 0 obj\n%s\nendobj\n", id, body)
+	}
+	writeStreamObj := func(id int, dict string, stream []byte) {
+		offsets = append(offsets, pdf.Len())
+		fmt.Fprintf(&pdf, "%d 0 obj\n<< %s /Length %d >>\nstream\n", id, dict, len(stream))
+		pdf.Write(stream)
+		pdf.WriteString("\nendstream\nendobj\n")
+	}
+
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	writeObj(3, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>", ptW, ptH))
+
+	imgDict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode", w, h)
+	if hasAlpha {
+		imgDict += " /SMask 6 0 R"
+	}
+	writeStreamObj(4, imgDict, zRGB)
+
+	content := fmt.Sprintf("q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q", ptW, ptH)
+	writeStreamObj(5, "", []byte(content))
+
+	if hasAlpha {
+		maskDict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode", w, h)
+		writeStreamObj(6, maskDict, zAlpha)
+	}
+
+	xrefPos := pdf.Len()
+	fmt.Fprintf(&pdf, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&pdf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&pdf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefPos)
+	return pdf.Bytes(), nil
+}

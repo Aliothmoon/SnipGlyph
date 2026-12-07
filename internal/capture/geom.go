@@ -60,6 +60,7 @@ func (r Rect) Add(dx, dy int) Rect {
 
 // window is a top-level window as seen when the screen was frozen.
 type window struct {
+	hwnd     uintptr // underlying Win32 HWND (for deadlock-free UIA ElementFromHandle)
 	rect     Rect
 	children []Rect // descendant windows, already clipped to rect
 	desktop  bool   // the shell's desktop: pick the monitor instead
@@ -73,6 +74,19 @@ type layout struct {
 
 // chainAt lists the rectangles under (x, y) from smallest to largest: the
 // controls of the topmost window there, the window itself, its monitor.
+// windowHWNDAt returns the topmost non-desktop underlying window HWND at overlay coords (x, y).
+func (l layout) windowHWNDAt(x, y int) uintptr {
+	for _, w := range l.windows {
+		if w.rect.Contains(x, y) {
+			if w.desktop {
+				return 0
+			}
+			return w.hwnd
+		}
+	}
+	return 0
+}
+
 func (l layout) chainAt(x, y int) []Rect {
 	var out []Rect
 	for _, w := range l.windows {
