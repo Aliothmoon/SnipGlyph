@@ -25,6 +25,7 @@ func newStitchPage(ws *Workspace) *stitchPage {
 		RecoveryDir: ws.opts.StitchRecoveryDir,
 		OnEditImage: ws.opts.OnStitchEdit,
 		OnPinImage:  ws.opts.OnStitchPin,
+		OnSaveImage: ws.opts.OnStitchSave,
 		OnToast:     ws.opts.OnToast,
 	}, ws.invalidate)
 	return p
@@ -44,8 +45,7 @@ func (p *stitchPage) handleEvent(ev host.Event, _ *theme.Theme) (bool, bool) {
 	if p.view == nil {
 		return false, false
 	}
-	p.view.HandleEvent(ev, p.bounds)
-	return false, true
+	return p.view.HandleEventWithWin(p.ws.win, ev, p.bounds)
 }
 
 func (p *stitchPage) draw(c *gfx.Canvas, _ *theme.Theme, now time.Time) bool {

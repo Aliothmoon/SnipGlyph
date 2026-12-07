@@ -162,6 +162,36 @@ func (d *Document) ClearAll() {
 	d.redoStack = nil
 }
 
+// ClearAllUndoable clears all annotations, watermarks, and auto-mosaic masks while
+// pushing an undo snapshot first so Ctrl+Z can recover accidental clears.
+func (d *Document) ClearAllUndoable() {
+	if len(d.Items) == 0 && d.Watermark == nil && len(d.AutoTargets) == 0 {
+		return
+	}
+	d.SaveUndo()
+	d.Items = nil
+	d.Watermark = nil
+	for i := range d.AutoTargets {
+		d.AutoTargets[i].Masked = false
+	}
+	d.SelectedID = 0
+}
+
+// TranslateAll shifts all drawn items and auto-mosaic targets by (dx, dy),
+// keeping annotations anchored to underlying screen pixels when selection moves.
+func (d *Document) TranslateAll(dx, dy float32) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	for _, it := range d.Items {
+		it.Translate(dx, dy)
+	}
+	for i := range d.AutoTargets {
+		d.AutoTargets[i].Rect.X += dx
+		d.AutoTargets[i].Rect.Y += dy
+	}
+}
+
 // Add appends a new item (assigning an ID if unset) and saves an undo point.
 func (d *Document) Add(it *Item) *Item {
 	d.SaveUndo()

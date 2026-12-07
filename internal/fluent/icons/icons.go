@@ -1,7 +1,8 @@
 //go:build windows
 
 // Package icons draws crisp 16x16 Fluent-style vector icons via Direct2D
-// PathGeometry so icons stay sharp across 100%-250% DPI on Win10 and Win11.
+// geometry so every toolbar, HUD, and button stays razor-sharp across
+// 100%-300% DPI on Win10 and Win11 with zero font-glyph dependency.
 package icons
 
 import (
@@ -50,6 +51,66 @@ const (
 	Sparkles
 	Menu
 	PanelLeft
+
+	// Extended Fluent 2 Vector Icons for Capture, Annotation, Pin & Media HUDs
+	Cursor
+	Rect
+	RectFilled
+	Ellipse
+	EllipseFilled
+	Polyline
+	LineStraight
+	Arrow
+	ArrowDouble
+	Pencil
+	Highlighter
+	Serial
+	Mosaic
+	Blur
+	AutoMosaic
+	Eraser
+	Spotlight
+	Magnifier
+	Watermark
+	Undo
+	Redo
+	Broom
+	OCR
+	Table
+	Formula
+	Document
+	QRCode
+	LongShot
+	RecordVideo
+	RecordDot
+	WindowPin
+	Stitch
+	ImageEditor
+	Save
+	QuickSave
+	More
+	GripDots
+	Lock
+	Unlock
+	Topmost
+	Play
+	Pause
+	Stop
+	Mic
+	MicOff
+	Speaker
+	SpeakerMute
+	Folder
+	ChevronLeft
+	ChevronUp
+	ScrollV
+	ScrollH
+	TrimTop
+	TrimBottom
+	Crop
+	Bold
+	RoundCorner
+	ShadowEffect
 )
 
 // Draw paints icon id centered inside dst with color col at 1.35 DIP stroke.
@@ -61,7 +122,7 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 	scale := side / 16.0
 	ox := dst.X + (dst.W-side)*0.5
 	oy := dst.Y + (dst.H-side)*0.5
-	sw := max(1.0, 1.35*scale)
+	sw := max(1.0, 1.38*scale)
 
 	p := func(x, y float32) (float32, float32) {
 		return ox + x*scale, oy + y*scale
@@ -79,6 +140,14 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 			c.StrokeCircle(ax, ay, r*scale, col, sw)
 		}
 	}
+	ellipse := func(cx, cy, rx, ry float32, fill bool) {
+		ax, ay := p(cx, cy)
+		if fill {
+			c.FillEllipse(ax, ay, rx*scale, ry*scale, col)
+		} else {
+			c.StrokeEllipse(ax, ay, rx*scale, ry*scale, sw, col)
+		}
+	}
 	rrect := func(x, y, w, h, r float32, fill bool) {
 		ax, ay := p(x, y)
 		rc := gfx.Rect{X: ax, Y: ay, W: w * scale, H: h * scale}
@@ -93,9 +162,14 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 	case Search:
 		circle(7.2, 7.2, 4.4, false)
 		line(10.5, 10.5, 13.8, 13.8)
+	case Magnifier:
+		circle(7.0, 7.0, 4.5, false)
+		line(10.3, 10.3, 13.8, 13.8)
+		line(5.0, 7.0, 9.0, 7.0)
+		line(7.0, 5.0, 7.0, 9.0)
 	case Close:
-		line(3.8, 3.8, 12.2, 12.2)
-		line(12.2, 3.8, 3.8, 12.2)
+		line(3.6, 3.6, 12.4, 12.4)
+		line(12.4, 3.6, 3.6, 12.4)
 	case Clear:
 		circle(8, 8, 5.8, false)
 		line(5.8, 5.8, 10.2, 10.2)
@@ -111,7 +185,6 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 		line(12.8, 3.2, 12.8, 10.5)
 		line(12.8, 10.5, 11.0, 10.5)
 	case Pin, PinFilled:
-		// Diagonal thumbtack (45 deg)
 		drawPolyline(c, ox, oy, scale, sw, col, id == PinFilled, [][2]float32{
 			{9.2, 2.4}, {13.6, 6.8}, {11.4, 8.4}, {10.4, 10.6}, {5.4, 5.6}, {7.6, 4.6},
 		}, true)
@@ -122,12 +195,19 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 		line(3.2, 3.8, 4.0, 3.0)
 		line(4.0, 3.0, 10.2, 3.0)
 	case Check:
-		line(3.2, 8.3, 6.6, 11.6)
-		line(6.6, 11.6, 13.0, 4.6)
-	case Edit:
+		line(2.8, 8.4, 6.4, 12.0)
+		line(6.4, 12.0, 13.2, 4.2)
+	case Edit, Pencil:
 		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
-			{3.0, 13.0}, {3.8, 9.8}, {10.8, 2.8}, {13.2, 5.2}, {6.2, 12.2},
+			{2.6, 13.4}, {3.5, 9.8}, {10.8, 2.5}, {13.5, 5.2}, {6.2, 12.5},
 		}, true)
+		line(9.3, 4.0, 12.0, 6.7)
+	case Highlighter:
+		// Angled chisel marker + underline bar
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{4.2, 11.2}, {4.8, 8.2}, {10.4, 2.6}, {13.2, 5.4}, {7.6, 11.0},
+		}, true)
+		rrect(2.4, 12.8, 11.2, 1.6, 0.8, true)
 	case Trash:
 		line(3.2, 4.5, 12.8, 4.5)
 		line(6.2, 4.5, 6.8, 2.8)
@@ -138,15 +218,28 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 		}, false)
 		line(6.8, 7.0, 7.0, 11.0)
 		line(9.2, 7.0, 9.0, 11.0)
+	case Broom:
+		line(11.8, 2.4, 7.8, 6.8)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{5.8, 5.6}, {10.2, 8.8}, {7.6, 13.4}, {2.6, 10.2},
+		}, true)
+		line(4.4, 11.3, 6.0, 9.2)
+		line(6.0, 12.3, 7.5, 10.2)
 	case Plus:
 		line(8.0, 3.2, 8.0, 12.8)
 		line(3.2, 8.0, 12.8, 8.0)
 	case ChevronDown:
 		line(4.0, 6.2, 8.0, 10.2)
 		line(8.0, 10.2, 12.0, 6.2)
+	case ChevronUp:
+		line(4.0, 10.0, 8.0, 6.0)
+		line(8.0, 6.0, 12.0, 10.0)
 	case ChevronRight:
 		line(6.2, 4.0, 10.2, 8.0)
 		line(10.2, 8.0, 6.2, 12.0)
+	case ChevronLeft:
+		line(10.0, 4.0, 6.0, 8.0)
+		line(6.0, 8.0, 10.0, 12.0)
 	case Settings:
 		circle(8.0, 8.0, 2.4, false)
 		circle(8.0, 8.0, 5.0, false)
@@ -168,14 +261,13 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 		line(10.8, 6.8, 11.6, 6.8)
 		line(5.2, 9.6, 10.8, 9.6)
 	case Translate:
-		// Stylized A / 文 glyph
-		line(2.8, 4.2, 9.2, 4.2)
-		line(6.0, 2.6, 6.0, 4.2)
-		line(4.2, 4.5, 8.2, 9.8)
-		line(8.0, 4.5, 3.6, 10.2)
-		line(9.4, 13.2, 11.4, 7.6)
-		line(11.4, 7.6, 13.4, 13.2)
-		line(10.1, 11.4, 12.7, 11.4)
+		line(2.6, 4.2, 9.2, 4.2)
+		line(5.9, 2.5, 5.9, 4.2)
+		line(4.0, 4.5, 8.2, 9.8)
+		line(8.0, 4.5, 3.4, 10.2)
+		line(9.4, 13.4, 11.5, 7.4)
+		line(11.5, 7.4, 13.6, 13.4)
+		line(10.1, 11.5, 12.9, 11.5)
 	case History:
 		circle(8.4, 8.0, 5.2, false)
 		line(8.4, 5.0, 8.4, 8.2)
@@ -194,22 +286,36 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 		line(9.6, 2.8, 10.8, 4.4)
 		circle(8.0, 8.7, 2.2, false)
 	case Text:
-		line(3.2, 4.0, 12.8, 4.0)
-		line(8.0, 4.0, 8.0, 13.0)
-		line(5.8, 13.0, 10.2, 13.0)
-	case File:
+		line(3.2, 3.4, 12.8, 3.4)
+		line(3.2, 3.4, 3.2, 5.0)
+		line(12.8, 3.4, 12.8, 5.0)
+		line(8.0, 3.4, 8.0, 13.0)
+		line(5.6, 13.0, 10.4, 13.0)
+	case Bold:
+		line(4.5, 3.0, 4.5, 13.0)
+		rrect(4.5, 3.0, 5.5, 5.0, 2.2, false)
+		rrect(4.5, 8.0, 6.2, 5.0, 2.3, false)
+	case File, Document:
 		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
-			{4.0, 2.4}, {9.4, 2.4}, {12.4, 5.4}, {12.4, 13.6}, {4.0, 13.6},
+			{3.6, 2.2}, {9.6, 2.2}, {12.6, 5.2}, {12.6, 13.8}, {3.6, 13.8},
 		}, true)
-		line(9.4, 2.4, 9.4, 5.4)
-		line(9.4, 5.4, 12.4, 5.4)
-	case Image:
-		rrect(2.4, 3.0, 11.2, 10.0, 1.6, false)
-		circle(5.6, 6.0, 1.1, true)
-		line(3.2, 11.6, 6.8, 8.2)
+		line(9.6, 2.2, 9.6, 5.2)
+		line(9.6, 5.2, 12.6, 5.2)
+		if id == Document {
+			line(5.6, 7.8, 10.6, 7.8)
+			line(5.6, 10.4, 9.6, 10.4)
+		}
+	case Folder:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{2.0, 4.0}, {6.4, 4.0}, {7.8, 5.6}, {14.0, 5.6}, {14.0, 12.8}, {2.0, 12.8},
+		}, true)
+	case Image, ImageEditor:
+		rrect(2.2, 3.0, 11.6, 10.0, 1.6, false)
+		circle(5.5, 6.0, 1.1, true)
+		line(3.0, 11.6, 6.8, 8.2)
 		line(6.8, 8.2, 9.2, 10.4)
 		line(9.2, 10.4, 11.2, 8.4)
-		line(11.2, 8.4, 12.8, 10.2)
+		line(11.2, 8.4, 13.0, 10.2)
 	case Eye:
 		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
 			{2.2, 8.0}, {5.0, 4.8}, {8.0, 4.2}, {11.0, 4.8}, {13.8, 8.0},
@@ -258,6 +364,247 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 	case PanelLeft:
 		rrect(2.2, 2.8, 11.6, 10.4, 1.8, false)
 		line(6.2, 2.8, 6.2, 13.2)
+
+	// --- Extended Annotation, Capture, Recognition & Media Icons ---
+	case Cursor:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{4.0, 2.2}, {4.0, 12.6}, {6.8, 10.0}, {8.8, 13.8}, {10.4, 13.0}, {8.4, 9.3}, {12.0, 9.3},
+		}, true)
+	case Rect:
+		rrect(2.2, 3.0, 11.6, 10.0, 1.6, false)
+	case RectFilled:
+		rrect(2.4, 3.2, 11.2, 9.6, 1.6, true)
+	case Ellipse:
+		ellipse(8.0, 8.0, 5.8, 4.5, false)
+	case EllipseFilled:
+		ellipse(8.0, 8.0, 5.6, 4.3, true)
+	case LineStraight:
+		line(2.8, 13.2, 13.2, 2.8)
+	case Polyline:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{2.2, 12.2}, {6.0, 5.2}, {9.8, 10.2}, {13.8, 3.6},
+		}, false)
+		circle(6.0, 5.2, 1.1, true)
+		circle(9.8, 10.2, 1.1, true)
+	case Arrow:
+		line(3.0, 13.0, 12.8, 3.2)
+		line(7.4, 3.2, 12.8, 3.2)
+		line(12.8, 3.2, 12.8, 8.6)
+	case ArrowDouble:
+		line(3.2, 12.8, 12.8, 3.2)
+		line(8.2, 3.2, 12.8, 3.2)
+		line(12.8, 3.2, 12.8, 7.8)
+		line(3.2, 8.2, 3.2, 12.8)
+		line(3.2, 12.8, 7.8, 12.8)
+	case Serial:
+		circle(8.0, 8.0, 5.6, false)
+		line(6.6, 6.0, 8.1, 4.9)
+		line(8.1, 4.9, 8.1, 11.1)
+		line(6.5, 11.1, 9.8, 11.1)
+	case Mosaic:
+		rrect(2.4, 2.4, 11.2, 11.2, 1.5, false)
+		rrect(3.0, 3.0, 3.3, 3.3, 0.3, true)
+		rrect(9.7, 3.0, 3.3, 3.3, 0.3, true)
+		rrect(6.35, 6.35, 3.3, 3.3, 0.3, true)
+		rrect(3.0, 9.7, 3.3, 3.3, 0.3, true)
+		rrect(9.7, 9.7, 3.3, 3.3, 0.3, true)
+	case Blur:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{8.0, 2.4}, {11.8, 7.8}, {12.2, 10.2}, {10.6, 12.8}, {8.0, 13.6},
+			{5.4, 12.8}, {3.8, 10.2}, {4.2, 7.8},
+		}, true)
+		line(6.2, 10.6, 7.6, 11.6)
+	case AutoMosaic:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{8.0, 2.0}, {13.2, 4.0}, {12.8, 9.2}, {8.0, 13.8}, {3.2, 9.2}, {2.8, 4.0},
+		}, true)
+		line(5.8, 8.0, 7.4, 9.6)
+		line(7.4, 9.6, 10.4, 6.4)
+	case Eraser:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{2.6, 10.0}, {8.8, 3.8}, {13.2, 8.2}, {8.2, 13.2}, {5.4, 13.2},
+		}, true)
+		line(6.0, 6.8, 10.4, 11.2)
+		line(8.2, 13.2, 13.6, 13.2)
+	case Spotlight:
+		circle(8.0, 7.4, 3.4, false)
+		line(8.0, 1.8, 8.0, 2.8)
+		line(8.0, 12.0, 8.0, 13.4)
+		line(2.4, 7.4, 3.4, 7.4)
+		line(12.6, 7.4, 13.6, 7.4)
+		line(4.0, 3.4, 4.8, 4.2)
+		line(11.2, 10.6, 12.0, 11.4)
+		line(12.0, 3.4, 11.2, 4.2)
+		line(4.8, 10.6, 4.0, 11.4)
+	case Watermark:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{2.6, 8.6}, {8.6, 2.6}, {13.4, 2.6}, {13.4, 7.4}, {7.4, 13.4},
+		}, true)
+		circle(10.8, 5.2, 1.0, true)
+	case Undo:
+		line(3.0, 6.2, 6.2, 3.2)
+		line(3.0, 6.2, 6.2, 9.2)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{3.4, 6.2}, {10.2, 6.2}, {12.4, 7.4}, {13.0, 9.6}, {12.2, 11.8}, {10.0, 12.8}, {6.2, 12.8},
+		}, false)
+	case Redo:
+		line(13.0, 6.2, 9.8, 3.2)
+		line(13.0, 6.2, 9.8, 9.2)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{12.6, 6.2}, {5.8, 6.2}, {3.6, 7.4}, {3.0, 9.6}, {3.8, 11.8}, {6.0, 12.8}, {9.8, 12.8},
+		}, false)
+	case OCR:
+		// Viewfinder corner brackets + text scan lines
+		line(2.4, 5.2, 2.4, 2.6)
+		line(2.4, 2.6, 5.0, 2.6)
+		line(11.0, 2.6, 13.6, 2.6)
+		line(13.6, 2.6, 13.6, 5.2)
+		line(2.4, 10.8, 2.4, 13.4)
+		line(2.4, 13.4, 5.0, 13.4)
+		line(11.0, 13.4, 13.6, 13.4)
+		line(13.6, 13.4, 13.6, 10.8)
+		line(5.0, 6.6, 11.0, 6.6)
+		line(5.0, 9.4, 9.6, 9.4)
+	case Table:
+		rrect(2.2, 2.8, 11.6, 10.4, 1.4, false)
+		line(2.2, 6.2, 13.8, 6.2)
+		line(2.2, 9.6, 13.8, 9.6)
+		line(6.2, 6.2, 6.2, 13.2)
+		line(10.0, 6.2, 10.0, 13.2)
+	case Formula:
+		// Crisp Sigma ∑ symbol
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{12.2, 4.6}, {12.2, 3.2}, {4.0, 3.2}, {8.6, 8.0}, {4.0, 12.8}, {12.2, 12.8}, {12.2, 11.4},
+		}, false)
+	case QRCode:
+		rrect(2.4, 2.4, 4.4, 4.4, 0.8, false)
+		rrect(9.2, 2.4, 4.4, 4.4, 0.8, false)
+		rrect(2.4, 9.2, 4.4, 4.4, 0.8, false)
+		circle(10.2, 10.2, 0.9, true)
+		circle(12.6, 10.2, 0.9, true)
+		circle(10.2, 12.6, 0.9, true)
+		circle(12.6, 12.6, 0.9, true)
+	case LongShot, ScrollV:
+		rrect(3.2, 2.0, 9.6, 12.0, 1.5, false)
+		line(8.0, 4.6, 8.0, 11.4)
+		line(5.8, 9.2, 8.0, 11.4)
+		line(10.2, 9.2, 8.0, 11.4)
+	case ScrollH:
+		rrect(2.0, 3.2, 12.0, 9.6, 1.5, false)
+		line(4.6, 8.0, 11.4, 8.0)
+		line(9.2, 5.8, 11.4, 8.0)
+		line(9.2, 10.2, 11.4, 8.0)
+	case RecordVideo:
+		rrect(2.0, 4.0, 8.4, 8.0, 1.6, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{10.4, 6.6}, {14.0, 4.6}, {14.0, 11.4}, {10.4, 9.4},
+		}, true)
+	case RecordDot:
+		circle(8.0, 8.0, 5.4, false)
+		circle(8.0, 8.0, 2.6, true)
+	case WindowPin:
+		rrect(2.2, 2.8, 11.6, 10.4, 1.6, false)
+		line(2.2, 5.8, 13.8, 5.8)
+		circle(8.0, 9.4, 1.6, true)
+	case Stitch:
+		rrect(2.2, 2.4, 11.6, 11.2, 1.6, false)
+		line(8.0, 2.4, 8.0, 13.6)
+		line(8.0, 8.0, 13.8, 8.0)
+	case Save:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{2.8, 2.6}, {11.0, 2.6}, {13.4, 5.0}, {13.4, 13.4}, {2.8, 13.4},
+		}, true)
+		rrect(5.2, 2.6, 5.0, 3.4, 0.6, false)
+		rrect(4.8, 8.8, 6.4, 4.6, 0.8, false)
+	case QuickSave:
+		line(8.0, 2.4, 8.0, 10.4)
+		line(5.2, 7.8, 8.0, 10.6)
+		line(10.8, 7.8, 8.0, 10.6)
+		line(3.0, 11.0, 3.0, 13.2)
+		line(3.0, 13.2, 13.0, 13.2)
+		line(13.0, 13.2, 13.0, 11.0)
+	case More:
+		circle(3.8, 8.0, 1.15, true)
+		circle(8.0, 8.0, 1.15, true)
+		circle(12.2, 8.0, 1.15, true)
+	case GripDots:
+		for _, gy := range []float32{4.2, 8.0, 11.8} {
+			circle(5.8, gy, 0.95, true)
+			circle(10.2, gy, 0.95, true)
+		}
+	case Lock:
+		rrect(3.4, 7.2, 9.2, 6.4, 1.4, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{5.4, 7.2}, {5.4, 4.8}, {6.4, 3.0}, {8.0, 2.6}, {9.6, 3.0}, {10.6, 4.8}, {10.6, 7.2},
+		}, false)
+	case Unlock:
+		rrect(3.4, 7.2, 9.2, 6.4, 1.4, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{5.4, 7.2}, {5.4, 4.6}, {6.6, 2.8}, {8.8, 2.6}, {10.6, 3.6},
+		}, false)
+	case Topmost:
+		line(3.2, 3.0, 12.8, 3.0)
+		line(8.0, 5.4, 8.0, 13.2)
+		line(5.0, 8.4, 8.0, 5.4)
+		line(11.0, 8.4, 8.0, 5.4)
+	case Play:
+		drawPolyline(c, ox, oy, scale, sw, col, true, [][2]float32{
+			{4.4, 3.0}, {12.8, 8.0}, {4.4, 13.0},
+		}, true)
+	case Pause:
+		rrect(4.2, 3.2, 2.4, 9.6, 0.8, true)
+		rrect(9.4, 3.2, 2.4, 9.6, 0.8, true)
+	case Stop:
+		rrect(3.6, 3.6, 8.8, 8.8, 1.4, true)
+	case Mic, MicOff:
+		rrect(6.0, 2.2, 4.0, 6.8, 2.0, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{4.0, 7.6}, {4.4, 10.2}, {8.0, 11.4}, {11.6, 10.2}, {12.0, 7.6},
+		}, false)
+		line(8.0, 11.4, 8.0, 13.8)
+		line(5.8, 13.8, 10.2, 13.8)
+		if id == MicOff {
+			line(2.8, 2.8, 13.2, 13.2)
+		}
+	case Speaker, SpeakerMute:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{2.6, 6.2}, {5.4, 6.2}, {8.8, 3.4}, {8.8, 12.6}, {5.4, 9.8}, {2.6, 9.8},
+		}, true)
+		if id == SpeakerMute {
+			line(10.8, 6.2, 13.8, 9.8)
+			line(13.8, 6.2, 10.8, 9.8)
+		} else {
+			line(11.0, 5.8, 12.0, 8.0)
+			line(12.0, 8.0, 11.0, 10.2)
+			line(12.6, 4.2, 14.0, 8.0)
+			line(14.0, 8.0, 12.6, 11.8)
+		}
+	case TrimTop:
+		line(2.6, 3.4, 13.4, 3.4)
+		line(8.0, 12.8, 8.0, 5.8)
+		line(5.4, 8.4, 8.0, 5.8)
+		line(10.6, 8.4, 8.0, 5.8)
+	case TrimBottom:
+		line(2.6, 12.6, 13.4, 12.6)
+		line(8.0, 3.2, 8.0, 10.2)
+		line(5.4, 7.6, 8.0, 10.2)
+		line(10.6, 7.6, 8.0, 10.2)
+	case Crop:
+		line(4.8, 2.2, 4.8, 11.2)
+		line(4.8, 11.2, 13.8, 11.2)
+		line(2.2, 4.8, 11.2, 4.8)
+		line(11.2, 4.8, 11.2, 13.8)
+	case RoundCorner:
+		line(3.2, 12.8, 3.2, 7.4)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{3.2, 7.4}, {3.8, 5.0}, {5.0, 3.8}, {7.4, 3.2},
+		}, false)
+		line(7.4, 3.2, 12.8, 3.2)
+	case ShadowEffect:
+		rrect(2.4, 2.4, 8.8, 8.8, 1.5, false)
+		line(5.2, 13.4, 12.4, 13.4)
+		line(12.4, 13.4, 13.4, 12.4)
+		line(13.4, 12.4, 13.4, 5.2)
 	}
 }
 
@@ -265,7 +612,11 @@ func drawPolyline(c *gfx.Canvas, ox, oy, scale, sw float32, col gfx.Color, fille
 	if len(pts) < 2 {
 		return
 	}
-	geo, err := c.Device().D2DFactory.CreatePathGeometry()
+	fac := c.D2DFactory()
+	if fac == nil {
+		return
+	}
+	geo, err := fac.CreatePathGeometry()
 	if err != nil {
 		return
 	}

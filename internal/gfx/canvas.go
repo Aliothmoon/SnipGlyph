@@ -11,20 +11,67 @@ import (
 
 // Canvas is the per-frame GPU drawing context in DIP coordinates.
 type Canvas struct {
-	surf     *Surface
-	dc       *com.ID2D1DeviceContext
-	brush    *com.ID2D1SolidColorBrush
-	dev      *Device
-	dpi      float32
-	clipGeos []*com.ID2D1RoundedRectangleGeometry
-	xform    []com.D2D1_MATRIX_3X2_F
+	surf        *Surface
+	dc          *com.ID2D1DeviceContext
+	brush       *com.ID2D1SolidColorBrush
+	dev         *Device
+	d2dFactory  *com.ID2D1Factory1
+	roundStroke *com.ID2D1StrokeStyle
+	wDIP        float32
+	hDIP        float32
+	dpi         float32
+	clipGeos    []*com.ID2D1RoundedRectangleGeometry
+	xform       []com.D2D1_MATRIX_3X2_F
 }
 
-func (c *Canvas) Device() *Device  { return c.dev }
-func (c *Canvas) DPI() float32     { return c.dpi }
-func (c *Canvas) Width() float32   { return c.surf.WidthDIP() }
-func (c *Canvas) Height() float32  { return c.surf.HeightDIP() }
-func (c *Canvas) Bounds() Rect     { return Rect{W: c.surf.WidthDIP(), H: c.surf.HeightDIP()} }
+// NewCanvasFromDC wraps an arbitrary Direct2D render target (such as an
+// ID2D1DCRenderTarget's embedded ID2D1DeviceContext) so icons.Draw and vector
+// primitives work identically inside GDI/DC overlays.
+func NewCanvasFromDC(factory *com.ID2D1Factory1, roundStroke *com.ID2D1StrokeStyle, dc *com.ID2D1DeviceContext, brush *com.ID2D1SolidColorBrush, wDIP, hDIP, dpi float32) *Canvas {
+	if dpi <= 0 {
+		dpi = 96
+	}
+	return &Canvas{
+		dc:          dc,
+		brush:       brush,
+		d2dFactory:  factory,
+		roundStroke: roundStroke,
+		wDIP:        wDIP,
+		hDIP:        hDIP,
+		dpi:         dpi,
+	}
+}
+
+func (c *Canvas) Device() *Device { return c.dev }
+func (c *Canvas) DPI() float32    { return c.dpi }
+func (c *Canvas) Width() float32 {
+	if c.surf != nil {
+		return c.surf.WidthDIP()
+	}
+	return c.wDIP
+}
+func (c *Canvas) Height() float32 {
+	if c.surf != nil {
+		return c.surf.HeightDIP()
+	}
+	return c.hDIP
+}
+func (c *Canvas) Bounds() Rect { return Rect{W: c.Width(), H: c.Height()} }
+
+// D2DFactory returns the Direct2D factory for creating path geometries.
+func (c *Canvas) D2DFactory() *com.ID2D1Factory1 {
+	if c.dev != nil && c.dev.D2DFactory != nil {
+		return c.dev.D2DFactory
+	}
+	return c.d2dFactory
+}
+
+func (c *Canvas) strokeStyleRound() *com.ID2D1StrokeStyle {
+	if c.dev != nil && c.dev.RoundStroke != nil {
+		return c.dev.RoundStroke
+	}
+	return c.roundStroke
+}
 
 func (c *Canvas) setBrush(col Color) *com.ID2D1SolidColorBrush {
 	d := col.D2D()
@@ -67,6 +114,16 @@ func (c *Canvas) StrokeRoundedRect(r Rect, radius float32, col Color, width floa
 	c.dc.DrawRoundedRectangle(&rr, c.setBrush(col), width, nil)
 }
 
+// DrawShadow renders a soft multi-pass elevation drop shadow behind r.
+func (c *Canvas) DrawShadow(r Rect, radius float32, alpha float32) {
+	if r.Empty() || alpha <= 0 {
+		return
+	}
+	c.FillRoundedRect(Rect{X: r.X - 2, Y: r.Y + 1, W: r.W + 4, H: r.H + 3}, radius+2, RGBA(0, 0, 0, alpha*0.32))
+	c.FillRoundedRect(Rect{X: r.X - 1, Y: r.Y + 2, W: r.W + 2, H: r.H + 2}, radius+1, RGBA(0, 0, 0, alpha*0.48))
+	c.FillRoundedRect(Rect{X: r.X, Y: r.Y + 1, W: r.W, H: r.H + 1}, radius, RGBA(0, 0, 0, alpha*0.24))
+}
+
 // DrawFluentSurface renders an Argus/Fluent 2 layered surface: rounded fill,
 // 1px hairline border, and a subtle bevel edge (bottom edge in light mode,
 // top micro-highlight in dark mode).
@@ -90,18 +147,26 @@ func (c *Canvas) DrawFluentSurface(r Rect, radius float32, fill, stroke, bevel C
 }
 
 func (c *Canvas) FillCircle(cx, cy, radius float32, col Color) {
-	if col.A <= 0 || radius <= 0 {
-		return
-	}
-	e := com.D2D1_ELLIPSE{Point: com.D2D1_POINT_2F{X: cx, Y: cy}, RadiusX: radius, RadiusY: radius}
-	c.dc.FillEllipse(&e, c.setBrush(col))
+	c.FillEllipse(cx, cy, radius, radius, col)
 }
 
 func (c *Canvas) StrokeCircle(cx, cy, radius float32, col Color, width float32) {
-	if col.A <= 0 || radius <= 0 || width <= 0 {
+	c.StrokeEllipse(cx, cy, radius, radius, width, col)
+}
+
+func (c *Canvas) FillEllipse(cx, cy, rx, ry float32, col Color) {
+	if col.A <= 0 || rx <= 0 || ry <= 0 {
 		return
 	}
-	e := com.D2D1_ELLIPSE{Point: com.D2D1_POINT_2F{X: cx, Y: cy}, RadiusX: radius, RadiusY: radius}
+	e := com.D2D1_ELLIPSE{Point: com.D2D1_POINT_2F{X: cx, Y: cy}, RadiusX: rx, RadiusY: ry}
+	c.dc.FillEllipse(&e, c.setBrush(col))
+}
+
+func (c *Canvas) StrokeEllipse(cx, cy, rx, ry, width float32, col Color) {
+	if col.A <= 0 || rx <= 0 || ry <= 0 || width <= 0 {
+		return
+	}
+	e := com.D2D1_ELLIPSE{Point: com.D2D1_POINT_2F{X: cx, Y: cy}, RadiusX: rx, RadiusY: ry}
 	c.dc.DrawEllipse(&e, c.setBrush(col), width, nil)
 }
 
@@ -111,13 +176,13 @@ func (c *Canvas) Line(x0, y0, x1, y1 float32, col Color, width float32, roundCap
 	}
 	var style *com.ID2D1StrokeStyle
 	if roundCap {
-		style = c.dev.RoundStroke
+		style = c.strokeStyleRound()
 	}
 	c.dc.DrawLine(com.D2D1_POINT_2F{X: x0, Y: y0}, com.D2D1_POINT_2F{X: x1, Y: y1}, c.setBrush(col), width, style)
 }
 
 func (c *Canvas) DrawText(text string, r Rect, style TextStyle, col Color) {
-	if text == "" || col.A <= 0 || r.W <= 0 || r.H <= 0 {
+	if c.dev == nil || text == "" || col.A <= 0 || r.W <= 0 || r.H <= 0 {
 		return
 	}
 	tl, err := c.dev.CreateTextLayout(text, style, r.W, r.H)
@@ -182,7 +247,7 @@ func (c *Canvas) DrawPath(geo *com.ID2D1PathGeometry, col Color, strokeWidth flo
 	if filled {
 		c.dc.FillGeometry(&geo.ID2D1Geometry, c.setBrush(col))
 	} else {
-		c.dc.DrawGeometry(&geo.ID2D1Geometry, c.setBrush(col), strokeWidth, c.dev.RoundStroke)
+		c.dc.DrawGeometry(&geo.ID2D1Geometry, c.setBrush(col), strokeWidth, c.strokeStyleRound())
 	}
 }
 
@@ -196,8 +261,14 @@ func (c *Canvas) PopClip() {
 }
 
 func (c *Canvas) PushRoundedClip(r Rect, radius float32) {
+	fac := c.D2DFactory()
+	if fac == nil || c.surf == nil {
+		c.PushClip(r)
+		c.clipGeos = append(c.clipGeos, nil)
+		return
+	}
 	rr := r.Rounded(radius)
-	geo, err := c.dev.D2DFactory.CreateRoundedRectangleGeometry(&rr)
+	geo, err := fac.CreateRoundedRectangleGeometry(&rr)
 	if err != nil {
 		c.PushClip(r)
 		c.clipGeos = append(c.clipGeos, nil)
@@ -231,6 +302,9 @@ func (c *Canvas) PopRoundedClip() {
 }
 
 func (c *Canvas) PushOpacity(bounds Rect, opacity float32) {
+	if c.surf == nil {
+		return
+	}
 	params := com.D2D1_LAYER_PARAMETERS1{
 		ContentBounds:     bounds.D2D(),
 		MaskAntialiasMode: com.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -242,6 +316,9 @@ func (c *Canvas) PushOpacity(bounds Rect, opacity float32) {
 }
 
 func (c *Canvas) PopOpacity() {
+	if c.surf == nil {
+		return
+	}
 	c.dc.PopLayer()
 }
 

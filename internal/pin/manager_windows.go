@@ -770,6 +770,12 @@ func (m *Manager) ShowGroupSwitcherHUD() {
 			},
 		})
 		if hud != nil {
+			wa, dpi := host.WorkAreaForPoint(host.CursorPos())
+			if dpi <= 0 {
+				dpi = hud.DPI()
+			}
+			wPx, hPx := w*dpi/96, h*dpi/96
+			hud.SetBoundsPx(wa.Min.X+(wa.Dx()-wPx)/2, wa.Min.Y+(wa.Dy()-hPx)/2, wPx, hPx)
 			m.groupHUD = hud
 			hud.FadeShow(true, th.ReducedMotion)
 		}

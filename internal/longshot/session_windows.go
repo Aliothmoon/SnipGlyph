@@ -12,7 +12,9 @@ import (
 	"unsafe"
 
 	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
@@ -133,6 +135,8 @@ type Callbacks struct {
 
 type btnHit struct {
 	id   string
+	tip  string
+	hk   string
 	rect gfx.Rect
 }
 
@@ -162,8 +166,13 @@ type Session struct {
 	previewImg   *image.NRGBA
 	previewGreen image.Rectangle
 
-	hits []btnHit
-	hot  string
+	hits       []btnHit
+	hot        string
+	dragging   bool
+	dragStartX int
+	dragStartY int
+	winStartX  int
+	winStartY  int
 }
 
 // StartSession opens the live long-screenshot control bar and side preview for `rect`
@@ -206,20 +215,16 @@ func (s *Session) openWindows() error {
 	th := theme.Current()
 	rw, rh := s.rect.Right-s.rect.Left, s.rect.Bottom-s.rect.Top
 
-	// 1. Floating control bar directly below (or above) the selection.
-	barW, barH := 640, 44
-	barX := s.rect.Left + (rw-barW)/2
-	barY := s.rect.Bottom + 10
-	if barX < 8 {
-		barX = 8
-	}
-
+	// 1. Floating icon control bar with smart 3-tier DPI-aware screen-edge placement.
+	barW, barH := 560, 42
 	var err error
 	s.ctrlWin, err = host.NewWindow(host.WindowConfig{
 		Title:       "SnipGlyph LongShot",
 		WidthDIP:    barW,
 		HeightDIP:   barH,
 		Frameless:   true,
+		PopupStyle:  true,
+		ToolWindow:  true,
 		OwnedHidden: true,
 		TopMost:     true,
 		Backdrop:    host.BackdropAcrylic,
@@ -231,22 +236,38 @@ func (s *Session) openWindows() error {
 	if err != nil {
 		return err
 	}
-	s.ctrlWin.SetBoundsPx(barX, barY, barW, barH)
+	wa, dpi := host.WorkAreaForRect(image.Rect(s.rect.Left, s.rect.Top, s.rect.Right, s.rect.Bottom))
+	if dpi <= 0 {
+		dpi = s.ctrlWin.DPI()
+	}
+	lsScale := func(dip int) int { return int(float32(dip)*float32(dpi)/96.0 + 0.5) }
+	barWPx, barHPx := lsScale(barW), lsScale(barH)
+	gapPx := lsScale(10)
+	barX := max(wa.Min.X+8, min(s.rect.Left+(rw-barWPx)/2, wa.Max.X-barWPx-8))
+	barY := s.rect.Bottom + gapPx
+	if barY+barHPx > wa.Max.Y-8 {
+		barY = s.rect.Top - barHPx - gapPx
+		if barY < wa.Min.Y+8 {
+			barY = wa.Max.Y - barHPx - 16
+		}
+	}
+	s.ctrlWin.SetBoundsPx(barX, barY, barWPx, barHPx)
 	if s.cfg.ExcludeToolbarWDA {
 		SetWindowExcludedFromCapture(uintptr(s.ctrlWin.HWND()), true)
 	}
 
-	// 2. Side real-time stitched preview panel to the right (or left) of selection.
-	prevW, prevH := 240, min(680, max(280, rh))
-	prevX := s.rect.Right + 12
-	prevY := s.rect.Top
+	// 2. Side real-time stitched preview panel (flips left or docks inside top-right near monitor edge!).
+	prevW, prevH := 236, min(640, max(280, rh*96/max(96, dpi)))
 	s.previewWin, err = host.NewWindow(host.WindowConfig{
 		Title:       "SnipGlyph LongShot Preview",
 		WidthDIP:    prevW,
 		HeightDIP:   prevH,
 		Frameless:   true,
+		PopupStyle:  true,
+		ToolWindow:  true,
 		OwnedHidden: true,
 		TopMost:     true,
+		NoActivate:  true,
 		Backdrop:    host.BackdropAcrylic,
 		Dark:        th.Dark,
 		Round:       host.RoundSmall,
@@ -260,7 +281,16 @@ func (s *Session) openWindows() error {
 		s.ctrlWin.Close()
 		return err
 	}
-	s.previewWin.SetBoundsPx(prevX, prevY, prevW, prevH)
+	prevWPx, prevHPx := lsScale(prevW), lsScale(prevH)
+	prevX := s.rect.Right + lsScale(12)
+	if prevX+prevWPx > wa.Max.X-6 {
+		prevX = s.rect.Left - prevWPx - lsScale(12)
+		if prevX < wa.Min.X+6 {
+			prevX = wa.Max.X - prevWPx - 12
+		}
+	}
+	prevY := max(wa.Min.Y+8, min(s.rect.Top, wa.Max.Y-prevHPx-8))
+	s.previewWin.SetBoundsPx(prevX, prevY, prevWPx, prevHPx)
 	if s.cfg.ExcludeToolbarWDA {
 		SetWindowExcludedFromCapture(uintptr(s.previewWin.HWND()), true)
 	}
@@ -419,25 +449,80 @@ func (s *Session) finish(action OutputAction) {
 func (s *Session) handleControlEvent(ev host.Event) {
 	switch ev.Kind {
 	case host.EventMouseMove:
+		if s.dragging && s.ctrlWin != nil {
+			cur := host.CursorPos()
+			nx := s.winStartX + (cur.X - s.dragStartX)
+			ny := s.winStartY + (cur.Y - s.dragStartY)
+			s.ctrlWin.SetPosition(nx, ny)
+			s.ctrlWin.SetCursor(host.CursorSizeAll)
+			return
+		}
 		old := s.hot
 		s.hot = ""
+		var hit btnHit
 		for _, b := range s.hits {
 			if b.rect.Contains(ev.X, ev.Y) {
 				s.hot = b.id
+				hit = b
 				break
+			}
+		}
+		if s.ctrlWin != nil {
+			if s.hot == "grip" {
+				s.ctrlWin.SetCursor(host.CursorSizeAll)
+			} else if s.hot != "" {
+				s.ctrlWin.SetCursor(host.CursorHand)
+			} else {
+				s.ctrlWin.SetCursor(host.CursorArrow)
 			}
 		}
 		if s.hot != old && s.ctrlWin != nil {
 			s.ctrlWin.Invalidate()
+			if hit.tip != "" {
+				wb := s.ctrlWin.BoundsPx()
+				sc := float32(s.ctrlWin.DPI()) / 96.0
+				anchor := image.Rect(
+					wb.Min.X+int(hit.rect.X*sc),
+					wb.Min.Y+int(hit.rect.Y*sc),
+					wb.Min.X+int(hit.rect.Right()*sc),
+					wb.Min.Y+int(hit.rect.Bottom()*sc),
+				)
+				widget.ShowPopupTooltip(anchor, hit.tip, hit.hk)
+			} else {
+				widget.HidePopupTooltip()
+			}
+		}
+	case host.EventMouseLeave:
+		s.hot = ""
+		widget.HidePopupTooltip()
+		if s.ctrlWin != nil {
+			s.ctrlWin.Invalidate()
 		}
 	case host.EventMouseDown:
+		widget.HidePopupTooltip()
 		if ev.Button != host.ButtonLeft {
 			return
 		}
 		for _, b := range s.hits {
 			if b.rect.Contains(ev.X, ev.Y) {
+				if b.id == "grip" && s.ctrlWin != nil {
+					cur := host.CursorPos()
+					wb := s.ctrlWin.BoundsPx()
+					s.dragging = true
+					s.dragStartX, s.dragStartY = cur.X, cur.Y
+					s.winStartX, s.winStartY = wb.Min.X, wb.Min.Y
+					s.ctrlWin.SetCapture()
+					return
+				}
 				s.invokeButton(b.id)
 				return
+			}
+		}
+	case host.EventMouseUp:
+		if s.dragging {
+			s.dragging = false
+			if s.ctrlWin != nil {
+				s.ctrlWin.ReleaseCapture()
 			}
 		}
 	case host.EventKeyDown:
@@ -578,9 +663,7 @@ func (s *Session) renderControlBar(c *gfx.Canvas, _ time.Time) bool {
 	th := theme.Current()
 	pal := th.Palette
 	w, h := c.Width(), c.Height()
-	c.FillRect(c.Bounds(), pal.WindowBg)
-	c.FillRoundedRect(gfx.Rect{X: 0, Y: 0, W: w, H: h}, 8, pal.LayerStrong)
-	c.StrokeRoundedRect(gfx.Rect{X: 0.5, Y: 0.5, W: w - 1, H: h - 1}, 8, pal.Stroke, 1)
+	c.DrawFluentSurface(gfx.Rect{W: w, H: h}, 8, pal.Flyout, pal.StrokeStrong, pal.Bevel, th.Dark)
 
 	s.mu.Lock()
 	capturing := s.capturing
@@ -594,82 +677,105 @@ func (s *Session) renderControlBar(c *gfx.Canvas, _ time.Time) bool {
 
 	type item struct {
 		id       string
-		label    string
+		tip      string
+		hk       string
+		ic       icons.ID
+		text     string
 		w        float32
 		active   bool
 		disabled bool
 		primary  bool
+		danger   bool
+		divider  bool
 	}
-	dirLbl := "纵向"
+	dirIc, dirTip := icons.ScrollV, "当前纵向拼接 (点击切换横向)"
 	if dir == DirHorizontal {
-		dirLbl = "横向"
+		dirIc, dirTip = icons.ScrollH, "当前横向拼接 (点击切换纵向)"
 	}
-	playLbl := "开始"
+	playIc, playTip := icons.Play, "继续拼接捕获"
 	if capturing {
-		playLbl = "暂停"
+		playIc, playTip = icons.Pause, "暂停拼接捕获"
 	}
 	items := []item{
-		{id: "play", label: playLbl, w: 46, active: capturing},
-		{id: "dir", label: dirLbl, w: 44},
-		{id: "auto", label: "自动滚", w: 54, active: autoScroll},
-		{id: "autotrim", label: "回退裁", w: 54, active: autoTrim},
-		{id: "trim_head", label: "裁头", w: 40},
-		{id: "trim_tail", label: "裁尾", w: 40},
-		{id: "reset", label: "重来", w: 40},
-		{id: "edit", label: "编辑", w: 40, disabled: ultra},
-		{id: "ocr", label: "OCR", w: 40, disabled: ultra},
-		{id: "pin", label: "贴图", w: 40, disabled: ultra},
-		{id: "copy", label: "复制", w: 40, disabled: ultra},
-		{id: "save", label: "保存", w: 44, primary: true},
-		{id: "cancel", label: "✕", w: 28},
+		{id: "grip", tip: "拖拽移动控制栏", ic: icons.GripDots, w: 16},
+		{divider: true, w: 7},
+		{id: "play", tip: playTip, ic: playIc, w: 30, active: capturing},
+		{id: "dir", tip: dirTip, ic: dirIc, w: 30},
+		{id: "auto", tip: "自动滚动页面", hk: "A", ic: icons.LongShot, w: 30, active: autoScroll},
+		{id: "autotrim", tip: "自动裁剪首尾重复边栏", ic: icons.Crop, w: 30, active: autoTrim},
+		{divider: true, w: 7},
+		{id: "trim_head", tip: "裁剪顶部/左侧", hk: "J", ic: icons.TrimTop, w: 28},
+		{id: "trim_tail", tip: "裁剪底部/右侧", hk: "K", ic: icons.TrimBottom, w: 28},
+		{id: "reset", tip: "清空重新开始", hk: "L", ic: icons.Refresh, w: 28},
+		{divider: true, w: 7},
+		{id: "edit", tip: "完成后标注编辑", hk: "E", ic: icons.Pencil, w: 30, disabled: ultra},
+		{id: "ocr", tip: "识别长图文字", hk: "Shift+C", ic: icons.OCR, w: 30, disabled: ultra},
+		{id: "pin", tip: "贴到屏幕", hk: "Ctrl+T", ic: icons.Pin, w: 30, disabled: ultra},
+		{id: "copy", tip: "复制到剪贴板", hk: "Ctrl+C", ic: icons.Copy, w: 30, disabled: ultra},
+		{id: "save", tip: "保存长截图", hk: "Ctrl+S", ic: icons.Save, text: "保存", w: 62, primary: true},
+		{id: "cancel", tip: "取消长截图", hk: "Esc", ic: icons.Close, w: 28, danger: true},
 	}
 
 	s.hits = s.hits[:0]
-	x := float32(8)
-	y := float32(7)
-	bh := h - 14
+	x := float32(6)
+	y := float32(6)
+	bh := h - 12
 	for _, it := range items {
+		if it.divider {
+			c.Line(x+3.5, 11, x+3.5, h-11, pal.Stroke, 1, false)
+			x += it.w
+			continue
+		}
 		r := gfx.Rect{X: x, Y: y, W: it.w, H: bh}
-		s.hits = append(s.hits, btnHit{id: it.id, rect: r})
-
-		bg := pal.Control
+		if !it.disabled {
+			s.hits = append(s.hits, btnHit{id: it.id, tip: it.tip, hk: it.hk, rect: r})
+		}
 		fg := pal.Ink
 		if it.primary {
-			bg = pal.Accent
-			fg = gfx.RGBA(255, 255, 255, 1)
+			c.FillRoundedRect(r, 5, pal.Accent)
+			fg = gfx.Hex(0xFFFFFF, 1)
+		} else if it.danger && s.hot == it.id {
+			c.FillRoundedRect(r, 5, pal.Danger.MulAlpha(0.18))
+			fg = pal.Danger
 		} else if it.active {
-			bg = pal.SelectedBg
+			c.FillRoundedRect(r, 5, pal.SelectedBg)
 			fg = pal.Accent
-		} else if s.hot == it.id && !it.disabled {
-			bg = pal.ControlHover
+		} else if s.hot == it.id && !it.disabled && it.id != "grip" {
+			c.FillRoundedRect(r, 5, pal.HoverStrong)
 		}
 		if it.disabled {
+			fg = pal.Ink3.MulAlpha(0.45)
+		} else if it.id == "grip" {
 			fg = pal.Ink3
 		}
-		c.FillRoundedRect(r, 5, bg)
-		c.DrawText(it.label, r, gfx.TextStyle{
-			Family: th.FontSans,
-			Size:   11.5,
-			Align:  gfx.AlignCenter,
-			VAlign: gfx.VAlignCenter,
-		}, fg)
-		x += it.w + 4
+		if it.text != "" {
+			icons.Draw(c, it.ic, gfx.Rect{X: r.X + 7, Y: r.Y + (r.H-15)*0.5, W: 15, H: 15}, fg)
+			c.DrawText(it.text, gfx.Rect{X: r.X + 24, Y: r.Y, W: r.W - 28, H: r.H}, gfx.TextStyle{
+				Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+			}, fg)
+		} else {
+			icSz := float32(16)
+			if it.id == "grip" {
+				icSz = 14
+			}
+			icons.Draw(c, it.ic, gfx.Rect{X: r.X + (r.W-icSz)*0.5, Y: r.Y + (r.H-icSz)*0.5, W: icSz, H: icSz}, fg)
+		}
+		x += it.w + 2.5
 	}
 
-	// Trailing status dimensions badge.
-	status := fmt.Sprintf("%dx%d", cw, ch)
+	// Trailing live dimensions pill (always fits inside 560 DIP!).
+	status := fmt.Sprintf("%d×%d", cw, ch)
 	if ultra {
 		status = "超长 " + status
 	}
-	if x+30 < w {
-		c.DrawText(status, gfx.Rect{X: x + 2, Y: y, W: w - x - 8, H: bh}, gfx.TextStyle{
-			Family:  th.FontMono,
-			Size:    10.5,
-			Align:   gfx.AlignTrailing,
-			VAlign:  gfx.VAlignCenter,
-			Tabular: true,
-		}, pal.Ink2)
-	}
+	c.DrawText(status, gfx.Rect{X: x + 2, Y: 0, W: max(40, w-x-8), H: h}, gfx.TextStyle{
+		Family:  th.FontMono,
+		Size:    11,
+		Weight:  600,
+		Align:   gfx.AlignTrailing,
+		VAlign:  gfx.VAlignCenter,
+		Tabular: true,
+	}, pal.Ink2)
 	return false
 }
 

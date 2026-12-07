@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"image"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
@@ -27,6 +30,8 @@ type Callbacks struct {
 
 type recHit struct {
 	id   string
+	tip  string
+	hk   string
 	rect gfx.Rect
 }
 
@@ -50,9 +55,15 @@ type LiveSession struct {
 	stopped      bool
 	stopCh       chan struct{}
 
-	hudWin *host.Window
-	hits   []recHit
-	hot    string
+	hudWin       *host.Window
+	hits         []recHit
+	hot          string
+	hudDragging  bool
+	hudDragX     int
+	hudDragY     int
+	hudWinX      int
+	hudWinY      int
+	restartArmAt time.Time
 }
 
 // StartRecording starts a new Normal or Quick MP4 screen recording for `rect`.
@@ -114,18 +125,15 @@ func (s *LiveSession) TogglePause() {
 func (s *LiveSession) openHUD() error {
 	th := theme.Current()
 	rw := s.rect.Right - s.rect.Left
-	barW, barH := 420, 44
-	barX := s.rect.Left + (rw-barW)/2
-	barY := s.rect.Bottom + 10
-	if barX < 8 {
-		barX = 8
-	}
+	barW, barH := 386, 42
 	var err error
 	s.hudWin, err = host.NewWindow(host.WindowConfig{
 		Title:       "SnipGlyph Recorder",
 		WidthDIP:    barW,
 		HeightDIP:   barH,
 		Frameless:   true,
+		PopupStyle:  true,
+		ToolWindow:  true,
 		OwnedHidden: true,
 		TopMost:     true,
 		Backdrop:    host.BackdropAcrylic,
@@ -133,11 +141,28 @@ func (s *LiveSession) openHUD() error {
 		Round:       host.RoundSmall,
 		OnRender:    s.renderHUD,
 		OnEvent:     s.handleHUDEvent,
+		OnDestroy:   func() { widget.HidePopupTooltip() },
 	})
 	if err != nil {
 		return err
 	}
-	s.hudWin.SetBoundsPx(barX, barY, barW, barH)
+	wa, dpi := host.WorkAreaForRect(image.Rect(s.rect.Left, s.rect.Top, s.rect.Right, s.rect.Bottom))
+	if dpi <= 0 {
+		dpi = s.hudWin.DPI()
+	}
+	wPx := int(float32(barW)*float32(dpi)/96.0 + 0.5)
+	hPx := int(float32(barH)*float32(dpi)/96.0 + 0.5)
+	gapPx := int(10*float32(dpi)/96.0 + 0.5)
+
+	barX := max(wa.Min.X+8, min(s.rect.Left+(rw-wPx)/2, wa.Max.X-wPx-8))
+	barY := s.rect.Bottom + gapPx
+	if barY+hPx > wa.Max.Y-8 {
+		barY = s.rect.Top - hPx - gapPx
+		if barY < wa.Min.Y+8 {
+			barY = wa.Max.Y - hPx - 16
+		}
+	}
+	s.hudWin.SetBoundsPx(barX, barY, wPx, hPx)
 	if s.cfg.ToolbarOverlap != ToolbarOverlapAlwaysShow {
 		longshot.SetWindowExcludedFromCapture(uintptr(s.hudWin.HWND()), true)
 	}
@@ -321,34 +346,95 @@ func (s *LiveSession) restartRecording() {
 func (s *LiveSession) handleHUDEvent(ev host.Event) {
 	switch ev.Kind {
 	case host.EventMouseMove:
+		if s.hudDragging && s.hudWin != nil {
+			cur := host.CursorPos()
+			s.hudWin.SetPosition(s.hudWinX+(cur.X-s.hudDragX), s.hudWinY+(cur.Y-s.hudDragY))
+			s.hudWin.SetCursor(host.CursorSizeAll)
+			return
+		}
 		old := s.hot
 		s.hot = ""
+		var hit recHit
 		for _, h := range s.hits {
 			if h.rect.Contains(ev.X, ev.Y) {
 				s.hot = h.id
+				hit = h
 				break
+			}
+		}
+		if s.hudWin != nil {
+			if s.hot == "grip" {
+				s.hudWin.SetCursor(host.CursorSizeAll)
+			} else if s.hot != "" {
+				s.hudWin.SetCursor(host.CursorHand)
+			} else {
+				s.hudWin.SetCursor(host.CursorArrow)
 			}
 		}
 		if s.hot != old && s.hudWin != nil {
 			s.hudWin.Invalidate()
+			if hit.tip != "" {
+				wb := s.hudWin.BoundsPx()
+				sc := float32(s.hudWin.DPI()) / 96.0
+				anchor := image.Rect(
+					wb.Min.X+int(hit.rect.X*sc),
+					wb.Min.Y+int(hit.rect.Y*sc),
+					wb.Min.X+int(hit.rect.Right()*sc),
+					wb.Min.Y+int(hit.rect.Bottom()*sc),
+				)
+				widget.ShowPopupTooltip(anchor, hit.tip, hit.hk)
+			} else {
+				widget.HidePopupTooltip()
+			}
+		}
+	case host.EventMouseLeave:
+		s.hot = ""
+		widget.HidePopupTooltip()
+		if s.hudWin != nil {
+			s.hudWin.Invalidate()
 		}
 	case host.EventMouseDown:
+		widget.HidePopupTooltip()
 		if ev.Button != host.ButtonLeft {
 			return
 		}
 		for _, h := range s.hits {
 			if h.rect.Contains(ev.X, ev.Y) {
 				switch h.id {
+				case "grip":
+					if s.hudWin != nil {
+						cur := host.CursorPos()
+						wb := s.hudWin.BoundsPx()
+						s.hudDragging = true
+						s.hudDragX, s.hudDragY = cur.X, cur.Y
+						s.hudWinX, s.hudWinY = wb.Min.X, wb.Min.Y
+						s.hudWin.SetCapture()
+					}
 				case "pause":
 					s.TogglePause()
 				case "restart":
-					s.restartRecording()
+					if time.Now().Before(s.restartArmAt) {
+						s.restartArmAt = time.Time{}
+						s.restartRecording()
+					} else {
+						s.restartArmAt = time.Now().Add(2500 * time.Millisecond)
+						if s.hudWin != nil {
+							s.hudWin.Invalidate()
+						}
+					}
 				case "stop":
 					go s.stopAndFinish(false)
 				case "cancel":
 					go s.stopAndFinish(true)
 				}
 				return
+			}
+		}
+	case host.EventMouseUp:
+		if s.hudDragging {
+			s.hudDragging = false
+			if s.hudWin != nil {
+				s.hudWin.ReleaseCapture()
 			}
 		}
 	case host.EventKeyDown:
@@ -360,58 +446,89 @@ func (s *LiveSession) handleHUDEvent(ev host.Event) {
 	}
 }
 
-func (s *LiveSession) renderHUD(c *gfx.Canvas, _ time.Time) bool {
+func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 	th := theme.Current()
 	pal := th.Palette
 	w, h := c.Width(), c.Height()
-	c.FillRect(c.Bounds(), pal.WindowBg)
-	c.FillRoundedRect(gfx.Rect{W: w, H: h}, 8, pal.LayerStrong)
-	c.StrokeRoundedRect(gfx.Rect{X: 0.5, Y: 0.5, W: w - 1, H: h - 1}, 8, pal.Stroke, 1)
+	c.DrawFluentSurface(gfx.Rect{W: w, H: h}, 8, pal.Flyout, pal.StrokeStrong, pal.Bevel, th.Dark)
 
 	s.mu.Lock()
 	rem := s.countdownRem
 	paused := s.paused
 	durMs := s.archive.Manifest.DurationMs
-	fps := s.cfg.FPS
+	nFrames := len(s.archive.Manifest.Frames)
 	s.mu.Unlock()
+
+	s.hits = s.hits[:0]
+	gripR := gfx.Rect{X: 4, Y: 6, W: 16, H: h - 12}
+	s.hits = append(s.hits, recHit{id: "grip", tip: "拖拽移动录屏控制栏", rect: gripR})
+	icons.Draw(c, icons.GripDots, gfx.Rect{X: 5, Y: (h - 14) * 0.5, W: 14, H: 14}, pal.Ink3)
 
 	dotCol := gfx.RGBA(239, 68, 68, 1)
 	if paused {
 		dotCol = gfx.RGBA(245, 158, 11, 1)
 	}
-	c.FillCircle(18, h*0.5, 5, dotCol)
+	c.FillCircle(28, h*0.5, 4.8, dotCol)
 
-	status := fmt.Sprintf("%s · %dFPS", formatMMSS(int(durMs/1000)), fps)
+	status := fmt.Sprintf("%s · %df", formatMMSS(int(durMs/1000)), nFrames)
+	if paused {
+		status = "已暂停 " + formatMMSS(int(durMs/1000))
+	}
 	if rem > 0 {
 		status = fmt.Sprintf("倒计时 %ds", rem)
 	}
-	c.DrawText(status, gfx.Rect{X: 30, Y: 0, W: 118, H: h},
-		gfx.TextStyle{Family: th.FontMono, Size: 12, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
+	c.DrawText(status, gfx.Rect{X: 39, Y: 0, W: 118, H: h},
+		gfx.TextStyle{Family: th.FontMono, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
 
-	s.hits = s.hits[:0]
-	addBtn := func(id, label string, x, bw float32, primary bool) {
-		r := gfx.Rect{X: x, Y: 7, W: bw, H: h - 14}
-		s.hits = append(s.hits, recHit{id: id, rect: r})
-		bg := pal.Control
+	c.Line(160.5, 11, 160.5, h-11, pal.Stroke, 1, false)
+
+	addIconBtn := func(id, tip, hk string, ic icons.ID, text string, x, bw float32, primary, danger, armed bool) {
+		r := gfx.Rect{X: x, Y: 6, W: bw, H: h - 12}
+		s.hits = append(s.hits, recHit{id: id, tip: tip, hk: hk, rect: r})
 		fg := pal.Ink
 		if primary {
-			bg = gfx.RGBA(220, 38, 38, 1)
-			fg = gfx.RGBA(255, 255, 255, 1)
+			c.FillRoundedRect(r, 5, gfx.RGBA(220, 38, 38, 1))
+			fg = gfx.Hex(0xFFFFFF, 1)
+		} else if armed {
+			c.FillRoundedRect(r, 5, gfx.RGBA(245, 158, 11, 0.25))
+			fg = gfx.RGBA(245, 158, 11, 1)
+		} else if danger && s.hot == id {
+			c.FillRoundedRect(r, 5, pal.Danger.MulAlpha(0.18))
+			fg = pal.Danger
 		} else if s.hot == id {
-			bg = pal.ControlHover
+			c.FillRoundedRect(r, 5, pal.HoverStrong)
 		}
-		c.FillRoundedRect(r, 5, bg)
-		c.DrawText(label, r, gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
+		if text != "" {
+			icons.Draw(c, ic, gfx.Rect{X: r.X + 8, Y: r.Y + (r.H-14)*0.5, W: 14, H: 14}, fg)
+			c.DrawText(text, gfx.Rect{X: r.X + 24, Y: r.Y, W: r.W - 28, H: r.H},
+				gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
+		} else {
+			icons.Draw(c, ic, gfx.Rect{X: r.X + (r.W-16)*0.5, Y: r.Y + (r.H-16)*0.5, W: 16, H: 16}, fg)
+		}
 	}
-	pauseLbl := "暂停"
+
+	pauseIc, pauseTip := icons.Pause, "暂停录制"
 	if paused {
-		pauseLbl = "继续"
+		pauseIc, pauseTip = icons.Play, "继续录制"
 	}
-	addBtn("pause", pauseLbl, 156, 56, false)
-	addBtn("restart", "重录", 218, 56, false)
-	addBtn("stop", "完成", 280, 68, true)
-	addBtn("cancel", "取消", 354, 56, false)
-	return false
+	armed := now.Before(s.restartArmAt)
+	restTip := "重新录制 (点击两次确认)"
+	restTxt := ""
+	restW := float32(32)
+	if armed {
+		restTip = "再次点击确认清空重录"
+		restTxt = "确认?"
+		restW = 62
+	}
+	x := float32(167)
+	addIconBtn("pause", pauseTip, "Space", pauseIc, "", x, 32, false, false, false)
+	x += 36
+	addIconBtn("restart", restTip, "", icons.Refresh, restTxt, x, restW, false, false, armed)
+	x += restW + 4
+	addIconBtn("stop", "完成录制并进入剪辑", "", icons.Stop, "完成", x, 66, true, false, false)
+	x += 70
+	addIconBtn("cancel", "取消录制", "Esc", icons.Close, "", x, 30, false, true, false)
+	return armed
 }
 
 // ---------- Fluent 2 GPU Playback & Non-Destructive Edit Window ----------
@@ -431,11 +548,14 @@ type PlaybackEditor struct {
 	exportPct float64
 	statusMsg string
 
-	win      *host.Window
-	frameBmp *com.ID2D1Bitmap1
-	dirty    bool
-	hits     []recHit
-	hot      string
+	win           *host.Window
+	tb            *widget.TitleBar
+	frameBmp      *com.ID2D1Bitmap1
+	dirty         bool
+	trackDragging bool
+	trackRect     gfx.Rect
+	hits          []recHit
+	hot           string
 }
 
 // OpenPlaybackEditor opens the non-destructive recording playback and editing window.
@@ -445,39 +565,76 @@ func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*Playba
 	ed.Quality = cfg.Quality
 	ed.UseHardwareAccel = cfg.UseHardwareAccel
 
+	tb := widget.NewTitleBar("录屏回放与剪辑 · SnipGlyph", icons.RecordVideo)
+	tb.ShowMin = true
+	tb.ShowMax = true
+
 	pe := &PlaybackEditor{
 		archive:  arch,
 		edit:     ed,
 		cb:       cb,
+		tb:       tb,
 		playing:  true,
 		lastTick: time.Now(),
 		dirty:    true,
 	}
 	var err error
 	pe.win, err = host.NewWindow(host.WindowConfig{
-		Title:     "SnipGlyph 录屏回放与剪辑",
-		WidthDIP:  980,
-		HeightDIP: 660,
-		Resizable: true,
-		Backdrop:  host.BackdropMica,
-		Dark:      th.Dark,
-		Round:     host.RoundDefault,
-		OnRender:  pe.render,
-		OnEvent:   pe.handleEvent,
+		Title:        "录屏回放与剪辑 · SnipGlyph",
+		WidthDIP:     980,
+		HeightDIP:    660,
+		MinWidthDIP:  800,
+		MinHeightDIP: 540,
+		Resizable:    true,
+		Maximizable:  true,
+		Frameless:    true,
+		Backdrop:     host.BackdropMica,
+		Dark:         th.Dark,
+		Round:        host.RoundDefault,
+		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
+		OnRender:     pe.render,
+		OnEvent:      pe.handleEvent,
 		OnDestroy: func() {
 			com.Release(&pe.frameBmp)
+			if pe.archive != nil {
+				_ = pe.archive.Cleanup()
+			}
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
+	tb.OnClose = func() { pe.win.FadeClose(th.ReducedMotion, nil) }
+	tb.OnMinimize = func() { pe.win.Minimize() }
+	tb.OnMaximize = func() { pe.win.ToggleMaximize() }
 	pe.win.FadeShow(true, th.ReducedMotion)
 	return pe, nil
 }
 
 func (pe *PlaybackEditor) handleEvent(ev host.Event) {
+	curTh := theme.Current()
+	if pe.tb != nil {
+		if c, d := pe.tb.HandleEvent(pe.win, ev, curTh); c || d {
+			if d {
+				pe.win.Invalidate()
+			}
+			if c {
+				return
+			}
+		}
+	}
 	switch ev.Kind {
 	case host.EventMouseMove:
+		if pe.trackDragging && !pe.trackRect.Empty() {
+			pe.mu.Lock()
+			dur := max(int64(1), pe.archive.Manifest.DurationMs)
+			frac := float64(ev.X-pe.trackRect.X) / float64(max(1, pe.trackRect.W))
+			pe.playTsMs = int64(math.Round(math.Max(0, math.Min(1, frac)) * float64(dur)))
+			pe.dirty = true
+			pe.mu.Unlock()
+			pe.win.Invalidate()
+			return
+		}
 		old := pe.hot
 		pe.hot = ""
 		for _, h := range pe.hits {
@@ -485,6 +642,11 @@ func (pe *PlaybackEditor) handleEvent(ev host.Event) {
 				pe.hot = h.id
 				break
 			}
+		}
+		if pe.hot != "" {
+			pe.win.SetCursor(host.CursorHand)
+		} else {
+			pe.win.SetCursor(host.CursorArrow)
 		}
 		if pe.hot != old {
 			pe.win.Invalidate()
@@ -495,17 +657,43 @@ func (pe *PlaybackEditor) handleEvent(ev host.Event) {
 		}
 		for _, h := range pe.hits {
 			if h.rect.Contains(ev.X, ev.Y) {
+				if h.id == "timeline" {
+					pe.trackDragging = true
+					pe.win.SetCapture()
+				}
 				pe.invokeAction(h.id, ev.X, h.rect)
 				return
 			}
 		}
+	case host.EventMouseUp:
+		if pe.trackDragging {
+			pe.trackDragging = false
+			pe.win.ReleaseCapture()
+		}
 	case host.EventKeyDown:
-		if ev.VK == 0x20 {
+		switch ev.VK {
+		case 0x20:
 			pe.mu.Lock()
 			pe.playing = !pe.playing
 			pe.lastTick = time.Now()
 			pe.mu.Unlock()
 			pe.win.Invalidate()
+		case 0x25: // Left arrow -> step back 40ms
+			pe.mu.Lock()
+			pe.playing = false
+			pe.playTsMs = max(0, pe.playTsMs-40)
+			pe.dirty = true
+			pe.mu.Unlock()
+			pe.win.Invalidate()
+		case 0x27: // Right arrow -> step forward 40ms
+			pe.mu.Lock()
+			pe.playing = false
+			pe.playTsMs = min(pe.archive.Manifest.DurationMs, pe.playTsMs+40)
+			pe.dirty = true
+			pe.mu.Unlock()
+			pe.win.Invalidate()
+		case 0x1B:
+			pe.win.Close()
 		}
 	}
 }
@@ -691,10 +879,15 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	exportPct := pe.exportPct
 	pe.mu.Unlock()
 
-	rightW := float32(250)
-	videoArea := gfx.Rect{X: 12, Y: 12, W: max(200, w-rightW-28), H: max(180, h-112)}
-	timeArea := gfx.Rect{X: 12, Y: videoArea.Y + videoArea.H + 10, W: videoArea.W, H: 84}
-	sideArea := gfx.Rect{X: w - rightW - 12, Y: 12, W: rightW, H: h - 24}
+	if pe.tb != nil {
+		pe.tb.Layout(w, pe.win != nil && pe.win.Maximized())
+		pe.tb.Draw(c, th, now)
+	}
+	topY := float32(44)
+	rightW := float32(252)
+	videoArea := gfx.Rect{X: 12, Y: topY, W: max(200, w-rightW-28), H: max(180, h-topY-102)}
+	timeArea := gfx.Rect{X: 12, Y: videoArea.Y + videoArea.H + 8, W: videoArea.W, H: 82}
+	sideArea := gfx.Rect{X: w - rightW - 12, Y: topY, W: rightW, H: h - topY - 12}
 
 	// Render current video frame with live non-destructive overlays!
 	c.FillRoundedRect(videoArea, 8, pal.Layer)
@@ -742,6 +935,7 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	c.FillRoundedRect(timeArea, 8, pal.Layer)
 	c.StrokeRoundedRect(timeArea, 8, pal.Stroke, 1)
 	track := gfx.Rect{X: timeArea.X + 12, Y: timeArea.Y + 14, W: timeArea.W - 24, H: 18}
+	pe.trackRect = track
 	pe.hits = append(pe.hits, recHit{id: "timeline", rect: track})
 	c.FillRoundedRect(track, 4, pal.Control)
 	startFrac := float32(ed.TrimStartMs) / float32(dur)

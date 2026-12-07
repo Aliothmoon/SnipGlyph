@@ -28,6 +28,7 @@ import (
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/colorpick"
+	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
@@ -38,27 +39,42 @@ import (
 	"SnipGlyph/internal/winclip"
 )
 
-// PinWindow is one GPU-composited floating pin window.
+type pinBarHit struct {
+	id      string
+	tip     string
+	hk      string
+	rect    gfx.Rect
+	tool    annotate.ToolKind
+	isColor bool
+	swatch  color.NRGBA
+}
+
+// PinWindow is one GPU-composited floating pin window with default accent highlight
+// border, right-click highlight cancellation, real DWM shadow, and an independent
+// external floating vector-icon annotation bar.
 type PinWindow struct {
 	mgr *Manager
 	rec *PinRecord
 	win *host.Window
 
 	// Image / Formula / Dynamic rendering state
-	baseImg    *image.NRGBA
-	doc        *annotate.Document
-	bmp        *com.ID2D1Bitmap1
-	bmpDirty   bool
-	cachedW    int
-	cachedH    int
+	baseImg  *image.NRGBA
+	doc      *annotate.Document
+	bmp      *com.ID2D1Bitmap1
+	bmpDirty bool
+	cachedW  int
+	cachedH  int
 
-	// Rich Text (Blitz 0.3) state
+	// Rich Text (Blitz 0.3) & Plain Text state
 	htmlSess   *native.HTMLSession
 	htmlDirty  bool
 	textSelect bool
+	textScroll float32
 
-	// Color Pin state
+	// Color & File cached metadata
 	parsedColor color.NRGBA
+	fileSizes   []string
+	hotRow      int
 
 	// Dynamic Pin animation state
 	frames      []*image.NRGBA
@@ -71,7 +87,9 @@ type PinWindow struct {
 	// Windows Live Window Pin state
 	liveMirror *liveWindowMirror
 
-	// Interactive states
+	// Visual & Interactive states
+	highlighted  bool // Default true on new pin; right-click cancels cleanly!
+	hovered      bool
 	prevZoom     float64
 	prevOpacity  float64
 	clickThrough bool
@@ -81,18 +99,41 @@ type PinWindow struct {
 	roiDragging  bool
 	roiStartX    float32
 	roiStartY    float32
+	roiCurX      float32
+	roiCurY      float32
 
-	// Dragging + Shake-to-hide-others tracking
-	dragging    bool
-	dragCurX    int
-	dragCurY    int
+	// In-place annotation mode + independent external floating icon toolbar
+	annotating  bool
+	annotBar    *host.Window
+	annotTool   annotate.ToolKind
+	annotColor  color.NRGBA
+	annotStroke float32
+	annotDraft  *annotate.Item
+	annotDraw   bool
+	barHits     []pinBarHit
+	barHot      string
+
+	// Dragging + Shake-to-hide-others + transient HUD toast
+	dragging     bool
+	inProgResize bool
+	dragCurX     int
+	dragCurY     int
 	dragLastCurX int
-	dragWinX    int
-	dragWinY    int
-	shakeDir    int
-	shakeFlips  int
-	shakeWindow time.Time
-	lockToast   time.Time
+	dragWinX     int
+	dragWinY     int
+	shakeDir     int
+	shakeFlips   int
+	shakeWindow  time.Time
+	lockToast    time.Time
+	hudText      string
+	hudUntil     time.Time
+}
+
+func pinScalePx(dip, dpi int) int {
+	if dpi <= 0 {
+		dpi = 96
+	}
+	return int(float32(dip)*float32(dpi)/96.0 + 0.5)
 }
 
 func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotate.Document, liveSrc win.HWND, liveCrop capture.Rect) (*PinWindow, error) {
@@ -108,15 +149,19 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 	}
 
 	p := &PinWindow{
-		mgr:        m,
-		rec:        rec,
-		baseImg:    img,
-		doc:        doc,
-		bmpDirty:   true,
-		textSelect: true,
-		playing:    true,
-		playSpeed:  1.0,
-		lastTick:   time.Now(),
+		mgr:         m,
+		rec:         rec,
+		baseImg:     img,
+		doc:         doc,
+		bmpDirty:    true,
+		highlighted: true, // Default highlight frame on every newly created/restored pin!
+		hotRow:      -1,
+		annotColor:  color.NRGBA{R: 216, G: 74, B: 47, A: 255},
+		annotStroke: 4,
+		textSelect:  true,
+		playing:     true,
+		playSpeed:   1.0,
+		lastTick:    time.Now(),
 	}
 
 	// Hydrate payload from disk/native engine.
@@ -135,10 +180,19 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		c, _ := colorpick.ParseColor(rec.TextBody)
 		p.parsedColor = c
 		if rec.Width < 200 {
-			rec.Width, rec.Height = 230, 196
+			rec.Width, rec.Height = 236, 204
 		}
 	case KindFormula:
-		p.rerenderFormula(1.0)
+		p.rerenderFormula(1.0, true)
+	case KindFile:
+		p.fileSizes = make([]string, len(rec.Files))
+		for i, fp := range rec.Files {
+			szStr := "文件夹"
+			if st, err := os.Stat(fp); err == nil && !st.IsDir() {
+				szStr = formatByteSize(st.Size())
+			}
+			p.fileSizes[i] = szStr
+		}
 	case KindDynamic:
 		p.loadDynamicFrames(rec.BlobPath)
 		if len(p.frames) > 0 {
@@ -156,7 +210,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 				p.htmlSess = sess
 				if mw, mh, err := sess.Measure(560, 1.0); err == nil {
 					rec.Width = min(800, max(180, mw))
-					rec.Height = min(680, max(48, mh))
+					rec.Height = min(680, max(56, mh+24))
 				}
 				p.htmlDirty = true
 			}
@@ -167,27 +221,26 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 	mon := capture.MonitorUnderCursorRect()
 	maxW := max(240, int(float64(mon.Dx())*0.85))
 	maxH := max(180, int(float64(mon.Dy())*0.85))
-	w := max(48, int(math.Round(float64(rec.Width)*rec.Zoom)))
-	h := max(36, int(math.Round(float64(rec.Height)*rec.Zoom)))
+	w, h := p.targetWindowPx()
 	if w > maxW || h > maxH {
 		sc := min(float64(maxW)/float64(w), float64(maxH)/float64(h))
 		rec.Zoom *= sc
-		w = max(48, int(math.Round(float64(rec.Width)*rec.Zoom)))
-		h = max(36, int(math.Round(float64(rec.Height)*rec.Zoom)))
+		w, h = p.targetWindowPx()
 	}
 
 	var err error
 	p.win, err = host.NewWindow(host.WindowConfig{
 		Title:       p.windowTitleText(),
-		WidthDIP:    w,
-		HeightDIP:   h,
+		WidthDIP:    max(48, w),
+		HeightDIP:   max(36, h),
 		Frameless:   true,
-		OwnedHidden: rec.TopMost, // Unpinned pins show taskbar icon 
+		OwnedHidden: rec.TopMost,
 		TopMost:     rec.TopMost,
-		Resizable:   true,
+		Resizable:   !rec.Locked,
 		Backdrop:    host.BackdropMica,
 		Dark:        th.Dark,
 		Round:       host.RoundSmall,
+		OnDropFiles: func(paths []string) { _ = m.PinFiles(paths) },
 		OnEvent:     p.handleEvent,
 		OnRender:    p.render,
 		OnDestroy: func() {
@@ -201,13 +254,19 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 				p.liveMirror = nil
 			}
 			p.closeMiniBar()
+			p.closeAnnotBar()
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
 
+	p.inProgResize = true
+	w, h = p.targetWindowPx()
 	p.win.SetBoundsPx(rec.X, rec.Y, w, h)
+	p.inProgResize = false
+	p.syncWindowChrome()
+
 	if rec.Kind == KindWindow && liveSrc != 0 {
 		if lm, err := newLiveWindowMirror(win.HWND(p.win.HWND()), liveSrc, liveCrop, m.opts.HideSourceOnWin); err == nil {
 			p.liveMirror = lm
@@ -227,6 +286,45 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 	return p, nil
 }
 
+func (p *PinWindow) targetWindowPx() (int, int) {
+	baseW, baseH := p.rec.Width, p.rec.Height
+	if p.roiMode && !p.roiRect.Empty() {
+		baseW, baseH = p.roiRect.Dx(), p.roiRect.Dy()
+	}
+	dpi := 96
+	if p.win != nil && !p.win.Closed() {
+		dpi = p.win.DPI()
+	}
+	// Color, Text, and File pins store logical DIP dimensions; Image/Formula/Dynamic/Window are 1:1 physical pixels!
+	scale := 1.0
+	if p.rec.Kind == KindColor || p.rec.Kind == KindFile || (p.rec.Kind == KindText && p.htmlSess == nil) {
+		scale = float64(dpi) / 96.0
+	}
+	w := max(48, int(math.Round(float64(baseW)*p.rec.Zoom*scale)))
+	h := max(36, int(math.Round(float64(baseH)*p.rec.Zoom*scale)))
+	return w, h
+}
+
+func (p *PinWindow) syncWindowChrome() {
+	if p.win == nil || p.win.Closed() {
+		return
+	}
+	host.SetShadowEnabled(p.win.HWND(), p.rec.Shadow)
+	edge := float32(5)
+	if p.win.WidthDIP() < 84 || p.win.HeightDIP() < 64 {
+		edge = 3
+	}
+	p.win.SetResizable(!p.rec.Locked && !p.clickThrough && !p.annotating, edge)
+}
+
+func (p *PinWindow) showHUD(msg string) {
+	p.hudText = msg
+	p.hudUntil = time.Now().Add(950 * time.Millisecond)
+	if p.win != nil && !p.win.Closed() {
+		p.win.Invalidate()
+	}
+}
+
 func (p *PinWindow) windowTitleText() string {
 	if p.rec.Title != "" {
 		return p.rec.Title
@@ -242,12 +340,7 @@ func (p *PinWindow) applyOpacity() {
 	if p.clickThrough && op > p.mgr.opts.PassthroughOp {
 		op = p.mgr.opts.PassthroughOp
 	}
-	if op < 0.1 {
-		op = 0.1
-	}
-	if op > 1.0 {
-		op = 1.0
-	}
+	op = max(0.1, min(1.0, op))
 	hwnd := p.win.HWND()
 	const gwlExStyle = ^uintptr(19) // -20
 	const wsExLayered = 0x00080000
@@ -255,6 +348,8 @@ func (p *PinWindow) applyOpacity() {
 	ex, _, _ := procGetWindowLongPtr.Call(hwnd, gwlExStyle)
 	if op < 0.999 || p.clickThrough {
 		ex |= wsExLayered
+	} else {
+		ex &^= wsExLayered
 	}
 	if p.clickThrough {
 		ex |= wsExTransparent
@@ -263,20 +358,20 @@ func (p *PinWindow) applyOpacity() {
 	}
 	procSetWindowLongPtr.Call(hwnd, gwlExStyle, ex)
 	if ex&wsExLayered != 0 {
-		procSetLayeredAttr.Call(hwnd, 0, uintptr(byte(math.Round(op*255))), 2) // LWA_ALPHA = 2
+		procSetLayeredAttr.Call(hwnd, 0, uintptr(byte(math.Round(op*255))), 2)
 	}
 	if p.liveMirror != nil {
 		p.liveMirror.update(p.win.WidthPx(), p.win.HeightPx(), byte(math.Round(op*255)), true)
 	}
 }
 
-// SetHidden transitions between StateOpen and StateHidden (`B` key / Hide All).
 func (p *PinWindow) SetHidden(hide bool) {
 	if p.win == nil || p.win.Closed() {
 		return
 	}
 	th := theme.Current()
 	if hide {
+		p.setAnnotating(false)
 		p.rec.State = StateHidden
 		p.win.FadeHide(th.ReducedMotion)
 	} else {
@@ -286,7 +381,6 @@ func (p *PinWindow) SetHidden(hide bool) {
 	_ = p.mgr.store.SavePin(p.rec)
 }
 
-// CloseToHistory dismisses the pin into its group's closed history (recoverable via Ctrl+3).
 func (p *PinWindow) CloseToHistory() {
 	if p.rec.Locked {
 		p.lockToast = time.Now().Add(1500 * time.Millisecond)
@@ -295,6 +389,7 @@ func (p *PinWindow) CloseToHistory() {
 		}
 		return
 	}
+	p.setAnnotating(false)
 	p.rec.State = StateClosed
 	p.rec.ClosedAt = time.Now()
 	_ = p.mgr.store.SavePin(p.rec)
@@ -304,7 +399,6 @@ func (p *PinWindow) CloseToHistory() {
 	}
 }
 
-// Destroy permanently deletes the pin and its history record (`Ctrl+D` / `Shift+Esc`).
 func (p *PinWindow) Destroy() {
 	if p.rec.Locked {
 		p.lockToast = time.Now().Add(1500 * time.Millisecond)
@@ -313,6 +407,7 @@ func (p *PinWindow) Destroy() {
 		}
 		return
 	}
+	p.setAnnotating(false)
 	p.rec.State = StateDestroyed
 	if p.rec.ID > 0 {
 		_ = p.mgr.store.DestroyPin(p.rec.ID)
@@ -324,18 +419,23 @@ func (p *PinWindow) Destroy() {
 }
 
 func (p *PinWindow) disposeNoStateChange() {
+	p.closeAnnotBar()
+	p.closeMiniBar()
 	if p.win != nil && !p.win.Closed() {
 		p.win.Close()
 	}
 }
 
-// SetClickThrough toggles Mouse Passthrough mode with floating exit mini-toolbar.
 func (p *PinWindow) SetClickThrough(on bool) {
 	if p.clickThrough == on {
 		return
 	}
+	if on {
+		p.setAnnotating(false)
+	}
 	p.clickThrough = on
 	p.applyOpacity()
+	p.syncWindowChrome()
 	if on {
 		p.openMiniBar()
 	} else {
@@ -352,19 +452,20 @@ func (p *PinWindow) openMiniBar() {
 		return
 	}
 	th := theme.Current()
-	b := p.win.BoundsPx()
 	var mb *host.Window
-	exitBtn := widget.Button{Kind: widget.ButtonPrimary, Text: "退出鼠标穿透"}
+	exitBtn := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Eye, Text: "退出穿透"}
 	exitBtn.OnClick = func() { p.SetClickThrough(false) }
 
 	mb, _ = host.NewWindow(host.WindowConfig{
 		Title:       "穿透控制",
-		WidthDIP:    116,
+		WidthDIP:    112,
 		HeightDIP:   30,
 		Frameless:   true,
+		PopupStyle:  true,
+		ToolWindow:  true,
 		OwnedHidden: true,
 		TopMost:     true,
-		PopupStyle:  true,
+		NoActivate:  true,
 		Backdrop:    host.BackdropAcrylic,
 		Dark:        th.Dark,
 		Round:       host.RoundSmall,
@@ -379,9 +480,10 @@ func (p *PinWindow) openMiniBar() {
 		},
 	})
 	if mb != nil {
-		mb.SetPosition(b.Min.X, max(0, b.Min.Y-34))
-		mb.FadeShow(false, th.ReducedMotion)
+		host.SetExcludedFromCapture(mb.HWND(), true)
 		p.miniBar = mb
+		p.repositionCompanionBars()
+		mb.FadeShow(false, th.ReducedMotion)
 	}
 }
 
@@ -392,7 +494,344 @@ func (p *PinWindow) closeMiniBar() {
 	p.miniBar = nil
 }
 
-// SetThumbnailMode toggles Thumbnail / ROI Viewport mode (`R`).
+// ---------- Independent External Floating Vector-Icon Annotation Bar (`Space` / `Alt+Right`) ----------
+
+func (p *PinWindow) setAnnotating(on bool) {
+	if p.rec.Kind != KindImage || p.baseImg == nil {
+		return
+	}
+	if p.annotating == on {
+		return
+	}
+	p.annotating = on
+	if on {
+		p.highlighted = true
+		if p.annotTool == annotate.ToolNone {
+			p.annotTool = annotate.ToolGeometry
+		}
+		p.openAnnotBar()
+	} else {
+		p.annotDraw = false
+		p.annotDraft = nil
+		p.closeAnnotBar()
+	}
+	p.syncWindowChrome()
+	if p.win != nil && !p.win.Closed() {
+		p.win.Invalidate()
+	}
+}
+
+func (p *PinWindow) openAnnotBar() {
+	p.closeAnnotBar()
+	if p.win == nil || p.win.Closed() {
+		return
+	}
+	th := theme.Current()
+	const wDIP, hDIP = 492, 68
+	var ab *host.Window
+	ab, _ = host.NewWindow(host.WindowConfig{
+		Title:              "SnipGlyph Pin Annotate",
+		WidthDIP:           wDIP,
+		HeightDIP:          hDIP,
+		Frameless:          true,
+		PopupStyle:         true,
+		ToolWindow:         true,
+		OwnedHidden:        true,
+		TopMost:            true,
+		NoActivate:         true,
+		DisableTransitions: true,
+		Backdrop:           host.BackdropAcrylic,
+		Dark:               th.Dark,
+		Round:              host.RoundSmall,
+		OnRender: func(c *gfx.Canvas, _ time.Time) bool {
+			return p.renderAnnotBar(c, ab)
+		},
+		OnEvent: func(ev host.Event) {
+			p.handleAnnotBarEvent(ab, ev)
+		},
+	})
+	if ab != nil {
+		host.SetExcludedFromCapture(ab.HWND(), true)
+		p.annotBar = ab
+		p.repositionCompanionBars()
+		ab.Show(false)
+	}
+}
+
+func (p *PinWindow) closeAnnotBar() {
+	widget.HidePopupTooltip()
+	if p.annotBar != nil && !p.annotBar.Closed() {
+		p.annotBar.Close()
+	}
+	p.annotBar = nil
+}
+
+func (p *PinWindow) repositionCompanionBars() {
+	if p.win == nil || p.win.Closed() {
+		return
+	}
+	b := p.win.BoundsPx()
+	wa, dpi := host.WorkAreaForWindow(p.win.HWND())
+	if dpi <= 0 {
+		dpi = p.win.DPI()
+	}
+	if p.miniBar != nil && !p.miniBar.Closed() {
+		mw, mh := pinScalePx(112, dpi), pinScalePx(30, dpi)
+		gap := pinScalePx(6, dpi)
+		mx := max(wa.Min.X+4, min(b.Min.X, wa.Max.X-mw-4))
+		my := b.Min.Y - mh - gap
+		if my < wa.Min.Y+4 {
+			my = min(wa.Max.Y-mh-4, b.Max.Y+gap)
+		}
+		p.miniBar.SetBoundsPx(mx, my, mw, mh)
+	}
+	if p.annotBar != nil && !p.annotBar.Closed() {
+		aw, ah := pinScalePx(492, dpi), pinScalePx(68, dpi)
+		gap := pinScalePx(6, dpi)
+		ax := max(wa.Min.X+6, min(b.Max.X-aw, wa.Max.X-aw-6))
+		ay := b.Max.Y + gap
+		if ay+ah > wa.Max.Y-6 {
+			ay = b.Min.Y - ah - gap
+			if ay < wa.Min.Y+6 {
+				ay = wa.Max.Y - ah - 8
+			}
+		}
+		p.annotBar.SetBoundsPx(ax, ay, aw, ah)
+	}
+}
+
+func (p *PinWindow) renderAnnotBar(c *gfx.Canvas, ab *host.Window) bool {
+	th := theme.Current()
+	pal := th.Palette
+	b := c.Bounds()
+	c.DrawFluentSurface(b, 8, pal.Flyout, pal.StrokeStrong, pal.Bevel, th.Dark)
+	p.barHits = p.barHits[:0]
+
+	type tSpec struct {
+		id   string
+		tip  string
+		hk   string
+		ic   icons.ID
+		tool annotate.ToolKind
+	}
+	tools := []tSpec{
+		{id: "rect", tip: "矩形", hk: "1", ic: icons.Rect, tool: annotate.ToolGeometry},
+		{id: "arrow", tip: "箭头", hk: "2", ic: icons.Arrow, tool: annotate.ToolArrow},
+		{id: "line", tip: "直线", hk: "3", ic: icons.LineStraight, tool: annotate.ToolBrokenLine},
+		{id: "pen", tip: "铅笔", hk: "4", ic: icons.Pencil, tool: annotate.ToolPencil},
+		{id: "hl", tip: "荧光笔", hk: "5", ic: icons.Highlighter, tool: annotate.ToolHighlighter},
+		{id: "text", tip: "文字", hk: "6", ic: icons.Text, tool: annotate.ToolText},
+		{id: "serial", tip: "序号", hk: "7", ic: icons.Serial, tool: annotate.ToolSerial},
+		{id: "mosaic", tip: "马赛克", hk: "8", ic: icons.Mosaic, tool: annotate.ToolMosaic},
+		{id: "eraser", tip: "橡皮擦", hk: "9", ic: icons.Eraser, tool: annotate.ToolEraser},
+	}
+
+	x := float32(6)
+	for _, ts := range tools {
+		r := gfx.Rect{X: x, Y: 4, W: 30, H: 28}
+		p.barHits = append(p.barHits, pinBarHit{id: ts.id, tip: ts.tip, hk: ts.hk, rect: r, tool: ts.tool})
+		act := p.annotTool == ts.tool
+		if act {
+			c.FillRoundedRect(r, 5, pal.SelectedBg)
+		} else if p.barHot == ts.id {
+			c.FillRoundedRect(r, 5, pal.HoverStrong)
+		}
+		fg := pal.Ink
+		if act {
+			fg = pal.Accent
+		}
+		icons.Draw(c, ts.ic, gfx.Rect{X: r.X + 7, Y: r.Y + 6, W: 16, H: 16}, fg)
+		x += 32
+	}
+	c.Line(x+2, 8, x+2, 28, pal.Stroke, 1, false)
+	x += 7
+
+	acts := []struct {
+		id  string
+		tip string
+		hk  string
+		ic  icons.ID
+		dis bool
+	}{
+		{id: "undo", tip: "撤销", hk: "Ctrl+Z", ic: icons.Undo, dis: !p.doc.CanUndo()},
+		{id: "redo", tip: "重做", hk: "Ctrl+Y", ic: icons.Redo, dis: !p.doc.CanRedo()},
+		{id: "clear", tip: "清空标注", ic: icons.Broom},
+		{id: "copy", tip: "复制贴图", hk: "Ctrl+C", ic: icons.Copy},
+		{id: "save", tip: "保存图像", hk: "Ctrl+S", ic: icons.Save},
+		{id: "done", tip: "完成标注", hk: "Space", ic: icons.Check},
+	}
+	for _, ac := range acts {
+		r := gfx.Rect{X: x, Y: 4, W: 30, H: 28}
+		if !ac.dis {
+			p.barHits = append(p.barHits, pinBarHit{id: ac.id, tip: ac.tip, hk: ac.hk, rect: r})
+		}
+		if !ac.dis && p.barHot == ac.id {
+			c.FillRoundedRect(r, 5, pal.HoverStrong)
+		}
+		fg := pal.Ink
+		if ac.dis {
+			fg = pal.Ink3.MulAlpha(0.45)
+		} else if ac.id == "done" {
+			fg = pal.Accent
+		}
+		icons.Draw(c, ac.ic, gfx.Rect{X: r.X + 7, Y: r.Y + 6, W: 16, H: 16}, fg)
+		x += 31
+	}
+
+	// Row 2: Stroke size dots + Color Swatches
+	c.Line(8, 35.5, b.W-8, 35.5, pal.Stroke, 1, false)
+	sx := float32(10)
+	for _, sp := range []struct {
+		id string
+		w  float32
+		r  float32
+	}{
+		{"w:2", 2, 2.5},
+		{"w:4", 4, 4.0},
+		{"w:8", 8, 5.8},
+	} {
+		dr := gfx.Rect{X: sx, Y: 39, W: 24, H: 24}
+		p.barHits = append(p.barHits, pinBarHit{id: sp.id, tip: fmt.Sprintf("粗细 %.0fpx", sp.w), rect: dr})
+		act := math.Abs(float64(p.annotStroke-sp.w)) < 1.0
+		if act {
+			c.FillRoundedRect(dr, 5, pal.SelectedBg)
+		} else if p.barHot == sp.id {
+			c.FillRoundedRect(dr, 5, pal.HoverStrong)
+		}
+		col := pal.Ink2
+		if act {
+			col = pal.Accent
+		}
+		c.FillCircle(dr.X+12, dr.Y+12, sp.r, col)
+		sx += 27
+	}
+	c.Line(sx+3, 42, sx+3, 60, pal.Stroke, 1, false)
+	sx += 10
+
+	swatches := annotate.DefaultCommonPalette()
+	if p.annotTool == annotate.ToolHighlighter {
+		swatches = annotate.DefaultHighlighterPalette()
+	}
+	for i, col := range swatches {
+		sr := gfx.Rect{X: sx, Y: 42, W: 18, H: 18}
+		id := fmt.Sprintf("sw:%d", i)
+		p.barHits = append(p.barHits, pinBarHit{id: id, tip: fmt.Sprintf("#%02X%02X%02X", col.R, col.G, col.B), rect: sr, isColor: true, swatch: col})
+		c.FillRoundedRect(sr, 4, gfx.RGBA(col.R, col.G, col.B, 1))
+		c.StrokeRoundedRect(sr, 4, pal.StrokeStrong, 1)
+		if p.annotColor.R == col.R && p.annotColor.G == col.G && p.annotColor.B == col.B {
+			c.StrokeRoundedRect(sr.Inset(-2, -2), 5.5, pal.Accent, 1.8)
+		}
+		sx += 23
+	}
+	_ = ab
+	return false
+}
+
+func (p *PinWindow) handleAnnotBarEvent(ab *host.Window, ev host.Event) {
+	switch ev.Kind {
+	case host.EventMouseMove:
+		old := p.barHot
+		p.barHot = ""
+		var hit pinBarHit
+		for _, h := range p.barHits {
+			if h.rect.Contains(ev.X, ev.Y) {
+				p.barHot = h.id
+				hit = h
+				break
+			}
+		}
+		if p.barHot != "" {
+			ab.SetCursor(host.CursorHand)
+		} else {
+			ab.SetCursor(host.CursorArrow)
+		}
+		if p.barHot != old {
+			ab.Invalidate()
+			if hit.tip != "" {
+				wb := ab.BoundsPx()
+				sc := float32(ab.DPI()) / 96.0
+				anchor := image.Rect(
+					wb.Min.X+int(hit.rect.X*sc),
+					wb.Min.Y+int(hit.rect.Y*sc),
+					wb.Min.X+int(hit.rect.Right()*sc),
+					wb.Min.Y+int(hit.rect.Bottom()*sc),
+				)
+				widget.ShowPopupTooltip(anchor, hit.tip, hit.hk)
+			} else {
+				widget.HidePopupTooltip()
+			}
+		}
+	case host.EventMouseLeave:
+		p.barHot = ""
+		widget.HidePopupTooltip()
+		ab.Invalidate()
+	case host.EventMouseUp:
+		if ev.Button == host.ButtonRight {
+			p.setAnnotating(false)
+			return
+		}
+		if ev.Button != host.ButtonLeft {
+			return
+		}
+		for _, h := range p.barHits {
+			if !h.rect.Contains(ev.X, ev.Y) {
+				continue
+			}
+			if h.isColor {
+				p.annotColor = h.swatch
+				ab.Invalidate()
+				return
+			}
+			if h.tool != annotate.ToolNone {
+				if p.annotTool == h.tool {
+					p.annotTool = annotate.ToolNone
+				} else {
+					p.annotTool = h.tool
+				}
+				ab.Invalidate()
+				return
+			}
+			switch h.id {
+			case "w:2":
+				p.annotStroke = 2
+			case "w:4":
+				p.annotStroke = 4
+			case "w:8":
+				p.annotStroke = 8
+			case "undo":
+				if p.doc.Undo() {
+					p.bmpDirty = true
+					p.win.Invalidate()
+				}
+			case "redo":
+				if p.doc.Redo() {
+					p.bmpDirty = true
+					p.win.Invalidate()
+				}
+			case "clear":
+				p.doc.ClearAllUndoable()
+				p.bmpDirty = true
+				p.win.Invalidate()
+			case "copy":
+				p.copyPinContent(false, false)
+				p.showHUD("已复制贴图")
+			case "save":
+				if p.mgr.opts.OnOpenSave != nil {
+					if im := p.ExportImage(true); im != nil {
+						go p.mgr.opts.OnOpenSave(im)
+					}
+				}
+			case "done":
+				p.setAnnotating(false)
+				return
+			}
+			ab.Invalidate()
+			return
+		}
+	}
+}
+
+// SetThumbnailMode toggles Thumbnail / ROI Viewport mode (`R`) while resizing proportionally (no aspect stretch!).
 func (p *PinWindow) SetThumbnailMode(on bool) {
 	p.roiMode = on
 	if on && p.roiRect.Empty() && p.baseImg != nil {
@@ -400,12 +839,17 @@ func (p *PinWindow) SetThumbnailMode(on bool) {
 		p.roiRect = image.Rect(b.Dx()/4, b.Dy()/4, b.Dx()*3/4, b.Dy()*3/4)
 	}
 	p.bmpDirty = true
-	if p.win != nil {
+	if p.win != nil && !p.win.Closed() {
+		w, h := p.targetWindowPx()
+		b := p.win.BoundsPx()
+		p.inProgResize = true
+		p.win.SetBoundsPx(b.Min.X, b.Min.Y, w, h)
+		p.inProgResize = false
+		p.repositionCompanionBars()
 		p.win.Invalidate()
 	}
 }
 
-// ExportImage produces the current rendered image (transformed + annotated) or raw original.
 func (p *PinWindow) ExportImage(current bool) *image.NRGBA {
 	switch p.rec.Kind {
 	case KindWindow:
@@ -442,7 +886,8 @@ func (p *PinWindow) ExportImage(current bool) *image.NRGBA {
 	return nil
 }
 
-func (p *PinWindow) rerenderFormula(scale float32) {
+// rerenderFormula rasterizes math cleanly at the requested zoom without mutating unscaled rec.Width/Height (`PIN-1` fix!).
+func (p *PinWindow) rerenderFormula(scale float32, setBaseDims bool) {
 	if !native.Available() {
 		return
 	}
@@ -451,9 +896,9 @@ func (p *PinWindow) rerenderFormula(scale float32) {
 	if th.Dark {
 		fg = 0xF3F3F3FF
 	}
-	if ras, err := native.MathToBGRA(p.rec.TextBody, true, 32, max(1.0, scale), fg); err == nil && ras.Width > 0 && ras.Height > 0 {
-		// Add clean padding around formula
-		pad := 16
+	s := max(0.5, scale)
+	if ras, err := native.MathToBGRA(p.rec.TextBody, true, 32, s, fg); err == nil && ras.Width > 0 && ras.Height > 0 {
+		pad := max(8, int(math.Round(16.0*float64(s))))
 		w, h := ras.Width+pad*2, ras.Height+pad*2
 		img := image.NewNRGBA(image.Rect(0, 0, w, h))
 		bg := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
@@ -472,7 +917,6 @@ func (p *PinWindow) rerenderFormula(scale float32) {
 				}
 				do := (y+pad)*img.Stride + (x+pad)*4
 				a := float64(sa) / 255.0
-				// Premultiplied BGRA over opaque bg
 				img.Pix[do] = byte(min(255, int(float64(ras.Pix[so+2])+float64(bg.R)*(1-a))))
 				img.Pix[do+1] = byte(min(255, int(float64(ras.Pix[so+1])+float64(bg.G)*(1-a))))
 				img.Pix[do+2] = byte(min(255, int(float64(ras.Pix[so])+float64(bg.B)*(1-a))))
@@ -480,8 +924,10 @@ func (p *PinWindow) rerenderFormula(scale float32) {
 			}
 		}
 		p.baseImg = img
-		p.rec.Width = w
-		p.rec.Height = h
+		if setBaseDims {
+			p.rec.Width = w
+			p.rec.Height = h
+		}
 		p.bmpDirty = true
 	}
 }
@@ -509,7 +955,6 @@ func (p *PinWindow) loadDynamicFrames(path string) {
 		}
 		return
 	}
-	// Fallback single frame for static/WebP
 	if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
 		b := img.Bounds()
 		nrgba := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
@@ -519,48 +964,114 @@ func (p *PinWindow) loadDynamicFrames(path string) {
 	}
 }
 
-// ---------- Event Handling (All Built-in Pin Shortcuts & Mouse Bindings) ----------
+// ---------- Event Handling (All Built-in Pin Shortcuts, Right-Click Highlight Cancel & In-Place Annotate) ----------
+
+func (p *PinWindow) mapPinToBaseCoords(xDIP, yDIP float32) (float32, float32) {
+	if p.baseImg == nil || p.win == nil {
+		return xDIP, yDIP
+	}
+	wD, hD := max(1, p.win.WidthDIP()), max(1, p.win.HeightDIP())
+	src := p.baseImg.Bounds()
+	if p.roiMode && !p.roiRect.Empty() {
+		src = p.roiRect.Intersect(src)
+	}
+	bx := float32(src.Min.X) + (xDIP/wD)*float32(src.Dx())
+	by := float32(src.Min.Y) + (yDIP/hD)*float32(src.Dy())
+	return bx, by
+}
 
 func (p *PinWindow) handleEvent(ev host.Event) {
 	switch ev.Kind {
+	case host.EventResize:
+		if p.inProgResize || p.win == nil || p.win.Closed() {
+			return
+		}
+		if p.rec.Kind == KindColor || p.rec.Kind == KindFile || p.rec.Kind == KindText {
+			p.rec.Width = max(120, int(p.win.WidthDIP()))
+			p.rec.Height = max(48, int(p.win.HeightDIP()))
+			p.htmlDirty = true
+		} else if p.rec.Width > 0 {
+			baseW := p.rec.Width
+			if p.roiMode && !p.roiRect.Empty() {
+				baseW = p.roiRect.Dx()
+			}
+			p.rec.Zoom = max(0.15, min(8.0, float64(p.win.WidthPx())/float64(max(1, baseW))))
+			if p.rec.Kind == KindFormula {
+				p.rerenderFormula(float32(p.rec.Zoom), false)
+			}
+		}
+		p.repositionCompanionBars()
+		_ = p.mgr.store.SavePin(p.rec)
+		return
+
+	case host.EventMouseLeave:
+		p.hovered = false
+		p.hotRow = -1
+		p.win.Invalidate()
+		return
+
 	case host.EventMouseWheel:
 		step := 1
 		if ev.WheelDelta < 0 {
 			step = -1
+		}
+		if p.annotating && p.annotTool != annotate.ToolNone && !ev.Mods.Ctrl {
+			p.annotStroke = max(1, min(36, p.annotStroke+float32(step)))
+			p.showHUD(fmt.Sprintf("画笔粗细: %.0fpx", p.annotStroke))
+			if p.annotBar != nil {
+				p.annotBar.Invalidate()
+			}
+			return
+		}
+		if p.rec.Kind == KindText && p.rec.IgnoreFmt && !ev.Mods.Ctrl && !ev.Mods.Shift {
+			p.textScroll = max(0, p.textScroll-float32(step)*26)
+			p.win.Invalidate()
+			return
 		}
 		if ev.Mods.Ctrl {
 			p.adjustOpacity(float64(step*p.mgr.opts.OpacityStepPct) / 100.0)
 			return
 		}
 		pct := p.mgr.opts.ZoomStepPct
-		if ev.Mods.Alt {
+		if ev.Mods.Alt || ev.Mods.Shift {
 			pct = p.mgr.opts.FineZoomStepPct
 		}
-		p.adjustZoom(float64(step*pct) / 100.0)
+		p.adjustZoomAround(float64(step*pct)/100.0, ev.X, ev.Y)
 		return
 
 	case host.EventMouseDown:
 		if ev.Button == host.ButtonMiddle {
-			// Reset 100% <-> previous zoom/opacity
-			if math.Abs(p.rec.Zoom-1.0) > 0.01 || math.Abs(p.rec.Opacity-1.0) > 0.01 {
-				p.prevZoom, p.prevOpacity = p.rec.Zoom, p.rec.Opacity
+			if ev.Mods.Ctrl {
+				if math.Abs(p.rec.Zoom-1.0) > 0.01 || math.Abs(p.rec.Opacity-1.0) > 0.01 {
+					p.prevZoom, p.prevOpacity = p.rec.Zoom, p.rec.Opacity
+					p.setZoom(1.0)
+					p.rec.Opacity = 1.0
+					p.applyOpacity()
+					p.showHUD("已重置 100%")
+				} else if p.prevZoom > 0 {
+					p.setZoom(p.prevZoom)
+					p.rec.Opacity = p.prevOpacity
+					p.applyOpacity()
+				}
+				return
+			}
+			if p.rec.Kind == KindImage {
+				p.SetThumbnailMode(!p.roiMode)
+			} else if math.Abs(p.rec.Zoom-1.0) > 0.01 {
 				p.setZoom(1.0)
-				p.rec.Opacity = 1.0
-				p.applyOpacity()
-			} else if p.prevZoom > 0 {
-				p.setZoom(p.prevZoom)
-				p.rec.Opacity = p.prevOpacity
-				p.applyOpacity()
+				p.showHUD("缩放: 100%")
 			}
 			return
 		}
 		if ev.Button == host.ButtonRight {
+			if ev.Mods.Alt && p.rec.Kind == KindImage {
+				p.setAnnotating(!p.annotating)
+				return
+			}
 			if ev.Mods.Shift && p.rec.Kind == KindImage && p.mgr.opts.OnOCR != nil {
 				go p.mgr.opts.OnOCR(p.ExportImage(true))
 				return
 			}
-			p.roiDragging = true
-			p.roiStartX, p.roiStartY = ev.X, ev.Y
 			return
 		}
 		if ev.Button == host.ButtonLeft {
@@ -569,9 +1080,38 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				p.win.Invalidate()
 				return
 			}
-			// Blitz rich text selection if selectable and Alt is NOT held
-			if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && !ev.Mods.Alt {
-				_ = p.htmlSess.Pointer(native.PointerDown, int32(ev.X), int32(ev.Y), 1, 0)
+			// Alt+LeftDrag selects Thumbnail ROI region cleanly (never clashes with right-click!)
+			if ev.Mods.Alt && p.rec.Kind == KindImage && !p.annotating && p.baseImg != nil {
+				p.roiDragging = true
+				p.roiStartX, p.roiStartY = ev.X, ev.Y
+				p.roiCurX, p.roiCurY = ev.X, ev.Y
+				p.win.SetCapture()
+				return
+			}
+			// In-place annotation drawing!
+			if p.annotating && p.annotTool != annotate.ToolNone && !ev.Mods.Alt {
+				p.startPinAnnotation(ev.X, ev.Y)
+				return
+			}
+			// Color Pin: click any format row to copy directly!
+			if p.rec.Kind == KindColor && ev.Y >= 104 {
+				entries := colorpick.ColorPinCopyEntries(p.parsedColor)
+				rows := []struct{ lbl, val string }{
+					{"RGB", entries[0].Value},
+					{"HSV", entries[2].Value},
+					{"HSL", entries[3].Value},
+					{"HEX", entries[6].Value},
+				}
+				idx := int((ev.Y - 104) / 22)
+				if idx >= 0 && idx < len(rows) {
+					_ = winclip.SetText(context.Background(), rows[idx].val, winclip.WriteOptions{})
+					p.showHUD("已复制 " + rows[idx].val)
+					return
+				}
+			}
+			// Rich Text Pin: top 22 DIP grip header always drags the window; body selects text when textSelect is true!
+			if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && !ev.Mods.Alt && ev.Y > 22 {
+				_ = p.htmlSess.Pointer(native.PointerDown, int32(ev.X), int32(ev.Y-22), 1, 0)
 				p.htmlDirty = true
 				p.win.Invalidate()
 				return
@@ -591,6 +1131,17 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 		}
 
 	case host.EventMouseMove:
+		wasHov := p.hovered
+		p.hovered = true
+		if p.annotDraw && p.annotDraft != nil {
+			p.movePinAnnotation(ev.X, ev.Y, ev.Mods.Shift)
+			return
+		}
+		if p.roiDragging {
+			p.roiCurX, p.roiCurY = ev.X, ev.Y
+			p.win.Invalidate()
+			return
+		}
 		if p.dragging {
 			cur := host.CursorPos()
 			nx := p.dragWinX + (cur.X - p.dragCurX)
@@ -599,7 +1150,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			p.dragLastCurX = cur.X
 			p.win.SetPosition(nx, ny)
 			p.rec.X, p.rec.Y = nx, ny
-			// Shake-to-hide-others detection (rapid horizontal reversals within 650ms)
+			p.repositionCompanionBars()
 			if absI(stepX) >= 10 {
 				dir := 1
 				if stepX < 0 {
@@ -621,42 +1172,117 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			}
 			return
 		}
-		if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect {
-			_ = p.htmlSess.Pointer(native.PointerMove, int32(ev.X), int32(ev.Y), 0, 0)
+		if p.annotating && p.annotTool != annotate.ToolNone {
+			p.win.SetCursor(host.CursorCross)
+		} else if p.rec.Kind == KindColor && ev.Y >= 104 {
+			idx := int((ev.Y - 104) / 22)
+			if idx != p.hotRow {
+				p.hotRow = idx
+				p.win.Invalidate()
+			}
+			p.win.SetCursor(host.CursorHand)
+		} else {
+			if p.hotRow != -1 {
+				p.hotRow = -1
+				p.win.Invalidate()
+			}
+			p.win.SetCursor(host.CursorArrow)
+		}
+		if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && ev.Y > 22 {
+			_ = p.htmlSess.Pointer(native.PointerMove, int32(ev.X), int32(ev.Y-22), 0, 0)
+		}
+		if !wasHov {
+			p.win.Invalidate()
 		}
 
 	case host.EventMouseUp:
 		if ev.Button == host.ButtonLeft {
+			if p.annotDraw {
+				p.annotDraw = false
+				p.annotDraft = nil
+				p.win.ReleaseCapture()
+				p.bmpDirty = true
+				p.win.Invalidate()
+				return
+			}
+			if p.roiDragging {
+				p.roiDragging = false
+				p.win.ReleaseCapture()
+				if p.baseImg != nil && math.Hypot(float64(ev.X-p.roiStartX), float64(ev.Y-p.roiStartY)) > 10 {
+					bx0, by0 := p.mapPinToBaseCoords(min(p.roiStartX, ev.X), min(p.roiStartY, ev.Y))
+					bx1, by1 := p.mapPinToBaseCoords(max(p.roiStartX, ev.X), max(p.roiStartY, ev.Y))
+					p.roiRect = image.Rect(int(bx0), int(by0), int(bx1), int(by1))
+					p.SetThumbnailMode(true)
+				}
+				p.win.Invalidate()
+				return
+			}
 			if p.dragging {
 				p.dragging = false
 				p.win.ReleaseCapture()
 				_ = p.mgr.store.SavePin(p.rec)
-			} else if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect {
-				_ = p.htmlSess.Pointer(native.PointerUp, int32(ev.X), int32(ev.Y), 0, 0)
+			} else if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && ev.Y > 22 {
+				_ = p.htmlSess.Pointer(native.PointerUp, int32(ev.X), int32(ev.Y-22), 0, 0)
 				p.htmlDirty = true
 				p.win.Invalidate()
 			}
 		}
 		if ev.Button == host.ButtonRight {
-			wasDrag := p.roiDragging && (math.Hypot(float64(ev.X-p.roiStartX), float64(ev.Y-p.roiStartY)) > 12)
-			p.roiDragging = false
-			if wasDrag && p.baseImg != nil {
-				// Define Thumbnail/ROI slice via right-drag!
-				w, h := p.win.WidthDIP(), p.win.HeightDIP()
-				bw, bh := float32(p.baseImg.Bounds().Dx()), float32(p.baseImg.Bounds().Dy())
-				x0, x1 := min(p.roiStartX, ev.X), max(p.roiStartX, ev.X)
-				y0, y1 := min(p.roiStartY, ev.Y), max(p.roiStartY, ev.Y)
-				p.roiRect = image.Rect(int(x0*bw/w), int(y0*bh/h), int(x1*bw/w), int(y1*bh/h))
-				p.roiMode = true
-				p.bmpDirty = true
+			if ev.Mods.Alt || ev.Mods.Shift {
+				return
+			}
+			// 4-Level Right-Click Cancellation on Pin Windows:
+			// 1. Annotating -> cancel active stroke -> deselect active tool -> close external annotation toolbar
+			if p.annotating {
+				if p.annotDraw {
+					p.annotDraw = false
+					p.annotDraft = nil
+					p.win.ReleaseCapture()
+					_ = p.doc.Undo()
+					p.bmpDirty = true
+					p.win.Invalidate()
+					return
+				}
+				if p.annotTool != annotate.ToolNone {
+					p.annotTool = annotate.ToolNone
+					p.win.SetCursor(host.CursorArrow)
+					if p.annotBar != nil {
+						p.annotBar.Invalidate()
+					}
+				} else {
+					p.setAnnotating(false)
+				}
+				return
+			}
+			// 2. Locked -> unlock cleanly
+			if p.rec.Locked {
+				p.rec.Locked = false
+				p.syncWindowChrome()
+				_ = p.mgr.store.SavePin(p.rec)
+				p.showHUD("已解锁")
+				return
+			}
+			// 3. Default / Active Highlight -> right-click cancels the highlight border cleanly!
+			if p.highlighted || p.mgr.selectedIDs[p.rec.ID] {
+				p.highlighted = false
+				delete(p.mgr.selectedIDs, p.rec.ID)
 				p.win.Invalidate()
 				return
 			}
+			// 4. Already un-highlighted -> open rich Fluent Context Menu!
 			p.showContextMenu(ev.X, ev.Y)
 		}
 
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft {
+			if p.annotating {
+				return
+			}
+			if p.rec.Kind == KindFile && len(p.rec.Files) > 0 {
+				idx := min(len(p.rec.Files)-1, max(0, int((ev.Y-10)/26)))
+				_ = exec.Command("cmd", "/c", "start", "", p.rec.Files[idx]).Start()
+				return
+			}
 			if ev.Mods.Shift {
 				p.SetThumbnailMode(!p.roiMode)
 				return
@@ -669,17 +1295,124 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 	}
 }
 
+func (p *PinWindow) startPinAnnotation(xDIP, yDIP float32) {
+	bx, by := p.mapPinToBaseCoords(xDIP, yDIP)
+	col := p.annotColor
+	if p.annotTool == annotate.ToolHighlighter {
+		pal := annotate.DefaultHighlighterPalette()
+		found := false
+		for _, hc := range pal {
+			if hc == col {
+				found = true
+				break
+			}
+		}
+		if !found {
+			col = pal[0]
+			p.annotColor = col
+		}
+	}
+	it := &annotate.Item{
+		Tool:            p.annotTool,
+		Color:           col,
+		Opacity:         1,
+		Start:           annotate.Pt{X: bx, Y: by},
+		End:             annotate.Pt{X: bx, Y: by},
+		Rect:            annotate.RectF{X: bx, Y: by, W: 0, H: 0},
+		StrokeWidth:     p.annotStroke,
+		GeoShape:        annotate.ShapeRect,
+		ArrowShape:      annotate.ArrowSolid,
+		RoundJoin:       true,
+		RoundCap:        true,
+		SmoothStroke:    true,
+		HighlighterMode: annotate.HighlighterLine,
+		Blend:           annotate.BlendMultiply,
+		SerialFormat:    annotate.SerialArabic,
+		SerialStyle:     annotate.SerialSolidCircle,
+		SerialNumber:    len(p.doc.Items) + 1,
+		SerialSize:      28,
+		MosaicMode:      annotate.MosaicPixelate,
+		MosaicBrush:     true,
+		MosaicStrength:  16,
+		EraserBrush:     true,
+	}
+	switch p.annotTool {
+	case annotate.ToolPencil, annotate.ToolHighlighter, annotate.ToolMosaic, annotate.ToolEraser:
+		it.Points = []annotate.Pt{{X: bx, Y: by}}
+		if p.annotTool == annotate.ToolHighlighter {
+			it.StrokeWidth = max(16, p.annotStroke*4)
+		} else if p.annotTool == annotate.ToolMosaic || p.annotTool == annotate.ToolEraser {
+			it.StrokeWidth = max(14, p.annotStroke*3.5)
+		}
+	case annotate.ToolBrokenLine:
+		it.Points = []annotate.Pt{{X: bx, Y: by}, {X: bx, Y: by}}
+		it.SmoothStroke = false
+	case annotate.ToolText:
+		it.Text = "标注"
+		it.FontName = "Microsoft YaHei UI"
+		it.FontSize = max(16, p.annotStroke*5)
+		it.Rect = annotate.RectF{X: bx, Y: by, W: 120, H: it.FontSize * 1.5}
+	}
+	p.doc.Add(it)
+	p.annotDraft = it
+	p.annotDraw = p.annotTool != annotate.ToolText && p.annotTool != annotate.ToolSerial
+	if p.annotDraw {
+		p.win.SetCapture()
+	}
+	p.bmpDirty = true
+	p.win.Invalidate()
+	if p.annotBar != nil {
+		p.annotBar.Invalidate()
+	}
+}
+
+func (p *PinWindow) movePinAnnotation(xDIP, yDIP float32, shift bool) {
+	if p.annotDraft == nil {
+		return
+	}
+	bx, by := p.mapPinToBaseCoords(xDIP, yDIP)
+	it := p.annotDraft
+	switch it.Tool {
+	case annotate.ToolPencil, annotate.ToolHighlighter, annotate.ToolMosaic, annotate.ToolEraser:
+		it.Points = append(it.Points, annotate.Pt{X: bx, Y: by})
+		it.End = annotate.Pt{X: bx, Y: by}
+	case annotate.ToolBrokenLine:
+		if len(it.Points) >= 2 {
+			it.Points[len(it.Points)-1] = annotate.Pt{X: bx, Y: by}
+		}
+	case annotate.ToolArrow:
+		it.End = annotate.Pt{X: bx, Y: by}
+	default:
+		w, h := bx-it.Start.X, by-it.Start.Y
+		if shift {
+			m := float32(math.Max(math.Abs(float64(w)), math.Abs(float64(h))))
+			if w < 0 {
+				w = -m
+			} else {
+				w = m
+			}
+			if h < 0 {
+				h = -m
+			} else {
+				h = m
+			}
+		}
+		it.Rect = annotate.RectF{X: it.Start.X, Y: it.Start.Y, W: w, H: h}
+	}
+	p.bmpDirty = true
+	p.win.Invalidate()
+}
+
 func (p *PinWindow) handleKeyDown(ev host.Event) {
 	vk := ev.VK
-	// Dynamic Pin overrides Space, Arrows, and R!
 	if p.rec.Kind == KindDynamic {
 		switch vk {
-		case 0x20: // Space -> Play/Pause
+		case 0x20:
 			p.playing = !p.playing
 			p.lastTick = time.Now()
 			p.win.Invalidate()
 			return
-		case 0x25: // Left -> Prev frame
+		case 0x25:
 			p.playing = false
 			if len(p.frames) > 0 {
 				p.frameIdx = (p.frameIdx + len(p.frames) - 1) % len(p.frames)
@@ -687,7 +1420,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 				p.win.Invalidate()
 			}
 			return
-		case 0x27: // Right -> Next frame
+		case 0x27:
 			p.playing = false
 			if len(p.frames) > 0 {
 				p.frameIdx = (p.frameIdx + 1) % len(p.frames)
@@ -695,29 +1428,67 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 				p.win.Invalidate()
 			}
 			return
-		case 0x26: // Up -> Speed * 1.5 (max 8x)
+		case 0x26:
 			p.playSpeed = min(8.0, p.playSpeed*1.5)
+			p.showHUD(fmt.Sprintf("倍速 %.1fx", p.playSpeed))
 			return
-		case 0x28: // Down -> Speed * 2/3 (min 0.1x)
+		case 0x28:
 			p.playSpeed = max(0.1, p.playSpeed*2.0/3.0)
+			p.showHUD(fmt.Sprintf("倍速 %.1fx", p.playSpeed))
 			return
 		case 'R':
 			p.playSpeed = 1.0
+			p.showHUD("倍速 1.0x")
 			return
 		}
 	}
 
 	switch vk {
-	case 0x1B: // Esc -> Close (Shift+Esc -> Destroy)
+	case 0x1B: // Esc
+		if p.annotating {
+			p.setAnnotating(false)
+			return
+		}
 		if ev.Mods.Shift {
 			p.Destroy()
 		} else {
 			p.CloseToHistory()
 		}
+	case 'Z':
+		if ev.Mods.Ctrl {
+			if p.doc.Undo() {
+				p.bmpDirty = true
+				p.win.Invalidate()
+				if p.annotBar != nil {
+					p.annotBar.Invalidate()
+				}
+			}
+			return
+		}
+	case 'Y':
+		if ev.Mods.Ctrl {
+			if p.doc.Redo() {
+				p.bmpDirty = true
+				p.win.Invalidate()
+				if p.annotBar != nil {
+					p.annotBar.Invalidate()
+				}
+			}
+			return
+		}
+		p.rec.Shadow = !p.rec.Shadow
+		p.syncWindowChrome()
+		_ = p.mgr.store.SavePin(p.rec)
+		p.win.Invalidate()
 	case 'W':
 		if ev.Mods.Ctrl {
 			p.CloseToHistory()
+			return
 		}
+		p.rec.Shadow = !p.rec.Shadow
+		p.syncWindowChrome()
+		_ = p.mgr.store.SavePin(p.rec)
+		p.win.Invalidate()
 	case 'D':
 		if ev.Mods.Ctrl {
 			p.Destroy()
@@ -727,17 +1498,33 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 			p.decodeQRAndCopy()
 		}
 	case 'T':
+		if ev.Mods.Ctrl && ev.Mods.Shift {
+			p.SetClickThrough(!p.clickThrough)
+			return
+		}
 		p.rec.TopMost = !p.rec.TopMost
 		p.win.SetTopMost(p.rec.TopMost)
 		_ = p.mgr.store.SavePin(p.rec)
+		if p.rec.TopMost {
+			p.showHUD("已置顶")
+		} else {
+			p.showHUD("已取消置顶")
+		}
 	case 'L':
 		p.rec.Locked = !p.rec.Locked
+		p.syncWindowChrome()
 		_ = p.mgr.store.SavePin(p.rec)
-		p.win.Invalidate()
-	case 'Y':
-		p.rec.Shadow = !p.rec.Shadow
-		_ = p.mgr.store.SavePin(p.rec)
-		p.win.Invalidate()
+		if p.rec.Locked {
+			p.showHUD("已锁定 (右键解锁)")
+		} else {
+			p.showHUD("已解锁")
+		}
+	case 'A':
+		if p.rec.Kind == KindImage {
+			p.rec.AlphaMode = AlphaMode((int(p.rec.AlphaMode) + 1) % 3)
+			_ = p.mgr.store.SavePin(p.rec)
+			p.win.Invalidate()
+		}
 	case 'B':
 		p.SetHidden(true)
 	case 'V':
@@ -767,36 +1554,20 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		}
 	case 'P':
 		if p.rec.Kind == KindWindow && p.liveMirror != nil {
-			// Freeze live window pin into static Image Pin preserving exact pos/zoom/opacity!
 			if snap := p.liveMirror.snapshot(); snap != nil {
 				b := p.win.BoundsPx()
 				_ = p.mgr.PinImage(snap, capture.Rect{Left: b.Min.X, Top: b.Min.Y, Right: b.Max.X, Bottom: b.Max.Y}, nil)
 				p.Destroy()
 			}
 		}
-	case 0x20: // Space -> Open annotation editor on image pin
+	case 0x20: // Space -> Toggle in-place floating icon annotation bar!
 		if p.rec.Kind == KindImage && p.baseImg != nil {
-			_, _ = annotate.OpenImageEditor(annotate.EditorOptions{
-				Title:  "标注贴图 · SnipGlyph",
-				Base:   p.baseImg,
-				Doc:    p.doc,
-				OnCopy: func(img *image.NRGBA) { _ = winclip.SetImage(context.Background(), img, true) },
-				OnSave: func(img *image.NRGBA) {
-					if p.mgr.opts.OnOpenSave != nil {
-						p.mgr.opts.OnOpenSave(img)
-					}
-				},
-				OnPin: func(base *image.NRGBA, doc *annotate.Document) {
-					p.doc = doc
-					p.bmpDirty = true
-					host.Post(func() { p.win.Invalidate() })
-				},
-				OnDocOCR: p.mgr.opts.OnDocOCR,
-			})
+			p.setAnnotating(!p.annotating)
 		}
 	case 'C':
 		if ev.Mods.Ctrl {
 			p.copyPinContent(ev.Mods.Shift, ev.Mods.Alt)
+			p.showHUD("已复制")
 		} else if ev.Mods.Shift && p.mgr.opts.OnOCR != nil {
 			if im := p.ExportImage(true); im != nil {
 				go p.mgr.opts.OnOCR(im)
@@ -815,28 +1586,33 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 			if im := p.ExportImage(true); im != nil {
 				go p.mgr.opts.OnTableOCR(im)
 			}
+		} else if p.rec.Kind == KindImage {
+			p.decodeQRAndCopy()
 		}
-	case 0xDB: // '[' Opacity -10%
+	case 0xBB, 0x6B: // '+'
+		p.adjustZoom(0.10)
+	case 0xBD, 0x6D: // '-'
+		p.adjustZoom(-0.10)
+	case 0xDB: // '['
 		p.adjustOpacity(-0.10)
-	case 0xDD: // ']' Opacity +10%
+	case 0xDD: // ']'
 		p.adjustOpacity(+0.10)
-	// Image / Window Pin processing shortcuts 1..8, 0
 	case '1':
 		p.rec.Transform.Rot90 = (p.rec.Transform.Rot90 + 1) % 4
 		p.bmpDirty = true
-		p.win.Invalidate()
+		p.showHUD("顺时针旋转 90°")
 	case '2':
 		p.rec.Transform.Rot90 = (p.rec.Transform.Rot90 + 3) % 4
 		p.bmpDirty = true
-		p.win.Invalidate()
+		p.showHUD("逆时针旋转 90°")
 	case '3':
 		p.rec.Transform.FlipH = !p.rec.Transform.FlipH
 		p.bmpDirty = true
-		p.win.Invalidate()
+		p.showHUD("水平翻转")
 	case '4':
 		p.rec.Transform.FlipV = !p.rec.Transform.FlipV
 		p.bmpDirty = true
-		p.win.Invalidate()
+		p.showHUD("垂直翻转")
 	case '5':
 		if p.rec.Kind != KindWindow {
 			p.rec.Transform.Grayscale = !p.rec.Transform.Grayscale
@@ -862,13 +1638,25 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 			p.win.Invalidate()
 		}
 	case '0':
+		if ev.Mods.Ctrl {
+			p.setZoom(1.0)
+			p.showHUD("缩放: 100%")
+			return
+		}
 		p.rec.Transform = TransformState{}
 		p.rec.Opacity = p.mgr.opts.DefaultOpacity
 		p.applyOpacity()
 		p.bmpDirty = true
 		p.win.Invalidate()
-	// Arrow key 1px window move
 	case 0x25, 0x26, 0x27, 0x28:
+		if ev.Mods.Ctrl && (vk == 0x26 || vk == 0x28) {
+			if vk == 0x26 {
+				p.adjustOpacity(+0.05)
+			} else {
+				p.adjustOpacity(-0.05)
+			}
+			return
+		}
 		if !p.rec.Locked {
 			dx, dy := 0, 0
 			switch vk {
@@ -884,33 +1672,70 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 			b := p.win.BoundsPx()
 			p.win.SetPosition(b.Min.X+dx, b.Min.Y+dy)
 			p.rec.X, p.rec.Y = b.Min.X+dx, b.Min.Y+dy
+			p.repositionCompanionBars()
 		}
 	}
 }
 
 func (p *PinWindow) adjustZoom(delta float64) {
 	p.setZoom(p.rec.Zoom + delta)
+	p.showHUD(fmt.Sprintf("缩放: %d%%", int(math.Round(p.rec.Zoom*100))))
+}
+
+func (p *PinWindow) adjustZoomAround(delta float64, xDIP, yDIP float32) {
+	if p.win == nil || p.win.Closed() {
+		return
+	}
+	oldB := p.win.BoundsPx()
+	sc := float32(p.win.DPI()) / 96.0
+	relX := float64(xDIP*sc) / float64(max(1, oldB.Dx()))
+	relY := float64(yDIP*sc) / float64(max(1, oldB.Dy()))
+
+	z := max(0.15, min(8.0, p.rec.Zoom+delta))
+	p.rec.Zoom = z
+	if p.rec.Kind == KindFormula {
+		p.rerenderFormula(float32(z), false)
+	}
+	nw, nh := p.targetWindowPx()
+	curX := oldB.Min.X + int(math.Round(relX*float64(oldB.Dx())))
+	curY := oldB.Min.Y + int(math.Round(relY*float64(oldB.Dy())))
+	nx := curX - int(math.Round(relX*float64(nw)))
+	ny := curY - int(math.Round(relY*float64(nh)))
+
+	p.inProgResize = true
+	p.win.SetBoundsPx(nx, ny, nw, nh)
+	p.inProgResize = false
+	p.rec.X, p.rec.Y = nx, ny
+	if p.liveMirror != nil {
+		p.liveMirror.update(nw, nh, byte(p.rec.Opacity*255), true)
+	}
+	p.repositionCompanionBars()
+	p.showHUD(fmt.Sprintf("缩放: %d%%", int(math.Round(z*100))))
+	_ = p.mgr.store.SavePin(p.rec)
 }
 
 func (p *PinWindow) setZoom(z float64) {
 	z = max(0.15, min(8.0, z))
 	p.rec.Zoom = z
 	if p.rec.Kind == KindFormula {
-		p.rerenderFormula(float32(z))
+		p.rerenderFormula(float32(z), false)
 	}
-	w := max(48, int(math.Round(float64(p.rec.Width)*z)))
-	h := max(36, int(math.Round(float64(p.rec.Height)*z)))
+	w, h := p.targetWindowPx()
 	b := p.win.BoundsPx()
+	p.inProgResize = true
 	p.win.SetBoundsPx(b.Min.X, b.Min.Y, w, h)
+	p.inProgResize = false
 	if p.liveMirror != nil {
 		p.liveMirror.update(w, h, byte(p.rec.Opacity*255), true)
 	}
+	p.repositionCompanionBars()
 	_ = p.mgr.store.SavePin(p.rec)
 }
 
 func (p *PinWindow) adjustOpacity(delta float64) {
 	p.rec.Opacity = max(0.10, min(1.0, p.rec.Opacity+delta))
 	p.applyOpacity()
+	p.showHUD(fmt.Sprintf("不透明度: %d%%", int(math.Round(p.rec.Opacity*100))))
 	_ = p.mgr.store.SavePin(p.rec)
 }
 
@@ -923,13 +1748,10 @@ func (p *PinWindow) copyPinContent(plainOnly, htmlOnly bool) {
 			_ = winclip.SetImage(ctx, im, true)
 		}
 	case KindDynamic:
-		// Dual-format copy: current frame bitmap + animated file path!
 		if im := p.ExportImage(true); im != nil {
 			_ = winclip.SetImageAndFile(ctx, im, p.rec.BlobPath)
 		}
-	case KindColor:
-		_ = winclip.SetText(ctx, p.rec.TextBody, winclip.WriteOptions{})
-	case KindFormula:
+	case KindColor, KindFormula:
 		_ = winclip.SetText(ctx, p.rec.TextBody, winclip.WriteOptions{})
 	case KindFile:
 		_ = winclip.SetFiles(ctx, p.rec.Files)
@@ -964,34 +1786,45 @@ func (p *PinWindow) decodeQRAndCopy() {
 
 func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
 	var items []widget.MenuItem
-	add := func(lbl string, fn func()) { items = append(items, widget.MenuItem{Text: lbl, OnClick: fn}) }
+	add := func(lbl, sc string, ic icons.ID, fn func()) {
+		items = append(items, widget.MenuItem{Text: lbl, Shortcut: sc, Icon: ic, OnClick: fn})
+	}
+	checkLbl := func(on bool, lbl string) string {
+		if on {
+			return "✓ " + lbl
+		}
+		return lbl
+	}
 	sep := func() { items = append(items, widget.MenuItem{Separator: true}) }
 
 	switch p.rec.Kind {
 	case KindColor:
 		for _, e := range colorpick.ColorPinCopyEntries(p.parsedColor) {
 			val := e.Value
-			add("复制 "+e.Label, func() { _ = winclip.SetText(context.Background(), val, winclip.WriteOptions{}) })
+			add("复制 "+e.Label+"  ("+val+")", "", icons.Copy, func() {
+				_ = winclip.SetText(context.Background(), val, winclip.WriteOptions{})
+				p.showHUD("已复制 " + val)
+			})
 		}
 		sep()
 	case KindFormula:
-		add("复制为 LaTeX 代码", func() { _ = winclip.SetText(context.Background(), p.rec.TextBody, winclip.WriteOptions{}) })
-		add("复制为 MathML 公式", func() {
+		add("复制为 LaTeX 代码", "Ctrl+C", icons.Copy, func() { _ = winclip.SetText(context.Background(), p.rec.TextBody, winclip.WriteOptions{}) })
+		add("复制为 MathML 公式", "", icons.Formula, func() {
 			if mml, err := native.ConvertMath(p.rec.TextBody, native.MathML, true); err == nil {
 				_ = winclip.SetText(context.Background(), mml, winclip.WriteOptions{})
 			}
 		})
-		add("复制为 Typst", func() {
+		add("复制为 Typst", "", icons.Text, func() {
 			if ty, err := native.ConvertMath(p.rec.TextBody, native.MathTypst, true); err == nil {
 				_ = winclip.SetText(context.Background(), ty, winclip.WriteOptions{})
 			}
 		})
-		add("复制为 AsciiMath", func() {
+		add("复制为 AsciiMath", "", icons.Text, func() {
 			if am, err := native.ConvertMath(p.rec.TextBody, native.AsciiMath, true); err == nil {
 				_ = winclip.SetText(context.Background(), am, winclip.WriteOptions{})
 			}
 		})
-		add("打开 Word 文档 (OMML)", func() {
+		add("在 Word 中打开 (OMML)", "", icons.Document, func() {
 			if omml, err := native.ConvertMath(p.rec.TextBody, native.MathOMML, true); err == nil {
 				if docx, err := BuildDOCXWithOMML(omml); err == nil {
 					if tmp, err := os.CreateTemp("", "snipglyph-formula-*.docx"); err == nil {
@@ -1003,7 +1836,7 @@ func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
 				}
 			}
 		})
-		add("另存为 SVG", func() {
+		add("另存为 SVG", "", icons.Save, func() {
 			if svg, err := native.MathToSVG(p.rec.TextBody, true, 36, 0x111111FF); err == nil {
 				if path, ok, _ := save.ShowClassicSaveDialog("", "formula.svg"); ok {
 					_ = os.WriteFile(path, []byte(svg), 0o644)
@@ -1014,43 +1847,66 @@ func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
 	case KindFile:
 		if len(p.rec.Files) > 0 {
 			first := p.rec.Files[0]
-			add("打开", func() { _ = exec.Command("cmd", "/c", "start", "", first).Start() })
-			add("复制所有文件", func() { _ = winclip.SetFiles(context.Background(), p.rec.Files) })
-			add("复制所有文件路径", func() { _ = winclip.SetText(context.Background(), strings.Join(p.rec.Files, "\n"), winclip.WriteOptions{}) })
-			add("在资源管理器中查看", func() { save.RevealInExplorer(first) })
+			add("打开文件", "双击", icons.File, func() { _ = exec.Command("cmd", "/c", "start", "", first).Start() })
+			add("复制所有文件", "Ctrl+C", icons.Copy, func() { _ = winclip.SetFiles(context.Background(), p.rec.Files) })
+			add("复制所有文件路径", "", icons.Clipboard, func() { _ = winclip.SetText(context.Background(), strings.Join(p.rec.Files, "\n"), winclip.WriteOptions{}) })
+			add("在资源管理器中显示", "", icons.Folder, func() { save.RevealInExplorer(first) })
 			sep()
 		}
 	case KindDynamic:
-		status := fmt.Sprintf("速度: %.1fx · 帧: %d/%d", p.playSpeed, p.frameIdx+1, max(1, len(p.frames)))
-		add(status, func() {})
-		add("播放 / 暂停 (Space)", func() { p.playing = !p.playing; p.win.Invalidate() })
-		add("复制动图/当前帧", func() { p.copyPinContent(false, false) })
+		status := fmt.Sprintf("倍速: %.1fx · 帧: %d/%d", p.playSpeed, p.frameIdx+1, max(1, len(p.frames)))
+		items = append(items, widget.MenuItem{Text: status, Disabled: true})
+		ic := icons.Pause
+		if !p.playing {
+			ic = icons.Play
+		}
+		add("播放 / 暂停", "Space", ic, func() { p.playing = !p.playing; p.win.Invalidate() })
+		add("复制动图与当前帧", "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false) })
 		sep()
 	case KindWindow:
-		add("转换为图像贴图 (P)", func() { p.handleKeyDown(host.Event{VK: 'P'}) })
+		add("冻结转为静态图像贴图", "P", icons.Image, func() { p.handleKeyDown(host.Event{VK: 'P'}) })
 		sep()
 	default:
-		add("复制 (Ctrl+C)", func() { p.copyPinContent(false, false) })
+		add("复制内容", "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false); p.showHUD("已复制") })
 		if p.rec.Kind == KindImage {
-			add("保存图像 (Ctrl+S)", func() {
+			add("保存图像...", "Ctrl+S", icons.Save, func() {
 				if p.mgr.opts.OnOpenSave != nil {
 					go p.mgr.opts.OnOpenSave(p.ExportImage(true))
 				}
 			})
-			add("标注 (Space)", func() { p.handleKeyDown(host.Event{VK: 0x20}) })
-			add("识别文字 (Shift+C)", func() {
+			add(checkLbl(p.annotating, "贴图标注工具栏"), "Space", icons.Pencil, func() { p.setAnnotating(!p.annotating) })
+			add("打开独立标注编辑器...", "", icons.ImageEditor, func() {
+				_, _ = annotate.OpenImageEditor(annotate.EditorOptions{
+					Title:  "标注贴图 · SnipGlyph",
+					Base:   p.baseImg,
+					Doc:    p.doc,
+					OnCopy: func(img *image.NRGBA) { _ = winclip.SetImage(context.Background(), img, true) },
+					OnSave: func(img *image.NRGBA) {
+						if p.mgr.opts.OnOpenSave != nil {
+							p.mgr.opts.OnOpenSave(img)
+						}
+					},
+					OnPin: func(_ *image.NRGBA, doc *annotate.Document) {
+						p.doc = doc
+						p.bmpDirty = true
+						host.Post(func() { p.win.Invalidate() })
+					},
+					OnDocOCR: p.mgr.opts.OnDocOCR,
+				})
+			})
+			add("识别文字 (OCR)", "Shift+C", icons.OCR, func() {
 				if p.mgr.opts.OnOCR != nil {
 					go p.mgr.opts.OnOCR(p.ExportImage(true))
 				}
 			})
-			add("翻译 (Ctrl+Q)", func() {
+			add("截图翻译", "Ctrl+Q", icons.Translate, func() {
 				if p.mgr.opts.OnTranslate != nil {
 					go p.mgr.opts.OnTranslate(p.ExportImage(true), "")
 				}
 			})
-			add("打开拼图窗口 (Alt+D)", func() { p.mgr.openStitchForSelection(p) })
+			add("送入拼图工作台", "Alt+D", icons.Stitch, func() { p.mgr.openStitchForSelection(p) })
 			if p.roiMode {
-				add("裁剪贴图 (压平标注)", func() {
+				add("应用裁剪并压平标注", "", icons.Crop, func() {
 					if cropped := p.ExportImage(true); cropped != nil {
 						p.baseImg = cropped
 						p.doc = annotate.NewDocument()
@@ -1063,8 +1919,8 @@ func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
 				})
 			}
 		} else if p.rec.Kind == KindText {
-			add("忽略/保留格式 (F)", func() { p.rec.IgnoreFmt = !p.rec.IgnoreFmt; p.win.Invalidate() })
-			add("翻译", func() {
+			add(checkLbl(p.rec.IgnoreFmt, "纯文本模式 (忽略格式)"), "F", icons.Text, func() { p.rec.IgnoreFmt = !p.rec.IgnoreFmt; p.win.Invalidate() })
+			add("翻译文本", "", icons.Translate, func() {
 				if p.mgr.opts.OnTranslate != nil {
 					go p.mgr.opts.OnTranslate(nil, p.rec.TextBody)
 				}
@@ -1073,17 +1929,19 @@ func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
 		sep()
 	}
 
-	add("窗口置顶 (T)", func() { p.handleKeyDown(host.Event{VK: 'T'}) })
-	add("锁定 (L)", func() { p.handleKeyDown(host.Event{VK: 'L'}) })
-	add("鼠标穿透", func() { p.SetClickThrough(!p.clickThrough) })
+	add(checkLbl(p.highlighted, "高亮边框"), "右键取消", icons.Rect, func() { p.highlighted = !p.highlighted; p.win.Invalidate() })
+	add(checkLbl(p.rec.Shadow, "窗口阴影"), "W", icons.ShadowEffect, func() { p.handleKeyDown(host.Event{VK: 'W'}) })
+	add(checkLbl(p.rec.TopMost, "窗口置顶"), "T", icons.Topmost, func() { p.handleKeyDown(host.Event{VK: 'T'}) })
+	add(checkLbl(p.rec.Locked, "锁定贴图"), "L", icons.Lock, func() { p.handleKeyDown(host.Event{VK: 'L'}) })
+	add(checkLbl(p.clickThrough, "鼠标穿透"), "Ctrl+Shift+T", icons.Eye, func() { p.SetClickThrough(!p.clickThrough) })
 	if p.rec.Kind != KindWindow {
-		add("缩略图模式 (R)", func() { p.SetThumbnailMode(!p.roiMode) })
+		add(checkLbl(p.roiMode, "缩略图视口模式"), "R", icons.Crop, func() { p.SetThumbnailMode(!p.roiMode) })
 	}
-	add("隐藏选中贴图 (B)", func() { p.SetHidden(true) })
-	add("切换贴图组 (Ctrl+`)", func() { p.mgr.ShowGroupSwitcherHUD() })
+	add("隐藏此贴图", "B", icons.EyeOff, func() { p.SetHidden(true) })
+	add("切换贴图分组...", "Ctrl+`", icons.PanelLeft, func() { p.mgr.ShowGroupSwitcherHUD() })
 	sep()
-	add("关闭 (Esc)", func() { p.CloseToHistory() })
-	add("销毁 (Ctrl+D)", func() { p.Destroy() })
+	add("关闭贴图 (可恢复)", "Esc", icons.Close, func() { p.CloseToHistory() })
+	items = append(items, widget.MenuItem{Text: "永久销毁", Shortcut: "Ctrl+D", Icon: icons.Trash, Danger: true, OnClick: func() { p.Destroy() }})
 
 	b := p.win.BoundsPx()
 	scale := float32(p.win.DPI()) / 96.0
@@ -1121,37 +1979,54 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 
 	case KindColor:
 		c.FillRect(c.Bounds(), pal.WindowBg)
-		swR := gfx.Rect{X: 10, Y: 10, W: w - 20, H: 66}
+		swR := gfx.Rect{X: 10, Y: 10, W: w - 20, H: 62}
 		c.FillRoundedRect(swR, 6, gfx.RGBA(p.parsedColor.R, p.parsedColor.G, p.parsedColor.B, float32(p.parsedColor.A)/255.0))
 		c.StrokeRoundedRect(swR, 6, pal.Stroke, 1)
-		c.DrawText(p.rec.TextBody, gfx.Rect{X: 12, Y: 82, W: w - 24, H: 22}, gfx.TextStyle{
+		c.DrawText(p.rec.TextBody, gfx.Rect{X: 12, Y: 76, W: w - 24, H: 22}, gfx.TextStyle{
 			Family: th.FontMono, Size: 13, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
 		}, pal.Ink)
 		entries := colorpick.ColorPinCopyEntries(p.parsedColor)
-		info := fmt.Sprintf("RGB %s\nHSV %s\nHSL %s\nHEX %s", entries[0].Value, entries[2].Value, entries[3].Value, entries[6].Value)
-		c.DrawText(info, gfx.Rect{X: 12, Y: 106, W: w - 24, H: h - 114}, gfx.TextStyle{
-			Family: th.FontMono, Size: 11.5, Weight: 400, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear, Wrap: true,
-		}, pal.Ink2)
+		rows := []struct{ lbl, val string }{
+			{"RGB", entries[0].Value},
+			{"HSV", entries[2].Value},
+			{"HSL", entries[3].Value},
+			{"HEX", entries[6].Value},
+		}
+		ry := float32(104)
+		for i, rw := range rows {
+			rr := gfx.Rect{X: 8, Y: ry, W: w - 16, H: 21}
+			if p.hotRow == i {
+				c.FillRoundedRect(rr, 4, pal.HoverStrong)
+			}
+			c.DrawText(rw.lbl+"  "+rw.val, rr.Inset(6, 0), gfx.TextStyle{
+				Family: th.FontMono, Size: 11.5, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter,
+			}, pal.Ink2)
+			if p.hotRow == i {
+				icons.Draw(c, icons.Copy, gfx.Rect{X: rr.Right() - 18, Y: rr.Y + 4, W: 13, H: 13}, pal.Accent)
+			}
+			ry += 22
+		}
 
 	case KindFile:
 		c.FillRect(c.Bounds(), pal.WindowBg)
 		y := float32(10)
 		for i, fp := range p.rec.Files {
-			if y+26 > h-24 {
-				c.DrawText(fmt.Sprintf("...共 %d 项", len(p.rec.Files)), gfx.Rect{X: 12, Y: h - 24, W: w - 24, H: 20}, gfx.TextStyle{
-					Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+			if y+26 > h-22 {
+				c.DrawText(fmt.Sprintf("...共 %d 个文件 (双击打开)", len(p.rec.Files)), gfx.Rect{X: 12, Y: h - 22, W: w - 24, H: 18}, gfx.TextStyle{
+					Family: th.FontSans, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
 				}, pal.Ink2)
 				break
 			}
-			szStr := "0.00 B"
-			if st, err := os.Stat(fp); err == nil && !st.IsDir() {
-				szStr = formatByteSize(st.Size())
+			szStr := ""
+			if i < len(p.fileSizes) {
+				szStr = p.fileSizes[i]
 			}
-			row := gfx.Rect{X: 10, Y: y, W: w - 20, H: 24}
+			row := gfx.Rect{X: 8, Y: y, W: w - 16, H: 24}
 			if i%2 == 1 {
 				c.FillRoundedRect(row, 4, pal.Layer)
 			}
-			c.DrawText(filepath.Base(fp), gfx.Rect{X: 16, Y: y, W: w - 92, H: 24}, gfx.TextStyle{
+			icons.Draw(c, icons.File, gfx.Rect{X: 14, Y: y + 5, W: 14, H: 14}, pal.Accent)
+			c.DrawText(filepath.Base(fp), gfx.Rect{X: 33, Y: y, W: w - 108, H: 24}, gfx.TextStyle{
 				Family: th.FontSans, Size: 12.5, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true,
 			}, pal.Ink)
 			c.DrawText(szStr, gfx.Rect{X: w - 76, Y: y, W: 64, H: 24}, gfx.TextStyle{
@@ -1161,9 +2036,23 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		}
 
 	case KindText:
+		c.FillRect(c.Bounds(), pal.WindowBg)
+		// Subtle top 22 DIP drag header on Rich Text Pins so users can drag effortlessly without holding Alt!
+		topPad := float32(0)
 		if !p.rec.IgnoreFmt && p.htmlSess != nil {
-			if p.htmlDirty || p.bmp == nil || p.cachedW != p.win.WidthPx() || p.cachedH != p.win.HeightPx() {
-				if ras, err := p.htmlSess.RenderBGRA(uint32(max(1, p.win.WidthPx())), uint32(max(1, p.win.HeightPx())), 0); err == nil && len(ras.Pix) > 0 {
+			topPad = 22
+			c.FillRect(gfx.Rect{X: 0, Y: 0, W: w, H: 22}, pal.Layer)
+			icons.Draw(c, icons.GripDots, gfx.Rect{X: 8, Y: 4, W: 14, H: 14}, pal.Ink3)
+			modeHint := "拖拽栏 · 文本可框选 (按 E 切换整窗拖拽)"
+			if !p.textSelect {
+				modeHint = "整窗拖拽模式 (按 E 恢复文本选择)"
+			}
+			c.DrawText(modeHint, gfx.Rect{X: 26, Y: 0, W: w - 34, H: 22}, gfx.TextStyle{
+				Family: th.FontSans, Size: 10.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
+			}, pal.Ink3)
+			bodyHPx := max(1, p.win.HeightPx()-pinScalePx(22, p.win.DPI()))
+			if p.htmlDirty || p.bmp == nil || p.cachedW != p.win.WidthPx() || p.cachedH != bodyHPx {
+				if ras, err := p.htmlSess.RenderBGRA(uint32(max(1, p.win.WidthPx())), uint32(bodyHPx), 0); err == nil && len(ras.Pix) > 0 {
 					com.Release(&p.bmp)
 					nrgba := unpremultiplyBGRA(ras.Pix, ras.Width, ras.Height)
 					p.bmp, _ = p.win.Surface().NewBitmapFromNRGBA(ras.Width, ras.Height, nrgba.Pix)
@@ -1172,13 +2061,14 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 				}
 			}
 			if p.bmp != nil {
-				c.DrawBitmap(p.bmp, c.Bounds(), 1.0, false)
+				c.DrawBitmap(p.bmp, gfx.Rect{X: 0, Y: topPad, W: w, H: max(1, h-topPad)}, 1.0, false)
 			}
 		} else {
-			c.FillRect(c.Bounds(), pal.WindowBg)
-			c.DrawText(p.rec.TextBody, c.Bounds().Inset(10, 10), gfx.TextStyle{
+			c.PushClip(c.Bounds().Inset(10, 10))
+			c.DrawText(p.rec.TextBody, gfx.Rect{X: 10, Y: 10 - p.textScroll, W: max(20, w-20), H: 4000}, gfx.TextStyle{
 				Family: th.FontSans, Size: 14, Weight: 400, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear, Wrap: true,
 			}, pal.Ink)
+			c.PopClip()
 		}
 
 	case KindDynamic:
@@ -1222,36 +2112,63 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		}
 	}
 
-	// Visual borders: Green (click-through overrides lock), Orange (locked), Accent (multi-selected), Hairline (default)
-	borderCol := pal.Stroke
-	borderW := float32(1)
-	if p.clickThrough {
-		borderCol = gfx.RGBA(34, 197, 94, 0.85)
-		borderW = 2
-	} else if p.rec.Locked {
-		borderCol = gfx.RGBA(249, 115, 22, 0.9)
-		borderW = 2
-	} else if p.mgr.selectedIDs[p.rec.ID] {
-		borderCol = pal.Accent
-		borderW = 2
+	// Live ROI selection marquee (`Alt+LeftDrag`)
+	if p.roiDragging {
+		rx0, ry0 := min(p.roiStartX, p.roiCurX), min(p.roiStartY, p.roiCurY)
+		rw, rh := float32(math.Abs(float64(p.roiCurX-p.roiStartX))), float32(math.Abs(float64(p.roiCurY-p.roiStartY)))
+		mr := gfx.Rect{X: rx0, Y: ry0, W: rw, H: rh}
+		c.FillRect(mr, gfx.Hex(0x0485F7, 0.18))
+		c.StrokeRect(mr, gfx.Hex(0x0485F7, 0.95), 1.5)
 	}
-	c.StrokeRect(c.Bounds().Inset(borderW/2, borderW/2), borderCol, borderW)
 
-	// Optional title pill
-	if p.rec.Title != "" {
-		tr := gfx.Rect{X: w/2 - 80, Y: h - 24, W: 160, H: 20}
+	// State & Default Highlight Border:
+	// - ClickThrough: Green 2 DIP
+	// - Locked: Amber/Orange 2 DIP
+	// - Default Highlight / Annotating / Multi-selected: Brand Accent Blue (#0485F7) 2 DIP + inner contrast rim
+	// - Highlight Cancelled: subtle 1 DIP neutral hairline (brightens slightly on hover)
+	switch {
+	case p.clickThrough:
+		c.StrokeRect(c.Bounds(), gfx.RGBA(23, 201, 100, 0.90), 2)
+	case p.rec.Locked:
+		c.StrokeRect(c.Bounds(), gfx.RGBA(249, 115, 22, 0.92), 2)
+	case p.highlighted || p.annotating || p.mgr.selectedIDs[p.rec.ID]:
+		c.StrokeRect(c.Bounds().Inset(1.5, 1.5), gfx.RGBA(255, 255, 255, 0.40), 1)
+		c.StrokeRect(c.Bounds(), gfx.Hex(0x0485F7, 0.98), 2)
+	case p.hovered:
+		c.StrokeRect(c.Bounds(), pal.Accent.MulAlpha(0.55), 1.2)
+	default:
+		c.StrokeRect(c.Bounds(), gfx.RGBA(128, 128, 128, 0.28), 1)
+	}
+
+	// Optional title pill (clamped to small pin widths!)
+	if p.rec.Title != "" && w >= 48 {
+		pw := min(160, w-8)
+		tr := gfx.Rect{X: (w - pw) * 0.5, Y: h - 24, W: pw, H: 20}
 		c.FillRoundedRect(tr, 4, gfx.RGBA(20, 22, 28, 0.82))
-		c.DrawText(p.rec.Title, tr, gfx.TextStyle{
+		c.DrawText(p.rec.Title, tr.Inset(4, 0), gfx.TextStyle{
 			Family: th.FontSans, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, gfx.Hex(0xFFFFFF, 1))
 	}
 
-	// Locked feedback toast ("已锁定，右键解锁")
+	// Transient Zoom / Opacity / Action HUD pill
+	if p.hudText != "" && now.Before(p.hudUntil) {
+		pw := min(136, max(44, w-8))
+		tr := gfx.Rect{X: (w - pw) * 0.5, Y: (h - 28) * 0.5, W: pw, H: 28}
+		c.FillRoundedRect(tr, 6, gfx.RGBA(18, 20, 26, 0.84))
+		c.StrokeRoundedRect(tr, 6, gfx.RGBA(255, 255, 255, 0.16), 1)
+		c.DrawText(p.hudText, tr.Inset(4, 0), gfx.TextStyle{
+			Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
+		}, gfx.Hex(0xFFFFFF, 1))
+		keepAnim = true
+	}
+
+	// Locked feedback toast (clamped to small pin widths!)
 	if now.Before(p.lockToast) {
-		tr := gfx.Rect{X: w/2 - 76, Y: h/2 - 14, W: 152, H: 28}
-		c.FillRoundedRect(tr, 6, gfx.RGBA(249, 115, 22, 0.92))
-		c.DrawText("已锁定，右键解锁", tr, gfx.TextStyle{
-			Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+		pw := min(148, max(44, w-8))
+		tr := gfx.Rect{X: (w - pw) * 0.5, Y: (h - 28) * 0.5, W: pw, H: 28}
+		c.FillRoundedRect(tr, 6, gfx.RGBA(249, 115, 22, 0.93))
+		c.DrawText("已锁定，右键解锁", tr.Inset(4, 0), gfx.TextStyle{
+			Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, gfx.Hex(0xFFFFFF, 1))
 		keepAnim = true
 	}
@@ -1259,8 +2176,6 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 	return keepAnim
 }
 
-// unpremultiplyBGRA converts premultiplied BGRA8888 (from Blitz/resvg) into straight-alpha NRGBA
-// so Direct2D NewBitmapFromNRGBA does not double-premultiply anti-aliased edges.
 func unpremultiplyBGRA(bgra []byte, w, h int) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	n := w * h
@@ -1312,28 +2227,29 @@ func loadImageFile(path string) (*image.NRGBA, error) {
 	if err != nil {
 		return nil, err
 	}
+	if nrgba, ok := img.(*image.NRGBA); ok {
+		return nrgba, nil
+	}
 	b := img.Bounds()
-	dst := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	draw.Draw(dst, dst.Bounds(), img, b.Min, draw.Src)
-	return dst, nil
+	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	draw.Draw(out, out.Bounds(), img, b.Min, draw.Src)
+	return out, nil
 }
 
 func looksLikeMarkdown(s string) bool {
-	return strings.Contains(s, "\n# ") || strings.HasPrefix(s, "# ") ||
-		strings.Contains(s, "```") || strings.Contains(s, "$$") ||
-		(strings.Contains(s, "|---") && strings.Contains(s, "|"))
+	return strings.Contains(s, "# ") || strings.Contains(s, "```") || strings.Contains(s, "**") || strings.Contains(s, "- [")
 }
 
-func formatByteSize(sz int64) string {
+func formatByteSize(b int64) string {
 	switch {
-	case sz >= 1<<30:
-		return fmt.Sprintf("%.2f GB", float64(sz)/(1<<30))
-	case sz >= 1<<20:
-		return fmt.Sprintf("%.2f MB", float64(sz)/(1<<20))
-	case sz >= 1<<10:
-		return fmt.Sprintf("%.1f KB", float64(sz)/(1<<10))
+	case b >= 1<<30:
+		return fmt.Sprintf("%.2f GB", float64(b)/float64(1<<30))
+	case b >= 1<<20:
+		return fmt.Sprintf("%.2f MB", float64(b)/float64(1<<20))
+	case b >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(b)/float64(1<<10))
 	default:
-		return fmt.Sprintf("%d B", sz)
+		return fmt.Sprintf("%d B", b)
 	}
 }
 
@@ -1344,4 +2260,4 @@ func absI(x int) int {
 	return x
 }
 
-var _ = unsafe.Pointer(nil)
+var _ = unsafe.Sizeof(uintptr(0))

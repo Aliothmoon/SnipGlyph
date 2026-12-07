@@ -4,6 +4,7 @@ package capture
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -19,9 +20,9 @@ import (
 
 // CustomDialogOptions configures the Alt+1 Custom & Delayed Screenshot window.
 type CustomDialogOptions struct {
-	Presets      []save.SizePreset
-	LastRect     Rect
-	OnStart      func(rect Rect, delaySec float64)
+	Presets       []save.SizePreset
+	LastRect      Rect
+	OnStart       func(rect Rect, delaySec float64)
 	OnSavePresets func(presets []save.SizePreset)
 }
 
@@ -58,17 +59,49 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 	edH.SetText("720")
 	edX.SetText("0")
 	edY.SetText("0")
+	edW.SelectAll()
 
-	btnLast := widget.Button{Kind: widget.ButtonStandard, Text: "上次截图区域"}
-	btnSwap := widget.Button{Kind: widget.ButtonStandard, Text: "交换宽高"}
-	btnAddPreset := widget.Button{Kind: widget.ButtonSubtle, Text: "+ 存为预设"}
-	btnCancel := widget.Button{Kind: widget.ButtonStandard, Text: "取消"}
-	btnStart := widget.Button{Kind: widget.ButtonPrimary, Text: "开始截图"}
+	aspectRatio := 1080.0 / 720.0
+	syncingWH := false
+	refreshAspect := func() {
+		w, errW := strconv.Atoi(strings.TrimSpace(edW.Text()))
+		h, errH := strconv.Atoi(strings.TrimSpace(edH.Text()))
+		if errW == nil && errH == nil && w > 0 && h > 0 {
+			aspectRatio = float64(w) / float64(h)
+		}
+	}
+
+	btnLast := widget.Button{Kind: widget.ButtonStandard, Text: "上次截图区域", Tooltip: "填入上次截图的尺寸与位置"}
+	btnSwap := widget.Button{Kind: widget.ButtonStandard, Text: "交换宽高", Tooltip: "互换宽度与高度"}
+	btnAddPreset := widget.Button{Kind: widget.ButtonSubtle, Text: "+ 存为预设", Tooltip: "保存当前参数为尺寸预设"}
+	btnCancel := widget.Button{Kind: widget.ButtonStandard, Text: "取消  [Esc]"}
+	btnStart := widget.Button{Kind: widget.ButtonPrimary, Text: "开始截图", Tooltip: "立即或按延时开始截图  [Enter]"}
 
 	var win *host.Window
-	var focusedEd *text.Editor
+	var tip widget.Tooltip
+	tip.OnWake = func() {
+		if win != nil && !win.Closed() {
+			win.Invalidate()
+		}
+	}
+	focusedEd := edW
 	allEds := []*text.Editor{edW, edH, edX, edY}
 	allBtns := []*widget.Button{&btnLast, &btnSwap, &btnAddPreset, &btnCancel, &btnStart}
+
+	isEdEnabled := func(ed *text.Editor) bool {
+		if ed == edW || ed == edH {
+			return togSize.Checked
+		}
+		return togPos.Checked
+	}
+
+	syncEnabledState := func() {
+		btnSwap.Disabled = !togSize.Checked
+		if focusedEd != nil && !isEdEnabled(focusedEd) {
+			focusedEd.Focus(win, false, th.ReducedMotion)
+			focusedEd = nil
+		}
+	}
 
 	closeWin := func() {
 		if win != nil && !win.Closed() {
@@ -86,19 +119,29 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 			}
 		}
 		if !r.Empty() {
+			syncingWH = true
 			togSize.SetChecked(true, th)
 			togPos.SetChecked(true, th)
 			edW.SetText(strconv.Itoa(r.Dx()))
 			edH.SetText(strconv.Itoa(r.Dy()))
 			edX.SetText(strconv.Itoa(r.Left))
 			edY.SetText(strconv.Itoa(r.Top))
+			syncingWH = false
+			refreshAspect()
+			syncEnabledState()
 			win.Invalidate()
 		}
 	}
 	btnSwap.OnClick = func() {
+		if !togSize.Checked {
+			return
+		}
+		syncingWH = true
 		w, h := edW.Text(), edH.Text()
 		edW.SetText(h)
 		edH.SetText(w)
+		syncingWH = false
+		refreshAspect()
 		win.Invalidate()
 	}
 	btnAddPreset.OnClick = func() {
@@ -133,6 +176,7 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 			return
 		}
 		p := presets[idx-1]
+		syncingWH = true
 		togSize.SetChecked(p.HasSize, th)
 		togPos.SetChecked(p.HasPos, th)
 		togAspect.SetChecked(p.LockAspect, th)
@@ -144,6 +188,9 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 		}
 		edX.SetText(strconv.Itoa(p.X))
 		edY.SetText(strconv.Itoa(p.Y))
+		syncingWH = false
+		refreshAspect()
+		syncEnabledState()
 		win.Invalidate()
 	}
 	btnStart.OnClick = func() {
@@ -154,7 +201,6 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 		x, _ := strconv.Atoi(strings.TrimSpace(edX.Text()))
 		y, _ := strconv.Atoi(strings.TrimSpace(edY.Text()))
 		if togSize.Checked && w > 0 && h > 0 {
-			// Oversize clamping : scale down proportionally to fit screen.
 			if w > vs.Dx() || h > vs.Dy() {
 				scale := min(float64(vs.Dx())/float64(w), float64(vs.Dy())/float64(h))
 				w = max(16, int(float64(w)*scale))
@@ -163,9 +209,12 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 			if togPos.Checked {
 				rect = Rect{x, y, x + w, y + h}
 			} else {
-				// Center on primary/virtual screen
-				cx := vs.Left + (vs.Dx()-w)/2
-				cy := vs.Top + (vs.Dy()-h)/2
+				mon := MonitorUnderCursorRect()
+				if mon.Empty() {
+					mon = vs
+				}
+				cx := mon.Left + (mon.Dx()-w)/2
+				cy := mon.Top + (mon.Dy()-h)/2
 				rect = Rect{cx, cy, cx + w, cy + h}
 			}
 		}
@@ -207,7 +256,7 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 		ddDelay.Bounds = gfx.Rect{X: pad + 116, Y: y, W: 182, H: 32}
 
 		btnStart.Bounds = gfx.Rect{X: w - pad - 96, Y: h - 48, W: 96, H: 34}
-		btnCancel.Bounds = gfx.Rect{X: w - pad - 186, Y: h - 48, W: 80, H: 34}
+		btnCancel.Bounds = gfx.Rect{X: w - pad - 188, Y: h - 48, W: 84, H: 34}
 	}
 
 	var err error
@@ -226,9 +275,50 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 		},
 		OnEvent: func(ev host.Event) {
 			curTh := theme.Current()
-			if ev.Kind == host.EventKeyDown && ev.VK == 0x1B {
-				closeWin()
-				return
+			now := time.Now()
+			if ev.Kind == host.EventKeyDown {
+				switch ev.VK {
+				case 0x1B: // Esc
+					if ddPreset.IsOpen() || ddDelay.IsOpen() {
+						ddPreset.Close(curTh)
+						ddDelay.Close(curTh)
+						win.Invalidate()
+						return
+					}
+					closeWin()
+					return
+				case 0x0D: // Enter -> Start capture!
+					if !ddPreset.IsOpen() && !ddDelay.IsOpen() && btnStart.OnClick != nil {
+						btnStart.OnClick()
+						return
+					}
+				case 0x09: // Tab cycles through enabled inputs
+					var enabled []*text.Editor
+					for _, ed := range allEds {
+						if isEdEnabled(ed) {
+							enabled = append(enabled, ed)
+						}
+					}
+					if len(enabled) > 0 {
+						nextIdx := 0
+						for i, ed := range enabled {
+							if ed == focusedEd {
+								if ev.Mods.Shift {
+									nextIdx = (i + len(enabled) - 1) % len(enabled)
+								} else {
+									nextIdx = (i + 1) % len(enabled)
+								}
+								break
+							}
+						}
+						for _, ed := range allEds {
+							ed.Focus(win, ed == enabled[nextIdx], curTh.ReducedMotion)
+						}
+						focusedEd = enabled[nextIdx]
+						win.Invalidate()
+						return
+					}
+				}
 			}
 			if c, d := ddPreset.HandleOverlayEvent(win, ev, curTh, win.HeightDIP()); c || d {
 				if d {
@@ -257,7 +347,7 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 			if ev.Kind == host.EventMouseDown {
 				focusedEd = nil
 				for _, ed := range allEds {
-					in := ed.Bounds().Contains(ev.X, ev.Y)
+					in := isEdEnabled(ed) && ed.Bounds().Contains(ev.X, ev.Y)
 					ed.Focus(win, in, curTh.ReducedMotion)
 					if in {
 						focusedEd = ed
@@ -265,10 +355,34 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 				}
 			}
 			for _, ed := range allEds {
+				if !isEdEnabled(ed) {
+					continue
+				}
 				if ed == focusedEd || ev.Kind == host.EventMouseMove || ev.Kind == host.EventMouseDown || ev.Kind == host.EventMouseUp {
-					if c, d := ed.HandleEvent(win, ev, curTh); d {
+					before := ed.Text()
+					c, d := ed.HandleEvent(win, ev, curTh)
+					if after := ed.Text(); after != before && !syncingWH {
+						if ed == edW && togAspect.Checked && aspectRatio > 0 {
+							if wv, err := strconv.Atoi(strings.TrimSpace(after)); err == nil && wv > 0 {
+								syncingWH = true
+								edH.SetText(strconv.Itoa(max(1, int(math.Round(float64(wv)/aspectRatio)))))
+								syncingWH = false
+							}
+						} else if ed == edH && togAspect.Checked && aspectRatio > 0 {
+							if hv, err := strconv.Atoi(strings.TrimSpace(after)); err == nil && hv > 0 {
+								syncingWH = true
+								edW.SetText(strconv.Itoa(max(1, int(math.Round(float64(hv)*aspectRatio)))))
+								syncingWH = false
+							}
+						} else if ed == edW || ed == edH {
+							refreshAspect()
+						}
+						d = true
+					}
+					if d {
 						win.Invalidate()
-					} else if c {
+					}
+					if c {
 						return
 					}
 				}
@@ -284,7 +398,14 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 				}
 			}
 			for _, tg := range []*widget.Toggle{togSize, togPos, togAspect} {
+				prev := tg.Checked
 				if c, d := tg.HandleEvent(win, ev, curTh); c || d {
+					if tg.Checked != prev {
+						if tg == togAspect && togAspect.Checked {
+							refreshAspect()
+						}
+						syncEnabledState()
+					}
 					if d {
 						win.Invalidate()
 					}
@@ -293,15 +414,27 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 					}
 				}
 			}
+			var hovTip string
+			var hovRect gfx.Rect
 			for _, b := range allBtns {
 				if c, d := b.HandleEvent(win, ev, curTh); c || d {
 					if d {
 						win.Invalidate()
 					}
 					if c {
+						tip.Dismiss()
 						return
 					}
 				}
+				if !b.Disabled && b.Tooltip != "" && b.Bounds.Contains(ev.X, ev.Y) {
+					hovTip = b.Tooltip
+					hovRect = b.Bounds
+				}
+			}
+			if ev.Kind == host.EventMouseMove {
+				tip.SetTarget(hovTip, hovRect, now)
+			} else if ev.Kind == host.EventMouseLeave {
+				tip.Dismiss()
 			}
 		},
 		OnRender: func(c *gfx.Canvas, now time.Time) bool {
@@ -313,18 +446,26 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 				c.FillRect(c.Bounds(), pal.WindowBg)
 			}
 			anim := tb.Draw(c, curTh, now)
-			drawLbl := func(txt string, x, y, lw float32) {
+			drawLbl := func(txt string, x, y, lw float32, col gfx.Color) {
 				c.DrawText(txt, gfx.Rect{X: x, Y: y, W: lw, H: 28}, gfx.TextStyle{
 					Family: curTh.FontSans, Size: 13, Weight: 400, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter,
-				}, pal.Ink)
+				}, col)
 			}
 			pad := float32(18)
-			drawLbl("固定尺寸", pad+48, togSize.Bounds.Y-4, 68)
-			drawLbl("×", edW.Bounds().Right()+4, edW.Bounds().Y+2, 14)
-			drawLbl("锁定纵横比", pad+48, togAspect.Bounds.Y-4, 90)
-			drawLbl("固定位置", pad+48, togPos.Bounds.Y-4, 68)
-			drawLbl(",", edX.Bounds().Right()+5, edX.Bounds().Y+2, 12)
-			drawLbl("截图延迟", pad, ddDelay.Bounds.Y+2, 100)
+			szCol := pal.Ink
+			if !togSize.Checked {
+				szCol = pal.Ink3
+			}
+			posCol := pal.Ink
+			if !togPos.Checked {
+				posCol = pal.Ink3
+			}
+			drawLbl("固定尺寸", pad+48, togSize.Bounds.Y-4, 68, pal.Ink)
+			drawLbl("×", edW.Bounds().Right()+4, edW.Bounds().Y+2, 14, szCol)
+			drawLbl("锁定纵横比", pad+48, togAspect.Bounds.Y-4, 90, szCol)
+			drawLbl("固定位置", pad+48, togPos.Bounds.Y-4, 68, pal.Ink)
+			drawLbl(",", edX.Bounds().Right()+5, edX.Bounds().Y+2, 12, posCol)
+			drawLbl("截图延迟", pad, ddDelay.Bounds.Y+2, 100, pal.Ink)
 
 			for _, tg := range []*widget.Toggle{togSize, togPos, togAspect} {
 				if tg.Draw(c, curTh, now) {
@@ -334,6 +475,9 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 			for _, ed := range allEds {
 				if ed.Draw(c, curTh, now) {
 					anim = true
+				}
+				if !isEdEnabled(ed) {
+					c.FillRoundedRect(ed.Bounds(), theme.RadiusControl, pal.WindowBg.WithAlpha(0.56))
 				}
 			}
 			for _, b := range allBtns {
@@ -353,12 +497,16 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 			if ddDelay.DrawOverlay(c, curTh, now) {
 				anim = true
 			}
+			if tip.Draw(c, curTh, now) {
+				anim = true
+			}
 			return anim
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
+	edW.Focus(win, true, th.ReducedMotion)
 	win.FadeShow(true, th.ReducedMotion)
 	return win, nil
 }

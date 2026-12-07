@@ -74,6 +74,7 @@ type WorkspaceOptions struct {
 	StitchRecoveryDir string
 	OnStitchEdit      func(img *image.NRGBA)
 	OnStitchPin       func(img *image.NRGBA)
+	OnStitchSave      func(img *image.NRGBA, caps stitch.ExportCapabilities) string
 	OnTestHWAccel     func() error
 	OnPrtScTakeover   func(enable bool) error
 	OnExplorerMenu    func(enable bool) error
@@ -205,6 +206,13 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		OnHitTest:    ws.hitTest,
 		OnRender:     ws.render,
 		OnEvent:      ws.handleEvent,
+		OnDropFiles: func(paths []string) {
+			if ws.stitchP != nil && ws.stitchP.view != nil && len(paths) > 0 {
+				if ws.stitchP.view.AddFiles(paths) > 0 {
+					ws.SelectPage(PageStitch)
+				}
+			}
+		},
 		OnCloseRequest: func() bool {
 			ws.Hide()
 			return false

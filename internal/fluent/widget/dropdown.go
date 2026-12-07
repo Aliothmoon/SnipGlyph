@@ -26,6 +26,7 @@ type Dropdown struct {
 	open      bool
 	hovered   bool
 	hotItem   int
+	scrollY   float32
 	hoverAnim motion.FloatTween
 	clipAnim  motion.FloatTween // 0 = closed, 1 = fully revealed
 	popupRect gfx.Rect
@@ -61,12 +62,33 @@ func (d *Dropdown) Open(th *theme.Theme) {
 
 func (d *Dropdown) itemHeight() float32 { return 30 }
 
+func (d *Dropdown) contentHeight() float32 {
+	return float32(len(d.Items)) * d.itemHeight()
+}
+
 func (d *Dropdown) computePopupRect(winH float32) gfx.Rect {
-	h := float32(len(d.Items))*d.itemHeight() + 8
+	fullH := d.contentHeight() + 8
+	h := fullH
 	w := max(d.Bounds.W, 120)
 	y := d.Bounds.Bottom() + 4
-	if winH > 0 && y+h > winH-8 && d.Bounds.Y-h-4 >= 8 {
-		y = d.Bounds.Y - h - 4
+	if winH > 0 {
+		belowAvail := winH - y - 8
+		aboveAvail := d.Bounds.Y - 12
+		if h > belowAvail && aboveAvail > belowAvail && aboveAvail >= 96 {
+			if h > aboveAvail {
+				h = max(96, aboveAvail)
+			}
+			y = d.Bounds.Y - h - 4
+		} else if h > belowAvail && belowAvail >= 96 {
+			h = belowAvail
+		}
+	}
+	maxScroll := max(0, fullH-h)
+	if d.scrollY > maxScroll {
+		d.scrollY = maxScroll
+	}
+	if d.scrollY < 0 {
+		d.scrollY = 0
 	}
 	return gfx.Rect{X: d.Bounds.X, Y: y, W: w, H: h}
 }
@@ -80,9 +102,26 @@ func (d *Dropdown) HandleOverlayEvent(win *host.Window, ev host.Event, th *theme
 	d.popupRect = d.computePopupRect(winH)
 
 	switch ev.Kind {
+	case host.EventMouseWheel:
+		if d.popupRect.Contains(ev.X, ev.Y) {
+			maxScroll := max(0, d.contentHeight()+8-d.popupRect.H)
+			if maxScroll > 0 {
+				step := d.itemHeight() * 2 * (float32(-ev.WheelDelta) / 120.0)
+				if step == 0 {
+					if ev.WheelDelta > 0 {
+						step = -d.itemHeight()
+					} else if ev.WheelDelta < 0 {
+						step = d.itemHeight()
+					}
+				}
+				d.scrollY = min(maxScroll, max(0, d.scrollY+step))
+				return true, true
+			}
+			return true, false
+		}
 	case host.EventMouseMove:
 		if d.popupRect.Contains(ev.X, ev.Y) {
-			idx := int((ev.Y - d.popupRect.Y - 4) / d.itemHeight())
+			idx := int((ev.Y - d.popupRect.Y - 4 + d.scrollY) / d.itemHeight())
 			if idx < 0 || idx >= len(d.Items) {
 				idx = -1
 			}
@@ -107,7 +146,7 @@ func (d *Dropdown) HandleOverlayEvent(win *host.Window, ev host.Event, th *theme
 			return true, true
 		}
 		if d.popupRect.Contains(ev.X, ev.Y) {
-			idx := int((ev.Y - d.popupRect.Y - 4) / d.itemHeight())
+			idx := int((ev.Y - d.popupRect.Y - 4 + d.scrollY) / d.itemHeight())
 			if idx >= 0 && idx < len(d.Items) {
 				changed := idx != d.Selected
 				d.Selected = idx
@@ -248,9 +287,13 @@ func (d *Dropdown) DrawOverlay(c *gfx.Canvas, th *theme.Theme, now time.Time) bo
 
 	c.PushClip(clipR)
 	c.DrawFluentSurface(pr, theme.RadiusCard, pal.Flyout, pal.StrokeStrong, gfx.Color{}, th.Dark)
+	c.PushClip(gfx.Rect{X: pr.X + 2, Y: pr.Y + 4, W: pr.W - 4, H: max(1, pr.H-8)})
 	ih := d.itemHeight()
 	for i, item := range d.Items {
-		ir := gfx.Rect{X: pr.X + 4, Y: pr.Y + 4 + float32(i)*ih, W: pr.W - 8, H: ih}
+		ir := gfx.Rect{X: pr.X + 4, Y: pr.Y + 4 + float32(i)*ih - d.scrollY, W: pr.W - 8, H: ih}
+		if ir.Bottom() < pr.Y || ir.Y > pr.Bottom() {
+			continue
+		}
 		if i == d.Selected {
 			c.FillRoundedRect(ir, 4, pal.SelectedBg)
 			c.FillRoundedRect(gfx.Rect{X: ir.X, Y: ir.Y + 7, W: 3, H: ir.H - 14}, 1.5, pal.Accent)
@@ -269,6 +312,7 @@ func (d *Dropdown) DrawOverlay(c *gfx.Canvas, th *theme.Theme, now time.Time) bo
 			Ellipsis: true,
 		}, pal.Ink)
 	}
+	c.PopClip()
 	c.PopClip()
 	return anim
 }

@@ -40,6 +40,12 @@ var (
 	procSetThreadDpiAwarenessCtx   = modUser32.NewProc("SetThreadDpiAwarenessContext")
 	procSetProcessDpiAwarenessCtx  = modUser32.NewProc("SetProcessDpiAwarenessContext")
 	procAllowSetForegroundWindow   = modUser32.NewProc("AllowSetForegroundWindow")
+	procSetWindowDisplayAffinity   = modUser32.NewProc("SetWindowDisplayAffinity")
+	modShell32                     = windows.NewLazySystemDLL("shell32.dll")
+	procDragAcceptFiles            = modShell32.NewProc("DragAcceptFiles")
+	procDragQueryFileW             = modShell32.NewProc("DragQueryFileW")
+	procDragFinish                 = modShell32.NewProc("DragFinish")
+	procIsUserAnAdmin              = modShell32.NewProc("IsUserAnAdmin")
 )
 
 const (
@@ -347,4 +353,33 @@ func ForegroundWindow() uintptr {
 func SetForegroundWindow(hwnd uintptr) bool {
 	r1, _, _ := procSetForegroundWindow.Call(hwnd)
 	return r1 != 0
+}
+
+// SetExcludedFromCapture hides or reveals hwnd from screen capture APIs (WDA_EXCLUDEFROMCAPTURE = 0x11).
+func SetExcludedFromCapture(hwnd uintptr, excluded bool) {
+	if hwnd == 0 {
+		return
+	}
+	var aff uintptr
+	if excluded {
+		aff = 0x00000011
+	}
+	procSetWindowDisplayAffinity.Call(hwnd, aff)
+}
+
+// SetShadowEnabled enables or disables the DWM non-client drop shadow on a frameless/popup window.
+func SetShadowEnabled(hwnd uintptr, enabled bool) {
+	if hwnd == 0 {
+		return
+	}
+	const dwmwaNCRenderingPolicy = 2
+	var policy uint32 = 1 // DWMNCRP_DISABLED
+	type margins struct{ L, R, T, B int32 }
+	var m margins
+	if enabled {
+		policy = 2 // DWMNCRP_ENABLED
+		m = margins{1, 1, 1, 1}
+	}
+	procDwmSetWindowAttribute.Call(hwnd, dwmwaNCRenderingPolicy, uintptr(unsafe.Pointer(&policy)), 4)
+	procDwmExtendFrameIntoClient.Call(hwnd, uintptr(unsafe.Pointer(&m)))
 }

@@ -17,6 +17,7 @@ import (
 	"SnipGlyph/internal/netx"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/recorder"
+	"SnipGlyph/internal/stitch"
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
@@ -83,6 +84,7 @@ func (a *App) ensureWorkspace() error {
 		StitchRecoveryDir: filepath.Join(a.dataDir(), "stitch_recovery"),
 		OnStitchEdit:      func(img *image.NRGBA) { a.openImageEditor(img, nil) },
 		OnStitchPin:       func(img *image.NRGBA) { a.pinImageSimple(img) },
+		OnStitchSave:      func(img *image.NRGBA, _ stitch.ExportCapabilities) string { a.openModernSave(img); return "" },
 		OnTestHWAccel:     recorder.TestHardwareAccel,
 		OnPrtScTakeover:   hook.SetPrtScTakeover,
 		OnExplorerMenu:    func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },

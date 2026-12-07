@@ -3,8 +3,10 @@
 package pin
 
 import (
+	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/native"
 )
 
 func TestPinWindowsLiveGPUSmoke(t *testing.T) {
@@ -34,14 +37,13 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 			return
 		}
 
-		// Spawn 4 pin types on UI thread!
-		img := image.NewNRGBA(image.Rect(0, 0, 120, 80))
-		for y := 0; y < 80; y++ {
-			for x := 0; x < 120; x++ {
+		img := image.NewNRGBA(image.Rect(0, 0, 140, 90))
+		for y := 0; y < 90; y++ {
+			for x := 0; x < 140; x++ {
 				img.SetNRGBA(x, y, color.NRGBA{40, 120, 220, 255})
 			}
 		}
-		if err := mgr.PinImage(img, capture.Rect{Left: 100, Top: 100, Right: 220, Bottom: 180}, nil); err != nil {
+		if err := mgr.PinImage(img, capture.Rect{Left: 100, Top: 100, Right: 240, Bottom: 190}, nil); err != nil {
 			done <- err
 			return
 		}
@@ -49,7 +51,7 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 			done <- err
 			return
 		}
-		if err := mgr.PinColor("#3B82F6"); err != nil {
+		if err := mgr.PinColor("#0485F7"); err != nil {
 			done <- err
 			return
 		}
@@ -58,17 +60,89 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 			return
 		}
 
+		var verifyErr error
 		go func() {
-			time.Sleep(250 * time.Millisecond)
+			time.Sleep(120 * time.Millisecond)
 			host.Do(func() {
-				mgr.CloseAll()
-				mgr.Close()
-				host.Exit(0)
+				defer func() {
+					mgr.CloseAll()
+					mgr.Close()
+					host.Exit(0)
+				}()
+
+				mgr.mu.Lock()
+				var imgPin, formulaPin *PinWindow
+				for _, pw := range mgr.pins {
+					if !pw.highlighted {
+						verifyErr = fmt.Errorf("expected newly spawned pin (%s) to default highlighted=true", pw.rec.Kind)
+						mgr.mu.Unlock()
+						return
+					}
+					if pw.rec.Kind == KindImage {
+						imgPin = pw
+					} else if pw.rec.Kind == KindFormula {
+						formulaPin = pw
+					}
+				}
+				mgr.mu.Unlock()
+
+				if imgPin == nil {
+					verifyErr = fmt.Errorf("missing KindImage pin window")
+					return
+				}
+
+				// 1. Verify direct right-click on a fresh Pin cancels default #0485F7 highlight cleanly,
+				//    and verify right-click step-down when external vector-icon annotBar is open!
+				imgPin.setAnnotating(true)
+				if !imgPin.annotating || imgPin.annotBar == nil {
+					verifyErr = fmt.Errorf("expected setAnnotating(true) to spawn external annotBar")
+					return
+				}
+				// Step A: 1st right-click deselects active drawing tool while keeping annotBar open
+				imgPin.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonRight, X: 20, Y: 20})
+				imgPin.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonRight, X: 20, Y: 20})
+				if !imgPin.annotating || imgPin.annotTool != 0 {
+					verifyErr = fmt.Errorf("step A right-click expected annotating=true & annotTool=None, got annotating=%v tool=%v",
+						imgPin.annotating, imgPin.annotTool)
+					return
+				}
+				// Step B: 2nd right-click closes external annotBar while keeping highlighted=true
+				imgPin.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonRight, X: 20, Y: 20})
+				imgPin.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonRight, X: 20, Y: 20})
+				if imgPin.annotating || imgPin.annotBar != nil || !imgPin.highlighted {
+					verifyErr = fmt.Errorf("step B right-click unexpected state: annotating=%v annotBar=%v highlighted=%v",
+						imgPin.annotating, imgPin.annotBar != nil, imgPin.highlighted)
+					return
+				}
+				// Step C: 3rd right-click cancels default #0485F7 highlight border cleanly!
+				imgPin.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonRight, X: 20, Y: 20})
+				imgPin.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonRight, X: 20, Y: 20})
+				if imgPin.highlighted {
+					verifyErr = fmt.Errorf("expected right-click to cancel default highlight border")
+					return
+				}
+
+				// 2. Verify Formula Pin zoom is strictly linear (not quadratic z^2) when native DLL is available.
+				if formulaPin != nil && native.Available() && formulaPin.rec.Width > 0 {
+					baseW := formulaPin.rec.Width
+					w1, _ := formulaPin.targetWindowPx()
+					formulaPin.setZoom(2.0)
+					w2, _ := formulaPin.targetWindowPx()
+					if formulaPin.rec.Width != baseW {
+						verifyErr = fmt.Errorf("formula rec.Width mutated from %d to %d during zoom", baseW, formulaPin.rec.Width)
+						return
+					}
+					ratio := float64(w2) / float64(max(1, w1))
+					if math.Abs(ratio-2.0) > 0.25 {
+						verifyErr = fmt.Errorf("expected linear ~2.0x formula window width at zoom=2.0, got ratio=%.2f (w1=%d w2=%d)", ratio, w1, w2)
+						return
+					}
+				}
 			})
 		}()
 
 		host.Run()
-		done <- nil
+		done <- verifyErr
 	}()
 
 	if err := <-done; err != nil {

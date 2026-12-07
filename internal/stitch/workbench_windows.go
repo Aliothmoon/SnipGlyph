@@ -64,9 +64,11 @@ type WorkbenchView struct {
 	dragGapStart   float32
 	dragGapOrigPx  int
 
-	// UI buttons hit map
-	hits []uiHit
-	hot  string
+	// UI buttons hit map & layer scroll
+	hits        []uiHit
+	hot         string
+	layerScroll int
+	leftRect    gfx.Rect
 
 	invalidate func()
 }
@@ -148,27 +150,58 @@ func (v *WorkbenchView) markDirty() {
 
 // HandleEvent processes mouse and keyboard interactions within bounds `area`.
 func (v *WorkbenchView) HandleEvent(ev host.Event, area gfx.Rect) {
+	_, _ = v.HandleEventWithWin(nil, ev, area)
+}
+
+// HandleEventWithWin processes mouse/keyboard events, sets live cursors when win != nil,
+// and returns accurate (consumed, dirty) flags so embedded Workspace avoids idle repaint thrash.
+func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area gfx.Rect) (consumed, dirty bool) {
 	switch ev.Kind {
 	case host.EventKeyDown:
 		if ev.Mods.Ctrl {
 			switch ev.VK {
 			case 'V':
 				v.pasteFromClipboard()
+				return true, true
 			case 'Z':
 				if v.doc.Undo() {
 					v.markDirty()
+					return true, true
 				}
 			case 'Y':
 				if v.doc.Redo() {
 					v.markDirty()
+					return true, true
 				}
 			case 'C':
 				v.exportCopy()
+				return true, false
 			case 'S':
 				v.exportSave()
+				return true, false
 			}
 		} else if ev.VK == 0x2E { // Delete
 			v.deleteSelected()
+			return true, true
+		}
+
+	case host.EventMouseWheel:
+		if v.leftRect.Contains(ev.X, ev.Y) {
+			v.doc.mu.Lock()
+			n := len(v.doc.Items)
+			v.doc.mu.Unlock()
+			old := v.layerScroll
+			if ev.WheelDelta > 0 {
+				v.layerScroll = max(0, v.layerScroll-2)
+			} else if ev.WheelDelta < 0 {
+				v.layerScroll = min(max(0, n-1), v.layerScroll+2)
+			}
+			if v.layerScroll != old {
+				if v.invalidate != nil {
+					v.invalidate()
+				}
+				return true, true
+			}
 		}
 
 	case host.EventMouseMove:
@@ -179,25 +212,69 @@ func (v *WorkbenchView) HandleEvent(ev host.Event, area gfx.Rect) {
 			}
 			v.doc.SetPerGap(v.draggingGapIdx, max(0, v.dragGapOrigPx+deltaPx))
 			v.markDirty()
-			return
+			return true, true
 		}
 		if v.draggingID != 0 && v.previewScale > 0 {
 			nx := v.dragItemX0 + float64((ev.X-v.dragStartX)/v.previewScale)
 			ny := v.dragItemY0 + float64((ev.Y-v.dragStartY)/v.previewScale)
 			v.activeGuides = v.doc.DragFreeItem(v.draggingID, nx, ny, ev.Mods.Ctrl)
 			v.markDirty()
-			return
+			return true, true
 		}
 		old := v.hot
 		v.hot = ""
+		cur := host.CursorArrow
 		for _, h := range v.hits {
 			if h.rect.Contains(ev.X, ev.Y) {
 				v.hot = fmt.Sprintf("%s:%d", h.id, h.idx)
+				cur = host.CursorHand
 				break
 			}
 		}
-		if v.hot != old && v.invalidate != nil {
-			v.invalidate()
+		if v.hot == "" && v.previewRect.Contains(ev.X, ev.Y) && v.previewScale > 0 {
+			cx := float64((ev.X - v.previewRect.X) / v.previewScale)
+			cy := float64((ev.Y - v.previewRect.Y) / v.previewScale)
+			if v.doc.Layout != LayoutFree {
+				for _, gh := range v.doc.GapHandles {
+					if int(cx) >= gh.Rect.Min.X && int(cx) <= gh.Rect.Max.X && int(cy) >= gh.Rect.Min.Y && int(cy) <= gh.Rect.Max.Y {
+						if v.doc.Layout == LayoutHorizontal {
+							cur = host.CursorSizeWE
+						} else {
+							cur = host.CursorSizeNS
+						}
+						break
+					}
+				}
+			} else {
+				v.doc.mu.Lock()
+				for i := len(v.doc.Items) - 1; i >= 0; i-- {
+					it := v.doc.Items[i]
+					if cx >= it.X && cx <= it.X+it.Width && cy >= it.Y && cy <= it.Y+it.Height {
+						cur = host.CursorSizeAll
+						break
+					}
+				}
+				v.doc.mu.Unlock()
+			}
+		}
+		if win != nil {
+			win.SetCursor(cur)
+		}
+		if v.hot != old {
+			if v.invalidate != nil {
+				v.invalidate()
+			}
+			return false, true
+		}
+		return false, false
+
+	case host.EventMouseLeave:
+		if v.hot != "" {
+			v.hot = ""
+			if v.invalidate != nil {
+				v.invalidate()
+			}
+			return false, true
 		}
 
 	case host.EventMouseUp:
@@ -208,19 +285,19 @@ func (v *WorkbenchView) HandleEvent(ev host.Event, area gfx.Rect) {
 			if v.invalidate != nil {
 				v.invalidate()
 			}
+			return true, true
 		}
 
 	case host.EventMouseDown:
 		if ev.Button != host.ButtonLeft {
-			return
+			return false, false
 		}
 		for _, h := range v.hits {
 			if h.rect.Contains(ev.X, ev.Y) {
 				v.invokeHit(h)
-				return
+				return true, true
 			}
 		}
-		// Check canvas hit: per-gap handle (vertical/horizontal) or freeform item drag.
 		if v.previewRect.Contains(ev.X, ev.Y) && v.previewScale > 0 {
 			cx := float64((ev.X - v.previewRect.X) / v.previewScale)
 			cy := float64((ev.Y - v.previewRect.Y) / v.previewScale)
@@ -235,11 +312,10 @@ func (v *WorkbenchView) HandleEvent(ev host.Event, area gfx.Rect) {
 						} else {
 							v.dragGapStart = ev.Y
 						}
-						return
+						return true, false
 					}
 				}
 			} else {
-				// Topmost Z-order hit test.
 				v.doc.mu.Lock()
 				var hit *Item
 				for i := len(v.doc.Items) - 1; i >= 0; i-- {
@@ -264,9 +340,11 @@ func (v *WorkbenchView) HandleEvent(ev host.Event, area gfx.Rect) {
 				if v.invalidate != nil {
 					v.invalidate()
 				}
+				return hit != nil, hit != nil
 			}
 		}
 	}
+	return false, false
 }
 
 func (v *WorkbenchView) pasteFromClipboard() {
@@ -300,9 +378,14 @@ func (v *WorkbenchView) deleteSelected() {
 
 func (v *WorkbenchView) invokeHit(h uiHit) {
 	switch h.id {
+	case "import":
+		if p, ok, _ := save.ShowOpenFileDialog("", "导入拼图图片", "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp)", "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp"); ok && p != "" {
+			v.AddFiles([]string{p})
+		}
 	case "paste":
 		v.pasteFromClipboard()
 	case "clear":
+		v.layerScroll = 0
 		v.doc = NewDocument()
 		ClearRecoveryState(v.opts.RecoveryDir)
 		v.markDirty()
@@ -503,20 +586,27 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	}
 
 	// ---- Left pane: Layer list (Z-order & order) ----
+	v.leftRect = leftRect
 	c.FillRoundedRect(leftRect, 8, pal.Layer)
 	c.StrokeRoundedRect(leftRect, 8, pal.Stroke, 1)
 	c.DrawText("图片列表 / 图层", gfx.Rect{X: leftRect.X + 10, Y: leftRect.Y + 8, W: leftRect.W - 20, H: 20},
 		gfx.TextStyle{Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink)
 
-	addBtn("paste", 0, gfx.Rect{X: leftRect.X + 8, Y: leftRect.Y + 34, W: (leftRect.W - 20) * 0.55, H: 26}, "粘贴图片", false, false, false)
-	addBtn("clear", 0, gfx.Rect{X: leftRect.X + 12 + (leftRect.W-20)*0.55, Y: leftRect.Y + 34, W: (leftRect.W - 20) * 0.45, H: 26}, "清空", false, false, false)
+	topBtnW := (leftRect.W - 24) / 3
+	addBtn("import", 0, gfx.Rect{X: leftRect.X + 8, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "导入", false, false, false)
+	addBtn("paste", 0, gfx.Rect{X: leftRect.X + 12 + topBtnW, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "粘贴", false, false, false)
+	addBtn("clear", 0, gfx.Rect{X: leftRect.X + 16 + topBtnW*2, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "清空", false, false, false)
 
 	v.doc.mu.Lock()
 	itemsCopy := append([]*Item(nil), v.doc.Items...)
 	v.doc.mu.Unlock()
 
+	if v.layerScroll >= len(itemsCopy) {
+		v.layerScroll = max(0, len(itemsCopy)-1)
+	}
 	ly := leftRect.Y + 68
-	for i, it := range itemsCopy {
+	for i := v.layerScroll; i < len(itemsCopy); i++ {
+		it := itemsCopy[i]
 		if ly+30 > leftRect.Y+leftRect.H-8 {
 			break
 		}
@@ -696,7 +786,14 @@ func OpenWorkbench(opts WorkbenchOptions) (*host.Window, *WorkbenchView, error) 
 			return false
 		},
 		OnEvent: func(ev host.Event) {
-			view.HandleEvent(ev, gfx.Rect{W: win.Surface().WidthDIP(), H: win.Surface().HeightDIP()})
+			if ev.Kind == host.EventKeyDown && ev.VK == 0x1B {
+				win.Close()
+				return
+			}
+			view.HandleEventWithWin(win, ev, gfx.Rect{W: win.Surface().WidthDIP(), H: win.Surface().HeightDIP()})
+		},
+		OnDropFiles: func(paths []string) {
+			view.AddFiles(paths)
 		},
 		OnDestroy: func() {
 			view.Release()

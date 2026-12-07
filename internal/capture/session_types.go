@@ -68,7 +68,7 @@ type SessionOptions struct {
 	DetectMode        DetectMode
 	ElementMargin     int // -50..999 px
 	PolyCornerRadius  int // 0..10 (default 5)
-	BorderWidth       int // 0..20 (default 4)
+	BorderWidth       int // 0..20 (default 2)
 	ShowCursor        bool
 	ShowShortcutHints bool
 	ShowRuleOfThirds  bool
@@ -115,6 +115,10 @@ func VirtualScreen() Rect {
 // DirectGrab immediately captures screenRect (physical pixels) with no interactive overlay
 // (used by Global Mouse gestures, JS scripts directScreenShot, and LongShot/Recorder).
 func DirectGrab(screenRect Rect, includeCursor bool) (*image.NRGBA, []byte, error) {
+	var cur *FrozenCursor
+	if includeCursor {
+		cur = captureFrozenCursor()
+	}
 	vs := VirtualScreen()
 	r := screenRect.Intersect(vs)
 	if r.Empty() {
@@ -128,8 +132,8 @@ func DirectGrab(screenRect Rect, includeCursor bool) (*image.NRGBA, []byte, erro
 	rel := r.Add(-vs.Left, -vs.Top)
 	bgra := f.crop(rel)
 	img := BGRAToNRGBA(bgra, rel.Dx(), rel.Dy(), true)
-	if includeCursor {
-		blendCurrentCursor(img, r)
+	if includeCursor && cur != nil {
+		blendFrozenCursor(img, r, cur)
 		bgra = NRGBAToBGRA(img)
 	}
 	return img, bgra, nil
@@ -203,13 +207,25 @@ type iconInfo struct {
 	hbmColor win.HBITMAP
 }
 
-// blendCurrentCursor draws the live OS mouse cursor onto img if it falls inside screenBounds.
-func blendCurrentCursor(img *image.NRGBA, screenBounds Rect) {
+// FrozenCursor holds a pre-captured OS mouse cursor sprite and its exact screen position
+// at the instant a screenshot began, allowing live show/hide toggling during capture.
+type FrozenCursor struct {
+	Sprite   *image.NRGBA
+	ScreenX  int
+	ScreenY  int
+	HotspotX int
+	HotspotY int
+}
+
+// captureFrozenCursor snapshots the live OS mouse cursor using two-pass black/white
+// DrawIconEx extraction so both monochrome mask cursors (preserving their black border!)
+// and 32-bit ARGB cursors decode with exact alpha.
+func captureFrozenCursor() *FrozenCursor {
 	var ci cursorInfo
 	ci.cbSize = uint32(unsafe.Sizeof(ci))
 	r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
 	if r == 0 || ci.flags&1 == 0 || ci.hCursor == 0 {
-		return
+		return nil
 	}
 	var ii iconInfo
 	r2, _, _ := procGetIconInfo.Call(uintptr(ci.hCursor), uintptr(unsafe.Pointer(&ii)))
@@ -221,49 +237,106 @@ func blendCurrentCursor(img *image.NRGBA, screenBounds Rect) {
 			win.DeleteObject(win.HGDIOBJ(ii.hbmColor))
 		}
 	}
-	dx := int(ci.ptScreenPos.X) - int(ii.xHotspot) - screenBounds.Left
-	dy := int(ci.ptScreenPos.Y) - int(ii.yHotspot) - screenBounds.Top
-	if dx < -64 || dy < -64 || dx >= screenBounds.Dx()+64 || dy >= screenBounds.Dy()+64 {
-		return
-	}
-	// Render cursor onto a small 64x64 scratch DIB and alpha-composite onto img.
 	screenDC := win.GetDC(0)
 	if screenDC == 0 {
-		return
+		return nil
 	}
 	defer win.ReleaseDC(0, screenDC)
-	var d dib
-	if err := d.init(screenDC, 64, 64); err != nil {
-		return
+
+	const sz = 64
+	var dBlack, dWhite dib
+	if err := dBlack.init(screenDC, sz, sz); err != nil {
+		return nil
 	}
-	defer d.close()
-	for i := range d.pix {
-		d.pix[i] = 0
+	defer dBlack.close()
+	if err := dWhite.init(screenDC, sz, sz); err != nil {
+		return nil
+	}
+	defer dWhite.close()
+
+	for i := 0; i < len(dBlack.pix); i += 4 {
+		dBlack.pix[i], dBlack.pix[i+1], dBlack.pix[i+2], dBlack.pix[i+3] = 0, 0, 0, 0
+		dWhite.pix[i], dWhite.pix[i+1], dWhite.pix[i+2], dWhite.pix[i+3] = 255, 255, 255, 0
 	}
 	const diNormal = 0x0003
-	procDrawIconEx.Call(uintptr(d.dc), 0, 0, uintptr(ci.hCursor), 0, 0, 0, 0, diNormal)
+	procDrawIconEx.Call(uintptr(dBlack.dc), 0, 0, uintptr(ci.hCursor), 0, 0, 0, 0, diNormal)
+	procDrawIconEx.Call(uintptr(dWhite.dc), 0, 0, uintptr(ci.hCursor), 0, 0, 0, 0, diNormal)
+
+	sprite := image.NewNRGBA(image.Rect(0, 0, sz, sz))
+	hasAny := false
+	for i := 0; i < sz*sz*4; i += 4 {
+		bb, bg, br, ba := dBlack.pix[i], dBlack.pix[i+1], dBlack.pix[i+2], dBlack.pix[i+3]
+		wb, wg, wr := dWhite.pix[i], dWhite.pix[i+1], dWhite.pix[i+2]
+		if ba > 0 {
+			// Premultiplied or straight 32-bit ARGB cursor
+			sprite.Pix[i] = br
+			sprite.Pix[i+1] = bg
+			sprite.Pix[i+2] = bb
+			sprite.Pix[i+3] = ba
+			hasAny = true
+			continue
+		}
+		if br == 0 && bg == 0 && bb == 0 && wr == 255 && wg == 255 && wb == 255 {
+			// Unchanged on both black and white -> 100% transparent background!
+			continue
+		}
+		if br == wr && bg == wg && bb == wb {
+			// Opaque monochrome/color pixel (preserves black outline on IDC_ARROW!)
+			sprite.Pix[i] = br
+			sprite.Pix[i+1] = bg
+			sprite.Pix[i+2] = bb
+			sprite.Pix[i+3] = 255
+			hasAny = true
+		} else {
+			// XOR inverted pixel (e.g. IDC_IBEAM / IDC_CROSS) -> crisp white with high visibility
+			sprite.Pix[i] = 245
+			sprite.Pix[i+1] = 245
+			sprite.Pix[i+2] = 245
+			sprite.Pix[i+3] = 230
+			hasAny = true
+		}
+	}
+	_ = syscall.Errno(0)
+	if !hasAny {
+		return nil
+	}
+	return &FrozenCursor{
+		Sprite:   sprite,
+		ScreenX:  int(ci.ptScreenPos.X),
+		ScreenY:  int(ci.ptScreenPos.Y),
+		HotspotX: int(ii.xHotspot),
+		HotspotY: int(ii.yHotspot),
+	}
+}
+
+func blendFrozenCursor(img *image.NRGBA, screenBounds Rect, cur *FrozenCursor) {
+	if img == nil || cur == nil || cur.Sprite == nil {
+		return
+	}
+	dx := cur.ScreenX - cur.HotspotX - screenBounds.Left
+	dy := cur.ScreenY - cur.HotspotY - screenBounds.Top
+	sw, sh := cur.Sprite.Bounds().Dx(), cur.Sprite.Bounds().Dy()
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	for y := 0; y < 64; y++ {
+	if dx+sw <= 0 || dy+sh <= 0 || dx >= w || dy >= h {
+		return
+	}
+	for y := 0; y < sh; y++ {
 		ty := dy + y
 		if ty < 0 || ty >= h {
 			continue
 		}
-		for x := 0; x < 64; x++ {
+		for x := 0; x < sw; x++ {
 			tx := dx + x
 			if tx < 0 || tx >= w {
 				continue
 			}
-			so := (y*64 + x) * 4
-			sa := d.pix[so+3]
-			if sa == 0 && d.pix[so] == 0 && d.pix[so+1] == 0 && d.pix[so+2] == 0 {
+			so := y*cur.Sprite.Stride + x*4
+			sa := cur.Sprite.Pix[so+3]
+			if sa == 0 {
 				continue
 			}
-			if sa == 0 {
-				sa = 255
-			}
 			do := ty*img.Stride + tx*4
-			blendOver(img.Pix[do:do+4], []byte{d.pix[so+2], d.pix[so+1], d.pix[so], sa})
+			blendOver(img.Pix[do:do+4], cur.Sprite.Pix[so:so+4])
 		}
 	}
-	_ = syscall.Errno(0)
 }

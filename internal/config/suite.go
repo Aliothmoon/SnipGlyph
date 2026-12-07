@@ -141,7 +141,7 @@ func DefaultSuiteConfig() SuiteConfig {
 			ElementMarginPx:       0,
 			DefaultRoundRadius:    0,
 			DefaultEffect:         "none",
-			IncludeCursor:         false,
+			IncludeCursor:         true,
 			ClampAnnotToSelection: true,
 		},
 		Pin: PinSettings{

@@ -44,6 +44,8 @@ const (
 	CursorSizeWE
 	CursorSizeNWSE
 	CursorSizeNESW
+	CursorSizeAll
+	CursorCross
 )
 
 // Modifiers holds keyboard modifier states at the moment of an input event.
@@ -144,6 +146,8 @@ type WindowConfig struct {
 	OnHitTest      func(xDIP, yDIP float32) HitResult
 	OnRender       func(c *gfx.Canvas, now time.Time) (keepAnimating bool)
 	OnEvent        func(ev Event)
+	ResizeEdgeDIP  float32     // optional override for Resizable border thickness (default 6 DIP)
+	OnDropFiles    func(paths []string)
 	OnCloseRequest func() bool // return true to allow closing, false to veto (e.g. hide instead)
 	OnDestroy      func()
 }
@@ -314,6 +318,11 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 	w.hwnd = hwnd
 	rt.windows[hwnd] = w
 
+	if cfg.OnDropFiles != nil {
+		if r, _, _ := procIsUserAnAdmin.Call(); r == 0 {
+			procDragAcceptFiles.Call(hwnd, 1)
+		}
+	}
 	w.dpi = WindowDPI(hwnd)
 	w.widthPx = max(1, cfg.WidthDIP*w.dpi/96)
 	w.heightPx = max(1, cfg.HeightDIP*w.dpi/96)
@@ -512,9 +521,24 @@ func (w *Window) applyCursor() {
 		id = 32642 // IDC_SIZENWSE
 	case CursorSizeNESW:
 		id = 32643 // IDC_SIZENESW
+	case CursorSizeAll:
+		id = 32646 // IDC_SIZEALL
+	case CursorCross:
+		id = 32515 // IDC_CROSS
 	}
 	h, _, _ := procLoadCursorW.Call(0, id)
 	procSetCursor.Call(h)
+}
+
+// SetResizable dynamically enables or disables interactive edge resizing and adjust edge hit thickness.
+func (w *Window) SetResizable(resizable bool, edgeDIP float32) {
+	if w == nil || w.closed {
+		return
+	}
+	w.cfg.Resizable = resizable
+	if edgeDIP > 0 {
+		w.cfg.ResizeEdgeDIP = edgeDIP
+	}
 }
 
 func (w *Window) SetCapture()     { procSetCapture.Call(w.hwnd) }
@@ -707,9 +731,12 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			pt := pointW{X: signedLoWord(lp), Y: signedHiWord(lp)}
 			procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
 			xDIP, yDIP := w.toDIP(pt.X), w.toDIP(pt.Y)
-			// Resize border hit-test (6 DIP) when resizable and not maximized.
+			// Resize border hit-test when resizable and not maximized.
 			if w.cfg.Resizable && !w.maximized {
-				const edge float32 = 6
+				edge := w.cfg.ResizeEdgeDIP
+				if edge <= 0 {
+					edge = 6
+				}
 				wd, hd := w.WidthDIP(), w.HeightDIP()
 				left, right := xDIP < edge, xDIP >= wd-edge
 				top, bottom := yDIP < edge, yDIP >= hd-edge
@@ -944,6 +971,28 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 0
 		}
 		w.Close()
+		return 0
+
+	case 0x0233: // WM_DROPFILES
+		if wp != 0 {
+			defer procDragFinish.Call(wp)
+			if w.cfg.OnDropFiles != nil {
+				n, _, _ := procDragQueryFileW.Call(wp, 0xFFFFFFFF, 0, 0)
+				var paths []string
+				for i := uintptr(0); i < n; i++ {
+					cch, _, _ := procDragQueryFileW.Call(wp, i, 0, 0)
+					if cch == 0 {
+						continue
+					}
+					buf := make([]uint16, cch+1)
+					procDragQueryFileW.Call(wp, i, uintptr(unsafe.Pointer(&buf[0])), cch+1)
+					paths = append(paths, windows.UTF16ToString(buf))
+				}
+				if len(paths) > 0 {
+					w.cfg.OnDropFiles(paths)
+				}
+			}
+		}
 		return 0
 
 	case wmDestroy:
