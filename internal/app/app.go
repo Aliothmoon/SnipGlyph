@@ -39,9 +39,18 @@ const (
 	SelectionTranslate
 	InputTranslate
 	ClipboardHistory
+	InteractiveCapture
+	CustomCapture
+	CaptureAndCopy
+	PinClipboard
+	RestoreClosedPin
+	SwitchPinGroup
 )
 
-var allActions = []Action{ScreenshotOCR, SilentOCR, ScreenshotTranslate, SelectionTranslate, InputTranslate, ClipboardHistory}
+var allActions = []Action{
+	ScreenshotOCR, SilentOCR, ScreenshotTranslate, SelectionTranslate, InputTranslate, ClipboardHistory,
+	InteractiveCapture, CustomCapture, CaptureAndCopy, PinClipboard, RestoreClosedPin, SwitchPinGroup,
+}
 
 func (a Action) String() string {
 	tr := i18n.Current()
@@ -58,6 +67,18 @@ func (a Action) String() string {
 		return tr.ActionInputTranslate
 	case ClipboardHistory:
 		return tr.ActionClipboardHistory
+	case InteractiveCapture:
+		return "交互截图"
+	case CustomCapture:
+		return "自定义 / 延时截图"
+	case CaptureAndCopy:
+		return "截图并复制"
+	case PinClipboard:
+		return "贴图 (剪贴板)"
+	case RestoreClosedPin:
+		return "恢复贴图"
+	case SwitchPinGroup:
+		return "切换贴图组"
 	}
 	return fmt.Sprintf("Action(%d)", int(a))
 }
@@ -76,6 +97,18 @@ func (a Action) logName() string {
 		return "input_translate"
 	case ClipboardHistory:
 		return "clipboard_history"
+	case InteractiveCapture:
+		return "interactive_capture"
+	case CustomCapture:
+		return "custom_capture"
+	case CaptureAndCopy:
+		return "capture_and_copy"
+	case PinClipboard:
+		return "pin_clipboard"
+	case RestoreClosedPin:
+		return "restore_closed_pin"
+	case SwitchPinGroup:
+		return "switch_pin_group"
 	}
 	return fmt.Sprintf("action_%d", int(a))
 }
@@ -94,6 +127,18 @@ func (a Action) hotkey(h config.Hotkeys) string {
 		return h.InputTranslate
 	case ClipboardHistory:
 		return h.ClipboardHistory
+	case InteractiveCapture:
+		return h.InteractiveCapture
+	case CustomCapture:
+		return h.CustomCapture
+	case CaptureAndCopy:
+		return h.CaptureAndCopy
+	case PinClipboard:
+		return h.PinClipboard
+	case RestoreClosedPin:
+		return h.RestoreClosedPin
+	case SwitchPinGroup:
+		return h.SwitchPinGroup
 	}
 	return ""
 }
@@ -101,9 +146,12 @@ func (a Action) hotkey(h config.Hotkeys) string {
 type Options struct {
 	Portable          bool
 	StartInBackground bool
-	ConfigPath        string
-	ConfigDir  string
-	LogDir     string
+	ConfigPath          string
+	ConfigDir           string
+	DataDir             string
+	LogDir              string
+	StartupScriptInline string
+	StartupScriptFile   string
 	// HistoryPath is the translation history database, ClipboardPath the
 	// clipboard history database.
 	HistoryPath   string
@@ -145,6 +193,7 @@ type App struct {
 	workspace *ui.Workspace
 
 	clipboard
+	suiteState
 }
 
 func (a *App) currentOCRDir() string {
@@ -191,6 +240,8 @@ func Run(opts Options) error {
 		problems = append(problems, p)
 	}
 	defer a.closeClipboard()
+	a.initSuite()
+	defer a.closeSuite()
 	if a.tray, err = ui.NewTray("SnipGlyph", a.menu()); err != nil {
 		return fmt.Errorf("create tray icon: %w", err)
 	}
@@ -240,6 +291,7 @@ func Run(opts Options) error {
 		if !opts.StartInBackground {
 			a.workspace.OpenPage(ui.PageClipboard)
 		}
+		a.onStartupReady()
 	})
 
 	slog.Info("ready", "lang", i18n.Active(), "portable", opts.Portable)
@@ -329,24 +381,48 @@ func (a *App) menu() []ui.MenuItem {
 		}
 		return it
 	}
-	return []ui.MenuItem{
+	items := []ui.MenuItem{
 		{Text: tr.TrayOpenMain, Primary: true, OnClick: func() { a.openWorkspacePage(ui.PageClipboard) }},
+		{},
+		item(InteractiveCapture),
+		item(CustomCapture),
+		item(CaptureAndCopy),
+		item(PinClipboard),
+		item(RestoreClosedPin),
+		item(SwitchPinGroup),
 		{},
 		item(ScreenshotOCR),
 		item(SilentOCR),
 		item(ScreenshotTranslate),
 		item(InputTranslate),
 		item(ClipboardHistory),
+		{Text: "拼图工作台", OnClick: func() { a.openWorkspacePage(ui.PageStitch) }},
+		{Text: "显示 / 隐藏桌面悬浮球", OnClick: a.toggleFloatingBall},
 		{},
 		{Text: tr.TrayHistory, OnClick: a.openHistoryWindow},
+		{Text: "清除记录...", OnClick: a.openClearRecords},
 		{Text: tr.TraySettings, OnClick: a.openSettings},
-		{},
-		{Text: tr.TrayReload, OnClick: a.reload},
-		{Text: tr.TrayOpenConfigDir, OnClick: func() { openPath(a.opts.ConfigDir) }},
-		{Text: tr.TrayOpenLogDir, OnClick: func() { openPath(a.opts.LogDir) }},
-		{},
-		{Text: tr.TrayExit, OnClick: func() { ui.Exit(0) }},
 	}
+	for _, ca := range a.cfg.Suite.CustomActions {
+		if ca.ShowInTray && ca.Script != "" {
+			code := ca.Script
+			name := ca.Name
+			items = append(items, ui.MenuItem{Text: "脚本: " + name, Shortcut: ca.Hotkey, OnClick: func() {
+				if a.scriptEng != nil {
+					_, _ = a.scriptEng.ExecInline(code)
+				}
+			}})
+		}
+	}
+	items = append(items,
+		ui.MenuItem{},
+		ui.MenuItem{Text: tr.TrayReload, OnClick: a.reload},
+		ui.MenuItem{Text: tr.TrayOpenConfigDir, OnClick: func() { openPath(a.opts.ConfigDir) }},
+		ui.MenuItem{Text: tr.TrayOpenLogDir, OnClick: func() { openPath(a.opts.LogDir) }},
+		ui.MenuItem{},
+		ui.MenuItem{Text: tr.TrayExit, OnClick: func() { ui.Exit(0) }},
+	)
+	return items
 }
 
 // reload re-reads the settings file, rebinds hotkeys and rebuilds the
@@ -372,6 +448,7 @@ func (a *App) reload() {
 	if p := a.applyClipboard(); p != "" {
 		problems = append(problems, p)
 	}
+	a.applySuiteConfig()
 	if a.workspace != nil {
 		a.workspace.SyncRecording(a.cfg.Clipboard.Enabled, a.cfg.History.Enabled)
 		if i18n.Active() != prevLang {
@@ -409,6 +486,18 @@ func (a *App) trigger(act Action) {
 		// the panel into menu mode and swallow the first key typed.
 		input.MaskHotkey()
 		ui.Do(a.toggleClipPanel)
+	case InteractiveCapture:
+		go a.runInteractiveCapture(a.defaultCaptureOptions())
+	case CustomCapture:
+		ui.Do(a.runCustomCapture)
+	case CaptureAndCopy:
+		go a.runCaptureAndCopy()
+	case PinClipboard:
+		ui.Do(a.runPinClipboard)
+	case RestoreClosedPin:
+		ui.Do(a.runRestoreClosedPin)
+	case SwitchPinGroup:
+		ui.Do(a.runSwitchPinGroup)
 	default:
 		a.tray.Info(act.String(), i18n.Current().TrayFeatureWIP)
 	}

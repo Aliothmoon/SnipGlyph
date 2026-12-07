@@ -1,0 +1,531 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+
+	"SnipGlyph/internal/floatball"
+	"SnipGlyph/internal/hook"
+)
+
+// CustomAction defines a user-authored JS action bindable to a global hotkey and/or tray menu.
+type CustomAction struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Hotkey     string `json:"hotkey"`
+	Script     string `json:"script"`
+	ShowInTray bool   `json:"show_in_tray"`
+}
+
+// BuiltInShortcut represents one of the 98 rebindable built-in shortcuts across 8 tabs.
+type BuiltInShortcut struct {
+	ID      string `json:"id"`
+	Tab     string `json:"tab"` // One of the 8 tabs below
+	Label   string `json:"label"`
+	Binding string `json:"binding"`
+}
+
+// ShortcutConflict reports two built-in shortcuts sharing the same key binding within conflicting scopes.
+type ShortcutConflict struct {
+	Binding string
+	Items   []BuiltInShortcut
+}
+
+// PinMouseBinding configures one of the 18 customizable Pin Window mouse gestures.
+type PinMouseBinding struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Gesture string `json:"gesture"` // e.g., "Wheel", "Ctrl+Wheel", "DoubleLeft", "Middle", "Alt+RightDrag"
+}
+
+// CaptureSettings configures two-phase UIA interactive capture & color picker preferences.
+type CaptureSettings struct {
+	AutoDetectElements      bool   `json:"auto_detect_elements"`
+	ElementMarginPx         int    `json:"element_margin_px"`
+	DefaultRoundRadius      int    `json:"default_round_radius"`
+	DefaultEffect           string `json:"default_effect"` // "none", "shadow", "border"
+	IncludeCursor           bool   `json:"include_cursor"`
+	DirectCopyOCR           bool   `json:"direct_copy_ocr"`
+	DirectCopySelectedOCR   bool   `json:"direct_copy_selected_ocr"`
+	RememberAnnotTool       bool   `json:"remember_annot_tool"`
+	ClampAnnotToSelection   bool   `json:"clamp_annot_to_selection"`
+	QuickAnnotPaddingPx     int    `json:"quick_annot_padding_px"`
+	DisableWheelToolResize  bool   `json:"disable_wheel_tool_resize"`
+	ColorFormatIndex        int    `json:"color_format_index"`
+}
+
+// PinSettings configures the 7-type Pin Window engine & SQLite groups.
+type PinSettings struct {
+	RestoreOnStartup     bool              `json:"restore_on_startup"`
+	MaxClosedPerGroup    int               `json:"max_closed_per_group"` // 0..99999, default 100
+	RestoreOrder         string            `json:"restore_order"`        // "closed" (default) or "created"
+	UnpinnedShowsTaskbar bool              `json:"unpinned_shows_taskbar"`
+	HideSourceOnWinPin   bool              `json:"hide_source_on_win_pin"`
+	AutoShrinkOversized  bool              `json:"auto_shrink_oversized"`
+	MouseBindings        []PinMouseBinding `json:"mouse_bindings"`
+}
+
+// SaveSettings configures modern save, quick save, naming template, and auto-save.
+type SaveSettings struct {
+	DefaultDir      string `json:"default_dir"`
+	QuickSaveDir    string `json:"quick_save_dir"`
+	NameTemplate    string `json:"name_template"`
+	DefaultFormat   string `json:"default_format"` // png, jpg, bmp, tiff, webp, pdf
+	Quality         int    `json:"quality"`
+	WriteEXIF       bool   `json:"write_exif"`
+	AutoSaveEnabled bool   `json:"auto_save_enabled"`
+	AutoSaveDir     string `json:"auto_save_dir"`
+	AutoSaveDays    int    `json:"auto_save_days"`
+}
+
+// LongShotSettings configures scrolling long-screenshot behavior.
+type LongShotSettings struct {
+	EntryBehavior      string `json:"entry_behavior"` // vertical, horizontal, manual, buttons
+	AutoTrim           bool   `json:"auto_trim"`
+	SingleKeyShortcuts bool   `json:"single_key_shortcuts"`
+	ExcludeToolbarWDA  bool   `json:"exclude_toolbar_wda"`
+}
+
+// RecorderSettings configures dual-mode screen recording & Media Foundation MP4 export.
+type RecorderSettings struct {
+	Mode              string `json:"mode"` // normal, quick_mp4
+	FPS               int    `json:"fps"`  // 5, 16, 24, 30, 60
+	DelaySec          int    `json:"delay_sec"`
+	Quality           string `json:"quality"` // light, standard, original
+	RecordSystemAudio bool   `json:"record_system_audio"`
+	RecordMic         bool   `json:"record_mic"`
+	RecordInputEvents bool   `json:"record_input_events"`
+	UseHardwareAccel  bool   `json:"use_hardware_accel"`
+	ToolbarOverlap    string `json:"toolbar_overlap"` // ask, always_show, always_hide
+}
+
+// AISettings configures pluggable zero-paywall multimodal VLM / translation providers.
+type AISettings struct {
+	Provider     string `json:"provider"` // openai, baidu, youdao
+	BaseURL      string `json:"base_url"`
+	APIKey       Secret `json:"api_key"`
+	Model        string `json:"model"`
+	AppID        string `json:"app_id"`
+	AppSecret    Secret `json:"app_secret"`
+	PrimaryLang  string `json:"primary_lang"`
+	FallbackLang string `json:"fallback_lang"`
+}
+
+// SuiteConfig aggregates all extended feature settings under `config.json`'s `suite` key.
+type SuiteConfig struct {
+	Capture               CaptureSettings   `json:"capture"`
+	Pin                   PinSettings       `json:"pin"`
+	Save                  SaveSettings      `json:"save"`
+	LongShot              LongShotSettings  `json:"longshot"`
+	Recorder              RecorderSettings  `json:"recorder"`
+	FloatBall             floatball.Config  `json:"floatball"`
+	GlobalMouse           hook.Config       `json:"global_mouse"`
+	AI                    AISettings        `json:"ai"`
+	MixNumpad             bool              `json:"mix_numpad"`
+	BuiltInShortcuts      []BuiltInShortcut `json:"builtin_shortcuts"`
+	CustomActions         []CustomAction    `json:"custom_actions"`
+	ProcessIgnoreList     []string          `json:"process_ignore_list"`
+	PauseInFullscreenGame bool              `json:"pause_in_fullscreen_game"`
+	PrtScTakeover         bool              `json:"prtsc_takeover"`
+	ExplorerContextMenu   bool              `json:"explorer_context_menu"`
+}
+
+// DefaultSuiteConfig constructs the full SnipGlyph default configuration tree.
+func DefaultSuiteConfig() SuiteConfig {
+	return SuiteConfig{
+		Capture: CaptureSettings{
+			AutoDetectElements:    true,
+			ElementMarginPx:       0,
+			DefaultRoundRadius:    0,
+			DefaultEffect:         "none",
+			IncludeCursor:         false,
+			ClampAnnotToSelection: true,
+		},
+		Pin: PinSettings{
+			RestoreOnStartup:     true,
+			MaxClosedPerGroup:    100,
+			RestoreOrder:         "closed",
+			UnpinnedShowsTaskbar: true,
+			AutoShrinkOversized:  true,
+			MouseBindings:        DefaultPinMouseBindings(),
+		},
+		Save: SaveSettings{
+			NameTemplate:  "SnipGlyph_$time$",
+			DefaultFormat: "png",
+			Quality:       92,
+			WriteEXIF:     true,
+			AutoSaveDays:  30,
+		},
+		LongShot: LongShotSettings{
+			EntryBehavior:      "vertical",
+			AutoTrim:           true,
+			SingleKeyShortcuts: true,
+			ExcludeToolbarWDA:  true,
+		},
+		Recorder: RecorderSettings{
+			Mode:              "normal",
+			FPS:               24,
+			DelaySec:          0,
+			Quality:           "standard",
+			RecordSystemAudio: true,
+			RecordMic:         true,
+			RecordInputEvents: true,
+			UseHardwareAccel:  false,
+			ToolbarOverlap:    "always_hide",
+		},
+		FloatBall:   floatball.DefaultConfig(),
+		GlobalMouse: hook.DefaultConfig(),
+		AI: AISettings{
+			Provider:     "openai",
+			BaseURL:      "https://api.openai.com/v1",
+			Model:        "gpt-4o-mini",
+			PrimaryLang:  "zh",
+			FallbackLang: "en",
+		},
+		MixNumpad:             true,
+		BuiltInShortcuts:      DefaultBuiltInShortcuts(),
+		PauseInFullscreenGame: true,
+	}
+}
+
+// DefaultPinMouseBindings returns all 18 Pin Window mouse gesture bindings.
+func DefaultPinMouseBindings() []PinMouseBinding {
+	return []PinMouseBinding{
+		{ID: "zoom", Label: "缩放", Gesture: "Wheel"},
+		{ID: "fine_zoom", Label: "精细缩放", Gesture: "Shift+Wheel"},
+		{ID: "opacity", Label: "调整透明度", Gesture: "Ctrl+Wheel"},
+		{ID: "reset", Label: "重置缩放与旋转", Gesture: "Ctrl+Middle"},
+		{ID: "close", Label: "关闭贴图", Gesture: "DoubleLeft"},
+		{ID: "copy_close", Label: "复制并关闭", Gesture: "Ctrl+DoubleLeft"},
+		{ID: "destroy", Label: "销毁贴图", Gesture: "Shift+Middle"},
+		{ID: "copy", Label: "复制内容", Gesture: "Ctrl+Right"},
+		{ID: "copy_text", Label: "复制文本", Gesture: "Alt+DoubleLeft"},
+		{ID: "roi_select", Label: "选择缩略图区域", Gesture: "Alt+LeftDrag"},
+		{ID: "roi_toggle", Label: "切换缩略图模式", Gesture: "Middle"},
+		{ID: "roi_move", Label: "移动缩略图区域", Gesture: "Shift+LeftDrag"},
+		{ID: "context_menu", Label: "右键菜单", Gesture: "Right"},
+		{ID: "annot_bar", Label: "切换标注工具栏", Gesture: "Alt+Right"},
+		{ID: "move_zoom", Label: "移动并缩放", Gesture: "Alt+Wheel"},
+		{ID: "ignore_text_move", Label: "忽略文本直接移动", Gesture: "Shift+RightDrag"},
+		{ID: "drag_out", Label: "拖拽导出图片", Gesture: "Ctrl+LeftDrag"},
+		{ID: "multi_select", Label: "多选贴图", Gesture: "Ctrl+Left"},
+	}
+}
+
+// BuiltInShortcutTabs lists all 8 Built-In Shortcut tabs in exact order.
+var BuiltInShortcutTabs = []string{
+	"截图与贴图",
+	"截图",
+	"长截图",
+	"贴图窗口",
+	"图像贴图",
+	"动态贴图",
+	"文本贴图",
+	"窗口贴图",
+}
+
+// DefaultBuiltInShortcuts returns all 98 rebindable built-in shortcuts across the 8 tabs
+// (34 + 21 + 5 + 17 + 10 + 4 + 3 + 4 = 98 items).
+func DefaultBuiltInShortcuts() []BuiltInShortcut {
+	mk := func(tab, id, label, key string) BuiltInShortcut {
+		return BuiltInShortcut{ID: id, Tab: tab, Label: label, Binding: key}
+	}
+	t0, t1, t2, t3 := BuiltInShortcutTabs[0], BuiltInShortcutTabs[1], BuiltInShortcutTabs[2], BuiltInShortcutTabs[3]
+	t4, t5, t6, t7 := BuiltInShortcutTabs[4], BuiltInShortcutTabs[5], BuiltInShortcutTabs[6], BuiltInShortcutTabs[7]
+
+	return []BuiltInShortcut{
+		// Tab 1: 截图与贴图 (34 items)
+		mk(t0, "shared.copy", "复制图像", "Ctrl+C"),
+		mk(t0, "shared.save", "保存图像", "Ctrl+S"),
+		mk(t0, "shared.quicksave", "快速保存", "Ctrl+Shift+S"),
+		mk(t0, "shared.undo", "撤销标注", "Ctrl+Z"),
+		mk(t0, "shared.redo", "重做标注", "Ctrl+Y"),
+		mk(t0, "shared.clear_annot", "清空全部标注", "Ctrl+Shift+Z"),
+		mk(t0, "shared.delete_annot", "删除选中标注", "Delete"),
+		mk(t0, "shared.reedit", "二次编辑模式", "Ctrl+E"),
+		mk(t0, "shared.ocr", "识别文字", "Shift+C"),
+		mk(t0, "shared.translate", "截图翻译", "Ctrl+Q"),
+		mk(t0, "shared.table", "表格识别", "Shift+Q"),
+		mk(t0, "shared.formula", "公式识别", "Shift+F"),
+		mk(t0, "shared.document", "文档识别", "Shift+E"),
+		mk(t0, "shared.stitch", "打开拼图工作台", "Alt+D"),
+		mk(t0, "shared.print", "打印图像", "Ctrl+P"),
+		mk(t0, "shared.tool_rect", "矩形/几何工具", "1"),
+		mk(t0, "shared.tool_arrow", "箭头工具", "2"),
+		mk(t0, "shared.tool_line", "折线工具", "3"),
+		mk(t0, "shared.tool_pencil", "铅笔工具", "4"),
+		mk(t0, "shared.tool_highlighter", "荧光笔工具", "5"),
+		mk(t0, "shared.tool_text", "文字工具", "6"),
+		mk(t0, "shared.tool_serial", "序号工具", "7"),
+		mk(t0, "shared.tool_mosaic", "马赛克工具", "8"),
+		mk(t0, "shared.tool_automosaic", "自动马赛克", "Alt+8"),
+		mk(t0, "shared.tool_eraser", "橡皮擦工具", "9"),
+		mk(t0, "shared.tool_spotlight", "聚光灯工具", "0"),
+		mk(t0, "shared.tool_magnifier", "放大镜工具", "M"),
+		mk(t0, "shared.tool_watermark", "水印工具", "U"),
+		mk(t0, "shared.color_copy", "取色复制", "C"),
+		mk(t0, "shared.color_fmt", "切换颜色格式", "Shift"),
+		mk(t0, "shared.color_pin", "取色并贴颜色卡", "P"),
+		mk(t0, "shared.color_panel", "自定义取色板", "Alt+C"),
+		mk(t0, "shared.cancel", "退出/取消", "Esc"),
+		mk(t0, "shared.confirm", "确认完成", "Enter"),
+
+		// Tab 2: 截图 (21 items)
+		mk(t1, "cap.pin", "贴到屏幕", "Ctrl+T"),
+		mk(t1, "cap.longshot", "进入长截图", "L"),
+		mk(t1, "cap.record", "进入录屏", "Ctrl+R"),
+		mk(t1, "cap.winpin", "实时窗口贴图", "Alt+W"),
+		mk(t1, "cap.mode_cycle", "切换截图模式", "Ctrl+Tab"),
+		mk(t1, "cap.depth_cycle", "切换 UIA 元素层级", "Tab"),
+		mk(t1, "cap.select_screen", "全选当前屏/虚拟屏", "Ctrl+A"),
+		mk(t1, "cap.refresh", "刷新画布画面", "F5"),
+		mk(t1, "cap.hist_prev", "上一条截图历史", ","),
+		mk(t1, "cap.hist_next", "下一条截图历史", "."),
+		mk(t1, "cap.hist_rect", "恢复上次截图范围", "R"),
+		mk(t1, "cap.nudge_up", "选区上移 1px", "Up"),
+		mk(t1, "cap.nudge_down", "选区下移 1px", "Down"),
+		mk(t1, "cap.nudge_left", "选区左移 1px", "Left"),
+		mk(t1, "cap.nudge_right", "选区右移 1px", "Right"),
+		mk(t1, "cap.cursor_up", "光标上移 1px", "W"),
+		mk(t1, "cap.cursor_down", "光标下移 1px", "S"),
+		mk(t1, "cap.cursor_left", "光标左移 1px", "A"),
+		mk(t1, "cap.cursor_right", "光标右移 1px", "D"),
+		mk(t1, "cap.info_unit", "切换 px/dp 单位", "I"),
+		mk(t1, "cap.image_edit", "打开独立图像编辑窗", "E"),
+
+		// Tab 3: 长截图 (5 items)
+		mk(t2, "ls.autoscroll", "开启/停止自动滚动", "A"),
+		mk(t2, "ls.trim_head", "裁剪上方/左侧", "J"),
+		mk(t2, "ls.trim_tail", "裁剪下方/右侧", "K"),
+		mk(t2, "ls.reset", "清空重来", "L"),
+		mk(t2, "ls.edit", "完成后进入编辑", "E"),
+
+		// Tab 4: 贴图窗口 (17 items)
+		mk(t3, "pin.close", "关闭贴图(入历史)", "Esc"),
+		mk(t3, "pin.close_w", "关闭贴图(Ctrl+W)", "Ctrl+W"),
+		mk(t3, "pin.destroy", "永久销毁贴图", "Ctrl+D"),
+		mk(t3, "pin.destroy_esc", "永久销毁(Shift+Esc)", "Shift+Esc"),
+		mk(t3, "pin.hide", "隐藏选中贴图", "B"),
+		mk(t3, "pin.topmost", "切换窗口置顶", "T"),
+		mk(t3, "pin.lock", "锁定/解锁贴图", "L"),
+		mk(t3, "pin.shadow", "切换边框阴影", "W"),
+		mk(t3, "pin.title", "编辑标题并显示标题栏", "F2"),
+		mk(t3, "pin.group_move", "新建并移入分组", "G"),
+		mk(t3, "pin.roi_mode", "切换缩略图模式", "R"),
+		mk(t3, "pin.zoom_in", "放大贴图", "+"),
+		mk(t3, "pin.zoom_out", "缩小贴图", "-"),
+		mk(t3, "pin.zoom_reset", "重置为 100%", "Ctrl+0"),
+		mk(t3, "pin.opacity_up", "提高不透明度", "Ctrl+Up"),
+		mk(t3, "pin.opacity_down", "降低不透明度", "Ctrl+Down"),
+		mk(t3, "pin.click_through", "切换鼠标穿透", "Ctrl+Shift+T"),
+
+		// Tab 5: 图像贴图 (10 items)
+		mk(t4, "imgpin.annotate", "进入/退出标注", "Space"),
+		mk(t4, "imgpin.hide_annot", "临时隐藏标注", "H"),
+		mk(t4, "imgpin.rot_cw", "顺时针旋转 90°", "1"),
+		mk(t4, "imgpin.rot_ccw", "逆时针旋转 90°", "2"),
+		mk(t4, "imgpin.flip_h", "水平翻转", "3"),
+		mk(t4, "imgpin.flip_v", "垂直翻转", "4"),
+		mk(t4, "imgpin.reset_xform", "重置旋转翻转", "0"),
+		mk(t4, "imgpin.alpha_cycle", "切换透明通道背景", "A"),
+		mk(t4, "imgpin.qr_decode", "识别条码/二维码", "Q"),
+		mk(t4, "imgpin.copy_orig", "复制原始无标注图像", "Ctrl+Shift+C"),
+
+		// Tab 6: 动态贴图 (4 items)
+		mk(t5, "dynpin.play_pause", "播放 / 暂停", "Space"),
+		mk(t5, "dynpin.prev_frame", "上一帧", "Left"),
+		mk(t5, "dynpin.next_frame", "下一帧", "Right"),
+		mk(t5, "dynpin.speed_cycle", "切换播放倍速", "S"),
+
+		// Tab 7: 文本贴图 (3 items)
+		mk(t6, "txtpin.ignore_fmt", "忽略/保留富文本格式", "F"),
+		mk(t6, "txtpin.edit_text", "编辑贴图文本", "Enter"),
+		mk(t6, "txtpin.wrap_toggle", "切换自动换行", "Alt+Z"),
+
+		// Tab 8: 窗口贴图 (4 items)
+		mk(t7, "winpin.freeze", "冻结转为静态图像贴图", "P"),
+		mk(t7, "winpin.rot_cw", "窗口画面顺时针旋转", "1"),
+		mk(t7, "winpin.flip_h", "窗口画面水平翻转", "3"),
+		mk(t7, "winpin.reset", "重置窗口画面变换", "0"),
+	}
+}
+
+// DetectShortcutConflicts checks built-in shortcuts for conflicting bindings inside the same tab
+// OR between the shared "截图与贴图" tab and any mode-specific tab.
+func DetectShortcutConflicts(list []BuiltInShortcut) []ShortcutConflict {
+	// Map tab -> normalized key -> items.
+	byTab := make(map[string]map[string][]BuiltInShortcut)
+	sharedTab := BuiltInShortcutTabs[0]
+	for _, s := range list {
+		k := strings.ToLower(strings.TrimSpace(s.Binding))
+		if k == "" {
+			continue
+		}
+		if byTab[s.Tab] == nil {
+			byTab[s.Tab] = map[string][]BuiltInShortcut{}
+		}
+		byTab[s.Tab][k] = append(byTab[s.Tab][k], s)
+	}
+	var conflicts []ShortcutConflict
+	seen := map[string]bool{}
+	for tab, m := range byTab {
+		for k, items := range m {
+			combined := append([]BuiltInShortcut(nil), items...)
+			if tab != sharedTab {
+				if sharedItems, ok := byTab[sharedTab][k]; ok {
+					combined = append(combined, sharedItems...)
+				}
+			}
+			if len(combined) > 1 {
+				sig := tab + "|" + k
+				if !seen[sig] {
+					seen[sig] = true
+					conflicts = append(conflicts, ShortcutConflict{Binding: combined[0].Binding, Items: combined})
+				}
+			}
+		}
+	}
+	sort.Slice(conflicts, func(i, j int) bool { return conflicts[i].Binding < conflicts[j].Binding })
+	return conflicts
+}
+
+// ---------- .sgconf Sparse Export / Import & Non-Default Diff ----------
+
+// ExportSparseConfig exports ONLY settings that differ from Default() as a portable `.sgconf` JSON
+// document (stripping encrypted Secrets by default for safe sharing across machines).
+func ExportSparseConfig(cfg Config) ([]byte, error) {
+	def := Default()
+	// Strip secrets before diffing so encrypted DPAPI blobs never leak into portable exports.
+	cleanCfg := cfg
+	cleanCfg.Translate.Baidu.Key = ""
+	cleanCfg.Suite.AI.APIKey = ""
+	cleanCfg.Suite.AI.AppSecret = ""
+
+	curMap, err := structToMap(cleanCfg)
+	if err != nil {
+		return nil, err
+	}
+	defMap, err := structToMap(def)
+	if err != nil {
+		return nil, err
+	}
+	diff := sparseDiffMap(curMap, defMap)
+	wrapper := map[string]any{
+		"format":  "snipglyph-sgconf-v1",
+		"changes": diff,
+	}
+	return json.MarshalIndent(wrapper, "", "  ")
+}
+
+// ImportSparseConfig overlays a sparse `.sgconf` JSON payload onto `base`, returning the merged Config.
+func ImportSparseConfig(base Config, data []byte) (Config, error) {
+	var wrapper struct {
+		Format  string         `json:"format"`
+		Changes map[string]any `json:"changes"`
+	}
+	if err := json.Unmarshal(data, &wrapper); err != nil {
+		return base, fmt.Errorf("parse sgconf: %w", err)
+	}
+	patch := wrapper.Changes
+	if patch == nil {
+		// Also accept raw top-level partial Config JSON.
+		if err := json.Unmarshal(data, &patch); err != nil {
+			return base, fmt.Errorf("parse sgconf body: %w", err)
+		}
+	}
+	baseMap, err := structToMap(base)
+	if err != nil {
+		return base, err
+	}
+	merged := mergeMap(baseMap, patch)
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return base, err
+	}
+	out := base
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return base, fmt.Errorf("apply sgconf: %w", err)
+	}
+	return out, nil
+}
+
+// NonDefaultPaths returns dot-separated JSON paths whose value differs from Default()
+// (drives SnipGlyph's bold non-default indicator in Settings UI!).
+func NonDefaultPaths(cfg Config) map[string]bool {
+	curMap, _ := structToMap(cfg)
+	defMap, _ := structToMap(Default())
+	diff := sparseDiffMap(curMap, defMap)
+	out := map[string]bool{}
+	collectLeafPaths("", diff, out)
+	return out
+}
+
+func structToMap(v any) (map[string]any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func sparseDiffMap(cur, def map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, cv := range cur {
+		dv, exists := def[k]
+		if !exists {
+			out[k] = cv
+			continue
+		}
+		cm, cok := cv.(map[string]any)
+		dm, dok := dv.(map[string]any)
+		if cok && dok {
+			sub := sparseDiffMap(cm, dm)
+			if len(sub) > 0 {
+				out[k] = sub
+			}
+			continue
+		}
+		if !reflect.DeepEqual(cv, dv) {
+			out[k] = cv
+		}
+	}
+	return out
+}
+
+func mergeMap(base, patch map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, pv := range patch {
+		if pm, pok := pv.(map[string]any); pok {
+			if bm, bok := out[k].(map[string]any); bok {
+				out[k] = mergeMap(bm, pm)
+				continue
+			}
+		}
+		out[k] = pv
+	}
+	return out
+}
+
+func collectLeafPaths(prefix string, m map[string]any, out map[string]bool) {
+	for k, v := range m {
+		p := k
+		if prefix != "" {
+			p = prefix + "." + k
+		}
+		if sub, ok := v.(map[string]any); ok {
+			collectLeafPaths(p, sub, out)
+		} else {
+			out[p] = true
+		}
+	}
+}

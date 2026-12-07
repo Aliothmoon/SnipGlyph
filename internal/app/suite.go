@@ -1,0 +1,925 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"SnipGlyph/internal/ai"
+	"SnipGlyph/internal/annotate"
+	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/config"
+	"SnipGlyph/internal/floatball"
+	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/hook"
+	"SnipGlyph/internal/longshot"
+	"SnipGlyph/internal/native"
+	"SnipGlyph/internal/ocr"
+	"SnipGlyph/internal/pin"
+	"SnipGlyph/internal/recog"
+	"SnipGlyph/internal/recorder"
+	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/script"
+	"SnipGlyph/internal/toast"
+	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/winclip"
+)
+
+type suiteState struct {
+	pinMgr     *pin.Manager
+	floatBall  *floatball.Controller
+	globalHook *hook.GlobalManager
+	scriptEng  *script.Engine
+	stopIPC    func()
+	autoSaver  *save.AutoSaver
+
+	recMu     sync.Mutex
+	activeRec *recorder.LiveSession
+	shotMode  capture.CaptureMode
+}
+
+func (a *App) dataDir() string {
+	if a.opts.DataDir != "" {
+		return a.opts.DataDir
+	}
+	if a.opts.HistoryPath != "" {
+		return filepath.Dir(a.opts.HistoryPath)
+	}
+	return a.opts.ConfigDir
+}
+
+// initSuite initializes the Pin Manager, Floating Ball, Global Mouse hook, AutoSaver,
+// embedded goja JS Engine, and single-instance Named Pipe CLI IPC server.
+func (a *App) initSuite() {
+	dd := a.dataDir()
+
+	// 1. Pin Manager (SQLite pins.db + 7 pin types + groups)
+	pm, err := pin.NewManager(pin.ManagerOptions{
+		StorePath:        filepath.Join(dd, "pins.db"),
+		MaxHistory:       max(0, a.cfg.Suite.Pin.MaxClosedPerGroup),
+		RestoreByCreated: a.cfg.Suite.Pin.RestoreOrder == "created",
+		RestoreOnStartup: a.cfg.Suite.Pin.RestoreOnStartup,
+		HideSourceOnWin:  a.cfg.Suite.Pin.HideSourceOnWinPin,
+		OnOCR:            func(img *image.NRGBA) { go a.openOCRForImage(img) },
+		OnTranslate:      func(img *image.NRGBA, txt string) { go a.openTranslateForImage(img, txt) },
+		OnTableOCR:       func(img *image.NRGBA) { ui.Do(func() { _, _ = recog.OpenTableWindow(img, a.buildAIClient(), a.recogCallbacks()) }) },
+		OnFormulaOCR:     func(img *image.NRGBA) { ui.Do(func() { _, _ = recog.OpenFormulaWindow(img, a.buildAIClient(), a.recogCallbacks()) }) },
+		OnDocOCR:         func(img *image.NRGBA) { ui.Do(func() { _, _ = recog.OpenDocumentWindow(img, a.buildAIClient(), a.recogCallbacks()) }) },
+		OnOpenStitch:     func(imgs []*image.NRGBA) { ui.Do(func() { a.openStitchImages(imgs...) }) },
+		OnOpenSave:       func(img *image.NRGBA) { ui.Do(func() { a.openModernSave(img) }) },
+		OnToast:          func(msg string) { toast.Show(msg, image.Rectangle{}) },
+	})
+	if err != nil {
+		slog.Warn("init pin manager failed", "err", err)
+	} else {
+		a.pinMgr = pm
+	}
+
+	// 2. AutoSaver
+	a.autoSaver = save.NewAutoSaver()
+
+	// 3. Desktop Floating Ball / Toolbar
+	a.floatBall = floatball.NewController(a.cfg.Suite.FloatBall, floatball.Callbacks{
+		OnAction: func(id string) {
+			switch id {
+			case "capture":
+				a.trigger(InteractiveCapture)
+			case "pin":
+				a.trigger(PinClipboard)
+			case "longshot":
+				go a.startLongShot(capture.MonitorUnderCursorRect())
+			case "record":
+				go a.startRecorder(capture.MonitorUnderCursorRect())
+			case "ocr":
+				a.trigger(ScreenshotOCR)
+			case "translate":
+				a.trigger(ScreenshotTranslate)
+			case "stitch":
+				ui.Do(func() { a.openWorkspacePage(ui.PageStitch) })
+			case "workspace":
+				ui.Do(func() { a.openWorkspacePage(ui.PageClipboard) })
+			}
+		},
+		OnDropFiles: func(paths []string) {
+			if a.pinMgr != nil && len(paths) > 0 {
+				ui.Do(func() { _ = a.pinMgr.PinFiles(paths) })
+			}
+		},
+		OnConfigChange: func(fc floatball.Config) {
+			a.cfg.Suite.FloatBall = fc
+			if a.opts.ConfigPath != "" {
+				_ = config.Save(a.opts.ConfigPath, a.cfg)
+			}
+		},
+		OnToast: func(msg string) { toast.Show(msg, image.Rectangle{}) },
+	})
+
+	// 4. Global Mouse Gestures (10 actions)
+	gmCfg := a.cfg.Suite.GlobalMouse
+	if len(gmCfg.IgnoreProcesses) == 0 && len(a.cfg.Suite.ProcessIgnoreList) > 0 {
+		gmCfg.IgnoreProcesses = a.cfg.Suite.ProcessIgnoreList
+	}
+	a.globalHook = hook.StartGlobalManager(gmCfg, a.runGlobalMouseAction)
+
+	// 5. Embedded goja JS Script Engine + Named Pipe IPC for `-r` / `-f` CLI!
+	a.scriptEng = script.NewEngine(&appScriptHost{app: a})
+	a.stopIPC = script.StartIPCServer(func(req script.IPCRequest) script.IPCResponse {
+		var out string
+		var err error
+		done := make(chan struct{})
+		ui.Post(func() {
+			defer close(done)
+			if req.FilePath != "" {
+				out, err = a.scriptEng.ExecFile(req.FilePath)
+			} else if req.InlineCode != "" {
+				out, err = a.scriptEng.ExecInline(req.InlineCode)
+			}
+		})
+		<-done
+		if err != nil {
+			return script.IPCResponse{OK: false, Error: err.Error()}
+		}
+		return script.IPCResponse{OK: true, Output: out}
+	})
+}
+
+func (a *App) onStartupReady() {
+	if a.pinMgr != nil && a.cfg.Suite.Pin.RestoreOnStartup {
+		a.pinMgr.RestoreStartup()
+	}
+	if a.floatBall != nil {
+		a.floatBall.ApplyConfig(a.cfg.Suite.FloatBall)
+	}
+	// Check for recoverable crashed recording sessions.
+	recDir := filepath.Join(a.dataDir(), "recording_recovery")
+	if recs := recorder.ListRecoverableSessions(recDir); len(recs) > 0 {
+		if arch, err := recorder.OpenArchive(recs[0]); err == nil {
+			_, _ = recorder.OpenPlaybackEditor(arch, a.recorderConfig(), recorder.Callbacks{
+				OnPinDynamic: func(p string) {
+					if a.pinMgr != nil {
+						ui.Do(func() { _ = a.pinMgr.PinDynamicFile(p) })
+					}
+				},
+				OnToast: func(msg string) { toast.Show(msg, image.Rectangle{}) },
+			})
+		}
+	}
+	// Run cold-start CLI `-r` / `-f` script if supplied.
+	if a.scriptEng != nil {
+		if a.opts.StartupScriptFile != "" {
+			if _, err := a.scriptEng.ExecFile(a.opts.StartupScriptFile); err != nil {
+				slog.Warn("startup script file failed", "err", err)
+			}
+		} else if a.opts.StartupScriptInline != "" {
+			if _, err := a.scriptEng.ExecInline(a.opts.StartupScriptInline); err != nil {
+				slog.Warn("startup script inline failed", "err", err)
+			}
+		}
+	}
+}
+
+func (a *App) applySuiteConfig() {
+	if a.floatBall != nil {
+		a.floatBall.ApplyConfig(a.cfg.Suite.FloatBall)
+	}
+	if a.globalHook != nil {
+		gmCfg := a.cfg.Suite.GlobalMouse
+		if len(gmCfg.IgnoreProcesses) == 0 && len(a.cfg.Suite.ProcessIgnoreList) > 0 {
+			gmCfg.IgnoreProcesses = a.cfg.Suite.ProcessIgnoreList
+		}
+		a.globalHook.UpdateConfig(gmCfg)
+	}
+}
+
+func (a *App) closeSuite() {
+	if a.stopIPC != nil {
+		a.stopIPC()
+	}
+	if a.globalHook != nil {
+		a.globalHook.Stop()
+	}
+	if a.floatBall != nil {
+		a.floatBall.Close()
+	}
+	if a.pinMgr != nil {
+		a.pinMgr.Close()
+	}
+}
+
+// ---------- Capture, Pin, LongShot, Recorder & Recognition Actions ----------
+
+func (a *App) defaultCaptureOptions() capture.SessionOptions {
+	det := capture.DetectElements
+	if !a.cfg.Suite.Capture.AutoDetectElements {
+		det = capture.DetectNone
+	}
+	return capture.SessionOptions{
+		Mode:              a.shotMode,
+		DetectMode:        det,
+		ElementMargin:     a.cfg.Suite.Capture.ElementMarginPx,
+		ShowCursor:        a.cfg.Suite.Capture.IncludeCursor,
+		ShowShortcutHints: true,
+		QRAutoDetect:      true,
+		LoupeMode:         "alt",
+		MagZoom:           11,
+		Effects: capture.EffectOptions{
+			CornerRadius: a.cfg.Suite.Capture.DefaultRoundRadius,
+		},
+		AutoMosaicOCR: func(bounds capture.Rect, bgra []byte) []annotate.TextBox {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			res, err := a.ocr.Recognize(ctx, ocr.Image{Width: bounds.Dx(), Height: bounds.Dy(), Pix: bgra})
+			if err != nil {
+				return nil
+			}
+			var boxes []annotate.TextBox
+			for _, l := range res.Lines {
+				b := recog.QuadBounds(l.Box)
+				boxes = append(boxes, annotate.TextBox{
+					Text: l.Text,
+					Rect: annotate.RectF{X: float32(b.Min.X), Y: float32(b.Min.Y), W: float32(b.Dx()), H: float32(b.Dy())},
+				})
+			}
+			return boxes
+		},
+	}
+}
+
+func (a *App) runInteractiveCapture(opts capture.SessionOptions) {
+	if !a.busy.CompareAndSwap(false, true) {
+		return
+	}
+	defer a.busy.Store(false)
+
+	if a.floatBall != nil {
+		a.floatBall.SetCaptureActive(true)
+		defer a.floatBall.SetCaptureActive(false)
+	}
+	a.ocr.Warm()
+
+	res, err := capture.RunInteractive(ui.Context(), opts)
+	if err != nil {
+		if err != capture.ErrCanceled && err != capture.ErrBusy {
+			slog.Error("interactive capture failed", "err", err)
+			toast.Show("截图失败: "+err.Error(), image.Rectangle{})
+		}
+		return
+	}
+	slog.Info("interactive capture finished", "action", res.Action, "size", fmt.Sprintf("%dx%d", res.Bounds.Dx(), res.Bounds.Dy()))
+	a.dispatchCaptureResult(res)
+}
+
+func (a *App) dispatchCaptureResult(res capture.SessionResult) {
+	if res.Image != nil && a.cfg.Suite.Save.AutoSaveEnabled && a.autoSaver != nil {
+		tmplPath := ""
+		if a.cfg.Suite.Save.AutoSaveDir != "" {
+			tmplPath = filepath.Join(a.cfg.Suite.Save.AutoSaveDir, a.cfg.Suite.Save.NameTemplate+"."+a.cfg.Suite.Save.DefaultFormat)
+		}
+		_, _ = a.autoSaver.MaybeSave(fmt.Sprintf("cap-%d", time.Now().UnixNano()), save.TriggerCopy, res.Image,
+			save.Meta{Now: time.Now(), Width: res.Bounds.Dx(), Height: res.Bounds.Dy()},
+			save.AutoSaveConfig{
+				Enabled:      true,
+				PathTemplate: tmplPath,
+				Conflict:     save.ConflictSuffix,
+				CleanupDays:  a.cfg.Suite.Save.AutoSaveDays,
+				Quality:      a.cfg.Suite.Save.Quality,
+				WriteEXIF:    a.cfg.Suite.Save.WriteEXIF,
+			})
+	}
+
+	switch res.Action {
+	case capture.ActionCopy:
+		if res.Image != nil {
+			_ = winclip.SetImage(context.Background(), res.Image, true)
+			toast.Show("已复制截图到剪贴板", image.Rect(res.Bounds.Left, res.Bounds.Top, res.Bounds.Right, res.Bounds.Bottom))
+		}
+	case capture.ActionPin:
+		if res.Image != nil && a.pinMgr != nil {
+			ui.Do(func() { _ = a.pinMgr.PinImage(res.Image, res.Bounds, res.Doc) })
+		}
+	case capture.ActionWindowPin:
+		if a.pinMgr != nil && res.WindowHWND != 0 {
+			ui.Do(func() { _ = a.pinMgr.PinWindowRegion(res.WindowHWND, res.Bounds) })
+		} else if res.Image != nil && a.pinMgr != nil {
+			ui.Do(func() { _ = a.pinMgr.PinImage(res.Image, res.Bounds, res.Doc) })
+		}
+	case capture.ActionSave:
+		if res.Image != nil {
+			ui.Do(func() { a.openModernSave(res.Image) })
+		}
+	case capture.ActionQuickSave:
+		if res.Image != nil {
+			a.quickSaveImage(res.Image)
+		}
+	case capture.ActionPrint:
+		if res.Image != nil {
+			go func() { _ = save.PrintImage(res.Image) }()
+		}
+	case capture.ActionOCR:
+		if res.Image != nil {
+			go a.openOCRForImage(res.Image)
+		}
+	case capture.ActionTranslate:
+		if res.Image != nil {
+			go a.openTranslateForImage(res.Image, "")
+		}
+	case capture.ActionTableOCR:
+		if res.Image != nil {
+			ui.Do(func() { _, _ = recog.OpenTableWindow(res.Image, a.buildAIClient(), a.recogCallbacks()) })
+		}
+	case capture.ActionFormulaOCR:
+		if res.Image != nil {
+			ui.Do(func() { _, _ = recog.OpenFormulaWindow(res.Image, a.buildAIClient(), a.recogCallbacks()) })
+		}
+	case capture.ActionDocOCR:
+		if res.Image != nil {
+			ui.Do(func() { _, _ = recog.OpenDocumentWindow(res.Image, a.buildAIClient(), a.recogCallbacks()) })
+		}
+	case capture.ActionLongShot:
+		go a.startLongShot(res.Bounds)
+	case capture.ActionRecord:
+		go a.startRecorder(res.Bounds)
+	case capture.ActionStitch:
+		if res.Image != nil {
+			ui.Do(func() { a.openStitchImages(res.Image) })
+		}
+	case capture.ActionEdit:
+		if res.Image != nil {
+			ui.Do(func() { a.openImageEditor(res.Image, res.Doc) })
+		}
+	case capture.ActionColorCopy:
+		if res.ColorText != "" {
+			_ = winclip.SetText(context.Background(), res.ColorText, winclip.WriteOptions{})
+			toast.Show("已复制颜色: "+res.ColorText, image.Rectangle{})
+		}
+	case capture.ActionCoordsCopy:
+		if res.CoordsText != "" {
+			_ = winclip.SetText(context.Background(), res.CoordsText, winclip.WriteOptions{})
+		}
+	case capture.ActionQRCopy:
+		if res.QRText != "" {
+			_ = winclip.SetText(context.Background(), res.QRText, winclip.WriteOptions{})
+			toast.Show("已复制二维码: "+res.QRText, image.Rectangle{})
+		} else if res.Image != nil && native.Available() {
+			if hits, err := native.DecodeBarcodesBGRA(capture.NRGBAToBGRA(res.Image), res.Image.Bounds().Dx(), res.Image.Bounds().Dy(), false); err == nil && len(hits) > 0 {
+				ui.Do(func() { _, _ = recog.OpenBarcodeWindow(hits, a.recogCallbacks()) })
+			}
+		}
+	}
+}
+
+func (a *App) runCustomCapture() {
+	lastRect, _ := capture.GlobalHistory.LastRect()
+	_, _ = capture.OpenCustomDialog(capture.CustomDialogOptions{
+		LastRect: lastRect,
+		OnStart: func(rect capture.Rect, delaySec float64) {
+			opts := a.defaultCaptureOptions()
+			opts.InitialRect = rect
+			opts.DelaySec = delaySec
+			go a.runInteractiveCapture(opts)
+		},
+	})
+}
+
+func (a *App) runCaptureAndCopy() {
+	opts := a.defaultCaptureOptions()
+	opts.DoubleClickAction = capture.ActionCopy
+	a.runInteractiveCapture(opts)
+}
+
+func (a *App) runPinClipboard() {
+	if a.pinMgr == nil {
+		slog.Warn("pin manager not initialized")
+		return
+	}
+	if err := a.pinMgr.PinFromClipboard(context.Background()); err != nil {
+		slog.Warn("pin clipboard failed", "err", err)
+		toast.Show("贴图失败: "+err.Error(), image.Rectangle{})
+	}
+}
+
+func (a *App) runRestoreClosedPin() {
+	if a.pinMgr != nil {
+		if !a.pinMgr.RestoreLastClosed() {
+			toast.Show("没有可恢复的已关闭贴图", image.Rectangle{})
+		}
+	}
+}
+
+func (a *App) runSwitchPinGroup() {
+	if a.pinMgr != nil {
+		a.pinMgr.ShowGroupSwitcherHUD()
+	}
+}
+
+func (a *App) toggleFloatingBall() {
+	a.cfg.Suite.FloatBall.Enabled = !a.cfg.Suite.FloatBall.Enabled
+	a.cfg.Suite.FloatBall.PermanentlyClosed = !a.cfg.Suite.FloatBall.Enabled
+	a.cfg.Suite.FloatBall.HideUntilDate = ""
+	if a.floatBall != nil {
+		a.floatBall.ApplyConfig(a.cfg.Suite.FloatBall)
+	}
+}
+
+func (a *App) openClearRecords() {
+	_, _ = ui.OpenClearRecordsDialog(func(sel ui.ClearRecordsSelection) {
+		if sel.PinHistory && a.pinMgr != nil && a.pinMgr.Store() != nil {
+			_ = a.pinMgr.Store().ClearAllClosedHistory()
+		}
+		if sel.ActivePins && a.pinMgr != nil {
+			a.pinMgr.DestroyAll()
+		}
+		if sel.CaptureHistory {
+			capture.GlobalHistory.ClearShots()
+		}
+		if sel.CaptureRectHist {
+			capture.GlobalHistory.ClearRects()
+		}
+		toast.Show("已清除选定记录", image.Rectangle{})
+	})
+}
+
+func (a *App) runGlobalMouseAction(action hook.GlobalMouseActionID, r capture.Rect) {
+	img, bgra, err := capture.DirectGrab(r, a.cfg.Suite.Capture.IncludeCursor)
+	if err != nil || img == nil {
+		return
+	}
+	res := capture.SessionResult{Bounds: r, Image: img, Pix: bgra}
+	switch action {
+	case hook.ActionCapturePin:
+		res.Action = capture.ActionPin
+	case hook.ActionCaptureCopy:
+		res.Action = capture.ActionCopy
+	case hook.ActionCaptureOCR:
+		res.Action = capture.ActionOCR
+	case hook.ActionCaptureQuickSave:
+		res.Action = capture.ActionQuickSave
+	case hook.ActionCaptureTranslate:
+		res.Action = capture.ActionTranslate
+	case hook.ActionCaptureEdit:
+		res.Action = capture.ActionEdit
+	case hook.ActionCaptureSave:
+		res.Action = capture.ActionSave
+	case hook.ActionCaptureLongShot:
+		res.Action = capture.ActionLongShot
+	case hook.ActionCaptureGIF:
+		res.Action = capture.ActionRecord
+	case hook.ActionCaptureFormula:
+		res.Action = capture.ActionFormulaOCR
+	}
+	a.dispatchCaptureResult(res)
+}
+
+func (a *App) startLongShot(r capture.Rect) {
+	cfg := longshot.DefaultConfig()
+	cfg.AutoTrim = a.cfg.Suite.LongShot.AutoTrim
+	cfg.SingleKeyShortcuts = a.cfg.Suite.LongShot.SingleKeyShortcuts
+	cfg.ExcludeToolbarWDA = a.cfg.Suite.LongShot.ExcludeToolbarWDA
+	switch a.cfg.Suite.LongShot.EntryBehavior {
+	case "horizontal":
+		cfg.EntryBehavior = longshot.EntryHorizontal
+		cfg.Direction = longshot.DirHorizontal
+	case "manual":
+		cfg.EntryBehavior = longshot.EntryManual
+	case "buttons":
+		cfg.EntryBehavior = longshot.EntryStartStopButtons
+	}
+	ui.Do(func() {
+		_, _ = longshot.StartSession(r, cfg, longshot.Callbacks{
+			OnCopy: func(img *image.NRGBA) { _ = winclip.SetImage(context.Background(), img, true) },
+			OnPin: func(img *image.NRGBA, rect capture.Rect) {
+				if a.pinMgr != nil {
+					ui.Do(func() { _ = a.pinMgr.PinImage(img, rect, nil) })
+				}
+			},
+			OnEdit:      func(img *image.NRGBA) { ui.Do(func() { a.openImageEditor(img, nil) }) },
+			OnOCR:       func(img *image.NRGBA) { go a.openOCRForImage(img) },
+			OnQuickSave: func(img *image.NRGBA, st *longshot.Stitcher) string { return a.quickSaveStitcher(img, st) },
+			OnToast:     func(msg string) { toast.Show(msg, image.Rectangle{}) },
+		})
+	})
+}
+
+func (a *App) recorderConfig() recorder.Config {
+	rc := recorder.DefaultConfig()
+	rc.FPS = max(5, a.cfg.Suite.Recorder.FPS)
+	rc.DelaySec = max(0, a.cfg.Suite.Recorder.DelaySec)
+	rc.RecordSystemAudio = a.cfg.Suite.Recorder.RecordSystemAudio
+	rc.RecordMic = a.cfg.Suite.Recorder.RecordMic
+	rc.RecordInputEvents = a.cfg.Suite.Recorder.RecordInputEvents
+	rc.UseHardwareAccel = a.cfg.Suite.Recorder.UseHardwareAccel
+	rc.RecoveryRootDir = filepath.Join(a.dataDir(), "recording_recovery")
+	if a.cfg.Suite.Recorder.Mode == "quick_mp4" {
+		rc.Mode = recorder.ModeQuickMP4
+	}
+	switch a.cfg.Suite.Recorder.Quality {
+	case "light":
+		rc.Quality = recorder.QualityLight
+	case "original":
+		rc.Quality = recorder.QualityOriginal
+	}
+	return rc
+}
+
+func (a *App) startRecorder(r capture.Rect) {
+	rc := a.recorderConfig()
+	ui.Do(func() {
+		sess, err := recorder.StartRecording(r, rc, recorder.Callbacks{
+			OnPinDynamic: func(gifPath string) {
+				if a.pinMgr != nil {
+					ui.Do(func() { _ = a.pinMgr.PinDynamicFile(gifPath) })
+				}
+			},
+			OnToast: func(msg string) { toast.Show(msg, image.Rectangle{}) },
+		})
+		if err == nil {
+			a.recMu.Lock()
+			a.activeRec = sess
+			a.recMu.Unlock()
+		}
+	})
+}
+
+func (a *App) openOCRForImage(img *image.NRGBA) {
+	if img == nil {
+		return
+	}
+	bgra := capture.NRGBAToBGRA(img)
+	ctx, cancel := context.WithTimeout(context.Background(), ocrTimeout)
+	res, err := a.ocr.Recognize(ctx, ocr.Image{Width: img.Bounds().Dx(), Height: img.Bounds().Dy(), Pix: bgra})
+	cancel()
+	if err != nil {
+		toast.Show("OCR 识别失败: "+err.Error(), image.Rectangle{})
+		return
+	}
+	if a.cfg.Suite.Capture.DirectCopyOCR {
+		txt, _ := recog.FormatOCR(res, recog.FormatOptions{ParaMode: recog.ParaSmart, FilterWatermarks: true})
+		_ = winclip.SetText(context.Background(), txt, winclip.WriteOptions{})
+		toast.Show("已直接复制识别文字", image.Rectangle{})
+		return
+	}
+	ui.Do(func() { _, _ = recog.OpenOCRWindow(img, res, a.recogCallbacks()) })
+}
+
+func (a *App) openTranslateForImage(img *image.NRGBA, rawText string) {
+	var ocrRes ocr.Result
+	if img != nil {
+		bgra := capture.NRGBAToBGRA(img)
+		ctx, cancel := context.WithTimeout(context.Background(), ocrTimeout)
+		ocrRes, _ = a.ocr.Recognize(ctx, ocr.Image{Width: img.Bounds().Dx(), Height: img.Bounds().Dy(), Pix: bgra})
+		cancel()
+	}
+	ui.Do(func() {
+		_, _ = recog.OpenTranslateWindow(img, ocrRes, rawText, a.buildAIClient(),
+			a.cfg.Suite.AI.PrimaryLang, a.cfg.Suite.AI.FallbackLang, a.recogCallbacks())
+	})
+}
+
+func (a *App) openModernSave(img *image.NRGBA) {
+	if img == nil {
+		return
+	}
+	_, _ = save.OpenModernSaveDialog(save.ModernSaveOptions{
+		Image:            img,
+		Meta:             save.Meta{Now: time.Now(), Width: img.Bounds().Dx(), Height: img.Bounds().Dy()},
+		InitialDir:       a.cfg.Suite.Save.DefaultDir,
+		FilenameTemplate: a.cfg.Suite.Save.NameTemplate,
+		Quality:          a.cfg.Suite.Save.Quality,
+		WriteEXIF:        a.cfg.Suite.Save.WriteEXIF,
+		OnSaved:          func(p string) { toast.Show("已保存: "+filepath.Base(p), image.Rectangle{}) },
+	})
+}
+
+func (a *App) quickSaveImage(img *image.NRGBA) {
+	dir := a.cfg.Suite.Save.QuickSaveDir
+	if dir == "" {
+		dir = a.cfg.Suite.Save.DefaultDir
+	}
+	if dir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(home, "Pictures", "SnipGlyph")
+		}
+	}
+	name := save.ExpandTemplate(a.cfg.Suite.Save.NameTemplate, save.Meta{Now: time.Now(), Width: img.Bounds().Dx(), Height: img.Bounds().Dy()}, false)
+	fmtKind := save.Format(a.cfg.Suite.Save.DefaultFormat)
+	if fmtKind == "" {
+		fmtKind = save.FormatPNG
+	}
+	target := filepath.Join(dir, name+"."+string(fmtKind))
+	if out, err := save.WriteImage(target, img, fmtKind, save.EncodeOptions{
+		Quality:   a.cfg.Suite.Save.Quality,
+		WriteEXIF: a.cfg.Suite.Save.WriteEXIF,
+		Now:       time.Now(),
+	}, save.ConflictSuffix); err == nil {
+		toast.Show("已快速保存: "+filepath.Base(out), image.Rectangle{})
+	}
+}
+
+func (a *App) quickSaveStitcher(img *image.NRGBA, st *longshot.Stitcher) string {
+	dir := a.cfg.Suite.Save.QuickSaveDir
+	if dir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(home, "Pictures", "SnipGlyph")
+		}
+	}
+	w, h := st.Dimensions()
+	name := save.ExpandTemplate(a.cfg.Suite.Save.NameTemplate, save.Meta{Now: time.Now(), Width: w, Height: h}, false)
+	p := filepath.Join(dir, name+".png")
+	if err := st.SaveToFile(p, a.cfg.Suite.Save.Quality); err == nil {
+		toast.Show("已快存长截图: "+filepath.Base(p), image.Rectangle{})
+		return p
+	}
+	return ""
+}
+
+func (a *App) openImageEditor(img *image.NRGBA, doc *annotate.Document) {
+	if img == nil {
+		return
+	}
+	_, _ = annotate.OpenImageEditor(annotate.EditorOptions{
+		Title:    "SnipGlyph 图像标注编辑",
+		Base:     img,
+		Doc:      doc,
+		OnCopy:   func(out *image.NRGBA) { _ = winclip.SetImage(context.Background(), out, true) },
+		OnSave:   func(out *image.NRGBA) { a.openModernSave(out) },
+		OnPin:    func(out *image.NRGBA, d *annotate.Document) { a.pinImageSimple(out) },
+		OnDocOCR: func(out *image.NRGBA) { _, _ = recog.OpenDocumentWindow(out, a.buildAIClient(), a.recogCallbacks()) },
+	})
+}
+
+func (a *App) pinImageSimple(img *image.NRGBA) {
+	if img == nil || a.pinMgr == nil {
+		return
+	}
+	mon := capture.MonitorUnderCursorRect()
+	r := capture.Rect{
+		Left:   mon.Left + 80,
+		Top:    mon.Top + 80,
+		Right:  mon.Left + 80 + img.Bounds().Dx(),
+		Bottom: mon.Top + 80 + img.Bounds().Dy(),
+	}
+	_ = a.pinMgr.PinImage(img, r, nil)
+}
+
+func (a *App) openStitchImages(imgs ...*image.NRGBA) {
+	if err := a.ensureWorkspace(); err != nil {
+		return
+	}
+	a.workspace.OpenStitchImages(imgs...)
+}
+
+func (a *App) buildAIClient() *ai.Client {
+	ac := a.cfg.Suite.AI
+	prov := ai.ProviderKind(ac.Provider)
+	if prov == "" {
+		prov = ai.ProviderOpenAI
+	}
+	// Seamless fallback to configured Baidu translate credentials if AI key is empty.
+	if prov == ai.ProviderOpenAI && ac.APIKey == "" && !isLocalURL(ac.BaseURL) && a.cfg.Translate.Baidu.Configured() {
+		return ai.NewClient(ai.Config{
+			Provider:  ai.ProviderBaidu,
+			AppID:     a.cfg.Translate.Baidu.AppID,
+			AppSecret: string(a.cfg.Translate.Baidu.Key),
+		})
+	}
+	return ai.NewClient(ai.Config{
+		Provider:  prov,
+		BaseURL:   ac.BaseURL,
+		APIKey:    string(ac.APIKey),
+		Model:     ac.Model,
+		AppID:     ac.AppID,
+		AppSecret: string(ac.AppSecret),
+	})
+}
+
+func isLocalURL(u string) bool {
+	return u == "http://localhost:11434/v1" || u == "http://127.0.0.1:11434/v1"
+}
+
+func (a *App) recogCallbacks() recog.CommonCallbacks {
+	return recog.CommonCallbacks{
+		OnHandoffToWorkspace: func(kind, payload string, img *image.NRGBA) {
+			ui.Do(func() {
+				if kind == "translate" || kind == "ocr" {
+					a.openWorkspaceTranslate(payload, "")
+				} else if img != nil {
+					a.openStitchImages(img)
+				}
+			})
+		},
+		OnToast: func(msg string) { toast.Show(msg, image.Rectangle{}) },
+	}
+}
+
+// ---------- script.Host Implementation (All ~36 snipglyph.* JS APIs) ----------
+
+type appScriptHost struct {
+	app *App
+}
+
+func (h *appScriptHost) CursorPos() (int, int) {
+	pt := host.CursorPos()
+	return pt.X, pt.Y
+}
+
+func (h *appScriptHost) GetSpecialRect(kind int) script.Rect {
+	var r capture.Rect
+	switch kind {
+	case script.SpRectScreenUnderMouse:
+		r = capture.MonitorUnderCursorRect()
+	case script.SpRectAllScreen:
+		r = capture.VirtualScreen()
+	case script.SpRectWindowUnderMouse:
+		r = capture.WindowUnderCursorRect()
+	case script.SpRectActiveWindow:
+		r = capture.ActiveWindowRect()
+	case script.SpRectLastShotRect:
+		r, _ = capture.GlobalHistory.LastRect()
+	}
+	return script.Rect{X: r.Left, Y: r.Top, W: r.Dx(), H: r.Dy()}
+}
+
+func jsRectToCap(r script.Rect) capture.Rect {
+	return capture.Rect{Left: r.X, Top: r.Y, Right: r.X + r.W, Bottom: r.Y + r.H}
+}
+
+func mapShotAction(action string) capture.PostAction {
+	switch action {
+	case script.ActionCopy:
+		return capture.ActionCopy
+	case script.ActionPin:
+		return capture.ActionPin
+	case script.ActionSave:
+		return capture.ActionSave
+	case script.ActionQuickSave:
+		return capture.ActionQuickSave
+	case script.ActionCopyOcrText:
+		return capture.ActionOCR
+	case script.ActionTranslate:
+		return capture.ActionTranslate
+	case script.ActionOcrTable:
+		return capture.ActionTableOCR
+	case script.ActionOcrDocument:
+		return capture.ActionDocOCR
+	case script.ActionLatexRecognition:
+		return capture.ActionFormulaOCR
+	case script.ActionLongShot:
+		return capture.ActionLongShot
+	case script.ActionGifShot:
+		return capture.ActionRecord
+	case script.ActionWinRoi:
+		return capture.ActionWindowPin
+	case script.ActionPrint:
+		return capture.ActionPrint
+	case script.ActionCopyQRCodeText:
+		return capture.ActionQRCopy
+	case script.ActionImageEdit:
+		return capture.ActionEdit
+	default:
+		return capture.ActionNone
+	}
+}
+
+func (h *appScriptHost) ScreenShot(action string) {
+	opts := h.app.defaultCaptureOptions()
+	if act := mapShotAction(action); act != capture.ActionNone {
+		opts.DoubleClickAction = act
+	}
+	go h.app.runInteractiveCapture(opts)
+}
+
+func (h *appScriptHost) ScreenShotWithRect(r script.Rect, action string) {
+	opts := h.app.defaultCaptureOptions()
+	opts.InitialRect = jsRectToCap(r)
+	if act := mapShotAction(action); act != capture.ActionNone {
+		opts.DoubleClickAction = act
+	}
+	go h.app.runInteractiveCapture(opts)
+}
+
+func (h *appScriptHost) DirectScreenShot(r script.Rect, action string) {
+	cr := jsRectToCap(r)
+	if cr.Dx() <= 0 || cr.Dy() <= 0 {
+		cr = capture.MonitorUnderCursorRect()
+	}
+	go func() {
+		img, bgra, err := capture.DirectGrab(cr, h.app.cfg.Suite.Capture.IncludeCursor)
+		if err != nil || img == nil {
+			return
+		}
+		act := mapShotAction(action)
+		if act == capture.ActionNone {
+			act = capture.ActionCopy
+		}
+		h.app.dispatchCaptureResult(capture.SessionResult{Action: act, Bounds: cr, Image: img, Pix: bgra})
+	}()
+}
+
+func (h *appScriptHost) SetScreenShotRect(r script.Rect) {
+	capture.GlobalHistory.PushRect(jsRectToCap(r))
+}
+
+func (h *appScriptHost) SwitchScreenshotMode(mode string) {
+	switch mode {
+	case "freehand":
+		h.app.shotMode = capture.ModeFreehand
+	case "polygon":
+		h.app.shotMode = capture.ModePolygon
+	case "multiwindow":
+		h.app.shotMode = capture.ModeMultiWindow
+	default:
+		h.app.shotMode = capture.ModeRect
+	}
+}
+
+func (h *appScriptHost) DelayScreenShot(delayMs int, action string) {
+	opts := h.app.defaultCaptureOptions()
+	opts.DelaySec = float64(max(0, delayMs)) / 1000.0
+	if act := mapShotAction(action); act != capture.ActionNone {
+		opts.DoubleClickAction = act
+	}
+	go h.app.runInteractiveCapture(opts)
+}
+
+func (h *appScriptHost) LongScreenShot(r script.Rect) {
+	cr := jsRectToCap(r)
+	if cr.Dx() <= 0 || cr.Dy() <= 0 {
+		cr = capture.MonitorUnderCursorRect()
+	}
+	go h.app.startLongShot(cr)
+}
+
+func (h *appScriptHost) GifScreenShot(r script.Rect) {
+	cr := jsRectToCap(r)
+	if cr.Dx() <= 0 || cr.Dy() <= 0 {
+		cr = capture.MonitorUnderCursorRect()
+	}
+	go h.app.startRecorder(cr)
+}
+
+func (h *appScriptHost) GifShotPause() {
+	h.app.recMu.Lock()
+	rec := h.app.activeRec
+	h.app.recMu.Unlock()
+	if rec != nil {
+		rec.TogglePause()
+	}
+}
+
+func (h *appScriptHost) PinFromClipboard()           { h.app.runPinClipboard() }
+func (h *appScriptHost) PinFromFiles(paths []string) { if h.app.pinMgr != nil { _ = h.app.pinMgr.PinFiles(paths) } }
+func (h *appScriptHost) PinSelectedFile()            { if h.app.pinMgr != nil { _ = h.app.pinMgr.PinSelectedExplorerFiles() } }
+func (h *appScriptHost) RestoreLastClosedPin()       { h.app.runRestoreClosedPin() }
+func (h *appScriptHost) CloseAllPin()                { if h.app.pinMgr != nil { h.app.pinMgr.CloseAll() } }
+func (h *appScriptHost) DestroyAllPin()              { if h.app.pinMgr != nil { h.app.pinMgr.DestroyAll() } }
+func (h *appScriptHost) HideOrShowAllPin()           { if h.app.pinMgr != nil { h.app.pinMgr.HideOrShowAll() } }
+func (h *appScriptHost) HideOrShowPinsExceptSelected() {
+	if h.app.pinMgr != nil {
+		h.app.pinMgr.HideOrShowExcept(0)
+	}
+}
+func (h *appScriptHost) SwitchPinGroup(nameOrIdx string) {
+	if h.app.pinMgr == nil {
+		return
+	}
+	if nameOrIdx == "" {
+		h.app.pinMgr.CycleNextGroup()
+		return
+	}
+	if groups, err := h.app.pinMgr.Store().Groups(""); err == nil {
+		for _, g := range groups {
+			if g.Name == nameOrIdx || fmt.Sprintf("%d", g.ID) == nameOrIdx {
+				_ = h.app.pinMgr.SwitchGroup(g.ID)
+				return
+			}
+		}
+	}
+}
+func (h *appScriptHost) TrigMousePenetration()      { if h.app.pinMgr != nil { h.app.pinMgr.ToggleClickThroughUnderCursor() } }
+func (h *appScriptHost) SetAllPinToRoiMode(on bool) { if h.app.pinMgr != nil { h.app.pinMgr.SetAllThumbnailMode(on) } }
+func (h *appScriptHost) SaveAllPinImageTo(dir string) int {
+	if h.app.pinMgr == nil {
+		return 0
+	}
+	n, _ := h.app.pinMgr.SaveAllImagesTo(dir)
+	return n
+}
+func (h *appScriptHost) TranslateClipboard() {
+	if txt, err := winclip.Text(context.Background()); err == nil && txt != "" {
+		go h.app.openTranslateForImage(nil, txt)
+	}
+}
+func (h *appScriptHost) DisableShortcuts(off bool) {
+	h.app.pauseHotkeys(off)
+	if h.app.globalHook != nil {
+		h.app.globalHook.SetDisabled(off)
+	}
+}
+func (h *appScriptHost) MoveCursorBy(dx, dy int)             { hook.MoveCursorBy(dx, dy) }
+func (h *appScriptHost) ToggleWindowTopmostUnderMouse() bool { return hook.ToggleWindowTopmostUnderMouse() }
+func (h *appScriptHost) Quit()                               { ui.Exit(0) }

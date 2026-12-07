@@ -20,8 +20,9 @@ type Config struct {
 	OCR        OCR        `json:"ocr"`
 	Hotkeys    Hotkeys    `json:"hotkeys"`
 	Translate  Translate  `json:"translate"`
-	History    History    `json:"history"`
-	Clipboard  Clipboard  `json:"clipboard"`
+	History    History      `json:"history"`
+	Clipboard  Clipboard    `json:"clipboard"`
+	Suite      SuiteConfig  `json:"suite"`
 }
 
 // Appearance controls theme, Windows 11 backdrop material, system accent, and animations.
@@ -87,6 +88,12 @@ type Hotkeys struct {
 	SelectionTranslate  string `json:"selection_translate"`
 	InputTranslate      string `json:"input_translate"`
 	ClipboardHistory    string `json:"clipboard_history"`
+	InteractiveCapture  string `json:"interactive_capture"`
+	CustomCapture       string `json:"custom_capture"`
+	CaptureAndCopy      string `json:"capture_and_copy"`
+	PinClipboard        string `json:"pin_clipboard"`
+	RestoreClosedPin    string `json:"restore_closed_pin"`
+	SwitchPinGroup      string `json:"switch_pin_group"`
 }
 
 func Default() Config {
@@ -105,12 +112,19 @@ func Default() Config {
 			SelectionTranslate:  "Win+Alt+X",
 			InputTranslate:      "Win+Alt+I",
 			ClipboardHistory:    "Alt+V",
+			InteractiveCapture:  "Ctrl+F1",
+			CustomCapture:       "Alt+1",
+			CaptureAndCopy:      "Ctrl+Alt+1",
+			PinClipboard:        "F3",
+			RestoreClosedPin:    "Ctrl+3",
+			SwitchPinGroup:      "Ctrl+`",
 		},
 		Translate: Translate{
 			TargetLang: "zh-Hans",
 		},
 		History:   History{Enabled: true},
 		Clipboard: Clipboard{Enabled: true, Limit: 5000},
+		Suite:     DefaultSuiteConfig(),
 	}
 }
 
@@ -146,7 +160,9 @@ func Load(path string) (Config, error) {
 var ErrSecretUnreadable = errors.New("a stored secret cannot be decrypted and must be entered again")
 
 // secrets lists every Secret field of c.
-func (c *Config) secrets() []*Secret { return []*Secret{&c.Translate.Baidu.Key} }
+func (c *Config) secrets() []*Secret {
+	return []*Secret{&c.Translate.Baidu.Key, &c.Suite.AI.APIKey, &c.Suite.AI.AppSecret}
+}
 
 // Save writes c to path atomically, creating the directory if needed.
 func Save(path string, c Config) error {

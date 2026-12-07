@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/translate"
 )
 
@@ -76,6 +78,28 @@ type settingsPage struct {
 	testErr    bool
 	testing    bool
 
+	// Sub-tab 4: Capture / Pin / Recorder / FloatBall / GlobalMouse
+	uiaTog       *widget.Toggle
+	pinRestTog   *widget.Toggle
+	pinTaskTog   *widget.Toggle
+	lsTrimTog    *widget.Toggle
+	fbTog        *widget.Toggle
+	gmTog        *widget.Toggle
+	gamePauseTog *widget.Toggle
+	prtscTog     *widget.Toggle
+	expMenuTog   *widget.Toggle
+	hwTestBt     widget.Button
+	hwTestMsg    string
+
+	// Sub-tab 5: Pluggable AI Providers & .sgconf Migration
+	aiProvModes []string
+	aiProvDD    *widget.Dropdown
+	aiBaseURL   *text.Editor
+	aiModel     *text.Editor
+	aiKey       *text.Editor
+	expConfBt   widget.Button
+	impConfBt   widget.Button
+
 	// Action bar
 	saveBt     widget.Button
 	resetBt    widget.Button
@@ -106,6 +130,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		tr.SettingsAppearance,
 		tr.SettingsHotkeys,
 		tr.SettingsTranslate,
+		"截图与贴图",
+		"AI 与迁移",
 	}, 0, th)
 	p.subTabs.OnSelect = func(int) {
 		p.closeAllDropdowns()
@@ -167,6 +193,12 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		{tr.ActionSelectionTranslate, func(h *config.Hotkeys) *string { return &h.SelectionTranslate }},
 		{tr.ActionInputTranslate, func(h *config.Hotkeys) *string { return &h.InputTranslate }},
 		{tr.ActionClipboardHistory, func(h *config.Hotkeys) *string { return &h.ClipboardHistory }},
+		{"交互截图 (UIA+标注)", func(h *config.Hotkeys) *string { return &h.InteractiveCapture }},
+		{"自定义 / 延时截图", func(h *config.Hotkeys) *string { return &h.CustomCapture }},
+		{"截图并直接复制", func(h *config.Hotkeys) *string { return &h.CaptureAndCopy }},
+		{"贴图 (剪贴板)", func(h *config.Hotkeys) *string { return &h.PinClipboard }},
+		{"恢复最近关闭贴图", func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }},
+		{"切换贴图分组", func(h *config.Hotkeys) *string { return &h.SwitchPinGroup }},
 	}
 	for _, d := range defs {
 		hb := widget.NewHotkeyBox("", tr.HotkeyUnset, tr.SettingsKeyHint)
@@ -253,6 +285,89 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		OnClick: p.resetChanges,
 	}
 
+	// Sub-tab 4: Capture / Pin / Recorder / FloatBall / GlobalMouse
+	p.uiaTog = widget.NewToggle(true)
+	p.uiaTog.OnChange = func(bool) { markDirty() }
+	p.pinRestTog = widget.NewToggle(true)
+	p.pinRestTog.OnChange = func(bool) { markDirty() }
+	p.pinTaskTog = widget.NewToggle(true)
+	p.pinTaskTog.OnChange = func(bool) { markDirty() }
+	p.lsTrimTog = widget.NewToggle(true)
+	p.lsTrimTog.OnChange = func(bool) { markDirty() }
+	p.fbTog = widget.NewToggle(false)
+	p.fbTog.OnChange = func(bool) { markDirty() }
+	p.gmTog = widget.NewToggle(true)
+	p.gmTog.OnChange = func(bool) { markDirty() }
+	p.gamePauseTog = widget.NewToggle(true)
+	p.gamePauseTog.OnChange = func(bool) { markDirty() }
+	p.prtscTog = widget.NewToggle(false)
+	p.prtscTog.OnChange = func(on bool) {
+		markDirty()
+		if ws.opts.OnPrtScTakeover != nil {
+			_ = ws.opts.OnPrtScTakeover(on)
+		}
+	}
+	p.expMenuTog = widget.NewToggle(false)
+	p.expMenuTog.OnChange = func(on bool) {
+		markDirty()
+		if ws.opts.OnExplorerMenu != nil {
+			_ = ws.opts.OnExplorerMenu(on)
+		}
+	}
+	p.hwTestBt = widget.Button{Kind: widget.ButtonStandard, Text: "测试 GPU 录屏加速", OnClick: func() {
+		if ws.opts.OnTestHWAccel == nil {
+			return
+		}
+		p.hwTestMsg = "测试中..."
+		ws.invalidate()
+		go func() {
+			err := ws.opts.OnTestHWAccel()
+			Post(func() {
+				if err == nil {
+					p.hwTestMsg = "GPU 硬件加速可用"
+				} else {
+					p.hwTestMsg = "将自动回退软件编码"
+				}
+				ws.invalidate()
+			})
+		}()
+	}}
+
+	// Sub-tab 5: AI Providers & .sgconf Export/Import
+	p.aiProvModes = []string{"openai", "baidu", "youdao"}
+	p.aiProvDD = widget.NewDropdown([]string{"OpenAI 兼容 VLM / Ollama", "百度翻译 API", "有道智云 API"}, 0)
+	p.aiProvDD.OnChange = func(int) { markDirty() }
+	p.aiBaseURL = text.New(text.Config{Placeholder: "https://api.openai.com/v1 或 http://localhost:11434/v1", OnChange: func(string) { markDirty() }})
+	p.aiModel = text.New(text.Config{Placeholder: "gpt-4o-mini / qwen2.5-vl", OnChange: func(string) { markDirty() }})
+	p.aiKey = text.New(text.Config{Placeholder: "API Key (本地 Ollama 可留空)", Password: true, OnChange: func(string) { markDirty() }})
+	p.expConfBt = widget.Button{Kind: widget.ButtonStandard, Text: "导出 .sgconf", OnClick: func() {
+		cfg, err := p.collect()
+		if err != nil {
+			return
+		}
+		if data, err := config.ExportSparseConfig(cfg); err == nil {
+			if path, ok, _ := save.ShowClassicSaveDialog("", "snipglyph.sgconf"); ok {
+				_ = os.WriteFile(path, data, 0o644)
+				p.statusText = "已导出非默认配置 (.sgconf)"
+				p.statusOK = true
+				ws.invalidate()
+			}
+		}
+	}}
+	p.impConfBt = widget.Button{Kind: widget.ButtonStandard, Text: "导入 .sgconf", OnClick: func() {
+		if path, ok, _ := save.ShowOpenFileDialog("", "导入 .sgconf 配置", "SnipGlyph 配置文件 (*.sgconf;*.json)", "*.sgconf;*.json"); ok {
+			if raw, err := os.ReadFile(path); err == nil {
+				if merged, err := config.ImportSparseConfig(p.currentConfig(), raw); err == nil && ws.opts.SaveSettings != nil {
+					_, _ = ws.opts.SaveSettings(merged, p.autoTog.Checked)
+					p.reloadFromConfig()
+					p.statusText = "已导入并应用 .sgconf"
+					p.statusOK = true
+					ws.invalidate()
+				}
+			}
+		}
+	}}
+
 	p.reloadFromConfig()
 	return p
 }
@@ -310,6 +425,20 @@ func (p *settingsPage) reloadFromConfig() {
 	p.proxyDD.Selected = proxyIdx
 	p.proxyURL.SetText(customURL)
 	p.proxyURL.SetReadOnly(proxyIdx != 2)
+
+	p.uiaTog.SetChecked(cfg.Suite.Capture.AutoDetectElements, instant)
+	p.pinRestTog.SetChecked(cfg.Suite.Pin.RestoreOnStartup, instant)
+	p.pinTaskTog.SetChecked(cfg.Suite.Pin.UnpinnedShowsTaskbar, instant)
+	p.lsTrimTog.SetChecked(cfg.Suite.LongShot.AutoTrim, instant)
+	p.fbTog.SetChecked(cfg.Suite.FloatBall.Enabled, instant)
+	p.gmTog.SetChecked(cfg.Suite.GlobalMouse.Enabled, instant)
+	p.gamePauseTog.SetChecked(cfg.Suite.PauseInFullscreenGame, instant)
+	p.prtscTog.SetChecked(cfg.Suite.PrtScTakeover, instant)
+	p.expMenuTog.SetChecked(cfg.Suite.ExplorerContextMenu, instant)
+	p.aiProvDD.Selected = max(0, slices.Index(p.aiProvModes, cfg.Suite.AI.Provider))
+	p.aiBaseURL.SetText(cfg.Suite.AI.BaseURL)
+	p.aiModel.SetText(cfg.Suite.AI.Model)
+	p.aiKey.SetText(string(cfg.Suite.AI.APIKey))
 }
 
 func (p *settingsPage) reloadLabels() {
@@ -320,6 +449,8 @@ func (p *settingsPage) reloadLabels() {
 		tr.SettingsAppearance,
 		tr.SettingsHotkeys,
 		tr.SettingsTranslate,
+		"截图与贴图",
+		"AI 与迁移",
 	}, p.subTabs.Active, th)
 
 	p.langDD.Items = []string{tr.LangAuto, tr.LangZhCN, tr.LangEn}
@@ -411,6 +542,21 @@ func (p *settingsPage) collect() (config.Config, error) {
 			return cfg, errors.New(tr.SettingsNeedProxy)
 		}
 	}
+	cfg.Suite.Capture.AutoDetectElements = p.uiaTog.Checked
+	cfg.Suite.Pin.RestoreOnStartup = p.pinRestTog.Checked
+	cfg.Suite.Pin.UnpinnedShowsTaskbar = p.pinTaskTog.Checked
+	cfg.Suite.LongShot.AutoTrim = p.lsTrimTog.Checked
+	cfg.Suite.FloatBall.Enabled = p.fbTog.Checked
+	cfg.Suite.FloatBall.PermanentlyClosed = !p.fbTog.Checked
+	cfg.Suite.GlobalMouse.Enabled = p.gmTog.Checked
+	cfg.Suite.GlobalMouse.PauseInFullscreenGame = p.gamePauseTog.Checked
+	cfg.Suite.PauseInFullscreenGame = p.gamePauseTog.Checked
+	cfg.Suite.PrtScTakeover = p.prtscTog.Checked
+	cfg.Suite.ExplorerContextMenu = p.expMenuTog.Checked
+	cfg.Suite.AI.Provider = p.aiProvModes[max(0, min(p.aiProvDD.Selected, len(p.aiProvModes)-1))]
+	cfg.Suite.AI.BaseURL = strings.TrimSpace(p.aiBaseURL.Text())
+	cfg.Suite.AI.Model = strings.TrimSpace(p.aiModel.Text())
+	cfg.Suite.AI.APIKey = config.Secret(strings.TrimSpace(p.aiKey.Text()))
 	return cfg, nil
 }
 
@@ -506,7 +652,7 @@ func (p *settingsPage) runTestBaidu() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.themeDD, p.backdropDD, p.accentDD, p.animDD, p.targetDD, p.proxyDD}
+	return []*widget.Dropdown{p.langDD, p.themeDD, p.backdropDD, p.accentDD, p.animDD, p.targetDD, p.proxyDD, p.aiProvDD}
 }
 
 func (p *settingsPage) closeAllDropdowns() {
@@ -569,6 +715,13 @@ func (p *settingsPage) layoutControls() {
 	p.proxyURL.SetBounds(gfx.Rect{})
 	p.applyKeyBt.Bounds = gfx.Rect{}
 	p.testBt.Bounds = gfx.Rect{}
+	for _, tg := range []*widget.Toggle{p.uiaTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog} {
+		tg.Bounds = gfx.Rect{}
+	}
+	p.hwTestBt.Bounds, p.expConfBt.Bounds, p.impConfBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
+	p.aiBaseURL.SetBounds(gfx.Rect{})
+	p.aiModel.SetBounds(gfx.Rect{})
+	p.aiKey.SetBounds(gfx.Rect{})
 
 	r := p.contentRect
 	x := r.X + 2
@@ -616,6 +769,28 @@ func (p *settingsPage) layoutControls() {
 		p.proxyURL.SetBounds(gfx.Rect{X: inputX + 158, Y: y + 130, W: max(80, inputW-158), H: 32})
 		p.testBt.Bounds = gfx.Rect{X: inputX, Y: y + 174, W: 100, H: 32}
 		p.scroller.SetBounds(320, r.H)
+
+	case 4: // Capture / Pin / FloatBall / GlobalMouse / Recorder
+		togs := []*widget.Toggle{p.uiaTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog}
+		for _, tg := range togs {
+			tg.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 15, W: 44, H: 22}
+			y += 56
+		}
+		p.hwTestBt.Bounds = gfx.Rect{X: x + 16, Y: y + 10, W: 156, H: 32}
+		p.scroller.SetBounds(float32(len(togs)*56+76), r.H)
+
+	case 5: // Pluggable AI Providers & .sgconf Migration
+		p.aiProvDD.Bounds = gfx.Rect{X: x + w - 220 - 16, Y: y + 11, W: 220, H: 32}
+		y += 62
+		inputX := x + 112
+		inputW := max(140, w-128)
+		p.aiBaseURL.SetBounds(gfx.Rect{X: inputX, Y: y + 12, W: inputW, H: 32})
+		p.aiModel.SetBounds(gfx.Rect{X: inputX, Y: y + 54, W: inputW, H: 32})
+		p.aiKey.SetBounds(gfx.Rect{X: inputX, Y: y + 96, W: inputW, H: 32})
+		y += 156
+		p.expConfBt.Bounds = gfx.Rect{X: x + 16, Y: y + 12, W: 132, H: 32}
+		p.impConfBt.Bounds = gfx.Rect{X: x + 158, Y: y + 12, W: 132, H: 32}
+		p.scroller.SetBounds(300, r.H)
 	}
 }
 
@@ -648,7 +823,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 	dirty := false
 
 	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
-		for _, ed := range []*text.Editor{p.baiduID, p.baiduKey, p.proxyURL} {
+		for _, ed := range []*text.Editor{p.baiduID, p.baiduKey, p.proxyURL, p.aiBaseURL, p.aiModel, p.aiKey} {
 			if !ed.Bounds().Contains(ev.X, ev.Y) {
 				ed.Focus(p.ws.win, false, th.ReducedMotion)
 			}
@@ -666,7 +841,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		dirty = true
 	}
 
-	for _, bt := range []*widget.Button{&p.saveBt, &p.resetBt, &p.applyKeyBt, &p.testBt} {
+	for _, bt := range []*widget.Button{&p.saveBt, &p.resetBt, &p.applyKeyBt, &p.testBt, &p.hwTestBt, &p.expConfBt, &p.impConfBt} {
 		if c, d := bt.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -682,7 +857,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		}
 	}
 
-	for _, tog := range []*widget.Toggle{p.autoTog, p.histTog, p.clipTog} {
+	for _, tog := range []*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.uiaTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog} {
 		if c, d := tog.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -698,7 +873,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		}
 	}
 
-	for _, ed := range []*text.Editor{p.baiduID, p.baiduKey, p.proxyURL} {
+	for _, ed := range []*text.Editor{p.baiduID, p.baiduKey, p.proxyURL, p.aiBaseURL, p.aiModel, p.aiKey} {
 		if c, d := ed.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -861,6 +1036,73 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 				Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Ellipsis: true,
 			}, tc)
 		}
+
+	case 4: // Capture / Pin / Recorder / FloatBall / GlobalMouse
+		rows := []struct {
+			title, desc string
+			tog         *widget.Toggle
+		}{
+			{"截图自动识别 UIA 界面元素", "两阶段交互选区支持 Tab/滚轮逐级穿透窗口与控件", p.uiaTog},
+			{"启动时自动恢复未关闭贴图", "基于本地 SQLite 贴图分组与历史队列 (Ctrl+3 恢复)", p.pinRestTog},
+			{"取消置顶的贴图显示任务栏图标", "Windows 贴图模式：按 T 取消置顶后可在任务栏切换", p.pinTaskTog},
+			{"长截图回滚自动裁剪", "反向回滚时自动裁掉多截区域，支持 >29,000px 流式超长模式", p.lsTrimTog},
+			{"启用桌面悬浮球 / 工具栏", "支持悬停展开、3 秒闲置半透明贴边缩进与拖放贴图", p.fbTog},
+			{"启用全局鼠标手势 (10 项)", "Win 默认: Win+左拖贴图 / 中拖复制 / 右拖识别文本", p.gmTog},
+			{"全屏游戏中自动暂停全局快捷键与手势", "自动检测 D3D 全屏独占应用避免误触", p.gamePauseTog},
+			{"接管 Windows PrtSc 按键", "关闭系统自带截图工具占用，允许绑定 PrintScreen", p.prtscTog},
+			{"添加到资源管理器右键菜单", "右键任意文件或图片一键贴图到屏幕", p.expMenuTog},
+		}
+		for _, rw := range rows {
+			drawSettingRow(y, 50, rw.title, rw.desc, 74)
+			if rw.tog.Draw(c, th, now) {
+				keep = true
+			}
+			y += 56
+		}
+		if p.hwTestBt.Draw(c, th, now) {
+			keep = true
+		}
+		conflicts := config.DetectShortcutConflicts(p.currentConfig().Suite.BuiltInShortcuts)
+		summary := fmt.Sprintf("内置 98 项快捷键 (8 页签) · %d 冲突", len(conflicts))
+		if p.hwTestMsg != "" {
+			summary = p.hwTestMsg + " · " + summary
+		}
+		c.DrawText(summary, gfx.Rect{X: p.hwTestBt.Bounds.Right() + 12, Y: y + 10, W: max(80, w-200), H: 32},
+			gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
+
+	case 5: // Pluggable AI Providers & .sgconf Migration
+		drawSettingRow(y, 54, "AI 多模态识别与翻译服务", "驱动表格/公式/文档/原位翻译 (零会员费，支持本地 Ollama)", 240)
+		if p.aiProvDD.Draw(c, th, now) {
+			keep = true
+		}
+		y += 62
+		cardR := gfx.Rect{X: x, Y: y, W: w, H: 146}
+		c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
+		lblStyle := gfx.TextStyle{Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter}
+		c.DrawText("Base URL", gfx.Rect{X: x + 16, Y: y + 12, W: 90, H: 32}, lblStyle, pal.Ink2)
+		if p.aiBaseURL.Draw(c, th, now) {
+			keep = true
+		}
+		c.DrawText("Model", gfx.Rect{X: x + 16, Y: y + 54, W: 90, H: 32}, lblStyle, pal.Ink2)
+		if p.aiModel.Draw(c, th, now) {
+			keep = true
+		}
+		c.DrawText("API Key", gfx.Rect{X: x + 16, Y: y + 96, W: 90, H: 32}, lblStyle, pal.Ink2)
+		if p.aiKey.Draw(c, th, now) {
+			keep = true
+		}
+		y += 156
+		drawSettingRow(y, 56, "", "", 0)
+		if p.expConfBt.Draw(c, th, now) {
+			keep = true
+		}
+		if p.impConfBt.Draw(c, th, now) {
+			keep = true
+		}
+		nd := len(config.NonDefaultPaths(p.currentConfig()))
+		c.DrawText(fmt.Sprintf("已修改 %d 项非默认设置 (仅导出差异项，自动剥离密钥)", nd),
+			gfx.Rect{X: p.impConfBt.Bounds.Right() + 12, Y: y + 12, W: max(80, w-316), H: 32},
+			gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
 	}
 
 	if thumb, ok := p.scroller.ThumbRect(p.contentRect); ok {

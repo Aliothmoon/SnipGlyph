@@ -23,6 +23,7 @@ import (
 	"SnipGlyph/internal/instance"
 	"SnipGlyph/internal/logging"
 	"SnipGlyph/internal/ocr"
+	"SnipGlyph/internal/script"
 	"SnipGlyph/internal/ui"
 )
 
@@ -47,15 +48,27 @@ func main() {
 	}
 	portable := false
 	background := false
-	for _, arg := range os.Args[1:] {
+	var scriptInline, scriptFile string
+	for i := 1; i < len(os.Args); i++ {
+		arg := os.Args[i]
 		switch arg {
 		case portableFlag, "-portable":
 			portable = true
 		case backgroundFlag, "-background", "--silent", "-silent":
 			background = true
+		case "-r", "--run":
+			if i+1 < len(os.Args) {
+				i++
+				scriptInline = os.Args[i]
+			}
+		case "-f", "--file":
+			if i+1 < len(os.Args) {
+				i++
+				scriptFile = os.Args[i]
+			}
 		}
 	}
-	os.Exit(run(portable, background))
+	os.Exit(run(portable, background, scriptInline, scriptFile))
 }
 
 // runWorker serves OCR over stdin/stdout; logs go to stderr, which the
@@ -72,12 +85,20 @@ func runWorker(cacheDir, customDir string) int {
 	return 0
 }
 
-func run(forcePortable, background bool) int {
+func run(forcePortable, background bool, scriptInline, scriptFile string) int {
 	i18n.Set(i18n.Auto)
 	tr := i18n.Current()
 
 	release, err := instance.Acquire("SnipGlyph")
 	if errors.Is(err, instance.ErrRunning) {
+		// Forward -r / -f CLI JS scripts directly to the running instance over Named Pipe IPC!
+		if scriptInline != "" || scriptFile != "" {
+			resp, ipcErr := script.SendIPCRequest(script.IPCRequest{InlineCode: scriptInline, FilePath: scriptFile})
+			if ipcErr != nil || !resp.OK {
+				return 1
+			}
+			return 0
+		}
 		if background {
 			return 0
 		}
@@ -118,9 +139,12 @@ func run(forcePortable, background bool) int {
 	err = app.Run(app.Options{
 		Portable:          paths.Portable,
 		StartInBackground: background,
-		ConfigPath:    filepath.Join(paths.ConfigDir, config.FileName),
-		ConfigDir:     paths.ConfigDir,
-		LogDir:        paths.LogDir,
+		ConfigPath:          filepath.Join(paths.ConfigDir, config.FileName),
+		ConfigDir:           paths.ConfigDir,
+		DataDir:             paths.DataDir,
+		LogDir:              paths.LogDir,
+		StartupScriptInline: scriptInline,
+		StartupScriptFile:   scriptFile,
 		HistoryPath:   filepath.Join(paths.DataDir, history.FileName),
 		ClipboardPath: filepath.Join(paths.DataDir, cliphist.FileName),
 		Exe:           exe,

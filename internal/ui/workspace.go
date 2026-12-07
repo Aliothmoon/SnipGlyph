@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"image"
 	"time"
 
 	"SnipGlyph/internal/cliphist"
@@ -18,6 +19,7 @@ import (
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/stitch"
 )
 
 // Page identifies one top-level page inside the unified Argus-style Workspace.
@@ -27,6 +29,7 @@ const (
 	PageClipboard Page = iota
 	PageHistory
 	PageTranslate
+	PageStitch
 	PageSettings
 )
 
@@ -66,6 +69,15 @@ type WorkspaceOptions struct {
 	SaveSettings    func(cfg config.Config, autostart bool) ([]string, error)
 	ListenKeys      func(on bool)
 	TestBaidu       func(ctx context.Context, b config.Baidu) (string, error)
+
+	// Stitching & Extended Settings hooks
+	StitchRecoveryDir string
+	OnStitchEdit      func(img *image.NRGBA)
+	OnStitchPin       func(img *image.NRGBA)
+	OnTestHWAccel     func() error
+	OnPrtScTakeover   func(enable bool) error
+	OnExplorerMenu    func(enable bool) error
+	OnToast           func(msg string)
 }
 
 // Workspace is SnipGlyph's unified Argus-style Windows 11 Mica application
@@ -90,10 +102,11 @@ type Workspace struct {
 	tooltip     widget.Tooltip
 
 	// Pages
-	clipP  *clipPage
-	histP  *historyPage
-	transP *translatePage
-	setP   *settingsPage
+	clipP   *clipPage
+	histP   *historyPage
+	transP  *translatePage
+	stitchP *stitchPage
+	setP    *settingsPage
 
 	// Shell motion & mode state
 	navWidthAnim motion.FloatTween
@@ -171,6 +184,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		{Icon: icons.Clipboard, Label: tr.NavClipboard},
 		{Icon: icons.History, Label: tr.NavHistory},
 		{Icon: icons.Translate, Label: tr.NavTranslate},
+		{Icon: icons.Image, Label: "拼图"},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	})
 	ws.nav.OnSelect = func(i int) { ws.SelectPage(Page(i)) }
@@ -204,6 +218,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	ws.clipP = newClipPage(ws)
 	ws.histP = newHistoryPage(ws)
 	ws.transP = newTranslatePage(ws)
+	ws.stitchP = newStitchPage(ws)
 	ws.setP = newSettingsPage(ws)
 
 	ws.unsub = theme.Subscribe(func(t *theme.Theme) {
@@ -278,6 +293,8 @@ func (ws *Workspace) SelectPage(p Page) {
 		ws.transP.syncEngines()
 		ws.search.Focus(ws.win, false, true)
 		ws.transP.source.Focus(ws.win, true, th.ReducedMotion)
+	case PageStitch:
+		ws.search.Focus(ws.win, false, true)
 	case PageSettings:
 		ws.search.Focus(ws.win, false, true)
 		ws.setP.reloadFromConfig()
@@ -389,6 +406,25 @@ func (ws *Workspace) OpenInTranslate(source, translation string) {
 }
 
 // OpenInTranslateAndRun switches to the Translate Workbench and immediately translates source.
+// OpenStitchImages switches Workspace to PageStitch and imports optional initial images (Alt+D).
+func (ws *Workspace) OpenStitchImages(imgs...*image.NRGBA) {
+	if ws.disposed {
+		return
+	}
+	if len(imgs) > 0 && ws.stitchP != nil && ws.stitchP.view != nil {
+		ws.stitchP.view.AddImages(imgs...)
+	}
+	ws.OpenPage(PageStitch)
+}
+
+// StitchView exposes the embedded stitching workbench for recovery checks.
+func (ws *Workspace) StitchView() *stitch.WorkbenchView {
+	if ws.stitchP == nil {
+		return nil
+	}
+	return ws.stitchP.view
+}
+
 func (ws *Workspace) OpenInTranslateAndRun(source string) {
 	ws.OpenPage(PageTranslate)
 	ws.transP.LoadText(source, "")
@@ -457,6 +493,7 @@ func (ws *Workspace) ReloadLabels() {
 		{Icon: icons.Clipboard, Label: tr.NavClipboard},
 		{Icon: icons.History, Label: tr.NavHistory},
 		{Icon: icons.Translate, Label: tr.NavTranslate},
+		{Icon: icons.Image, Label: "拼图"},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	}
 	ws.clipP.reloadLabels()
@@ -479,6 +516,7 @@ func (ws *Workspace) Dispose() {
 	ws.clipP.close()
 	ws.histP.close()
 	ws.transP.close()
+	ws.stitchP.close()
 	ws.setP.close()
 	if ws.win != nil {
 		ws.win.Close()
@@ -550,6 +588,8 @@ func (ws *Workspace) layout(w, h float32) {
 		ws.histP.layout(ws.pageR)
 	case PageTranslate:
 		ws.transP.layout(ws.pageR)
+	case PageStitch:
+		ws.stitchP.layout(ws.pageR)
 	case PageSettings:
 		ws.setP.layout(ws.pageR)
 	}
@@ -628,6 +668,9 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 				ws.SelectPage(PageTranslate)
 				return
 			case '4':
+				ws.SelectPage(PageStitch)
+				return
+			case '5':
 				ws.SelectPage(PageSettings)
 				return
 			case 'F':
@@ -708,6 +751,8 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		pc, pd = ws.histP.handleEvent(ev, th)
 	case PageTranslate:
 		pc, pd = ws.transP.handleEvent(ev, th)
+	case PageStitch:
+		pc, pd = ws.stitchP.handleEvent(ev, th)
 	case PageSettings:
 		pc, pd = ws.setP.handleEvent(ev, th)
 	}
@@ -774,6 +819,10 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		if ws.transP.draw(c, th, now) {
 			keep = true
 		}
+	case PageStitch:
+		if ws.stitchP.draw(c, th, now) {
+			keep = true
+		}
 	case PageSettings:
 		if ws.setP.draw(c, th, now) {
 			keep = true
@@ -807,6 +856,8 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		hint, count, isErr = ws.histP.statusSummary()
 	case PageTranslate:
 		hint, count, isErr = ws.transP.statusSummary()
+	case PageStitch:
+		hint, count, isErr = ws.stitchP.statusSummary()
 	case PageSettings:
 		hint, count, isErr = ws.setP.statusSummary()
 	}

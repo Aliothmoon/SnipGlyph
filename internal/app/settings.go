@@ -3,16 +3,21 @@ package app
 import (
 	"context"
 	"fmt"
+	"image"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"SnipGlyph/internal/autostart"
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/history"
+	"SnipGlyph/internal/hook"
 	"SnipGlyph/internal/hotkey"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/netx"
 	"SnipGlyph/internal/ocr"
+	"SnipGlyph/internal/recorder"
+	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
 )
@@ -72,9 +77,16 @@ func (a *App) ensureWorkspace() error {
 			}
 			return on
 		},
-		SaveSettings: a.saveSettings,
-		ListenKeys:   a.pauseHotkeys,
-		TestBaidu:    testBaidu,
+		SaveSettings:      a.saveSettings,
+		ListenKeys:        a.pauseHotkeys,
+		TestBaidu:         testBaidu,
+		StitchRecoveryDir: filepath.Join(a.dataDir(), "stitch_recovery"),
+		OnStitchEdit:      func(img *image.NRGBA) { a.openImageEditor(img, nil) },
+		OnStitchPin:       func(img *image.NRGBA) { a.pinImageSimple(img) },
+		OnTestHWAccel:     recorder.TestHardwareAccel,
+		OnPrtScTakeover:   hook.SetPrtScTakeover,
+		OnExplorerMenu:    func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },
+		OnToast:           func(msg string) { toast.Show(msg, image.Rectangle{}) },
 	})
 	if err != nil {
 		return err
@@ -160,6 +172,7 @@ func (a *App) saveSettings(cfg config.Config, autostartOn bool) ([]string, error
 	if p := a.applyClipboard(); p != "" {
 		problems = append(problems, p)
 	}
+	a.applySuiteConfig()
 	if a.workspace != nil {
 		a.workspace.SyncRecording(cfg.Clipboard.Enabled, cfg.History.Enabled)
 		if i18n.Active() != prevLang {

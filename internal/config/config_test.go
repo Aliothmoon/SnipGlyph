@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -13,7 +14,7 @@ func TestLoadMissingFileGivesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c != Default() {
+	if !reflect.DeepEqual(c, Default()) {
 		t.Fatalf("got %+v, want defaults", c)
 	}
 }
@@ -30,7 +31,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
@@ -46,7 +47,7 @@ func TestLoadPartialFileKeepsOtherDefaults(t *testing.T) {
 	}
 	want := Default()
 	want.Hotkeys.ScreenshotOCR = "F1"
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
@@ -60,7 +61,7 @@ func TestLoadBrokenFileReturnsDefaultsAndError(t *testing.T) {
 	if err == nil {
 		t.Fatal("want parse error")
 	}
-	if got != Default() {
+	if !reflect.DeepEqual(got, Default()) {
 		t.Fatalf("got %+v, want defaults", got)
 	}
 }
