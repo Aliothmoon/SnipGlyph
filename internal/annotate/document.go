@@ -323,29 +323,31 @@ func (d *Document) HitTest(x, y float32, activeTool ToolKind, hlMode Highlighter
 	if d.EditMode == ReEditDisabled || d.EditMode == ReEditStrictDisabled {
 		return nil
 	}
-	if d.EditMode == ReEditTextOnly && activeTool != ToolText {
+	if d.EditMode == ReEditTextOnly && activeTool != ToolText && activeTool != ToolNone {
 		return nil
 	}
 	for i := len(d.Items) - 1; i >= 0; i-- {
 		it := d.Items[i]
-		if it.Tool != activeTool {
+		if activeTool != ToolNone && it.Tool != activeTool {
 			continue
 		}
 		if !it.IsReEditable(d.EditMode, d.RectEraserReEdit) {
 			continue
 		}
-		switch activeTool {
-		case ToolHighlighter:
-			if it.HighlighterMode != hlMode {
-				continue
-			}
-		case ToolMosaic:
-			if !mosRect || it.MosaicBrush {
-				continue
-			}
-		case ToolEraser:
-			if !eraserRect || it.EraserBrush {
-				continue
+		if activeTool != ToolNone {
+			switch activeTool {
+			case ToolHighlighter:
+				if it.HighlighterMode != hlMode {
+					continue
+				}
+			case ToolMosaic:
+				if !mosRect || it.MosaicBrush {
+					continue
+				}
+			case ToolEraser:
+				if !eraserRect || it.EraserBrush {
+					continue
+				}
 			}
 		}
 		if it.Hit(x, y) {
@@ -581,4 +583,297 @@ func distPointToQuadBezier(px, py float32, p0, p1, p2 Pt) float32 {
 func rectsIntersect(a, b RectF) bool {
 	na, nb := a.Normalized(), b.Normalized()
 	return na.X < nb.X+nb.W && na.X+na.W > nb.X && na.Y < nb.Y+nb.H && na.Y+na.H > nb.Y
+}
+
+// HitTestText finds the topmost re-editable ToolText item under (x, y) regardless of activeTool,
+// allowing double-click to re-open inline text editing from any stage or tool.
+func (d *Document) HitTestText(x, y float32) *Item {
+	if d.EditMode == ReEditDisabled || d.EditMode == ReEditStrictDisabled {
+		return nil
+	}
+	for i := len(d.Items) - 1; i >= 0; i-- {
+		it := d.Items[i]
+		if it.Tool != ToolText || !it.IsReEditable(d.EditMode, d.RectEraserReEdit) {
+			continue
+		}
+		if it.Hit(x, y) {
+			return it
+		}
+	}
+	return nil
+}
+
+// RuneAdvanceWidth estimates the horizontal glyph advance in Microsoft YaHei UI / Segoe UI
+// so CJK full-em characters, narrow punctuation, and proportional ASCII align with rendered SVG/DirectWrite glyphs.
+func RuneAdvanceWidth(r rune, fontSize float32, bold bool) float32 {
+	var factor float32
+	switch {
+	case r == '\t':
+		factor = 1.60
+	case r == ' ':
+		factor = 0.31
+	case r >= 0x1100: // CJK Han, Hiragana, Katakana, Hangul, Fullwidth punctuation, Symbols/Emoji
+		factor = 1.02
+	case strings.ContainsRune("ilIjtfr1.,:;'!|()[]{}", r):
+		factor = 0.34
+	case strings.ContainsRune("WM@%&QGOD", r):
+		factor = 0.76
+	case (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'):
+		factor = 0.62
+	default:
+		factor = 0.56
+	}
+	if bold {
+		factor *= 1.045
+	}
+	return fontSize * factor
+}
+
+// MeasureLineWidth computes the visual advance width of a single line of text.
+func MeasureLineWidth(line string, fontSize float32, bold bool) float32 {
+	var w float32
+	for _, r := range line {
+		w += RuneAdvanceWidth(r, fontSize, bold)
+	}
+	return w
+}
+
+// MeasureTextBounds computes snug bounding (width, height) in base image pixels for a ToolText item,
+// matching renderSVGTextBox padding & line spacing so CJK background cards never overflow and
+// the 4-corner selection gizmo wraps glyphs tightly.
+func MeasureTextBounds(text string, fontSize float32, bold, hasBg bool, bgPad float32) (w, h float32) {
+	if fontSize < 8 {
+		fontSize = 8
+	}
+	pad := bgPad
+	if !hasBg || pad <= 0 {
+		pad = 4
+	}
+	if strings.TrimSpace(text) == "" && !strings.Contains(text, "\n") && text == "" {
+		// Compact placeholder box ("输入文字") without oversized empty space.
+		return max(76, fontSize*4.15) + pad*2 + 6, fontSize*1.36 + pad*2 + 2
+	}
+	lines := strings.Split(text, "\n")
+	var maxW float32
+	for _, ln := range lines {
+		if lw := MeasureLineWidth(ln, fontSize, bold); lw > maxW {
+			maxW = lw
+		}
+	}
+	if maxW < fontSize*0.8 {
+		maxW = fontSize * 0.8
+	}
+	w = maxW + pad*2 + 6
+	h = float32(len(lines))*fontSize*1.34 + pad*2 + 2
+	return w, h
+}
+
+// SyncTextItemBounds updates it.Rect.W and it.Rect.H snugly from its current Text & typography.
+func SyncTextItemBounds(it *Item) {
+	if it == nil || it.Tool != ToolText {
+		return
+	}
+	w, h := MeasureTextBounds(it.Text, it.FontSize, it.Bold, it.TextBg, it.TextBgPad)
+	it.Rect.W = w
+	it.Rect.H = h
+}
+
+// GizmoPart identifies which part of an annotation's 4-corner selection rectangle was hit.
+type GizmoPart uint8
+
+const (
+	GizmoNone GizmoPart = iota
+	GizmoNW
+	GizmoNE
+	GizmoSE
+	GizmoSW
+	GizmoBorder
+	GizmoInside
+)
+
+// IsCorner reports whether g is one of the 4 corner anchor dots.
+func (g GizmoPart) IsCorner() bool {
+	return g == GizmoNW || g == GizmoNE || g == GizmoSE || g == GizmoSW
+}
+
+// ItemGizmoBounds computes the snug base-image bounding rectangle for an Item's selection gizmo.
+func ItemGizmoBounds(it *Item) RectF {
+	if it == nil {
+		return RectF{}
+	}
+	switch it.Tool {
+	case ToolText:
+		r := it.Rect.Normalized()
+		w, h := MeasureTextBounds(it.Text, it.FontSize, it.Bold, it.TextBg, it.TextBgPad)
+		return RectF{X: r.X, Y: r.Y, W: w, H: h}
+	case ToolArrow:
+		x0, x1 := min(it.Start.X, it.End.X), max(it.Start.X, it.End.X)
+		y0, y1 := min(it.Start.Y, it.End.Y), max(it.Start.Y, it.End.Y)
+		if it.HasBend {
+			x0, x1 = min(x0, it.BendPt.X), max(x1, it.BendPt.X)
+			y0, y1 = min(y0, it.BendPt.Y), max(y1, it.BendPt.Y)
+		}
+		return RectF{X: x0, Y: y0, W: max(6, x1-x0), H: max(6, y1-y0)}
+	case ToolPencil, ToolBrokenLine:
+		if len(it.Points) == 0 {
+			return it.Rect.Normalized()
+		}
+		minX, maxX := it.Points[0].X, it.Points[0].X
+		minY, maxY := it.Points[0].Y, it.Points[0].Y
+		for _, p := range it.Points[1:] {
+			minX, maxX = min(minX, p.X), max(maxX, p.X)
+			minY, maxY = min(minY, p.Y), max(maxY, p.Y)
+		}
+		return RectF{X: minX, Y: minY, W: max(6, maxX-minX), H: max(6, maxY-minY)}
+	case ToolHighlighter:
+		if it.HighlighterMode == HighlighterRect {
+			return it.Rect.Normalized()
+		}
+		if len(it.Points) > 0 {
+			minX, maxX := it.Points[0].X, it.Points[0].X
+			minY, maxY := it.Points[0].Y, it.Points[0].Y
+			for _, p := range it.Points[1:] {
+				minX, maxX = min(minX, p.X), max(maxX, p.X)
+				minY, maxY = min(minY, p.Y), max(maxY, p.Y)
+			}
+			return RectF{X: minX, Y: minY, W: max(6, maxX-minX), H: max(6, maxY-minY)}
+		}
+		x0, x1 := min(it.Start.X, it.End.X), max(it.Start.X, it.End.X)
+		y0, y1 := min(it.Start.Y, it.End.Y), max(it.Start.Y, it.End.Y)
+		return RectF{X: x0, Y: y0, W: max(6, x1-x0), H: max(6, y1-y0)}
+	case ToolSerial:
+		sz := max(24, it.SerialSize)
+		return RectF{X: it.Start.X - sz*0.5, Y: it.Start.Y - sz*0.5, W: sz, H: sz}
+	default:
+		return it.Rect.Normalized()
+	}
+}
+
+// HitTestGizmo tests (x, y) against the 4 corner anchor dots first, then the 4 border edges, then interior.
+func HitTestGizmo(box RectF, x, y, cornerTol, borderTol float32) GizmoPart {
+	b := box.Normalized()
+	if b.W <= 0 || b.H <= 0 {
+		return GizmoNone
+	}
+	corners := [4]struct {
+		part   GizmoPart
+		cx, cy float32
+	}{
+		{GizmoNW, b.X, b.Y},
+		{GizmoNE, b.X + b.W, b.Y},
+		{GizmoSE, b.X + b.W, b.Y + b.H},
+		{GizmoSW, b.X, b.Y + b.H},
+	}
+	bestPart := GizmoNone
+	bestDist := cornerTol
+	for _, c := range corners {
+		d := float32(math.Hypot(float64(x-c.cx), float64(y-c.cy)))
+		if d <= bestDist {
+			bestDist = d
+			bestPart = c.part
+		}
+	}
+	if bestPart != GizmoNone {
+		return bestPart
+	}
+	inOuter := x >= b.X-borderTol && x <= b.X+b.W+borderTol && y >= b.Y-borderTol && y <= b.Y+b.H+borderTol
+	if !inOuter {
+		return GizmoNone
+	}
+	inInner := b.W > borderTol*2.2 && b.H > borderTol*2.2 &&
+		x > b.X+borderTol && x < b.X+b.W-borderTol && y > b.Y+borderTol && y < b.Y+b.H-borderTol
+	if !inInner {
+		return GizmoBorder
+	}
+	return GizmoInside
+}
+
+// ScaleItemFromCorner resizes or proportionally scales dst from orig by dragging one of the 4 corner dots,
+// keeping the opposite corner anchored cleanly.
+func ScaleItemFromCorner(orig, dst *Item, corner GizmoPart, origBox RectF, curPt Pt) {
+	if orig == nil || dst == nil || !corner.IsCorner() {
+		return
+	}
+	ob := origBox.Normalized()
+	var ax, ay float32 // opposite anchored corner
+	switch corner {
+	case GizmoNW:
+		ax, ay = ob.X+ob.W, ob.Y+ob.H
+	case GizmoNE:
+		ax, ay = ob.X, ob.Y+ob.H
+	case GizmoSE:
+		ax, ay = ob.X, ob.Y
+	case GizmoSW:
+		ax, ay = ob.X+ob.W, ob.Y
+	}
+
+	switch orig.Tool {
+	case ToolText:
+		origDiag := float32(math.Hypot(float64(max(8, ob.W)), float64(max(8, ob.H))))
+		curDiag := float32(math.Hypot(float64(max(8, float32(math.Abs(float64(curPt.X-ax))))), float64(max(8, float32(math.Abs(float64(curPt.Y-ay)))))))
+		ratio := curDiag / max(1, origDiag)
+		newFS := max(10, min(120, orig.FontSize*ratio))
+		dst.FontSize = newFS
+		nw, nh := MeasureTextBounds(dst.Text, newFS, dst.Bold, dst.TextBg, dst.TextBgPad)
+		switch corner {
+		case GizmoNW:
+			dst.Rect = RectF{X: ax - nw, Y: ay - nh, W: nw, H: nh}
+		case GizmoNE:
+			dst.Rect = RectF{X: ax, Y: ay - nh, W: nw, H: nh}
+		case GizmoSE:
+			dst.Rect = RectF{X: ax, Y: ay, W: nw, H: nh}
+		case GizmoSW:
+			dst.Rect = RectF{X: ax - nw, Y: ay, W: nw, H: nh}
+		}
+
+	case ToolSerial:
+		origDiag := float32(math.Hypot(float64(max(12, ob.W)), float64(max(12, ob.H))))
+		curDiag := float32(math.Hypot(float64(curPt.X-ax), float64(curPt.Y-ay)))
+		dst.SerialSize = max(16, min(120, orig.SerialSize*(curDiag/max(1, origDiag))))
+
+	case ToolArrow:
+		nx0, nx1 := min(ax, curPt.X), max(ax, curPt.X)
+		ny0, ny1 := min(ay, curPt.Y), max(ay, curPt.Y)
+		nw, nh := max(4, nx1-nx0), max(4, ny1-ny0)
+		mapPt := func(p Pt) Pt {
+			fx, fy := float32(0.5), float32(0.5)
+			if ob.W > 1 {
+				fx = (p.X - ob.X) / ob.W
+			}
+			if ob.H > 1 {
+				fy = (p.Y - ob.Y) / ob.H
+			}
+			return Pt{X: nx0 + fx*nw, Y: ny0 + fy*nh}
+		}
+		dst.Start = mapPt(orig.Start)
+		dst.End = mapPt(orig.End)
+		if orig.HasBend {
+			dst.BendPt = mapPt(orig.BendPt)
+		}
+
+	case ToolBrokenLine:
+		nx0, nx1 := min(ax, curPt.X), max(ax, curPt.X)
+		ny0, ny1 := min(ay, curPt.Y), max(ay, curPt.Y)
+		nw, nh := max(4, nx1-nx0), max(4, ny1-ny0)
+		if len(dst.Points) == len(orig.Points) {
+			for i, p := range orig.Points {
+				fx, fy := float32(0.5), float32(0.5)
+				if ob.W > 1 {
+					fx = (p.X - ob.X) / ob.W
+				}
+				if ob.H > 1 {
+					fy = (p.Y - ob.Y) / ob.H
+				}
+				dst.Points[i] = Pt{X: nx0 + fx*nw, Y: ny0 + fy*nh}
+			}
+		}
+
+	default:
+		nx0, nx1 := min(ax, curPt.X), max(ax, curPt.X)
+		ny0, ny1 := min(ay, curPt.Y), max(ay, curPt.Y)
+		dst.Rect = RectF{X: nx0, Y: ny0, W: max(4, nx1-nx0), H: max(4, ny1-ny0)}
+		if dst.Tool == ToolMagnifier {
+			dst.LensCenter = Pt{X: dst.Rect.X + dst.Rect.W*0.5, Y: dst.Rect.Y + dst.Rect.H*0.5}
+		}
+	}
 }

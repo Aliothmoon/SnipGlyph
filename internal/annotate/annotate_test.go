@@ -143,3 +143,85 @@ func TestCompositeAll13Tools(t *testing.T) {
 		t.Fatalf("expected spotlight dimming at (220,160), got %v", pxDim)
 	}
 }
+
+func TestTextGizmoCornerScalingHitTestAndIMEBuffer(t *testing.T) {
+	doc := NewDocument()
+	tw, th := MeasureTextBounds("你好世界", 20, false, false, 4)
+	asciiW, _ := MeasureTextBounds("abcd", 20, false, false, 4)
+	if tw <= asciiW {
+		t.Fatalf("expected CJK width (%.1f) > ASCII width (%.1f)", tw, asciiW)
+	}
+
+	txtItem := doc.Add(&Item{
+		Tool:     ToolText,
+		Text:     "你好世界",
+		FontSize: 20,
+		Rect:     RectF{X: 100, Y: 80, W: tw, H: th},
+	})
+	rectItem := doc.Add(&Item{
+		Tool:        ToolGeometry,
+		GeoShape:    ShapeRect,
+		Rect:        RectF{X: 300, Y: 150, W: 90, H: 60},
+		StrokeWidth: 3,
+	})
+
+	// 1. ToolNone HitTest (used in Adjusting stage / deselected tool mode) must hit any re-editable item!
+	if got := doc.HitTest(110, 90, ToolNone, HighlighterLine, false, false); got != txtItem {
+		t.Fatalf("expected ToolNone HitTest to hit txtItem, got %v", got)
+	}
+	if got := doc.HitTest(320, 170, ToolNone, HighlighterLine, false, false); got != rectItem {
+		t.Fatalf("expected ToolNone HitTest to hit rectItem, got %v", got)
+	}
+	// HitTestText must find ToolText even when activeTool is ToolArrow!
+	if got := doc.HitTestText(110, 90); got != txtItem {
+		t.Fatalf("expected HitTestText to hit txtItem, got %v", got)
+	}
+
+	// 2. 4-Corner Anchor Dots & Border HitTest
+	box := ItemGizmoBounds(txtItem)
+	if p := HitTestGizmo(box, box.X, box.Y, 8, 6); p != GizmoNW {
+		t.Fatalf("expected GizmoNW, got %v", p)
+	}
+	if p := HitTestGizmo(box, box.X+box.W, box.Y, 8, 6); p != GizmoNE {
+		t.Fatalf("expected GizmoNE, got %v", p)
+	}
+	if p := HitTestGizmo(box, box.X+box.W, box.Y+box.H, 8, 6); p != GizmoSE {
+		t.Fatalf("expected GizmoSE, got %v", p)
+	}
+	if p := HitTestGizmo(box, box.X, box.Y+box.H, 8, 6); p != GizmoSW {
+		t.Fatalf("expected GizmoSW, got %v", p)
+	}
+	if p := HitTestGizmo(box, box.X+box.W*0.5, box.Y, 8, 6); p != GizmoBorder {
+		t.Fatalf("expected top edge GizmoBorder, got %v", p)
+	}
+	if p := HitTestGizmo(box, box.X+box.W*0.5, box.Y+box.H*0.5, 8, 6); p != GizmoInside {
+		t.Fatalf("expected center GizmoInside, got %v", p)
+	}
+
+	// 3. Dragging SE corner dot proportionally scales FontSize while keeping NW corner anchored!
+	orig := txtItem.Clone()
+	ScaleItemFromCorner(orig, txtItem, GizmoSE, box, Pt{X: box.X + box.W*1.5, Y: box.Y + box.H*1.5})
+	if txtItem.FontSize <= 25 {
+		t.Fatalf("expected scaled FontSize > 25, got %.1f", txtItem.FontSize)
+	}
+	if txtItem.Rect.X != box.X || txtItem.Rect.Y != box.Y {
+		t.Fatalf("expected NW corner anchored at (%.1f, %.1f), got (%.1f, %.1f)", box.X, box.Y, txtItem.Rect.X, txtItem.Rect.Y)
+	}
+
+	// 4. TextEditBuffer Chinese IME composition + caret navigation
+	var buf TextEditBuffer
+	buf.SetText("Hello ")
+	buf.UpdateIME("zhongwen", 8)
+	if disp := buf.DisplayString(); disp != "Hello zhongwen" {
+		t.Fatalf("unexpected IME pre-edit display string: %q", disp)
+	}
+	buf.CommitIME("中文")
+	if got := buf.String(); got != "Hello 中文" {
+		t.Fatalf("unexpected committed IME string: %q", got)
+	}
+	buf.MoveLeft()
+	buf.InsertChar('好')
+	if got := buf.String(); got != "Hello 中好文" {
+		t.Fatalf("unexpected mid-string insertion: %q", got)
+	}
+}

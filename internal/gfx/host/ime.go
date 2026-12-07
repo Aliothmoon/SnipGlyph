@@ -112,6 +112,12 @@ func CancelIMEComposition(hwnd uintptr) {
 	}
 }
 
+// ReadIMEComposition extracts active composition pre-edit text and/or committed result text
+// from a WM_IME_COMPOSITION message on hwnd.
+func ReadIMEComposition(hwnd uintptr, lparam uintptr) (comp string, compCursor int, hasComp bool, result string, hasResult bool) {
+	return readIMEComposition(hwnd, lparam)
+}
+
 func readIMEComposition(hwnd uintptr, lparam uintptr) (comp string, compCursor int, hasComp bool, result string, hasResult bool) {
 	himc, _, _ := procImmGetContext.Call(hwnd)
 	if himc == 0 {

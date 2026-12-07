@@ -103,15 +103,29 @@ type PinWindow struct {
 	roiCurY      float32
 
 	// In-place annotation mode + independent external floating icon toolbar
-	annotating  bool
-	annotBar    *host.Window
-	annotTool   annotate.ToolKind
-	annotColor  color.NRGBA
-	annotStroke float32
-	annotDraft  *annotate.Item
-	annotDraw   bool
-	barHits     []pinBarHit
-	barHot      string
+	annotating       bool
+	annotBar         *host.Window
+	annotTool        annotate.ToolKind
+	annotColor       color.NRGBA
+	annotStroke      float32
+	annotDraft       *annotate.Item
+	annotDraw        bool
+	annotTyping      bool
+	annotTextEdit    annotate.TextEditBuffer
+	annotMoving      bool
+	annotMoveLastX   float32
+	annotMoveLastY   float32
+	annotResizePart  annotate.GizmoPart
+	annotResizeOrig  *annotate.Item
+	annotResizeBox   annotate.RectF
+	annotHotGizmo    annotate.GizmoPart
+	annotPressX      float32
+	annotPressY      float32
+	annotWasSelected bool
+	annotTextPress   bool
+	annotTextDrag    bool
+	barHits          []pinBarHit
+	barHot           string
 
 	// Dragging + Shake-to-hide-others + transient HUD toast
 	dragging     bool
@@ -156,7 +170,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		bmpDirty:    true,
 		highlighted: true, // Default highlight frame on every newly created/restored pin!
 		hotRow:      -1,
-		annotColor:  color.NRGBA{R: 216, G: 74, B: 47, A: 255},
+		annotColor:  annotate.DefaultCommonPalette()[0],
 		annotStroke: 4,
 		textSelect:  true,
 		playing:     true,
@@ -503,6 +517,9 @@ func (p *PinWindow) setAnnotating(on bool) {
 	if p.annotating == on {
 		return
 	}
+	if !on {
+		p.commitPinText()
+	}
 	p.annotating = on
 	if on {
 		p.highlighted = true
@@ -512,7 +529,14 @@ func (p *PinWindow) setAnnotating(on bool) {
 		p.openAnnotBar()
 	} else {
 		p.annotDraw = false
+		p.annotMoving = false
+		p.annotResizePart = annotate.GizmoNone
+		p.annotResizeOrig = nil
 		p.annotDraft = nil
+		p.doc.SelectedID = 0
+		if p.win != nil {
+			p.win.SetIMEEnabled(false)
+		}
 		p.closeAnnotBar()
 	}
 	p.syncWindowChrome()
@@ -779,10 +803,20 @@ func (p *PinWindow) handleAnnotBarEvent(ab *host.Window, ev host.Event) {
 			}
 			if h.isColor {
 				p.annotColor = h.swatch
+				if p.annotTyping && p.annotDraft != nil {
+					p.annotDraft.Color = h.swatch
+					p.bmpDirty = true
+					p.win.Invalidate()
+				} else if sel := p.doc.Selected(); sel != nil {
+					sel.Color = h.swatch
+					p.bmpDirty = true
+					p.win.Invalidate()
+				}
 				ab.Invalidate()
 				return
 			}
 			if h.tool != annotate.ToolNone {
+				p.commitPinText()
 				if p.annotTool == h.tool {
 					p.annotTool = annotate.ToolNone
 				} else {
@@ -793,11 +827,11 @@ func (p *PinWindow) handleAnnotBarEvent(ab *host.Window, ev host.Event) {
 			}
 			switch h.id {
 			case "w:2":
-				p.annotStroke = 2
+				p.applyPinAnnotStroke(2)
 			case "w:4":
-				p.annotStroke = 4
+				p.applyPinAnnotStroke(4)
 			case "w:8":
-				p.annotStroke = 8
+				p.applyPinAnnotStroke(8)
 			case "undo":
 				if p.doc.Undo() {
 					p.bmpDirty = true
@@ -1088,10 +1122,11 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				p.win.SetCapture()
 				return
 			}
-			// In-place annotation drawing!
-			if p.annotating && p.annotTool != annotate.ToolNone && !ev.Mods.Alt {
-				p.startPinAnnotation(ev.X, ev.Y)
-				return
+			// In-place annotation drawing, selection, 4-corner resize & movable text box!
+			if p.annotating && !ev.Mods.Alt {
+				if p.handlePinAnnotMouseDown(ev.X, ev.Y) {
+					return
+				}
 			}
 			// Color Pin: click any format row to copy directly!
 			if p.rec.Kind == KindColor && ev.Y >= 104 {
@@ -1133,8 +1168,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 	case host.EventMouseMove:
 		wasHov := p.hovered
 		p.hovered = true
-		if p.annotDraw && p.annotDraft != nil {
-			p.movePinAnnotation(ev.X, ev.Y, ev.Mods.Shift)
+		if p.annotating && p.handlePinAnnotMouseMove(ev.X, ev.Y, ev.Mods.Shift) {
 			return
 		}
 		if p.roiDragging {
@@ -1172,8 +1206,8 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			}
 			return
 		}
-		if p.annotating && p.annotTool != annotate.ToolNone {
-			p.win.SetCursor(host.CursorCross)
+		if p.annotating {
+			p.updatePinAnnotHoverCursor(ev.X, ev.Y)
 		} else if p.rec.Kind == KindColor && ev.Y >= 104 {
 			idx := int((ev.Y - 104) / 22)
 			if idx != p.hotRow {
@@ -1197,12 +1231,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 
 	case host.EventMouseUp:
 		if ev.Button == host.ButtonLeft {
-			if p.annotDraw {
-				p.annotDraw = false
-				p.annotDraft = nil
-				p.win.ReleaseCapture()
-				p.bmpDirty = true
-				p.win.Invalidate()
+			if p.annotating && p.handlePinAnnotMouseUp(ev.X, ev.Y) {
 				return
 			}
 			if p.roiDragging {
@@ -1234,12 +1263,21 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			// In annotation mode, right-click cancels active stroke -> deselects drawing tool -> closes external toolbar.
 			// Outside annotation mode, right-click ALWAYS opens the context menu immediately (where item 0 toggles highlight border!).
 			if p.annotating {
+				if p.annotTyping {
+					p.commitPinText()
+					return
+				}
 				if p.annotDraw {
 					p.annotDraw = false
 					p.annotDraft = nil
 					p.win.ReleaseCapture()
 					_ = p.doc.Undo()
 					p.bmpDirty = true
+					p.win.Invalidate()
+					return
+				}
+				if p.doc.SelectedID != 0 {
+					p.doc.SelectedID = 0
 					p.win.Invalidate()
 					return
 				}
@@ -1260,6 +1298,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft {
 			if p.annotating {
+				p.handlePinAnnotDoubleClick(ev.X, ev.Y)
 				return
 			}
 			if p.rec.Kind == KindFile && len(p.rec.Files) > 0 {
@@ -1274,9 +1313,479 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			p.CloseToHistory()
 		}
 
+	case host.EventChar:
+		if p.annotating && p.annotTyping {
+			p.handlePinTextChar(ev.Rune)
+		}
+	case host.EventIMECommit:
+		if p.annotating && p.annotTyping {
+			p.annotTextEdit.CommitIME(ev.Text)
+			p.syncPinTextDraft()
+		}
+	case host.EventIMEUpdate:
+		if p.annotating && p.annotTyping {
+			p.annotTextEdit.UpdateIME(ev.Text, ev.CursorPos)
+			p.syncPinTextDraft()
+		}
+	case host.EventIMEEnd:
+		if p.annotating && p.annotTyping {
+			p.annotTextEdit.ClearIME()
+			p.syncPinTextDraft()
+		}
 	case host.EventKeyDown:
 		p.handleKeyDown(ev)
 	}
+}
+
+func (p *PinWindow) applyPinAnnotStroke(w float32) {
+	p.annotStroke = w
+	if p.annotTyping && p.annotDraft != nil && p.annotDraft.Tool == annotate.ToolText {
+		p.annotDraft.FontSize = max(14, w*5)
+		annotate.SyncTextItemBounds(p.annotDraft)
+		p.bmpDirty = true
+		p.win.Invalidate()
+	} else if sel := p.doc.Selected(); sel != nil {
+		if sel.Tool == annotate.ToolText {
+			sel.FontSize = max(14, w*5)
+			annotate.SyncTextItemBounds(sel)
+		} else {
+			sel.StrokeWidth = w
+		}
+		p.bmpDirty = true
+		p.win.Invalidate()
+	}
+}
+
+func (p *PinWindow) commitPinText() {
+	if !p.annotTyping {
+		return
+	}
+	if p.win != nil {
+		p.win.CancelIME()
+		p.win.SetIMEEnabled(false)
+	}
+	p.annotTextEdit.ClearIME()
+	if p.annotDraft != nil {
+		finalTxt := p.annotTextEdit.String()
+		p.annotDraft.Text = finalTxt
+		if strings.TrimSpace(finalTxt) == "" {
+			p.doc.Delete(p.annotDraft.ID)
+		} else {
+			annotate.SyncTextItemBounds(p.annotDraft)
+			p.doc.SelectedID = p.annotDraft.ID
+		}
+	}
+	p.annotTyping = false
+	p.annotTextPress = false
+	p.annotTextDrag = false
+	p.annotDraft = nil
+	p.annotTextEdit.SetText("")
+	p.bmpDirty = true
+	if p.win != nil && !p.win.Closed() {
+		p.win.Invalidate()
+	}
+	if p.annotBar != nil && !p.annotBar.Closed() {
+		p.annotBar.Invalidate()
+	}
+}
+
+func (p *PinWindow) startPinTextEdit(it *annotate.Item) {
+	if it == nil {
+		return
+	}
+	if p.annotTyping && p.annotDraft != nil && p.annotDraft != it {
+		p.commitPinText()
+	}
+	p.doc.SelectedID = it.ID
+	p.annotDraft = it
+	p.annotTyping = true
+	p.annotTextEdit.SetText(it.Text)
+	annotate.SyncTextItemBounds(it)
+	if p.win != nil {
+		p.win.SetIMEEnabled(true)
+		p.win.Activate()
+	}
+	p.bmpDirty = true
+	if p.win != nil && !p.win.Closed() {
+		p.win.Invalidate()
+	}
+}
+
+func (p *PinWindow) syncPinTextDraft() {
+	if p.annotDraft == nil {
+		return
+	}
+	p.annotDraft.Text = p.annotTextEdit.DisplayString()
+	annotate.SyncTextItemBounds(p.annotDraft)
+	p.bmpDirty = true
+	if p.win != nil && !p.win.Closed() {
+		p.win.Invalidate()
+	}
+}
+
+func (p *PinWindow) handlePinTextChar(r rune) {
+	if r < 0x20 || p.annotDraft == nil {
+		return
+	}
+	p.annotTextEdit.InsertChar(r)
+	p.syncPinTextDraft()
+}
+
+func (p *PinWindow) pinGizmoTols() (float32, float32) {
+	if p.baseImg == nil || p.win == nil {
+		return 8.5, 6.5
+	}
+	src := p.baseImg.Bounds()
+	if p.roiMode && !p.roiRect.Empty() {
+		src = p.roiRect.Intersect(src)
+	}
+	inv := float32(max(1, src.Dx())) / max(1, p.win.WidthDIP())
+	return 8.5 * inv, 6.5 * inv
+}
+
+func (p *PinWindow) mapBaseBoxToPinDIP(b annotate.RectF, padDIP float32) gfx.Rect {
+	if p.baseImg == nil || p.win == nil {
+		return gfx.Rect{X: b.X - padDIP, Y: b.Y - padDIP, W: b.W + padDIP*2, H: b.H + padDIP*2}
+	}
+	wD, hD := max(1, p.win.WidthDIP()), max(1, p.win.HeightDIP())
+	src := p.baseImg.Bounds()
+	if p.roiMode && !p.roiRect.Empty() {
+		src = p.roiRect.Intersect(src)
+	}
+	sx := wD / float32(max(1, src.Dx()))
+	sy := hD / float32(max(1, src.Dy()))
+	rx := (b.X - float32(src.Min.X)) * sx
+	ry := (b.Y - float32(src.Min.Y)) * sy
+	return gfx.Rect{X: rx - padDIP, Y: ry - padDIP, W: b.W*sx + padDIP*2, H: b.H*sy + padDIP*2}
+}
+
+func (p *PinWindow) computePinHotGizmo(xDIP, yDIP float32) annotate.GizmoPart {
+	bx, by := p.mapPinToBaseCoords(xDIP, yDIP)
+	cTol, bTol := p.pinGizmoTols()
+	if p.annotTyping && p.annotDraft != nil {
+		return annotate.HitTestGizmo(annotate.ItemGizmoBounds(p.annotDraft), bx, by, cTol, bTol)
+	}
+	if sel := p.doc.Selected(); sel != nil {
+		return annotate.HitTestGizmo(annotate.ItemGizmoBounds(sel), bx, by, cTol, bTol)
+	}
+	return annotate.GizmoNone
+}
+
+func (p *PinWindow) updatePinAnnotHoverCursor(xDIP, yDIP float32) {
+	part := p.computePinHotGizmo(xDIP, yDIP)
+	if part != p.annotHotGizmo {
+		p.annotHotGizmo = part
+		p.win.Invalidate()
+	}
+	switch part {
+	case annotate.GizmoNW, annotate.GizmoSE:
+		p.win.SetCursor(host.CursorSizeNWSE)
+		return
+	case annotate.GizmoNE, annotate.GizmoSW:
+		p.win.SetCursor(host.CursorSizeNESW)
+		return
+	case annotate.GizmoBorder:
+		p.win.SetCursor(host.CursorSizeAll)
+		return
+	case annotate.GizmoInside:
+		if p.annotTyping && p.annotDraft != nil && (len(p.annotTextEdit.Runes) > 0 || p.annotTextEdit.IMEComp != "") {
+			p.win.SetCursor(host.CursorIBeam)
+		} else {
+			p.win.SetCursor(host.CursorSizeAll)
+		}
+		return
+	}
+	bx, by := p.mapPinToBaseCoords(xDIP, yDIP)
+	if hit := p.doc.HitTest(bx, by, p.annotTool, annotate.HighlighterLine, false, false); hit != nil {
+		p.win.SetCursor(host.CursorSizeAll)
+		return
+	}
+	if p.annotTool == annotate.ToolText {
+		p.win.SetCursor(host.CursorIBeam)
+	} else if p.annotTool != annotate.ToolNone {
+		p.win.SetCursor(host.CursorCross)
+	} else {
+		p.win.SetCursor(host.CursorArrow)
+	}
+}
+
+func (p *PinWindow) handlePinAnnotMouseDown(xDIP, yDIP float32) bool {
+	bx, by := p.mapPinToBaseCoords(xDIP, yDIP)
+	cTol, bTol := p.pinGizmoTols()
+	if p.annotTyping && p.annotDraft != nil {
+		box := annotate.ItemGizmoBounds(p.annotDraft)
+		part := annotate.HitTestGizmo(box, bx, by, cTol, bTol)
+		if part.IsCorner() {
+			p.doc.SaveUndo()
+			p.annotResizePart = part
+			p.annotResizeOrig = p.annotDraft.Clone()
+			p.annotResizeBox = box
+			p.win.SetCapture()
+			p.win.Invalidate()
+			return true
+		}
+		if part == annotate.GizmoBorder || part == annotate.GizmoInside {
+			p.annotTextPress = true
+			p.annotTextDrag = part == annotate.GizmoBorder || (len(p.annotTextEdit.Runes) == 0 && p.annotTextEdit.IMEComp == "")
+			if p.annotTextDrag {
+				p.doc.SaveUndo()
+			}
+			p.annotPressX, p.annotPressY = bx, by
+			p.annotMoveLastX, p.annotMoveLastY = bx, by
+			p.win.SetCapture()
+			p.win.Invalidate()
+			return true
+		}
+		p.commitPinText()
+	} else if sel := p.doc.Selected(); sel != nil {
+		box := annotate.ItemGizmoBounds(sel)
+		part := annotate.HitTestGizmo(box, bx, by, cTol, bTol)
+		if part.IsCorner() {
+			p.doc.SaveUndo()
+			p.annotResizePart = part
+			p.annotResizeOrig = sel.Clone()
+			p.annotResizeBox = box
+			p.win.SetCapture()
+			p.win.Invalidate()
+			return true
+		}
+	}
+
+	if hit := p.doc.HitTest(bx, by, p.annotTool, annotate.HighlighterLine, false, false); hit != nil {
+		p.annotWasSelected = (p.doc.SelectedID == hit.ID)
+		p.annotPressX, p.annotPressY = bx, by
+		p.doc.SelectedID = hit.ID
+		p.doc.SaveUndo()
+		p.annotMoving = true
+		p.annotMoveLastX, p.annotMoveLastY = bx, by
+		p.win.SetCapture()
+		p.win.Invalidate()
+		return true
+	}
+	hadSel := p.doc.SelectedID != 0
+	p.doc.SelectedID = 0
+	if p.annotTool == annotate.ToolNone {
+		if hadSel {
+			p.win.Invalidate()
+			return true
+		}
+		return false // allow dragging pin window when annotTool == ToolNone and blank area clicked!
+	}
+	if p.annotTool == annotate.ToolText && hadSel {
+		p.win.Invalidate()
+		return true
+	}
+	p.startPinAnnotation(xDIP, yDIP)
+	return true
+}
+
+func (p *PinWindow) handlePinAnnotMouseMove(xDIP, yDIP float32, shift bool) bool {
+	bx, by := p.mapPinToBaseCoords(xDIP, yDIP)
+	if p.annotResizePart.IsCorner() && p.annotResizeOrig != nil {
+		var target *annotate.Item
+		if p.annotTyping && p.annotDraft != nil {
+			target = p.annotDraft
+		} else {
+			target = p.doc.Selected()
+		}
+		if target != nil {
+			annotate.ScaleItemFromCorner(p.annotResizeOrig, target, p.annotResizePart, p.annotResizeBox, annotate.Pt{X: bx, Y: by})
+			p.bmpDirty = true
+			p.win.Invalidate()
+		}
+		return true
+	}
+	if p.annotTextPress && p.annotTyping && p.annotDraft != nil {
+		if !p.annotTextDrag && math.Hypot(float64(bx-p.annotPressX), float64(by-p.annotPressY)) >= 3.0 {
+			p.doc.SaveUndo()
+			p.annotTextDrag = true
+		}
+		if p.annotTextDrag {
+			p.annotDraft.Translate(bx-p.annotMoveLastX, by-p.annotMoveLastY)
+			p.annotMoveLastX, p.annotMoveLastY = bx, by
+			p.bmpDirty = true
+			p.win.Invalidate()
+		}
+		return true
+	}
+	if p.annotMoving {
+		if sel := p.doc.Selected(); sel != nil {
+			sel.Translate(bx-p.annotMoveLastX, by-p.annotMoveLastY)
+			p.annotMoveLastX, p.annotMoveLastY = bx, by
+			p.bmpDirty = true
+			p.win.Invalidate()
+		}
+		return true
+	}
+	if p.annotDraw && p.annotDraft != nil {
+		p.movePinAnnotation(xDIP, yDIP, shift)
+		return true
+	}
+	return false
+}
+
+func (p *PinWindow) handlePinAnnotMouseUp(xDIP, yDIP float32) bool {
+	bx, by := p.mapPinToBaseCoords(xDIP, yDIP)
+	if p.annotResizePart != annotate.GizmoNone {
+		p.annotResizePart = annotate.GizmoNone
+		p.annotResizeOrig = nil
+		p.win.ReleaseCapture()
+		p.bmpDirty = true
+		p.win.Invalidate()
+		return true
+	}
+	if p.annotTextPress {
+		p.annotTextPress = false
+		p.annotTextDrag = false
+		p.win.ReleaseCapture()
+		p.bmpDirty = true
+		p.win.Invalidate()
+		return true
+	}
+	if p.annotMoving {
+		moved := math.Hypot(float64(bx-p.annotPressX), float64(by-p.annotPressY))
+		wasSel := p.annotWasSelected
+		p.annotMoving = false
+		p.annotWasSelected = false
+		p.win.ReleaseCapture()
+		if wasSel && moved < 3.0 {
+			if sel := p.doc.Selected(); sel != nil && sel.Tool == annotate.ToolText {
+				p.startPinTextEdit(sel)
+				return true
+			}
+		}
+		p.bmpDirty = true
+		p.win.Invalidate()
+		return true
+	}
+	if p.annotDraw {
+		p.annotDraw = false
+		p.annotDraft = nil
+		p.win.ReleaseCapture()
+		p.bmpDirty = true
+		p.win.Invalidate()
+		if p.annotBar != nil {
+			p.annotBar.Invalidate()
+		}
+		return true
+	}
+	return false
+}
+
+func (p *PinWindow) handlePinAnnotDoubleClick(xDIP, yDIP float32) {
+	bx, by := p.mapPinToBaseCoords(xDIP, yDIP)
+	if hit := p.doc.HitTestText(bx, by); hit != nil {
+		p.annotTool = annotate.ToolText
+		if p.annotBar != nil {
+			p.annotBar.Invalidate()
+		}
+		p.startPinTextEdit(hit)
+	}
+}
+
+func (p *PinWindow) handlePinAnnotKeyDown(ev host.Event) bool {
+	if p.annotTyping && p.annotDraft != nil {
+		switch ev.VK {
+		case 0x1B:
+			p.commitPinText()
+		case 0x0D:
+			if ev.Mods.Shift {
+				p.annotTextEdit.InsertNewline()
+				p.syncPinTextDraft()
+			} else {
+				p.commitPinText()
+			}
+		case 0x08:
+			if p.annotTextEdit.Backspace() {
+				p.syncPinTextDraft()
+			}
+		case 0x2E:
+			if p.annotTextEdit.Delete() {
+				p.syncPinTextDraft()
+			}
+		case 0x25:
+			p.annotTextEdit.MoveLeft()
+			p.win.Invalidate()
+		case 0x27:
+			p.annotTextEdit.MoveRight()
+			p.win.Invalidate()
+		case 0x24:
+			p.annotTextEdit.MoveHome()
+			p.win.Invalidate()
+		case 0x23:
+			p.annotTextEdit.MoveEnd()
+			p.win.Invalidate()
+		case 'V':
+			if ev.Mods.Ctrl {
+				if txt, err := winclip.Text(context.Background()); err == nil && txt != "" {
+					p.annotTextEdit.Paste(txt)
+					p.syncPinTextDraft()
+				}
+			}
+		}
+		return true
+	}
+	if ev.VK == 0x2E || ev.VK == 0x08 {
+		if p.doc.DeleteSelected() {
+			p.bmpDirty = true
+			p.win.Invalidate()
+			if p.annotBar != nil {
+				p.annotBar.Invalidate()
+			}
+			return true
+		}
+	}
+	if !ev.Mods.Ctrl && !ev.Mods.Alt && !ev.Mods.Shift {
+		var nextTool annotate.ToolKind
+		switch ev.VK {
+		case '1':
+			nextTool = annotate.ToolGeometry
+		case '2':
+			nextTool = annotate.ToolArrow
+		case '3':
+			nextTool = annotate.ToolBrokenLine
+		case '4':
+			nextTool = annotate.ToolPencil
+		case '5':
+			nextTool = annotate.ToolHighlighter
+		case '6':
+			nextTool = annotate.ToolText
+		case '7':
+			nextTool = annotate.ToolSerial
+		case '8':
+			nextTool = annotate.ToolMosaic
+		case '9':
+			nextTool = annotate.ToolEraser
+		}
+		if nextTool != annotate.ToolNone {
+			if p.annotTool == nextTool {
+				p.annotTool = annotate.ToolNone
+			} else {
+				p.annotTool = nextTool
+			}
+			if p.annotBar != nil {
+				p.annotBar.Invalidate()
+			}
+			p.win.Invalidate()
+			return true
+		}
+	}
+	return false
+}
+
+func (p *PinWindow) drawPinAnnotGizmo(c *gfx.Canvas, now time.Time) bool {
+	if p.annotTyping && p.annotDraft != nil {
+		boxR := p.mapBaseBoxToPinDIP(annotate.ItemGizmoBounds(p.annotDraft), 3.5)
+		caretOn := (now.UnixMilli()/520)%2 == 0
+		cx, cy, lh := annotate.DrawInlineTextEditorOverlay(c, p.annotDraft, boxR, 1.0, &p.annotTextEdit, caretOn, p.annotHotGizmo)
+		p.win.SetIMECaretDIP(cx, cy, max(16, lh))
+		return true
+	}
+	if sel := p.doc.Selected(); sel != nil && !p.annotDraw {
+		boxR := p.mapBaseBoxToPinDIP(annotate.ItemGizmoBounds(sel), 4.0)
+		annotate.DrawSelectionGizmo(c, boxR, 1.0, p.annotHotGizmo, sel.Tool == annotate.ToolText)
+	}
+	return false
 }
 
 func (p *PinWindow) startPinAnnotation(xDIP, yDIP float32) {
@@ -1296,6 +1805,25 @@ func (p *PinWindow) startPinAnnotation(xDIP, yDIP float32) {
 			p.annotColor = col
 		}
 	}
+	if p.annotTool == annotate.ToolText {
+		fs := max(16, p.annotStroke*5)
+		tw, th := annotate.MeasureTextBounds("", fs, false, false, 4)
+		it := &annotate.Item{
+			Tool:     annotate.ToolText,
+			Color:    col,
+			Opacity:  1,
+			FontName: "Microsoft YaHei UI",
+			FontSize: fs,
+			Rect:     annotate.RectF{X: bx, Y: by, W: tw, H: th},
+			Wrap:     annotate.WrapWordOrAnywhere,
+		}
+		p.doc.Add(it)
+		p.startPinTextEdit(it)
+		if p.annotBar != nil {
+			p.annotBar.Invalidate()
+		}
+		return
+	}
 	it := &annotate.Item{
 		Tool:            p.annotTool,
 		Color:           col,
@@ -1313,7 +1841,7 @@ func (p *PinWindow) startPinAnnotation(xDIP, yDIP float32) {
 		Blend:           annotate.BlendMultiply,
 		SerialFormat:    annotate.SerialArabic,
 		SerialStyle:     annotate.SerialSolidCircle,
-		SerialNumber:    len(p.doc.Items) + 1,
+		SerialNumber:    p.doc.NextSerialNumber(annotate.SerialArabic),
 		SerialSize:      28,
 		MosaicMode:      annotate.MosaicPixelate,
 		MosaicBrush:     true,
@@ -1331,15 +1859,10 @@ func (p *PinWindow) startPinAnnotation(xDIP, yDIP float32) {
 	case annotate.ToolBrokenLine:
 		it.Points = []annotate.Pt{{X: bx, Y: by}, {X: bx, Y: by}}
 		it.SmoothStroke = false
-	case annotate.ToolText:
-		it.Text = "标注"
-		it.FontName = "Microsoft YaHei UI"
-		it.FontSize = max(16, p.annotStroke*5)
-		it.Rect = annotate.RectF{X: bx, Y: by, W: 120, H: it.FontSize * 1.5}
 	}
 	p.doc.Add(it)
 	p.annotDraft = it
-	p.annotDraw = p.annotTool != annotate.ToolText && p.annotTool != annotate.ToolSerial
+	p.annotDraw = p.annotTool != annotate.ToolSerial
 	if p.annotDraw {
 		p.win.SetCapture()
 	}
@@ -1389,6 +1912,9 @@ func (p *PinWindow) movePinAnnotation(xDIP, yDIP float32, shift bool) {
 
 func (p *PinWindow) handleKeyDown(ev host.Event) {
 	vk := ev.VK
+	if p.annotating && p.handlePinAnnotKeyDown(ev) {
+		return
+	}
 	if p.rec.Kind == KindDynamic {
 		switch vk {
 		case 0x20:
@@ -2109,6 +2635,11 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		}
 		if p.bmp != nil {
 			c.DrawBitmap(p.bmp, c.Bounds(), 1.0, false)
+		}
+		if p.annotating {
+			if p.drawPinAnnotGizmo(c, now) {
+				keepAnim = true
+			}
 		}
 	}
 

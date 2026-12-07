@@ -1282,18 +1282,52 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		s.setTextSizePreset(32)
 	case "st:txt_bold":
 		s.textBold = !s.textBold
-		if s.draftItem != nil {
+		if s.draftItem != nil && s.draftItem.Tool == annotate.ToolText {
 			s.draftItem.Bold = s.textBold
+			annotate.SyncTextItemBounds(s.draftItem)
+			s.annDirty = true
+		}
+		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolText {
+			sel.Bold = s.textBold
+			annotate.SyncTextItemBounds(sel)
 			s.annDirty = true
 		}
 	case "st:txt_out":
 		s.textOutline = !s.textOutline
-		if s.draftItem != nil {
+		if s.draftItem != nil && s.draftItem.Tool == annotate.ToolText {
 			s.draftItem.TextStroke = s.textOutline
+			s.annDirty = true
+		}
+		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolText {
+			sel.TextStroke = s.textOutline
 			s.annDirty = true
 		}
 	case "st:txt_bg":
 		s.textBgCard = !s.textBgCard
+		bgCol := annotate.Color{R: 255, G: 255, B: 255, A: 255}
+		if s.toolColor.R > 220 && s.toolColor.G > 220 && s.toolColor.B > 220 {
+			bgCol = annotate.Color{R: 24, G: 26, B: 32, A: 255}
+		}
+		if s.draftItem != nil && s.draftItem.Tool == annotate.ToolText {
+			s.draftItem.TextBg = s.textBgCard
+			s.draftItem.TextBgCol = bgCol
+			s.draftItem.TextBgOpacity = 0.88
+			s.draftItem.TextBgRadius = 4
+			s.draftItem.TextBgPad = 4
+			annotate.SyncTextItemBounds(s.draftItem)
+			s.annDirty = true
+		}
+		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolText {
+			sel.TextBg = s.textBgCard
+			if sel.TextBgOpacity <= 0 {
+				sel.TextBgCol = bgCol
+				sel.TextBgOpacity = 0.88
+				sel.TextBgRadius = 4
+				sel.TextBgPad = 4
+			}
+			annotate.SyncTextItemBounds(sel)
+			s.annDirty = true
+		}
 	case "st:ser_solid":
 		s.serialStyle = annotate.SerialSolidCircle
 	case "st:ser_ring":
@@ -1421,6 +1455,7 @@ func (s *interactiveSession) setTextSizePreset(sz float32) {
 	}
 	if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolText {
 		sel.FontSize = sz
+		annotate.SyncTextItemBounds(sel)
 		s.annDirty = true
 	}
 }

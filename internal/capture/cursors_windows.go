@@ -158,7 +158,13 @@ func (s *interactiveSession) desiredCursor(x, y int) win.HCURSOR {
 	if s.dragging && s.activeHandle != handleNone {
 		return cursorForHandle(s.activeHandle)
 	}
-	if s.movingAnnItem {
+	if s.resizingAnnCorner.IsCorner() {
+		if s.resizingAnnCorner == annotate.GizmoNW || s.resizingAnnCorner == annotate.GizmoSE {
+			return curSizeNWSE
+		}
+		return curSizeNESW
+	}
+	if s.movingAnnItem || s.textDraggingBox {
 		return curSizeAll
 	}
 	// Floating popovers & toolbars take top cursor priority.
@@ -177,6 +183,25 @@ func (s *interactiveSession) desiredCursor(x, y int) win.HCURSOR {
 	if s.stage == stagePreSelect {
 		return curHiCrosshair
 	}
+	// Active text box or selected annotation 4-corner / border gizmo cursor!
+	if part := s.computeHotGizmoPart(x, y); part != annotate.GizmoNone {
+		switch part {
+		case annotate.GizmoNW, annotate.GizmoSE:
+			return curSizeNWSE
+		case annotate.GizmoNE, annotate.GizmoSW:
+			return curSizeNESW
+		case annotate.GizmoBorder:
+			return curSizeAll
+		case annotate.GizmoInside:
+			if s.typingText && s.draftItem != nil {
+				if len(s.textEdit.Runes) == 0 && s.textEdit.IMEComp == "" || keyDown(win.VK_MENU) {
+					return curSizeAll
+				}
+				return curIBeam
+			}
+			return curSizeAll
+		}
+	}
 	// Outer border resize handles stay active in both Adjusting and Annotating!
 	if h := s.hitTestBorderHandleOnly(x, y); h != handleNone {
 		return cursorForHandle(h)
@@ -194,7 +219,13 @@ func (s *interactiveSession) desiredCursor(x, y int) win.HCURSOR {
 		}
 		return curArrow
 	}
-	// Adjusting stage
+	// Adjusting stage: hovering any selectable annotation shows 4-way move cursor!
+	if s.sel.Contains(x, y) {
+		lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
+		if hit := s.doc.HitTest(lx, ly, annotate.ToolNone, s.hlMode, !s.mosaicBrush, !s.eraserBrush); hit != nil {
+			return curSizeAll
+		}
+	}
 	if h := s.hitTestHandle(x, y); h != handleNone {
 		return cursorForHandle(h)
 	}

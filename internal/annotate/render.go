@@ -857,18 +857,11 @@ func renderSVGTextBox(
 		return
 	}
 	lines := strings.Split(text, "\n")
-	maxRunes := 1
-	for _, ln := range lines {
-		if n := len([]rune(ln)); n > maxRunes {
-			maxRunes = n
-		}
-	}
 	pad := bgPad
-	if !hasBg {
+	if !hasBg || pad <= 0 {
 		pad = 4
 	}
-	boxW := float32(maxRunes)*fontSize*0.85 + pad*2 + 12
-	boxH := float32(len(lines))*fontSize*1.35 + pad*2 + 4
+	boxW, boxH := MeasureTextBounds(text, fontSize, bold, hasBg, bgPad)
 	margin := int(math.Ceil(float64(max(boxW, boxH) * 0.5)))
 	svgW := int(math.Ceil(float64(boxW))) + margin*2
 	svgH := int(math.Ceil(float64(boxH))) + margin*2

@@ -25,6 +25,7 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/winclip"
 )
@@ -231,17 +232,28 @@ type interactiveSession struct {
 	eraserBrush    bool
 	magShape       annotate.GeometryShape
 	magZoom        float32
-	drawingAnn     bool
-	draftItem      *annotate.Item
-	movingAnnItem  bool
-	moveAnnLastX   float32
-	moveAnnLastY   float32
-	autoBoxDrag    bool
-	autoBoxStart   annotate.Pt
-	autoBoxCur     annotate.Pt
-	typingText     bool
-	caretOn        bool
-	textBuf        string
+	drawingAnn        bool
+	draftItem         *annotate.Item
+	movingAnnItem     bool
+	moveAnnLastX      float32
+	moveAnnLastY      float32
+	resizingAnnCorner annotate.GizmoPart
+	resizeAnnOrigItem *annotate.Item
+	resizeAnnOrigBox  annotate.RectF
+	hotGizmoPart      annotate.GizmoPart
+	annPressX         float32
+	annPressY         float32
+	annWasSelected    bool
+	textPressInBox    bool
+	textDraggingBox   bool
+	textDragLastX     float32
+	textDragLastY     float32
+	autoBoxDrag       bool
+	autoBoxStart      annotate.Pt
+	autoBoxCur        annotate.Pt
+	typingText        bool
+	caretOn           bool
+	textEdit          annotate.TextEditBuffer
 	toastMsg       string
 	toastUntil     time.Time
 
@@ -453,6 +465,7 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		}
 	}
 
+	host.SetIMEEnabled(uintptr(s.hwnd), false)
 	win.ShowWindow(s.hwnd, win.SW_SHOW)
 	forceForeground(s.hwnd)
 	win.SetFocus(s.hwnd)
@@ -756,12 +769,19 @@ func sessWndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 		s.onWheel(int16(wParam >> 16 & 0xFFFF))
 		return 0
 	case win.WM_KEYDOWN, win.WM_SYSKEYDOWN:
+		// VK_PROCESSKEY (0xE5): active Chinese/CJK IME owns this keystroke; let DefWindowProc handle it.
+		if uint32(wParam) == 0xE5 {
+			break
+		}
 		isRepeat := (lParam & (1 << 30)) != 0
 		if s.onKeyDown(uint32(wParam), isRepeat) {
 			s.applyLiveCursor()
 			return 0
 		}
 	case win.WM_KEYUP, win.WM_SYSKEYUP:
+		if uint32(wParam) == 0xE5 {
+			break
+		}
 		if s.modeSwitcherOn && (wParam == win.VK_CONTROL) {
 			s.modeSwitcherOn = false
 			s.invalidateAll()
@@ -774,6 +794,39 @@ func sessWndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 		if s.typingText {
 			s.onChar(rune(wParam))
 			return 0
+		}
+	case 0x0281: // WM_IME_SETCONTEXT
+		// Hide legacy GDI composition float window (we render inline underlined composition text),
+		// while keeping modern Windows 11 candidate popup active.
+		lParam &^= 0x80000000
+		return win.DefWindowProc(hwnd, msg, wParam, lParam)
+	case 0x010D: // WM_IME_STARTCOMPOSITION
+		if s.typingText {
+			return 0
+		}
+	case 0x010F: // WM_IME_COMPOSITION
+		if s.typingText {
+			if lParam == 0 {
+				s.textEdit.ClearIME()
+				s.syncTextDraft()
+				break
+			}
+			if lParam&(0x0800|0x0008) != 0 {
+				comp, cur, hasComp, resTxt, hasRes := host.ReadIMEComposition(uintptr(hwnd), lParam)
+				if hasRes {
+					s.textEdit.CommitIME(resTxt)
+				}
+				if hasComp {
+					s.textEdit.UpdateIME(comp, cur)
+				}
+				s.syncTextDraft()
+				return 0
+			}
+		}
+	case 0x010E: // WM_IME_ENDCOMPOSITION
+		if s.typingText {
+			s.textEdit.ClearIME()
+			s.syncTextDraft()
 		}
 	case wmUIAReady:
 		s.onUIAResultReady()
@@ -850,6 +903,52 @@ func (s *interactiveSession) onLButtonDown(x, y int) {
 		}
 	}
 
+	// 2b. If actively typing text or an annotation is selected, check 4-corner gizmo resize / active text drag first!
+	if s.stage != stagePreSelect && !s.sel.Empty() {
+		lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
+		cornerTol := 8.5 * s.scale
+		borderTol := 6.5 * s.scale
+		if s.typingText && s.draftItem != nil {
+			box := annotate.ItemGizmoBounds(s.draftItem)
+			part := annotate.HitTestGizmo(box, lx, ly, cornerTol, borderTol)
+			if part.IsCorner() {
+				s.doc.SaveUndo()
+				s.resizingAnnCorner = part
+				s.resizeAnnOrigItem = s.draftItem.Clone()
+				s.resizeAnnOrigBox = box
+				win.SetCapture(s.hwnd)
+				s.invalidateAll()
+				return
+			}
+			if part == annotate.GizmoBorder || part == annotate.GizmoInside {
+				s.textPressInBox = true
+				s.textDraggingBox = part == annotate.GizmoBorder || (len(s.textEdit.Runes) == 0 && s.textEdit.IMEComp == "") || keyDown(win.VK_MENU)
+				if s.textDraggingBox {
+					s.doc.SaveUndo()
+				}
+				s.annPressX, s.annPressY = lx, ly
+				s.textDragLastX, s.textDragLastY = lx, ly
+				win.SetCapture(s.hwnd)
+				s.invalidateAll()
+				return
+			}
+			// Clicked outside active text box -> commit cleanly!
+			s.commitTextAnnotation()
+		} else if sel := s.doc.Selected(); sel != nil {
+			box := annotate.ItemGizmoBounds(sel)
+			part := annotate.HitTestGizmo(box, lx, ly, cornerTol, borderTol)
+			if part.IsCorner() {
+				s.doc.SaveUndo()
+				s.resizingAnnCorner = part
+				s.resizeAnnOrigItem = sel.Clone()
+				s.resizeAnnOrigBox = box
+				win.SetCapture(s.hwnd)
+				s.invalidateAll()
+				return
+			}
+		}
+	}
+
 	// 3. If in Annotating stage inside selection, begin annotation draw or re-select!
 	if s.stage == stageAnnotating && s.activeTool != annotate.ToolNone {
 		if s.sel.Contains(x, y) {
@@ -897,11 +996,24 @@ func (s *interactiveSession) onLButtonDown(x, y int) {
 		return
 	}
 
-	// 5. Adjusting stage: interior move (or click-select existing annotation), or click-outside.
+	// 5. Adjusting stage: interior move (or click-select/drag-move existing annotation with 4-corner dots!), or click-outside.
 	if s.stage == stageAdjusting {
 		if s.sel.Contains(x, y) {
 			lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
 			if hit := s.doc.HitTest(lx, ly, annotate.ToolNone, s.hlMode, !s.mosaicBrush, !s.eraserBrush); hit != nil {
+				if keyDown(win.VK_MENU) {
+					if dup := s.doc.DuplicateAltDrag(hit.ID, 12, 12); dup != nil {
+						s.doc.SelectedID = dup.ID
+						s.movingAnnItem = true
+						s.moveAnnLastX, s.moveAnnLastY = lx, ly
+						win.SetCapture(s.hwnd)
+						s.annDirty = true
+						s.invalidateAll()
+						return
+					}
+				}
+				s.annWasSelected = (s.doc.SelectedID == hit.ID)
+				s.annPressX, s.annPressY = lx, ly
 				s.doc.SelectedID = hit.ID
 				s.doc.SaveUndo()
 				s.movingAnnItem = true
@@ -942,9 +1054,46 @@ func (s *interactiveSession) onLButtonUp(x, y int) {
 		s.invalidateAll()
 		return
 	}
-	if s.movingAnnItem {
-		s.movingAnnItem = false
+	if s.resizingAnnCorner != annotate.GizmoNone {
+		s.resizingAnnCorner = annotate.GizmoNone
+		s.resizeAnnOrigItem = nil
 		win.ReleaseCapture()
+		s.annDirty = true
+		s.invalidateAll()
+		return
+	}
+	if s.textPressInBox {
+		lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
+		wasDrag := s.textDraggingBox && math.Hypot(float64(lx-s.annPressX), float64(ly-s.annPressY)) >= 2.5
+		s.textPressInBox = false
+		s.textDraggingBox = false
+		win.ReleaseCapture()
+		if !wasDrag && s.typingText && s.draftItem != nil {
+			// Click without drag inside active text box -> position caret near click X!
+			s.placeTextCaretAt(lx, ly)
+		}
+		s.annDirty = true
+		s.invalidateAll()
+		return
+	}
+	if s.movingAnnItem {
+		lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
+		movedDist := math.Hypot(float64(lx-s.annPressX), float64(ly-s.annPressY))
+		wasSel := s.annWasSelected
+		s.movingAnnItem = false
+		s.annWasSelected = false
+		win.ReleaseCapture()
+		// Clicking an already-selected text annotation without dragging enters inline text edit!
+		if wasSel && movedDist < 3.0 {
+			if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolText {
+				s.stage = stageAnnotating
+				if s.activeTool == annotate.ToolNone {
+					s.activeTool = annotate.ToolText
+				}
+				s.startTextEditing(sel)
+				return
+			}
+		}
 		s.annDirty = true
 		s.invalidateAll()
 		return
@@ -1044,6 +1193,16 @@ func (s *interactiveSession) onLButtonDblClk(x, y int) {
 	if s.mode == ModePolygon && len(s.activePoly) >= 3 {
 		s.finishPolygon()
 		return
+	}
+	// Double-clicking any existing text annotation (even from Adjusting stage!) re-opens inline text editing in place!
+	if !s.sel.Empty() && s.sel.Contains(x, y) {
+		lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
+		if txtHit := s.doc.HitTestText(lx, ly); txtHit != nil {
+			s.stage = stageAnnotating
+			s.activeTool = annotate.ToolText
+			s.startTextEditing(txtHit)
+			return
+		}
 	}
 	if !s.sel.Empty() && s.sel.Contains(x, y) && s.activeTool == annotate.ToolNone {
 		act := s.opts.DoubleClickAction
@@ -1186,6 +1345,40 @@ func (s *interactiveSession) mouseMove(x, y int) {
 		return
 	}
 
+	if s.resizingAnnCorner.IsCorner() && s.resizeAnnOrigItem != nil {
+		var target *annotate.Item
+		if s.typingText && s.draftItem != nil {
+			target = s.draftItem
+		} else {
+			target = s.doc.Selected()
+		}
+		if target != nil {
+			lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
+			annotate.ScaleItemFromCorner(s.resizeAnnOrigItem, target, s.resizingAnnCorner, s.resizeAnnOrigBox, annotate.Pt{X: lx, Y: ly})
+			if target.Tool == annotate.ToolText {
+				s.textFontSize = target.FontSize
+			}
+			s.annDirty = true
+			s.invalidateAll()
+		}
+		return
+	}
+
+	if s.textPressInBox && s.typingText && s.draftItem != nil {
+		lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
+		if !s.textDraggingBox && math.Hypot(float64(lx-s.annPressX), float64(ly-s.annPressY)) >= 3.0 {
+			s.doc.SaveUndo()
+			s.textDraggingBox = true
+		}
+		if s.textDraggingBox {
+			s.draftItem.Translate(lx-s.textDragLastX, ly-s.textDragLastY)
+			s.textDragLastX, s.textDragLastY = lx, ly
+			s.annDirty = true
+			s.invalidateAll()
+		}
+		return
+	}
+
 	if s.movingAnnItem {
 		if sel := s.doc.Selected(); sel != nil {
 			lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
@@ -1243,9 +1436,11 @@ func (s *interactiveSession) mouseMove(x, y int) {
 	if btn, ok := s.hitTestButtons(x, y); ok {
 		newHover = btn.id
 	}
+	newHotGizmo := s.computeHotGizmoPart(x, y)
 	isBrush, _ := s.isBrushToolActive()
-	if newHover != s.hoverBtnID || s.shouldShowLoupe() || (isBrush && s.sel.Contains(x, y)) || s.activeTool == annotate.ToolAutoMosaic {
+	if newHover != s.hoverBtnID || newHotGizmo != s.hotGizmoPart || s.shouldShowLoupe() || (isBrush && s.sel.Contains(x, y)) || s.activeTool == annotate.ToolAutoMosaic {
 		s.hoverBtnID = newHover
+		s.hotGizmoPart = newHotGizmo
 		s.invalidateAll()
 	}
 }
@@ -1507,9 +1702,11 @@ func (s *interactiveSession) onWheel(delta int16) {
 			s.textFontSize = clampF32Local(s.textFontSize+float32(step)*2, 10, 96)
 			if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolText {
 				sel.FontSize = s.textFontSize
+				annotate.SyncTextItemBounds(sel)
 			}
 			if s.draftItem != nil && s.draftItem.Tool == annotate.ToolText {
 				s.draftItem.FontSize = s.textFontSize
+				annotate.SyncTextItemBounds(s.draftItem)
 			}
 		case annotate.ToolWatermark:
 			if s.doc.Watermark != nil {
@@ -1556,7 +1753,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 	shift := keyDown(win.VK_SHIFT)
 	alt := keyDown(win.VK_MENU)
 
-	// Text annotation inline typing mode (Enter commits, Shift+Enter inserts newline, Ctrl+V pastes!).
+	// Text annotation inline typing mode (Enter commits, Shift+Enter inserts newline, arrows move caret, Ctrl+V pastes!).
 	if s.typingText {
 		switch vk {
 		case win.VK_ESCAPE:
@@ -1564,25 +1761,57 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			return true
 		case win.VK_RETURN:
 			if shift {
-				s.textBuf += "\n"
+				s.textEdit.InsertNewline()
 				s.syncTextDraft()
 			} else {
 				s.commitTextAnnotation()
 			}
 			return true
 		case win.VK_BACK:
-			r := []rune(s.textBuf)
-			if len(r) > 0 {
-				s.textBuf = string(r[:len(r)-1])
+			if s.textEdit.Backspace() {
 				s.syncTextDraft()
+			}
+			return true
+		case win.VK_DELETE:
+			if s.textEdit.Delete() {
+				s.syncTextDraft()
+			}
+			return true
+		case win.VK_LEFT:
+			if s.textEdit.MoveLeft() {
+				s.caretOn = true
+				s.invalidateAll()
+			}
+			return true
+		case win.VK_RIGHT:
+			if s.textEdit.MoveRight() {
+				s.caretOn = true
+				s.invalidateAll()
+			}
+			return true
+		case win.VK_HOME:
+			if s.textEdit.MoveHome() {
+				s.caretOn = true
+				s.invalidateAll()
+			}
+			return true
+		case win.VK_END:
+			if s.textEdit.MoveEnd() {
+				s.caretOn = true
+				s.invalidateAll()
 			}
 			return true
 		case 'V':
 			if ctrl {
 				if clipTxt, err := winclip.Text(context.Background()); err == nil && clipTxt != "" {
-					s.textBuf += strings.ReplaceAll(clipTxt, "\r\n", "\n")
+					s.textEdit.Paste(clipTxt)
 					s.syncTextDraft()
 				}
+				return true
+			}
+		case 'C':
+			if ctrl && s.draftItem != nil && s.textEdit.String() != "" {
+				_ = winclip.SetText(context.Background(), s.textEdit.String(), winclip.WriteOptions{})
 				return true
 			}
 		}
@@ -2050,8 +2279,9 @@ func (s *interactiveSession) onAnnotateDown(x, y int) {
 		return
 	}
 
-	// Secondary Re-Edit: clicking an existing annotation of matching family selects & moves it
-	// (or Alt+Drag duplicates it!).
+	// Secondary Re-Edit: clicking an existing annotation of matching family selects it (showing 4-corner dots!)
+	// and dragging immediately moves it (or Alt+Drag duplicates it!). Double-click or 2nd click on selected
+	// ToolText re-opens inline text editing!
 	if hit := s.doc.HitTest(lx, ly, s.activeTool, s.hlMode, !s.mosaicBrush, !s.eraserBrush); hit != nil {
 		if keyDown(win.VK_MENU) {
 			if dup := s.doc.DuplicateAltDrag(hit.ID, 12, 12); dup != nil {
@@ -2064,19 +2294,14 @@ func (s *interactiveSession) onAnnotateDown(x, y int) {
 				return
 			}
 		}
+		s.annWasSelected = (s.doc.SelectedID == hit.ID)
+		s.annPressX, s.annPressY = lx, ly
 		s.doc.SelectedID = hit.ID
 		if hit.Tool == annotate.ToolText {
-			// Re-open inline text editing on clicked text item!
-			if s.typingText && s.draftItem != hit {
-				s.commitTextAnnotation()
-			}
-			s.draftItem = hit
-			s.typingText = true
-			s.textBuf = hit.Text
-			s.caretOn = true
-			procSetTimer.Call(uintptr(s.hwnd), sessCaretTimerID, 520, 0)
-			s.invalidateAll()
-			return
+			s.textFontSize = hit.FontSize
+			s.textBold = hit.Bold
+			s.textOutline = hit.TextStroke
+			s.textBgCard = hit.TextBg
 		}
 		s.doc.SaveUndo()
 		s.movingAnnItem = true
@@ -2085,21 +2310,25 @@ func (s *interactiveSession) onAnnotateDown(x, y int) {
 		s.invalidateAll()
 		return
 	}
+
+	// If an item was selected and user clicked blank canvas, deselect first when in ToolText if we just committed.
+	wasSelected := s.doc.SelectedID != 0
 	s.doc.SelectedID = 0
 
-	// Text tool: click places visible dashed text box + blinking caret!
+	// Text tool: click places snug dashed 4-corner text box + blinking caret + Chinese IME!
 	if s.activeTool == annotate.ToolText {
-		if s.typingText {
-			s.commitTextAnnotation()
+		if wasSelected {
+			s.invalidateAll()
 			return
 		}
 		bgCol := annotate.Color{R: 255, G: 255, B: 255, A: 255}
 		if s.toolColor.R > 220 && s.toolColor.G > 220 && s.toolColor.B > 220 {
 			bgCol = annotate.Color{R: 24, G: 26, B: 32, A: 255}
 		}
+		tw, th := annotate.MeasureTextBounds("", s.textFontSize, s.textBold, s.textBgCard, 4)
 		it := &annotate.Item{
 			Tool:          annotate.ToolText,
-			Rect:          annotate.RectF{X: lx, Y: ly, W: max(140, s.textFontSize*6), H: s.textFontSize * 1.55},
+			Rect:          annotate.RectF{X: lx, Y: ly, W: tw, H: th},
 			Color:         s.toolColor,
 			Opacity:       1,
 			FontName:      "Microsoft YaHei UI",
@@ -2116,13 +2345,7 @@ func (s *interactiveSession) onAnnotateDown(x, y int) {
 			Wrap:          annotate.WrapWordOrAnywhere,
 		}
 		s.doc.Add(it)
-		s.draftItem = it
-		s.typingText = true
-		s.caretOn = true
-		s.textBuf = ""
-		procSetTimer.Call(uintptr(s.hwnd), sessCaretTimerID, 520, 0)
-		s.annDirty = true
-		s.invalidateAll()
+		s.startTextEditing(it)
 		return
 	}
 
@@ -2297,21 +2520,67 @@ func (s *interactiveSession) onAnnotateUp(_, _ int) {
 	s.invalidateAll()
 }
 
+func (s *interactiveSession) startTextEditing(it *annotate.Item) {
+	if it == nil {
+		return
+	}
+	if s.typingText && s.draftItem != nil && s.draftItem != it {
+		s.commitTextAnnotation()
+	}
+	s.doc.SelectedID = it.ID
+	s.draftItem = it
+	s.typingText = true
+	s.caretOn = true
+	s.textEdit.SetText(it.Text)
+	annotate.SyncTextItemBounds(it)
+	host.SetIMEEnabled(uintptr(s.hwnd), true)
+	procSetTimer.Call(uintptr(s.hwnd), sessCaretTimerID, 520, 0)
+	s.annDirty = true
+	s.invalidateAll()
+}
+
+func (s *interactiveSession) placeTextCaretAt(lx, ly float32) {
+	if s.draftItem == nil {
+		return
+	}
+	r := s.draftItem.Rect.Normalized()
+	pad := s.draftItem.TextBgPad
+	if !s.draftItem.TextBg || pad <= 0 {
+		pad = 4
+	}
+	lineH := s.draftItem.FontSize * 1.32
+	relY := ly - (r.Y + pad)
+	relX := lx - (r.X + pad + 2)
+	lines := strings.Split(s.textEdit.String(), "\n")
+	lineIdx := 0
+	if lineH > 0 && len(lines) > 1 {
+		lineIdx = max(0, min(len(lines)-1, int(relY/lineH)))
+	}
+	lineRunes := []rune(lines[lineIdx])
+	bestCol := len(lineRunes)
+	var acc float32
+	for i, ch := range lineRunes {
+		adv := annotate.RuneAdvanceWidth(ch, s.draftItem.FontSize, s.draftItem.Bold)
+		if relX < acc+adv*0.5 {
+			bestCol = i
+			break
+		}
+		acc += adv
+	}
+	idx := 0
+	for i := 0; i < lineIdx; i++ {
+		idx += len([]rune(lines[i])) + 1 // +1 for '\n'
+	}
+	s.textEdit.Cursor = min(len(s.textEdit.Runes), idx+bestCol)
+	s.caretOn = true
+}
+
 func (s *interactiveSession) syncTextDraft() {
 	if s.draftItem == nil {
 		return
 	}
-	s.draftItem.Text = s.textBuf
-	lines := strings.Split(s.textBuf, "\n")
-	maxRunes := 8
-	for _, ln := range lines {
-		if n := len([]rune(ln)); n > maxRunes {
-			maxRunes = n
-		}
-	}
-	maxW := float32(max(120, s.sel.Dx()-int(s.draftItem.Rect.X)-8))
-	s.draftItem.Rect.W = min(maxW, max(140, float32(maxRunes)*s.draftItem.FontSize*0.95+24))
-	s.draftItem.Rect.H = max(s.draftItem.FontSize*1.55, float32(len(lines))*s.draftItem.FontSize*1.45+10)
+	s.draftItem.Text = s.textEdit.DisplayString()
+	annotate.SyncTextItemBounds(s.draftItem)
 	s.caretOn = true
 	s.annDirty = true
 	s.invalidateAll()
@@ -2321,19 +2590,31 @@ func (s *interactiveSession) onChar(r rune) {
 	if r < 0x20 || s.draftItem == nil {
 		return
 	}
-	s.textBuf += string(r)
+	s.textEdit.InsertChar(r)
 	s.syncTextDraft()
 }
 
 func (s *interactiveSession) commitTextAnnotation() {
 	procKillTimer.Call(uintptr(s.hwnd), sessCaretTimerID)
-	if s.draftItem != nil && strings.TrimSpace(s.draftItem.Text) == "" {
-		s.doc.Delete(s.draftItem.ID)
+	host.CancelIMEComposition(uintptr(s.hwnd))
+	host.SetIMEEnabled(uintptr(s.hwnd), false)
+	s.textEdit.ClearIME()
+	if s.draftItem != nil {
+		finalTxt := s.textEdit.String()
+		s.draftItem.Text = finalTxt
+		if strings.TrimSpace(finalTxt) == "" {
+			s.doc.Delete(s.draftItem.ID)
+		} else {
+			annotate.SyncTextItemBounds(s.draftItem)
+			s.doc.SelectedID = s.draftItem.ID
+		}
 	}
 	s.typingText = false
+	s.textPressInBox = false
+	s.textDraggingBox = false
 	s.caretOn = false
 	s.draftItem = nil
-	s.textBuf = ""
+	s.textEdit.SetText("")
 	s.annDirty = true
 	s.invalidateAll()
 }
@@ -2766,8 +3047,8 @@ func (s *interactiveSession) paint() {
 				if s.showGrid {
 					s.drawRuleOfThirds(dispSel.Add(ox, oy))
 				}
-				s.drawSelectedAnnotationGizmo(dispSel, ox, oy)
-				s.drawActiveTextCaretBox(dispSel, ox, oy)
+				s.drawSelectedAnnotationGizmo(cv, dispSel, ox, oy)
+				s.drawActiveTextCaretBox(cv, dispSel, ox, oy)
 			}
 			s.drawPolyPreviews(ox, oy)
 
@@ -2894,65 +3175,60 @@ func (s *interactiveSession) drawSelectionFrame(r Rect) {
 	}
 }
 
-func (s *interactiveSession) drawSelectedAnnotationGizmo(sel Rect, ox, oy int) {
+func (s *interactiveSession) computeHotGizmoPart(x, y int) annotate.GizmoPart {
+	if s.sel.Empty() {
+		return annotate.GizmoNone
+	}
+	lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
+	cornerTol := 8.5 * s.scale
+	borderTol := 6.5 * s.scale
+	if s.typingText && s.draftItem != nil {
+		box := annotate.ItemGizmoBounds(s.draftItem)
+		return annotate.HitTestGizmo(box, lx, ly, cornerTol, borderTol)
+	}
+	if sel := s.doc.Selected(); sel != nil {
+		box := annotate.ItemGizmoBounds(sel)
+		return annotate.HitTestGizmo(box, lx, ly, cornerTol, borderTol)
+	}
+	return annotate.GizmoNone
+}
+
+func (s *interactiveSession) drawSelectedAnnotationGizmo(cv *gfx.Canvas, sel Rect, ox, oy int) {
 	it := s.doc.Selected()
 	if it == nil || (s.typingText && s.draftItem == it) {
 		return
 	}
-	b := itemGizmoBounds(it)
+	b := annotate.ItemGizmoBounds(it)
 	if b.W <= 0 && b.H <= 0 {
 		return
 	}
 	pad := 4 * s.scale
-	dr := com.D2D1_RECT_F{
-		Left:   float32(sel.Left+ox) + b.X - pad,
-		Top:    float32(sel.Top+oy) + b.Y - pad,
-		Right:  float32(sel.Left+ox) + b.X + b.W + pad,
-		Bottom: float32(sel.Top+oy) + b.Y + b.H + pad,
+	boxR := gfx.Rect{
+		X: float32(sel.Left+ox) + b.X - pad,
+		Y: float32(sel.Top+oy) + b.Y - pad,
+		W: b.W + pad*2,
+		H: b.H + pad*2,
 	}
-	s.setColor(gfx.Hex(0x0485F7, 0.9))
-	s.rt.DrawRectangle(&dr, s.brush, 1.5*s.scale, nil)
+	annotate.DrawSelectionGizmo(cv, boxR, s.scale, s.hotGizmoPart, it.Tool == annotate.ToolText)
 }
 
-func (s *interactiveSession) drawActiveTextCaretBox(sel Rect, ox, oy int) {
+func (s *interactiveSession) drawActiveTextCaretBox(cv *gfx.Canvas, sel Rect, ox, oy int) {
 	if !s.typingText || s.draftItem == nil {
 		return
 	}
-	r := s.draftItem.Rect.Normalized()
-	bx := float32(sel.Left+ox) + r.X
-	by := float32(sel.Top+oy) + r.Y
-	dr := com.D2D1_RECT_F{
-		Left:   bx - 4*s.scale,
-		Top:    by - 3*s.scale,
-		Right:  bx + max(140, r.W) + 4*s.scale,
-		Bottom: by + max(s.draftItem.FontSize*1.5, r.H) + 3*s.scale,
+	b := annotate.ItemGizmoBounds(s.draftItem)
+	pad := 3.5 * s.scale
+	boxR := gfx.Rect{
+		X: float32(sel.Left+ox) + b.X - pad,
+		Y: float32(sel.Top+oy) + b.Y - pad,
+		W: b.W + pad*2,
+		H: b.H + pad*2,
 	}
-	s.setColor(gfx.RGBA(0, 0, 0, 0.22))
-	s.rt.FillRectangle(&dr, s.brush)
-	s.setColor(gfx.Hex(0x0485F7, 0.95))
-	s.rt.DrawRectangle(&dr, s.brush, 1.5*s.scale, nil)
-
-	if s.textBuf == "" {
-		s.drawText("输入文字 (Enter 完成 · Shift+Enter 换行 · Ctrl+V 粘贴)", s.tfSmallLeft,
-			gfx.Rect{X: bx + 4*s.scale, Y: by, W: max(220*s.scale, r.W), H: max(24*s.scale, r.H)},
-			gfx.RGBA(230, 235, 245, 0.65))
-	}
-	if s.caretOn {
-		lines := strings.Split(s.textBuf, "\n")
-		lastLine := lines[len(lines)-1]
-		cx := bx + 2*s.scale + float32(len([]rune(lastLine)))*s.draftItem.FontSize*0.58
-		if s.textBuf == "" {
-			cx = bx + 2*s.scale
-		}
-		lineH := s.draftItem.FontSize * 1.35
-		cy := by + float32(len(lines)-1)*lineH + 2*s.scale
-		s.setColor(gfx.RGBA(s.draftItem.Color.R, s.draftItem.Color.G, s.draftItem.Color.B, 1))
-		s.rt.DrawLine(
-			com.D2D1_POINT_2F{X: cx, Y: cy},
-			com.D2D1_POINT_2F{X: cx, Y: cy + lineH},
-			s.brush, max(1.5, 1.8*s.scale), nil,
-		)
-	}
+	cx, cy, lh := annotate.DrawInlineTextEditorOverlay(cv, s.draftItem, boxR, s.scale, &s.textEdit, s.caretOn, s.hotGizmoPart)
+	// Position Windows 11 IME candidate window directly below the live client-coordinate caret!
+	clientX := int32(cx - float32(ox))
+	clientY := int32(cy - float32(oy))
+	host.SetIMECaret(uintptr(s.hwnd), clientX, clientY, max(16, int32(lh)))
 }
 
 func (s *interactiveSession) drawGuides(sel Rect, ox, oy int) {
@@ -3203,27 +3479,4 @@ func windowUnderScreenPoint(sx, sy int, ignore win.HWND) win.HWND {
 	return win.HWND(hw)
 }
 
-func itemGizmoBounds(it *annotate.Item) annotate.RectF {
-	switch it.Tool {
-	case annotate.ToolArrow:
-		x0, x1 := min(it.Start.X, it.End.X), max(it.Start.X, it.End.X)
-		y0, y1 := min(it.Start.Y, it.End.Y), max(it.Start.Y, it.End.Y)
-		return annotate.RectF{X: x0, Y: y0, W: max(4, x1-x0), H: max(4, y1-y0)}
-	case annotate.ToolPencil, annotate.ToolBrokenLine:
-		if len(it.Points) == 0 {
-			return it.Rect.Normalized()
-		}
-		minX, maxX := it.Points[0].X, it.Points[0].X
-		minY, maxY := it.Points[0].Y, it.Points[0].Y
-		for _, p := range it.Points[1:] {
-			minX, maxX = min(minX, p.X), max(maxX, p.X)
-			minY, maxY = min(minY, p.Y), max(maxY, p.Y)
-		}
-		return annotate.RectF{X: minX, Y: minY, W: max(4, maxX-minX), H: max(4, maxY-minY)}
-	case annotate.ToolSerial:
-		sz := max(24, it.SerialSize)
-		return annotate.RectF{X: it.Start.X - sz*0.5, Y: it.Start.Y - sz*0.5, W: sz, H: sz}
-	default:
-		return it.Rect.Normalized()
-	}
-}
+

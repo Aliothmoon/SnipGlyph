@@ -3,6 +3,7 @@
 package annotate
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"math"
@@ -16,6 +17,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/winclip"
 )
 
 // EditorOptions configures the standalone Fluent 2 Image Annotation Editor window.
@@ -37,7 +39,7 @@ var (
 
 // OpenImageEditor launches the standalone Fluent 2 Image Annotation Editor window
 // with all 13 vector icon tools, hover tooltips, contextual stroke/shape/color controls,
-// inline text typing, straight/polyline drawing, and mouse-wheel canvas zoom.
+// movable & 4-corner-scalable text boxes with Chinese IME, secondary selection, and canvas zoom.
 func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	if opts.Base == nil {
 		return nil, nil
@@ -68,15 +70,25 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	var zoomInit bool
 
 	var (
-		win      *host.Window
-		bmp      *com.ID2D1Bitmap1
-		bmpDirty = true
-		imgRect  gfx.Rect
-		drawing  bool
-		typing   bool
-		textBuf  string
-		draft    *Item
-		tip      widget.Tooltip
+		win            *host.Window
+		bmp            *com.ID2D1Bitmap1
+		bmpDirty       = true
+		imgRect        gfx.Rect
+		drawing        bool
+		typing         bool
+		textEdit       TextEditBuffer
+		draft          *Item
+		movingItem     bool
+		moveLastPt     Pt
+		pressPt        Pt
+		wasSelected    bool
+		textPressInBox bool
+		textDragBox    bool
+		resizingPart   GizmoPart
+		resizeOrigItem *Item
+		resizeOrigBox  RectF
+		hotGizmo       GizmoPart
+		tip            widget.Tooltip
 	)
 
 	tb := widget.NewTitleBar(title, icons.Edit)
@@ -103,38 +115,92 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		{icons.Watermark, "水印图章", ToolWatermark},
 	}
 
+	syncTextDraft := func() {
+		if draft == nil {
+			return
+		}
+		draft.Text = textEdit.DisplayString()
+		SyncTextItemBounds(draft)
+		bmpDirty = true
+		if win != nil && !win.Closed() {
+			win.Invalidate()
+		}
+	}
+
 	commitText := func() {
-		if typing && draft != nil {
-			if strings.TrimSpace(draft.Text) == "" {
-				doc.Delete(draft.ID)
+		if typing {
+			if win != nil {
+				win.CancelIME()
+				win.SetIMEEnabled(false)
+			}
+			textEdit.ClearIME()
+			if draft != nil {
+				finalTxt := textEdit.String()
+				draft.Text = finalTxt
+				if strings.TrimSpace(finalTxt) == "" {
+					doc.Delete(draft.ID)
+				} else {
+					SyncTextItemBounds(draft)
+					doc.SelectedID = draft.ID
+				}
 			}
 			typing = false
+			textPressInBox = false
+			textDragBox = false
 			draft = nil
-			textBuf = ""
+			textEdit.SetText("")
 			bmpDirty = true
 		}
 	}
 
+	startTextEdit := func(it *Item) {
+		if it == nil {
+			return
+		}
+		if typing && draft != nil && draft != it {
+			commitText()
+		}
+		doc.SelectedID = it.ID
+		draft = it
+		typing = true
+		textEdit.SetText(it.Text)
+		SyncTextItemBounds(it)
+		if win != nil {
+			win.SetIMEEnabled(true)
+		}
+		bmpDirty = true
+		if win != nil && !win.Closed() {
+			win.Invalidate()
+		}
+	}
+
 	toolBtns := make([]*widget.Button, len(toolSpecs))
+	selectToolByKind := func(tKind ToolKind) {
+		commitText()
+		if activeTool == tKind {
+			activeTool = ToolNone
+		} else {
+			activeTool = tKind
+		}
+		for j, ob := range toolBtns {
+			ob.Active = toolSpecs[j].tool == activeTool
+		}
+		if activeTool == ToolWatermark && doc.Watermark == nil {
+			wm := DefaultWatermarkSpec()
+			wm.Text = "SnipGlyph $yyyy-MM-dd$"
+			wm.Color = toolColor
+			doc.Watermark = &wm
+			bmpDirty = true
+		}
+		if win != nil && !win.Closed() {
+			win.Invalidate()
+		}
+	}
+
 	for i, sp := range toolSpecs {
 		b := &widget.Button{Kind: widget.ButtonIcon, Icon: sp.ic, Tooltip: sp.tip, Active: sp.tool == activeTool}
 		tKind := sp.tool
-		idx := i
-		b.OnClick = func() {
-			commitText()
-			activeTool = tKind
-			for j, ob := range toolBtns {
-				ob.Active = j == idx
-			}
-			if tKind == ToolWatermark && doc.Watermark == nil {
-				wm := DefaultWatermarkSpec()
-				wm.Text = "SnipGlyph $yyyy-MM-dd$"
-				wm.Color = toolColor
-				doc.Watermark = &wm
-				bmpDirty = true
-			}
-			win.Invalidate()
-		}
+		b.OnClick = func() { selectToolByKind(tKind) }
 		toolBtns[i] = b
 	}
 
@@ -149,7 +215,13 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		btnWSmall.Active = sw <= 2.5
 		btnWMed.Active = sw > 2.5 && sw <= 6
 		btnWLarge.Active = sw > 6
-		win.Invalidate()
+		if sel := doc.Selected(); sel != nil && sel.Tool != ToolText {
+			sel.StrokeWidth = sw
+			bmpDirty = true
+		}
+		if win != nil && !win.Closed() {
+			win.Invalidate()
+		}
 	}
 	btnShape.OnClick = func() {
 		if geoShape == ShapeRect {
@@ -161,11 +233,19 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		if geoShape == ShapeEllipse {
 			toolBtns[0].Icon = icons.Ellipse
 		}
+		if sel := doc.Selected(); sel != nil && sel.Tool == ToolGeometry {
+			sel.GeoShape = geoShape
+			bmpDirty = true
+		}
 		win.Invalidate()
 	}
 	btnFill.OnClick = func() {
 		geoFilled = !geoFilled
 		btnFill.Active = geoFilled
+		if sel := doc.Selected(); sel != nil && sel.Tool == ToolGeometry {
+			sel.Filled = geoFilled
+			bmpDirty = true
+		}
 		win.Invalidate()
 	}
 	btnWSmall.OnClick = func() { setStroke(2) }
@@ -184,13 +264,19 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		return Composite(opts.Base, doc, RenderOptions{IncludeWatermark: includeWM, Now: time.Now()})
 	}
 
-	closeWin := func() {
-		commitText()
-		if win != nil && !win.Closed() {
+	saveNormalSize := func() {
+		if win != nil && !win.Closed() && !win.Maximized() && !win.Minimized() {
 			edWinMu.Lock()
 			edLastW = int(win.WidthDIP())
 			edLastH = int(win.HeightDIP())
 			edWinMu.Unlock()
+		}
+	}
+
+	closeWin := func() {
+		commitText()
+		saveNormalSize()
+		if win != nil && !win.Closed() {
 			win.FadeClose(th.ReducedMotion, nil)
 		}
 	}
@@ -252,9 +338,50 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		}
 		bw, bh := float32(opts.Base.Bounds().Dx()), float32(opts.Base.Bounds().Dy())
 		return Pt{
-			X: (x - imgRect.X) * bw / imgRect.W,
-			Y: (y - imgRect.Y) * bh / imgRect.H,
+			X: (x - imgRect.X) * bw / max(1, imgRect.W),
+			Y: (y - imgRect.Y) * bh / max(1, imgRect.H),
 		}, true
+	}
+
+	toCanvasUnclamped := func(x, y float32) Pt {
+		if imgRect.Empty() {
+			return Pt{X: x, Y: y}
+		}
+		bw, bh := float32(opts.Base.Bounds().Dx()), float32(opts.Base.Bounds().Dy())
+		return Pt{
+			X: (x - imgRect.X) * bw / max(1, imgRect.W),
+			Y: (y - imgRect.Y) * bh / max(1, imgRect.H),
+		}
+	}
+
+	toDIPBox := func(b RectF, padDIP float32) gfx.Rect {
+		bw, bh := float32(max(1, opts.Base.Bounds().Dx())), float32(max(1, opts.Base.Bounds().Dy()))
+		rx := imgRect.X + (b.X/bw)*imgRect.W
+		ry := imgRect.Y + (b.Y/bh)*imgRect.H
+		rw := (b.W / bw) * imgRect.W
+		rh := (b.H / bh) * imgRect.H
+		return gfx.Rect{X: rx - padDIP, Y: ry - padDIP, W: rw + padDIP*2, H: rh + padDIP*2}
+	}
+
+	gizmoTolsInBase := func() (float32, float32) {
+		bw := float32(max(1, opts.Base.Bounds().Dx()))
+		invZoom := bw / max(1, imgRect.W)
+		return 8.5 * invZoom, 6.5 * invZoom
+	}
+
+	computeHotGizmo := func(x, y float32) GizmoPart {
+		if imgRect.Empty() {
+			return GizmoNone
+		}
+		pt := toCanvasUnclamped(x, y)
+		cTol, bTol := gizmoTolsInBase()
+		if typing && draft != nil {
+			return HitTestGizmo(ItemGizmoBounds(draft), pt.X, pt.Y, cTol, bTol)
+		}
+		if sel := doc.Selected(); sel != nil {
+			return HitTestGizmo(ItemGizmoBounds(sel), pt.X, pt.Y, cTol, bTol)
+		}
+		return GizmoNone
 	}
 
 	layout := func(w, h float32) {
@@ -262,7 +389,6 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		btnUndo.Disabled = !doc.CanUndo()
 		btnRedo.Disabled = !doc.CanRedo()
 
-		// Top single-row vector icon toolbar + contextual style strip
 		x := float32(12)
 		y := tb.Height + 5
 		for _, b := range toolBtns {
@@ -274,7 +400,6 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		btnRedo.Bounds = gfx.Rect{X: x + 32, Y: y, W: 30, H: 30}
 		btnClear.Bounds = gfx.Rect{X: x + 64, Y: y, W: 30, H: 30}
 
-		// Right-aligned style controls on top bar
 		rx := w - 12 - 3*30 - 2*32 - 10
 		if rx > x+102 {
 			btnShape.Bounds = gfx.Rect{X: rx, Y: y, W: 30, H: 30}
@@ -282,9 +407,12 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 			btnWSmall.Bounds = gfx.Rect{X: rx + 68, Y: y + 2, W: 28, H: 26}
 			btnWMed.Bounds = gfx.Rect{X: rx + 98, Y: y + 2, W: 28, H: 26}
 			btnWLarge.Bounds = gfx.Rect{X: rx + 128, Y: y + 2, W: 28, H: 26}
+		} else {
+			for _, sb := range styleBtns {
+				sb.Bounds = gfx.Rect{}
+			}
 		}
 
-		// Bottom bar: Color Swatches on left, Output CTAs on right
 		by := h - 42
 		btnCopy.Bounds = gfx.Rect{X: w - 88, Y: by, W: 76, H: 32}
 		btnSave.Bounds = gfx.Rect{X: w - 170, Y: by, W: 76, H: 32}
@@ -302,40 +430,86 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		Resizable:    true,
 		Maximizable:  true,
 		Frameless:    true,
-		Backdrop:     host.BackdropMica,
+		Backdrop:     th.HostBackdrop,
 		Dark:         th.Dark,
 		Round:        host.RoundDefault,
 		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
-		OnDestroy:    func() { com.Release(&bmp) },
+		OnDestroy: func() {
+			saveNormalSize()
+			com.Release(&bmp)
+		},
 		OnEvent: func(ev host.Event) {
 			curTh := theme.Current()
 			now := time.Now()
-			if ev.Kind == host.EventChar && typing && draft != nil {
-				if ev.Rune >= 0x20 {
-					textBuf += string(ev.Rune)
-					draft.Text = textBuf
-					draft.Rect.W = max(140, float32(len([]rune(textBuf)))*draft.FontSize*0.95+20)
-					bmpDirty = true
-					win.Invalidate()
+
+			switch ev.Kind {
+			case host.EventResize:
+				saveNormalSize()
+			case host.EventChar:
+				if typing && draft != nil && ev.Rune >= 0x20 {
+					textEdit.InsertChar(ev.Rune)
+					syncTextDraft()
+					return
 				}
-				return
-			}
-			if ev.Kind == host.EventKeyDown {
+			case host.EventIMECommit:
+				if typing && draft != nil {
+					textEdit.CommitIME(ev.Text)
+					syncTextDraft()
+					return
+				}
+			case host.EventIMEUpdate:
+				if typing && draft != nil {
+					textEdit.UpdateIME(ev.Text, ev.CursorPos)
+					syncTextDraft()
+					return
+				}
+			case host.EventIMEEnd:
+				if typing && draft != nil {
+					textEdit.ClearIME()
+					syncTextDraft()
+					return
+				}
+			case host.EventKeyDown:
 				if typing && draft != nil {
 					switch ev.VK {
-					case 0x1B, 0x0D:
+					case 0x1B:
 						commitText()
 						win.Invalidate()
-						return
-					case 0x08:
-						rs := []rune(textBuf)
-						if len(rs) > 0 {
-							textBuf = string(rs[:len(rs)-1])
-							draft.Text = textBuf
-							bmpDirty = true
+					case 0x0D:
+						if ev.Mods.Shift {
+							textEdit.InsertNewline()
+							syncTextDraft()
+						} else {
+							commitText()
 							win.Invalidate()
 						}
-						return
+					case 0x08:
+						if textEdit.Backspace() {
+							syncTextDraft()
+						}
+					case 0x2E:
+						if textEdit.Delete() {
+							syncTextDraft()
+						}
+					case 0x25:
+						textEdit.MoveLeft()
+						win.Invalidate()
+					case 0x27:
+						textEdit.MoveRight()
+						win.Invalidate()
+					case 0x24:
+						textEdit.MoveHome()
+						win.Invalidate()
+					case 0x23:
+						textEdit.MoveEnd()
+						win.Invalidate()
+					case 'V':
+						if ev.Mods.Ctrl {
+							if txt, err := winclip.Text(context.Background()); err == nil && txt != "" {
+								textEdit.Paste(txt)
+								syncTextDraft()
+							}
+						}
 					}
 					return
 				}
@@ -355,11 +529,58 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					btnSave.OnClick()
 					return
 				}
+				if ev.VK == 0x2E || ev.VK == 0x08 { // Delete / Backspace
+					if doc.DeleteSelected() {
+						bmpDirty = true
+						win.Invalidate()
+						return
+					}
+				}
 				if ev.VK == 0x1B {
+					if doc.SelectedID != 0 {
+						doc.SelectedID = 0
+						win.Invalidate()
+						return
+					}
 					closeWin()
 					return
 				}
+				if !ev.Mods.Ctrl && !ev.Mods.Alt {
+					switch ev.VK {
+					case '1':
+						selectToolByKind(ToolGeometry)
+						return
+					case '2':
+						selectToolByKind(ToolArrow)
+						return
+					case '3':
+						selectToolByKind(ToolBrokenLine)
+						return
+					case '4':
+						selectToolByKind(ToolSerial)
+						return
+					case '5':
+						selectToolByKind(ToolPencil)
+						return
+					case '6':
+						selectToolByKind(ToolHighlighter)
+						return
+					case '7':
+						selectToolByKind(ToolMosaic)
+						return
+					case '8':
+						selectToolByKind(ToolText)
+						return
+					case '9':
+						selectToolByKind(ToolEraser)
+						return
+					case '0':
+						selectToolByKind(ToolSpotlight)
+						return
+					}
+				}
 			}
+
 			if ev.Kind == host.EventMouseWheel {
 				step := float32(1)
 				if ev.WheelDelta < 0 {
@@ -371,12 +592,36 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					win.Invalidate()
 					return
 				}
-				if activeTool == ToolText {
-					fontSize = max(10, min(80, fontSize+step*2))
+				if activeTool == ToolText || (doc.Selected() != nil && doc.Selected().Tool == ToolText) {
+					fontSize = max(10, min(96, fontSize+step*2))
+					if draft != nil && draft.Tool == ToolText {
+						draft.FontSize = fontSize
+						SyncTextItemBounds(draft)
+						bmpDirty = true
+					}
+					if sel := doc.Selected(); sel != nil && sel.Tool == ToolText {
+						sel.FontSize = fontSize
+						SyncTextItemBounds(sel)
+						bmpDirty = true
+					}
+					win.Invalidate()
 				} else {
 					setStroke(max(1, min(32, strokeW+step)))
 				}
 				return
+			}
+
+			if ev.Kind == host.EventMouseDoubleClick && ev.Button == host.ButtonLeft {
+				if pt, ok := toCanvasPt(ev.X, ev.Y); ok {
+					if hit := doc.HitTestText(pt.X, pt.Y); hit != nil {
+						activeTool = ToolText
+						for j, ob := range toolBtns {
+							ob.Active = toolSpecs[j].tool == activeTool
+						}
+						startTextEdit(hit)
+						return
+					}
+				}
 			}
 
 			if c, d := tb.HandleEvent(win, ev, curTh); c || d {
@@ -415,6 +660,23 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 			if activeTool == ToolHighlighter {
 				swatches = DefaultHighlighterPalette()
 			}
+			if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonRight {
+				if typing {
+					commitText()
+					win.Invalidate()
+					return
+				}
+				if doc.SelectedID != 0 {
+					doc.SelectedID = 0
+					win.Invalidate()
+					return
+				}
+				if activeTool != ToolNone {
+					selectToolByKind(activeTool)
+					return
+				}
+			}
+
 			if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
 				sy := win.HeightDIP() - 35
 				sx := float32(14)
@@ -430,28 +692,109 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 								bmpDirty = true
 							}
 						}
+						if typing && draft != nil {
+							draft.Color = sw
+							bmpDirty = true
+						} else if sel := doc.Selected(); sel != nil {
+							sel.Color = sw
+							bmpDirty = true
+						}
 						win.Invalidate()
 						return
 					}
 					sx += 25
 				}
+
+				// 1. Check 4-corner gizmo / active text box drag!
+				if !imgRect.Empty() {
+					pt := toCanvasUnclamped(ev.X, ev.Y)
+					cTol, bTol := gizmoTolsInBase()
+					if typing && draft != nil {
+						box := ItemGizmoBounds(draft)
+						part := HitTestGizmo(box, pt.X, pt.Y, cTol, bTol)
+						if part.IsCorner() {
+							doc.SaveUndo()
+							resizingPart = part
+							resizeOrigItem = draft.Clone()
+							resizeOrigBox = box
+							win.SetCapture()
+							win.Invalidate()
+							return
+						}
+						if part == GizmoBorder || part == GizmoInside {
+							textPressInBox = true
+							textDragBox = part == GizmoBorder || (len(textEdit.Runes) == 0 && textEdit.IMEComp == "") || ev.Mods.Alt
+							if textDragBox {
+								doc.SaveUndo()
+							}
+							pressPt = pt
+							moveLastPt = pt
+							win.SetCapture()
+							win.Invalidate()
+							return
+						}
+						commitText()
+					} else if sel := doc.Selected(); sel != nil {
+						box := ItemGizmoBounds(sel)
+						part := HitTestGizmo(box, pt.X, pt.Y, cTol, bTol)
+						if part.IsCorner() {
+							doc.SaveUndo()
+							resizingPart = part
+							resizeOrigItem = sel.Clone()
+							resizeOrigBox = box
+							win.SetCapture()
+							win.Invalidate()
+							return
+						}
+					}
+				}
+
 				if activeTool == ToolWatermark {
 					return
 				}
 				if pt, ok := toCanvasPt(ev.X, ev.Y); ok {
-					commitText()
+					// 2. HitTest existing annotation for select & drag-move!
+					if hit := doc.HitTest(pt.X, pt.Y, activeTool, HighlighterLine, activeTool == ToolAutoMosaic, false); hit != nil {
+						if ev.Mods.Alt {
+							if dup := doc.DuplicateAltDrag(hit.ID, 12, 12); dup != nil {
+								doc.SelectedID = dup.ID
+								movingItem = true
+								moveLastPt = pt
+								win.SetCapture()
+								bmpDirty = true
+								win.Invalidate()
+								return
+							}
+						}
+						wasSelected = (doc.SelectedID == hit.ID)
+						pressPt = pt
+						doc.SelectedID = hit.ID
+						doc.SaveUndo()
+						movingItem = true
+						moveLastPt = pt
+						win.SetCapture()
+						win.Invalidate()
+						return
+					}
+					hadSel := doc.SelectedID != 0
+					doc.SelectedID = 0
+					if activeTool == ToolNone {
+						win.Invalidate()
+						return
+					}
 					if activeTool == ToolText {
+						if hadSel {
+							win.Invalidate()
+							return
+						}
+						tw, tht := MeasureTextBounds("", fontSize, false, false, 4)
 						it := &Item{
 							Tool: ToolText, Color: toolColor, Opacity: 1,
-							Rect:     RectF{X: pt.X, Y: pt.Y, W: 160, H: fontSize * 1.5},
+							Rect:     RectF{X: pt.X, Y: pt.Y, W: tw, H: tht},
 							FontName: "Microsoft YaHei UI", FontSize: fontSize, Wrap: WrapWordOrAnywhere,
 						}
 						doc.Add(it)
-						draft = it
-						typing = true
-						textBuf = ""
-						bmpDirty = true
-						win.Invalidate()
+						startTextEdit(it)
 						return
 					}
 					col := toolColor
@@ -495,8 +838,49 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					win.Invalidate()
 				}
 			}
-			if ev.Kind == host.EventMouseMove && drawing && draft != nil {
-				if pt, ok := toCanvasPt(ev.X, ev.Y); ok {
+
+			if ev.Kind == host.EventMouseMove {
+				pt := toCanvasUnclamped(ev.X, ev.Y)
+				if resizingPart.IsCorner() && resizeOrigItem != nil {
+					var target *Item
+					if typing && draft != nil {
+						target = draft
+					} else {
+						target = doc.Selected()
+					}
+					if target != nil {
+						ScaleItemFromCorner(resizeOrigItem, target, resizingPart, resizeOrigBox, pt)
+						if target.Tool == ToolText {
+							fontSize = target.FontSize
+						}
+						bmpDirty = true
+						win.Invalidate()
+					}
+					return
+				}
+				if textPressInBox && typing && draft != nil {
+					if !textDragBox && math.Hypot(float64(pt.X-pressPt.X), float64(pt.Y-pressPt.Y)) >= 3.0 {
+						doc.SaveUndo()
+						textDragBox = true
+					}
+					if textDragBox {
+						draft.Translate(pt.X-moveLastPt.X, pt.Y-moveLastPt.Y)
+						moveLastPt = pt
+						bmpDirty = true
+						win.Invalidate()
+					}
+					return
+				}
+				if movingItem {
+					if sel := doc.Selected(); sel != nil {
+						sel.Translate(pt.X-moveLastPt.X, pt.Y-moveLastPt.Y)
+						moveLastPt = pt
+						bmpDirty = true
+						win.Invalidate()
+					}
+					return
+				}
+				if drawing && draft != nil {
 					switch draft.Tool {
 					case ToolPencil, ToolEraser, ToolHighlighter:
 						draft.Points = append(draft.Points, pt)
@@ -522,14 +906,87 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					}
 					bmpDirty = true
 					win.Invalidate()
+					return
+				}
+
+				newHot := computeHotGizmo(ev.X, ev.Y)
+				if newHot != hotGizmo {
+					hotGizmo = newHot
+					win.Invalidate()
+				}
+				if hovTip == "" {
+					switch newHot {
+					case GizmoNW, GizmoSE:
+						win.SetCursor(host.CursorSizeNWSE)
+					case GizmoNE, GizmoSW:
+						win.SetCursor(host.CursorSizeNESW)
+					case GizmoBorder:
+						win.SetCursor(host.CursorSizeAll)
+					case GizmoInside:
+						if typing && draft != nil && (len(textEdit.Runes) > 0 || textEdit.IMEComp != "") && !ev.Mods.Alt {
+							win.SetCursor(host.CursorIBeam)
+						} else {
+							win.SetCursor(host.CursorSizeAll)
+						}
+					default:
+						if imgRect.Contains(ev.X, ev.Y) {
+							if hit := doc.HitTest(pt.X, pt.Y, activeTool, HighlighterLine, activeTool == ToolAutoMosaic, false); hit != nil {
+								win.SetCursor(host.CursorSizeAll)
+							} else if activeTool == ToolText {
+								win.SetCursor(host.CursorIBeam)
+							} else if activeTool != ToolNone {
+								win.SetCursor(host.CursorCross)
+							} else {
+								win.SetCursor(host.CursorArrow)
+							}
+						} else {
+							win.SetCursor(host.CursorArrow)
+						}
+					}
 				}
 			}
-			if ev.Kind == host.EventMouseUp && drawing {
-				drawing = false
-				draft = nil
-				win.ReleaseCapture()
-				bmpDirty = true
-				win.Invalidate()
+
+			if ev.Kind == host.EventMouseUp && ev.Button == host.ButtonLeft {
+				pt := toCanvasUnclamped(ev.X, ev.Y)
+				if resizingPart != GizmoNone {
+					resizingPart = GizmoNone
+					resizeOrigItem = nil
+					win.ReleaseCapture()
+					bmpDirty = true
+					win.Invalidate()
+					return
+				}
+				if textPressInBox {
+					textPressInBox = false
+					textDragBox = false
+					win.ReleaseCapture()
+					bmpDirty = true
+					win.Invalidate()
+					return
+				}
+				if movingItem {
+					moved := math.Hypot(float64(pt.X-pressPt.X), float64(pt.Y-pressPt.Y))
+					wasSel := wasSelected
+					movingItem = false
+					wasSelected = false
+					win.ReleaseCapture()
+					if wasSel && moved < 3.0 {
+						if sel := doc.Selected(); sel != nil && sel.Tool == ToolText {
+							startTextEdit(sel)
+							return
+						}
+					}
+					bmpDirty = true
+					win.Invalidate()
+					return
+				}
+				if drawing {
+					drawing = false
+					draft = nil
+					win.ReleaseCapture()
+					bmpDirty = true
+					win.Invalidate()
+				}
 			}
 		},
 		OnRender: func(c *gfx.Canvas, now time.Time) bool {
@@ -544,7 +1001,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 
 			stage := gfx.Rect{X: 12, Y: tb.Height + 40, W: w - 24, H: h - tb.Height - 92}
 			c.FillRoundedRect(stage, 8, pal.Layer)
-			c.StrokeRoundedRect(stage.Inset(0.5, 0.5), 8, pal.Stroke, 1)
+			c.StrokeRoundedRect(stage, 8, pal.Stroke, 1)
 
 			if bmpDirty && win.Surface() != nil {
 				com.Release(&bmp)
@@ -567,15 +1024,14 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 				imgRect = gfx.Rect{X: stage.X + (stage.W-dw)/2, Y: stage.Y + (stage.H-dh)/2, W: dw, H: dh}
 				c.DrawBitmap(bmp, imgRect, 1.0, false)
 				if typing && draft != nil {
-					tx := imgRect.X + (draft.Rect.X/bw)*imgRect.W
-					ty := imgRect.Y + (draft.Rect.Y/bh)*imgRect.H
-					tw := max(120, (draft.Rect.W/bw)*imgRect.W)
-					tht := max(24, (draft.Rect.H/bh)*imgRect.H)
-					boxR := gfx.Rect{X: tx - 3, Y: ty - 2, W: tw + 6, H: tht + 4}
-					c.StrokeRect(boxR, pal.Accent, 1.5)
-					if draft.Text == "" {
-						c.DrawText("输入文字 (Enter 完成)", boxR.Inset(4, 0), gfx.TextStyle{Family: curTh.FontSans, Size: 12, VAlign: gfx.VAlignCenter}, pal.Ink3)
-					}
+					boxR := toDIPBox(ItemGizmoBounds(draft), 3.5)
+					caretOn := (now.UnixMilli()/520)%2 == 0
+					cx, cy, lh := DrawInlineTextEditorOverlay(c, draft, boxR, 1.0, &textEdit, caretOn, hotGizmo)
+					win.SetIMECaretDIP(cx, cy, max(16, lh))
+					anim = true
+				} else if sel := doc.Selected(); sel != nil && !drawing {
+					boxR := toDIPBox(ItemGizmoBounds(sel), 4.0)
+					DrawSelectionGizmo(c, boxR, 1.0, hotGizmo, sel.Tool == ToolText)
 				}
 				c.PopClip()
 			}
@@ -591,6 +1047,8 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 			if activeTool == ToolHighlighter {
 				swatches = DefaultHighlighterPalette()
 				curCol = hlColor
+			} else if sel := doc.Selected(); sel != nil {
+				curCol = sel.Color
 			}
 			sy := h - 35
 			sx := float32(14)
@@ -603,9 +1061,9 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 				}
 				sx += 25
 			}
-			c.DrawText(fmt.Sprintf("%.0f%%  (Ctrl+滚轮缩放 · 滚轮调粗细 %.0fpx)", zoom*100, math.Round(float64(strokeW))),
+			c.DrawText(fmt.Sprintf("%.0f%%  (Ctrl+滚轮缩放 · 滚轮调字号/粗细 · 双击文字重编辑)", zoom*100),
 				gfx.Rect{X: sx + 8, Y: sy - 3, W: max(40, btnDocOCR.Bounds.X-sx-16), H: 26},
-				gfx.TextStyle{Family: curTh.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink3)
+				gfx.TextStyle{Family: curTh.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink3)
 
 			if tip.Draw(c, curTh, now) {
 				anim = true
@@ -616,6 +1074,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	if err != nil {
 		return nil, err
 	}
+	win.SetIMEEnabled(false)
 	tip.OnWake = func() {
 		if win != nil && !win.Closed() {
 			win.Invalidate()
