@@ -1,0 +1,163 @@
+package stitch
+
+import (
+	"image"
+	"image/color"
+	"testing"
+)
+
+func solidImg(w, h int, c color.NRGBA) *image.NRGBA {
+	im := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			im.SetNRGBA(x, y, c)
+		}
+	}
+	return im
+}
+
+func TestVerticalHorizontalPerGapAndMargins(t *testing.T) {
+	doc := NewDocument()
+	doc.SetUniformGap(10, true)
+	doc.SetMargin(Margin{Uniform: false, Top: 5, Right: 15, Bottom: 20, Left: 10})
+	doc.SetBackground(BgWhite, color.NRGBA{255, 255, 255, 255})
+
+	doc.AddImage(solidImg(100, 50, color.NRGBA{220, 40, 40, 255}), "A", "")
+	doc.AddImage(solidImg(140, 60, color.NRGBA{40, 180, 40, 255}), "B", "")
+	doc.AddImage(solidImg(80, 40, color.NRGBA{40, 80, 220, 255}), "C", "")
+
+	// Override gap 0 (between A and B) to 25 px while gap 1 stays 10 px.
+	doc.SetPerGap(0, 25)
+	caps := doc.Capabilities()
+	// Width = max(100,140,80) + left(10) + right(15) = 165
+	// Height = top(5) + 50 + 25 + 60 + 10 + 40 + bottom(20) = 210
+	if caps.Width != 165 || caps.Height != 210 {
+		t.Fatalf("vertical bounds: got %dx%d want 165x210", caps.Width, caps.Height)
+	}
+	if !caps.CanCopyEdit || !caps.CanJPG {
+		t.Fatalf("expected CanCopyEdit and CanJPG true, got %+v", caps)
+	}
+
+	out, err := doc.Render()
+	if err != nil {
+		t.Fatalf("Render vertical failed: %v", err)
+	}
+	if out.Bounds().Dx() != 165 || out.Bounds().Dy() != 210 {
+		t.Fatalf("rendered bounds mismatch: %v", out.Bounds())
+	}
+
+	// Verify layout switch clears undo stack.
+	if !doc.CanUndo() {
+		t.Fatalf("expected undo stack non-empty before layout switch")
+	}
+	doc.SetLayout(LayoutHorizontal)
+	if doc.CanUndo() {
+		t.Fatalf("switching layout must clear undo stack")
+	}
+	// Horizontal width = left(10) + 100 + 25 + 140 + 10 + 80 + right(15) = 380
+	// Horizontal height = top(5) + max(50,60,40) + bottom(20) = 85
+	capsH := doc.Capabilities()
+	if capsH.Width != 380 || capsH.Height != 85 {
+		t.Fatalf("horizontal bounds: got %dx%d want 380x85", capsH.Width, capsH.Height)
+	}
+}
+
+func TestFreeformSnapAlignDistributeAndGrid(t *testing.T) {
+	doc := NewDocument()
+	doc.SetLayout(LayoutFree)
+	a := doc.AddImage(solidImg(100, 100, color.NRGBA{200, 50, 50, 255}), "A", "")
+	b := doc.AddImage(solidImg(100, 100, color.NRGBA{50, 200, 50, 255}), "B", "")
+	c := doc.AddImage(solidImg(100, 100, color.NRGBA{50, 50, 200, 255}), "C", "")
+
+	a.X, a.Y = 20, 20
+	b.X, b.Y = 200, 20
+	c.X, c.Y = 400, 20
+
+	// Drag B close to A's left edge (x=23, within 6px tolerance) -> snaps to x=20 with a Vertical guide!
+	guides := doc.DragFreeItem(b.ID, 23, 150, false)
+	if len(guides) == 0 || b.X != 20 {
+		t.Fatalf("expected snap to x=20 with guide, got x=%.1f guides=%+v", b.X, guides)
+	}
+
+	// Drag B with Ctrl (disableSnap=true) -> stays at exact 23 with no guides!
+	guidesOff := doc.DragFreeItem(b.ID, 23, 150, true)
+	if len(guidesOff) != 0 || b.X != 23 {
+		t.Fatalf("expected snap disabled at x=23, got x=%.1f guides=%+v", b.X, guidesOff)
+	}
+
+	// Select all 3 and test AlignTop + DistributeHorizontal.
+	a.X, a.Y = 10, 10
+	b.X, b.Y = 120, 40
+	c.X, c.Y = 410, 90
+	a.Selected, b.Selected, c.Selected = true, true, true
+	if !doc.AlignSelected(FreeAlignTop) {
+		t.Fatalf("AlignSelected failed")
+	}
+	if b.Y != 10 || c.Y != 10 {
+		t.Fatalf("expected all Y=10 after AlignTop, got %.1f %.1f %.1f", a.Y, b.Y, c.Y)
+	}
+	if !doc.DistributeSelected(true) {
+		t.Fatalf("DistributeSelected failed")
+	}
+	// Span 10..510 = 500, total widths = 300, equal gaps = 100 -> X = 10, 210, 410!
+	if b.X != 210 {
+		t.Fatalf("expected middle item X=210 after distribute, got %.1f", b.X)
+	}
+
+	// AutoArrangeGrid
+	doc.AutoArrangeGrid(2, 16)
+	if c.Y <= a.Y+a.Height {
+		t.Fatalf("expected 3rd item placed on row 2 in 2-col grid, got c.Y=%.1f", c.Y)
+	}
+}
+
+func TestAutoEdgeColorAndExportLimitsAndRecovery(t *testing.T) {
+	doc := NewDocument()
+	// Dark IDE screenshot border (#1E1E2E)
+	darkBorder := color.NRGBA{30, 30, 46, 255}
+	doc.AddImage(solidImg(120, 80, darkBorder), "IDE", "")
+	doc.SetBackground(BgAutoEdge, color.NRGBA{})
+	bg := doc.ResolvedBackground()
+	if bg.R < 26 || bg.R > 34 || bg.B < 42 || bg.B > 50 {
+		t.Fatalf("expected auto edge color near (30,30,46), got %+v", bg)
+	}
+
+	// Transparent background disables JPG export.
+	doc.SetBackground(BgTransparent, color.NRGBA{})
+	if caps := doc.Capabilities(); caps.CanJPG || !caps.HasAlpha {
+		t.Fatalf("transparent background must disable JPG, got %+v", caps)
+	}
+
+	// Huge fixed width (>29,000) switches to save-only mode; (>65,000) also disables JPG.
+	doc.SetBackground(BgWhite, color.NRGBA{255, 255, 255, 255})
+	doc.SetFixedSize(30000, 0, false)
+	if caps := doc.Capabilities(); caps.CanCopyEdit || !caps.CanJPG {
+		t.Fatalf("30,000 px opaque should be save-only with JPG allowed, got %+v", caps)
+	}
+	doc.SetFixedSize(70000, 0, false)
+	if caps := doc.Capabilities(); caps.CanCopyEdit || caps.CanJPG {
+		t.Fatalf("70,000 px must disable both Copy/Edit and JPG, got %+v", caps)
+	}
+
+	// Crash recovery persistence round-trip.
+	doc.SetFixedSize(0, 0, true)
+	doc.SetUniformGap(12, true)
+	recDir := t.TempDir()
+	if err := doc.SaveRecoveryState(recDir); err != nil {
+		t.Fatalf("SaveRecoveryState failed: %v", err)
+	}
+	if !HasRecoveryState(recDir) {
+		t.Fatalf("HasRecoveryState returned false")
+	}
+	restored, err := LoadRecoveryState(recDir)
+	if err != nil {
+		t.Fatalf("LoadRecoveryState failed: %v", err)
+	}
+	if len(restored.Items) != 1 || restored.UniformGap != 12 {
+		t.Fatalf("restored mismatch: items=%d gap=%d", len(restored.Items), restored.UniformGap)
+	}
+	ClearRecoveryState(recDir)
+	if HasRecoveryState(recDir) {
+		t.Fatalf("ClearRecoveryState did not remove state")
+	}
+}
