@@ -18,16 +18,18 @@ import (
 
 // Registered formats, looked up once.
 var (
-	cfHTML          = winclip.RegisterFormat("HTML Format")
-	cfRTF           = winclip.RegisterFormat("Rich Text Format")
-	cfPNG           = winclip.RegisterFormat("PNG")
-	cfGIF           = winclip.RegisterFormat("GIF")
-	cfMimeGIF       = winclip.RegisterFormat("image/gif")
-	cfDropEffect    = winclip.RegisterFormat("Preferred DropEffect")
-	cfExclude       = winclip.RegisterFormat("ExcludeClipboardContentFromMonitorProcessing")
-	cfViewerIgnore  = winclip.RegisterFormat("Clipboard Viewer Ignore")
-	cfCanInclude    = winclip.RegisterFormat("CanIncludeInClipboardHistory")
-	procGetWindowTP = windows.NewLazySystemDLL("user32.dll").NewProc("GetWindowThreadProcessId")
+	cfHTML           = winclip.RegisterFormat("HTML Format")
+	cfRTF            = winclip.RegisterFormat("Rich Text Format")
+	cfPNG            = winclip.RegisterFormat("PNG")
+	cfGIF            = winclip.RegisterFormat("GIF")
+	cfMimeGIF        = winclip.RegisterFormat("image/gif")
+	cfQQRichEdit     = winclip.RegisterFormat("QQ_Unicode_RichEdit_Format")
+	cfWeChatRichEdit = winclip.RegisterFormat("WeChat_RichEdit_Format")
+	cfDropEffect     = winclip.RegisterFormat("Preferred DropEffect")
+	cfExclude        = winclip.RegisterFormat("ExcludeClipboardContentFromMonitorProcessing")
+	cfViewerIgnore   = winclip.RegisterFormat("Clipboard Viewer Ignore")
+	cfCanInclude     = winclip.RegisterFormat("CanIncludeInClipboardHistory")
+	procGetWindowTP  = windows.NewLazySystemDLL("user32.dll").NewProc("GetWindowThreadProcessId")
 )
 
 // Read takes a snapshot of the clipboard. Pictures are only read when
@@ -54,6 +56,14 @@ func Read(ctx context.Context) (Snapshot, error) {
 		return s, nil
 	}
 	s.Source = ownerProgram(c.Owner())
+	if s.Source == "" {
+		switch {
+		case cfQQRichEdit != 0 && has[cfQQRichEdit]:
+			s.Source = "QQ.exe"
+		case cfWeChatRichEdit != 0 && has[cfWeChatRichEdit]:
+			s.Source = "WeChat.exe"
+		}
+	}
 	if has[winclip.CFUnicodeText] {
 		if s.Text, err = c.Text(); err != nil {
 			return s, err
@@ -88,34 +98,50 @@ func Read(ctx context.Context) (Snapshot, error) {
 		case has[winclip.CFDIB]:
 			s.DIB, err = c.Data(winclip.CFDIB)
 		}
-		// Chat/pin apps (WeChat, QQ, Telegram, Feishu, SnipGlyph Dynamic Pin) place CF_HDROP
-		// pointing to a .gif file—often alongside a 1-frame static preview bitmap or inside a temp folder.
-		// Capture the complete animated GIF bytes so history preserves animation and survives temp cleanup.
-		if len(s.GIF) == 0 && len(s.Files) == 1 && strings.EqualFold(filepath.Ext(s.Files[0]), ".gif") {
-			hasBitmap := len(s.PNG) > 0 || len(s.DIB) > 0
+		// Chat/pin apps (NTQQ, WeChat, Telegram, Feishu, SnipGlyph Dynamic Pin) place CF_HDROP
+		// pointing to the image file—and NTQQ/WeChat frequently name GIF87a/GIF89a emoji files
+		// with a .jpg or .png extension alongside a 1-frame CF_DIB preview!
+		// Peek the 6-byte magic header instead of trusting filepath.Ext.
+		if len(s.GIF) == 0 && len(s.Files) == 1 {
+			hasRichCompanion := len(s.PNG) > 0 || len(s.DIB) > 0 || len(s.HTML) > 0
 			fromNonExplorerApp := s.Source != "" && !strings.EqualFold(s.Source, "explorer.exe")
-			if hasBitmap || fromNonExplorerApp || isTempClipFilePath(s.Files[0]) {
-				if raw := readGIFFileLimited(s.Files[0], maxGIFFileBytes); len(raw) > 0 {
+			if hasRichCompanion || fromNonExplorerApp || isChatOrTempClipPath(s.Files[0]) {
+				if raw := winclip.ReadGIFFileLimited(s.Files[0], maxGIFFileBytes); len(raw) > 0 {
 					s.GIF = raw
 				}
 			}
 		}
 		if len(s.GIF) == 0 && len(s.HTML) > 0 {
-			if raw := extractInlineDataURIGIF(s.HTML); len(raw) > 0 {
-				s.GIF = raw
+			if p := winclip.ExtractLocalFilePathFromHTML(s.HTML); p != "" {
+				if raw := winclip.ReadGIFFileLimited(p, maxGIFFileBytes); len(raw) > 0 {
+					s.GIF = raw
+				}
+			}
+			if len(s.GIF) == 0 {
+				if raw := extractInlineDataURIGIF(s.HTML); len(raw) > 0 {
+					s.GIF = raw
+				}
 			}
 		}
 	}
 	return s, err
 }
 
-func isTempClipFilePath(p string) bool {
+func isChatOrTempClipPath(p string) bool {
 	clean := strings.ToLower(filepath.Clean(p))
 	tmp := strings.ToLower(filepath.Clean(os.TempDir()))
 	if tmp != "" && strings.HasPrefix(clean, tmp) {
 		return true
 	}
-	return strings.Contains(clean, `\temp\`) || strings.Contains(clean, `\imagetemp\`) || strings.Contains(clean, `\customemotionstemp\`)
+	for _, seg := range []string{
+		`\temp\`, `\imagetemp\`, `\customemotionstemp\`,
+		`\nt_qq\`, `\tencent files\`, `\wechat files\`, `\xwechat_files\`,
+	} {
+		if strings.Contains(clean, seg) {
+			return true
+		}
+	}
+	return false
 }
 
 func extractInlineDataURIGIF(htmlBytes []byte) []byte {
@@ -180,16 +206,8 @@ func Formats(it Item, plain bool) ([]winclip.Item, error) {
 			add(cfRTF, it.RTF)
 		}
 	case Image:
-		if winclip.IsGIFBytes(it.PNG) {
-			gifItems, err := winclip.GIFClipboardItems(it.PNG, "")
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, gifItems...)
-			if !plain {
-				add(cfHTML, it.HTML)
-			}
-			return out, nil
+		if gifRaw := ResolveGIFBytes(it); len(gifRaw) > 0 {
+			return winclip.GIFClipboardItems(gifRaw, "")
 		}
 		img, err := png.Decode(bytes.NewReader(it.PNG))
 		if err != nil {
@@ -208,11 +226,13 @@ func Formats(it Item, plain bool) ([]winclip.Item, error) {
 			add(winclip.CFUnicodeText, winclip.UTF16(strings.Join(paths, "\r\n")))
 			return out, nil
 		}
-		if len(paths) == 1 && strings.EqualFold(filepath.Ext(paths[0]), ".gif") {
-			if raw := readGIFFileLimited(paths[0], maxGIFFileBytes); len(raw) > 0 {
-				if gifItems, err := winclip.GIFClipboardItems(raw, paths[0]); err == nil {
-					return gifItems, nil
-				}
+		if gifRaw := ResolveGIFBytes(it); len(gifRaw) > 0 {
+			existing := ""
+			if len(paths) == 1 && strings.EqualFold(filepath.Ext(paths[0]), ".gif") {
+				existing = paths[0]
+			}
+			if gifItems, err := winclip.GIFClipboardItems(gifRaw, existing); err == nil {
+				return gifItems, nil
 			}
 		}
 		add(winclip.CFHDrop, winclip.EncodeDrop(paths))

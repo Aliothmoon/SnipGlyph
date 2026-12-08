@@ -147,40 +147,38 @@ func WriteTempClipGIF(gifBytes []byte) (string, error) {
 }
 
 // GIFClipboardItems builds the ordered clipboard format slice for an animated GIF:
-// 1. CF_HDROP (.gif file) + Preferred DropEffect (DROPEFFECT_COPY) — preferred by WeChat, QQ, Telegram, Feishu, Explorer, Chromium
+// 1. CF_HDROP (.gif file) + Preferred DropEffect (DROPEFFECT_COPY) — preferred by NTQQ, WeChat, Telegram, Feishu, Explorer, Chromium
 // 2. "GIF" & "image/gif" — preferred by rich web/native GIF stream consumers
-// 3. CF_DIB (Frame 0 fallback) — for legacy bitmap-only Win32 apps (e.g. Paint)
-// Static "PNG" is intentionally omitted so browsers/Electron never mistake the animated GIF for a 1-frame PNG.
+// Static "PNG" and CF_DIB are intentionally omitted so Electron/Chromium apps (NTQQ, Discord, Chrome, Feishu)
+// never take a 1-frame static bitmap branch instead of pasting the animated .gif file.
 func GIFClipboardItems(gifBytes []byte, existingFilePath string) ([]Item, error) {
 	if !IsGIFBytes(gifBytes) {
 		return nil, errors.New("not a valid GIF stream")
 	}
 	ensureRichFormats()
-	firstFrame, err := gif.Decode(bytes.NewReader(gifBytes))
-	if err != nil {
+	if _, err := gif.DecodeConfig(bytes.NewReader(gifBytes)); err != nil {
 		return nil, err
 	}
-	nrgba := toNRGBA(firstFrame)
 
-	filePath := existingFilePath
-	if filePath != "" {
-		if fi, err := os.Stat(filePath); err != nil || fi.IsDir() {
-			filePath = ""
+	filePath := ""
+	if existingFilePath != "" && strings.EqualFold(filepath.Ext(existingFilePath), ".gif") {
+		if fi, err := os.Stat(existingFilePath); err == nil && !fi.IsDir() {
+			filePath = existingFilePath
 		}
 	}
 	if filePath == "" {
-		if p, err := WriteTempClipGIF(gifBytes); err == nil {
-			filePath = p
+		p, err := WriteTempClipGIF(gifBytes)
+		if err != nil {
+			return nil, err
 		}
+		filePath = p
 	}
 
 	var items []Item
-	if filePath != "" {
-		if drop := EncodeDrop([]string{filePath}); len(drop) > 0 {
-			items = append(items, Item{Format: CFHDrop, Data: drop})
-			if cfDropEffectFmt != 0 {
-				items = append(items, Item{Format: cfDropEffectFmt, Data: []byte{1, 0, 0, 0}})
-			}
+	if drop := EncodeDrop([]string{filePath}); len(drop) > 0 {
+		items = append(items, Item{Format: CFHDrop, Data: drop})
+		if cfDropEffectFmt != 0 {
+			items = append(items, Item{Format: cfDropEffectFmt, Data: []byte{1, 0, 0, 0}})
 		}
 	}
 	if cfGIFFormat != 0 {
@@ -188,9 +186,6 @@ func GIFClipboardItems(gifBytes []byte, existingFilePath string) ([]Item, error)
 	}
 	if cfMimeGIFFormat != 0 {
 		items = append(items, Item{Format: cfMimeGIFFormat, Data: gifBytes})
-	}
-	if dib := EncodeDIB(nrgba); len(dib) > 0 {
-		items = append(items, Item{Format: CFDIB, Data: dib})
 	}
 	return items, nil
 }
@@ -244,6 +239,13 @@ func ReadRich(ctx context.Context) (RichContent, error) {
 			out.Files = paths
 		}
 	}
+	var rawHTML []byte
+	if cfHTMLFormat != 0 {
+		if raw, err := cb.Data(cfHTMLFormat); err == nil && len(raw) > 0 {
+			rawHTML = raw
+			out.HTML = extractCFHTMLFragment(string(raw))
+		}
+	}
 	if cfGIFFormat != 0 {
 		if raw, err := cb.Data(cfGIFFormat); err == nil && IsGIFBytes(raw) {
 			out.GIF = raw
@@ -254,9 +256,14 @@ func ReadRich(ctx context.Context) (RichContent, error) {
 			out.GIF = raw
 		}
 	}
-	if len(out.GIF) == 0 && len(out.Files) == 1 && strings.EqualFold(filepath.Ext(out.Files[0]), ".gif") {
-		if fi, err := os.Stat(out.Files[0]); err == nil && !fi.IsDir() && fi.Size() > 0 && fi.Size() <= 64<<20 {
-			if raw, err := os.ReadFile(out.Files[0]); err == nil && IsGIFBytes(raw) {
+	if len(out.GIF) == 0 && len(out.Files) == 1 {
+		if raw := ReadGIFFileLimited(out.Files[0], 64<<20); len(raw) > 0 {
+			out.GIF = raw
+		}
+	}
+	if len(out.GIF) == 0 && len(rawHTML) > 0 {
+		if p := ExtractLocalFilePathFromHTML(rawHTML); p != "" {
+			if raw := ReadGIFFileLimited(p, 64<<20); len(raw) > 0 {
 				out.GIF = raw
 			}
 		}
@@ -278,11 +285,6 @@ func ReadRich(ctx context.Context) (RichContent, error) {
 	if out.Image == nil && len(out.GIF) > 0 {
 		if img, err := gif.Decode(bytes.NewReader(out.GIF)); err == nil {
 			out.Image = toNRGBA(img)
-		}
-	}
-	if cfHTMLFormat != 0 {
-		if raw, err := cb.Data(cfHTMLFormat); err == nil && len(raw) > 0 {
-			out.HTML = extractCFHTMLFragment(string(raw))
 		}
 	}
 	if txt, err := cb.Text(); err == nil {
@@ -320,11 +322,9 @@ func SetImage(ctx context.Context, img *image.NRGBA, attachFileIfTransparent boo
 // When filePath is an animated .gif, CF_HDROP + "GIF" + "image/gif" are placed ahead of CF_DIB so target apps paste the animation.
 func SetImageAndFile(ctx context.Context, img *image.NRGBA, filePath string) error {
 	ensureRichFormats()
-	if strings.EqualFold(filepath.Ext(filePath), ".gif") {
-		if raw, err := os.ReadFile(filePath); err == nil && IsGIFBytes(raw) {
-			if items, err := GIFClipboardItems(raw, filePath); err == nil && len(items) > 0 {
-				return Write(ctx, items, WriteOptions{})
-			}
+	if raw := ReadGIFFileLimited(filePath, 64<<20); len(raw) > 0 {
+		if items, err := GIFClipboardItems(raw, filePath); err == nil && len(items) > 0 {
+			return Write(ctx, items, WriteOptions{})
 		}
 	}
 	var items []Item

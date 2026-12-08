@@ -3,9 +3,15 @@ package winclip
 import (
 	"bytes"
 	"errors"
+	"html"
 	"image"
 	"image/draw"
 	"image/gif"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	xdraw "golang.org/x/image/draw"
@@ -20,6 +26,83 @@ const (
 func IsGIFBytes(data []byte) bool {
 	return len(data) >= 6 &&
 		(bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")))
+}
+
+// IsGIFFile peeks only the first 6 bytes of path to check for a GIF87a/GIF89a magic header,
+// detecting animated GIFs even when chat clients (such as NTQQ/WeChat) save them with .jpg/.png/.dat extensions.
+func IsGIFFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [6]byte
+	n, err := io.ReadFull(f, hdr[:])
+	return err == nil && n == 6 && IsGIFBytes(hdr[:])
+}
+
+// ReadGIFFileLimited reads path if and only if its first 6 bytes are GIF87a/GIF89a and its size <= maxBytes.
+// Non-GIF files (e.g. real JPEGs or PNGs) cost only a 6-byte header peek and return nil immediately.
+func ReadGIFFileLimited(path string, maxBytes int64) []byte {
+	if path == "" || maxBytes < 6 {
+		return nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() || fi.Size() < 6 || fi.Size() > maxBytes {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	var hdr [6]byte
+	if n, err := io.ReadFull(f, hdr[:]); err != nil || n != 6 || !IsGIFBytes(hdr[:]) {
+		return nil
+	}
+	buf := make([]byte, fi.Size())
+	copy(buf[:6], hdr[:])
+	if _, err := io.ReadFull(f, buf[6:]); err != nil {
+		return nil
+	}
+	return buf
+}
+
+// ExtractLocalFilePathFromHTML extracts a local Windows/POSIX path from an HTML clipboard fragment
+// containing <img ... src="file:///..."> (such as NTQQ / Electron rich-image copies).
+func ExtractLocalFilePathFromHTML(htmlBytes []byte) string {
+	if len(htmlBytes) == 0 {
+		return ""
+	}
+	s := string(htmlBytes)
+	lower := strings.ToLower(s)
+	idx := strings.Index(lower, "file:///")
+	if idx < 0 {
+		return ""
+	}
+	rest := s[idx:]
+	end := strings.IndexAny(rest, "\"'>\r\n")
+	if end > 0 {
+		rest = rest[:end]
+	}
+	rawURI := html.UnescapeString(strings.TrimSpace(rest))
+	body := strings.TrimPrefix(rawURI, "file:///")
+	body = strings.TrimPrefix(body, "FILE:///")
+	if unescaped, err := url.PathUnescape(body); err == nil && unescaped != "" {
+		body = unescaped
+	}
+	body = filepath.FromSlash(body)
+	if len(body) >= 2 && body[1] == ':' {
+		return filepath.Clean(body)
+	}
+	if strings.HasPrefix(rawURI, "file:///") && !strings.HasPrefix(body, "/") {
+		return filepath.Clean("/" + filepath.ToSlash(body))
+	}
+	return filepath.Clean(body)
 }
 
 // DecodeGIFAnimation composites every frame of a GIF according to GIF89a disposal rules
@@ -66,7 +149,6 @@ func DecodeGIFAnimation(data []byte, maxDim int) (frames []*image.NRGBA, delays 
 	if frameBytes*int64(len(g.Image)) > maxGIFTotalDecodedBytes && frameBytes > 0 {
 		ratio := float64(maxGIFTotalDecodedBytes) / float64(frameBytes*int64(len(g.Image)))
 		if ratio > 0 && ratio < 1 {
-			// Shrink target frame dimensions so all frames fit comfortably in budget.
 			sc := ratio
 			if sc < 0.25 {
 				sc = 0.25

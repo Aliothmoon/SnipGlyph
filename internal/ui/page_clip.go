@@ -11,7 +11,6 @@ import (
 	"image/png"
 	"log/slog"
 	"math"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -545,7 +544,7 @@ func (p *clipPage) loadSelectedDetail() {
 				}
 			case cliphist.Image:
 				p.previewEd.SetText("")
-				p.decodeDetailImageAsync(it.ID, it.PNG)
+				p.decodeDetailImageAsync(it.ID, it)
 			}
 			p.syncDetailButtons()
 			p.ws.invalidate()
@@ -626,20 +625,23 @@ func (p *clipPage) applyDecodedDetailFrames(id int64, frames []*image.NRGBA, del
 	})
 }
 
-func (p *clipPage) decodeDetailImageAsync(id int64, imgBytes []byte) {
-	if len(imgBytes) == 0 {
+func (p *clipPage) decodeDetailImageAsync(id int64, it cliphist.Item) {
+	if len(it.PNG) == 0 && len(it.HTML) == 0 {
 		return
 	}
 	go func() {
-		if winclip.IsGIFBytes(imgBytes) {
-			if frames, delays, origW, origH, err := winclip.DecodeGIFAnimation(imgBytes, 640); err == nil && len(frames) > 0 {
+		if gifRaw := cliphist.ResolveGIFBytes(it); len(gifRaw) > 0 {
+			if frames, delays, origW, origH, err := winclip.DecodeGIFAnimation(gifRaw, 640); err == nil && len(frames) > 0 {
 				p.applyDecodedDetailFrames(id, frames, delays, origW, origH)
 				return
 			}
 		}
-		src, err := png.Decode(bytes.NewReader(imgBytes))
+		if len(it.PNG) == 0 {
+			return
+		}
+		src, err := png.Decode(bytes.NewReader(it.PNG))
 		if err != nil {
-			src, _, err = image.Decode(bytes.NewReader(imgBytes))
+			src, _, err = image.Decode(bytes.NewReader(it.PNG))
 			if err != nil {
 				return
 			}
@@ -691,14 +693,10 @@ func (p *clipPage) decodeDetailFileImageAsync(id int64, filePath string) {
 		return
 	}
 	go func() {
-		if strings.EqualFold(filepath.Ext(filePath), ".gif") {
-			if fi, err := os.Stat(filePath); err == nil && !fi.IsDir() && fi.Size() > 0 && fi.Size() <= 64<<20 {
-				if raw, err := os.ReadFile(filePath); err == nil && winclip.IsGIFBytes(raw) {
-					if frames, delays, origW, origH, err := winclip.DecodeGIFAnimation(raw, 640); err == nil && len(frames) > 0 {
-						p.applyDecodedDetailFrames(id, frames, delays, origW, origH)
-						return
-					}
-				}
+		if raw := winclip.ReadGIFFileLimited(filePath, 64<<20); len(raw) > 0 {
+			if frames, delays, origW, origH, err := winclip.DecodeGIFAnimation(raw, 640); err == nil && len(frames) > 0 {
+				p.applyDecodedDetailFrames(id, frames, delays, origW, origH)
+				return
 			}
 		}
 		src, err := DecodeImageFile(filePath)
@@ -757,14 +755,8 @@ func (p *clipPage) loadFullClipRawBytes(id int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if it.Kind == cliphist.Image && winclip.IsGIFBytes(it.PNG) {
-		return it.PNG, nil
-	}
-	if it.Kind == cliphist.Files {
-		paths := it.Paths()
-		if len(paths) == 1 && strings.EqualFold(filepath.Ext(paths[0]), ".gif") {
-			return os.ReadFile(paths[0])
-		}
+	if raw := cliphist.ResolveGIFBytes(it); len(raw) > 0 {
+		return raw, nil
 	}
 	return nil, nil
 }

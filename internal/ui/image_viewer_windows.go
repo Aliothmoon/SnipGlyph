@@ -382,11 +382,9 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 				var raw []byte
 				var frames []*image.NRGBA
 				var delays []time.Duration
-				if strings.EqualFold(filepath.Ext(p), ".gif") {
-					if data, rErr := os.ReadFile(p); rErr == nil && winclip.IsGIFBytes(data) {
-						if frms, dls, _, _, gErr := winclip.DecodeGIFAnimation(data, 0); gErr == nil && len(frms) > 0 {
-							raw, frames, delays = data, frms, dls
-						}
+				if data := winclip.ReadGIFFileLimited(p, 64<<20); len(data) > 0 {
+					if frms, dls, _, _, gErr := winclip.DecodeGIFAnimation(data, 0); gErr == nil && len(frms) > 0 {
+						raw, frames, delays = data, frms, dls
 					}
 				}
 				var im *image.NRGBA
@@ -744,10 +742,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 					Title: filepath.Base(fp),
 					Load:  func() (*image.NRGBA, error) { return DecodeImageFile(fp) },
 					LoadRaw: func() ([]byte, error) {
-						if strings.EqualFold(filepath.Ext(fp), ".gif") {
-							return os.ReadFile(fp)
-						}
-						return nil, nil
+						return winclip.ReadGIFFileLimited(fp, 64<<20), nil
 					},
 				})
 			}

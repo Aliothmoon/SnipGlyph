@@ -9,8 +9,6 @@ import (
 	"image"
 	"image/gif"
 	"image/png"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -110,11 +108,21 @@ func (s Snapshot) Item() (Item, error) {
 		it.HTML, it.Source = s.HTML, s.Source
 		return it, nil
 	case len(s.PNG) > 0 || len(s.DIB) > 0:
-		if len(s.Files) == 1 && strings.EqualFold(filepath.Ext(s.Files[0]), ".gif") {
-			if raw := readGIFFileLimited(s.Files[0], maxGIFFileBytes); len(raw) > 0 {
+		if len(s.Files) == 1 {
+			if raw := winclip.ReadGIFFileLimited(s.Files[0], maxGIFFileBytes); len(raw) > 0 {
 				if it, err := gifItem(raw); err == nil {
 					it.HTML, it.Source = s.HTML, s.Source
 					return it, nil
+				}
+			}
+		}
+		if len(s.HTML) > 0 {
+			if p := winclip.ExtractLocalFilePathFromHTML(s.HTML); p != "" {
+				if raw := winclip.ReadGIFFileLimited(p, maxGIFFileBytes); len(raw) > 0 {
+					if it, err := gifItem(raw); err == nil {
+						it.HTML, it.Source = s.HTML, s.Source
+						return it, nil
+					}
 				}
 			}
 		}
@@ -131,16 +139,29 @@ func (s Snapshot) Item() (Item, error) {
 	return Item{}, ErrSkip
 }
 
-func readGIFFileLimited(path string, maxBytes int64) []byte {
-	fi, err := os.Stat(path)
-	if err != nil || fi.IsDir() || fi.Size() <= 0 || fi.Size() > maxBytes {
-		return nil
+// ResolveGIFBytes returns raw GIF87a/GIF89a bytes for an item, handling:
+// 1) Image items storing raw GIF bytes directly in it.PNG,
+// 2) Legacy Image items whose HTML fragment points to a local file (e.g. NTQQ .jpg emoji) that is actually a GIF on disk,
+// 3) Single-file Files items whose file header on disk is GIF87a/GIF89a (regardless of file extension).
+func ResolveGIFBytes(it Item) []byte {
+	switch it.Kind {
+	case Image:
+		if winclip.IsGIFBytes(it.PNG) {
+			return it.PNG
+		}
+		if len(it.HTML) > 0 {
+			if p := winclip.ExtractLocalFilePathFromHTML(it.HTML); p != "" {
+				if raw := winclip.ReadGIFFileLimited(p, maxGIFFileBytes); len(raw) > 0 {
+					return raw
+				}
+			}
+		}
+	case Files:
+		if paths := it.Paths(); len(paths) == 1 {
+			return winclip.ReadGIFFileLimited(paths[0], maxGIFFileBytes)
+		}
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil || !winclip.IsGIFBytes(raw) {
-		return nil
-	}
-	return raw
+	return nil
 }
 
 func gifItem(gifData []byte) (Item, error) {

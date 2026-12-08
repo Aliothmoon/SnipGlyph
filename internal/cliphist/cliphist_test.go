@@ -276,7 +276,6 @@ func TestAnimatedGIFCaptureAndRoundTripFormats(t *testing.T) {
 	if delays[0].Milliseconds() != 100 || delays[1].Milliseconds() != 80 {
 		t.Fatalf("unexpected GIF delays: %v", delays)
 	}
-	// Frame 0 had DisposalBackground: left half of Frame 1 must be cleared to transparent, not smeared red.
 	if got := frames[1].NRGBAAt(2, 2); got.A != 0 {
 		t.Fatalf("DisposalBackground did not clear previous frame rect: got %+v", got)
 	}
@@ -284,25 +283,39 @@ func TestAnimatedGIFCaptureAndRoundTripFormats(t *testing.T) {
 		t.Fatalf("Frame 1 right half pixel mismatch: got %+v", got)
 	}
 
-	// Case 1: Chat app / Dynamic Pin copies BOTH 1-frame static CF_DIB AND a temp .gif CF_HDROP file.
-	gifPath := filepath.Join(t.TempDir(), "sticker.gif")
-	if err := os.WriteFile(gifPath, gifRaw, 0o644); err != nil {
+	// Case 1: NTQQ / WeChat copies a GIF87a/GIF89a emoji saved on disk with a fake .jpg extension
+	// alongside 1-frame CF_DIB and <img src="file:///...jpg"> HTML!
+	fakeJPGPath := filepath.Join(t.TempDir(), "dba9732b044aa0ab.jpg")
+	if err := os.WriteFile(fakeJPGPath, gifRaw, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	ntqqHTML := []byte(`<html><body><!--StartFragment--><img src="file:///` + fakeJPGPath + `"><!--EndFragment--></body></html>`)
 	fromChat, err := Snapshot{
 		DIB:    winclip.EncodeDIB(frames[0]),
-		Files:  []string{gifPath},
-		Source: "WeChat.exe",
+		HTML:   ntqqHTML,
+		Files:  []string{fakeJPGPath},
+		Source: "QQ.exe",
 	}.Item()
 	if err != nil {
-		t.Fatalf("Snapshot.Item from chat GIF: %v", err)
+		t.Fatalf("Snapshot.Item from NTQQ .jpg-named GIF: %v", err)
 	}
-	if fromChat.Kind != Image || !winclip.IsGIFBytes(fromChat.PNG) || !bytes.Equal(fromChat.PNG, gifRaw) {
-		t.Fatalf("expected raw animated GIF bytes preserved, got kind=%s len=%d isGIF=%v",
-			fromChat.Kind, len(fromChat.PNG), winclip.IsGIFBytes(fromChat.PNG))
+	if fromChat.Kind != Image || fromChat.Text != "GIF" || !winclip.IsGIFBytes(fromChat.PNG) || !bytes.Equal(fromChat.PNG, gifRaw) {
+		t.Fatalf("expected raw animated GIF bytes preserved even with .jpg filename, got kind=%s text=%q len=%d isGIF=%v",
+			fromChat.Kind, fromChat.Text, len(fromChat.PNG), winclip.IsGIFBytes(fromChat.PNG))
 	}
 
-	// Case 2: Browser / app provides registered "GIF" / "image/gif" stream alongside static PNG.
+	// Case 2: Retroactive recovery for legacy items already in clipboard.db where PNG holds 1-frame static PNG
+	// and HTML holds <img src="file:///...jpg"> pointing to the GIF87a/GIF89a file on disk.
+	legacyItem := Item{
+		Kind: Image,
+		PNG:  pngOf(frames[0]),
+		HTML: ntqqHTML,
+	}
+	if recovered := ResolveGIFBytes(legacyItem); !bytes.Equal(recovered, gifRaw) {
+		t.Fatalf("ResolveGIFBytes failed to recover GIF from legacy NTQQ HTML item: got len=%d", len(recovered))
+	}
+
+	// Case 3: Browser / app provides registered "GIF" / "image/gif" stream alongside static PNG.
 	fromBrowser, err := Snapshot{
 		GIF:    gifRaw,
 		PNG:    pngOf(frames[0]),
@@ -317,7 +330,10 @@ func TestAnimatedGIFCaptureAndRoundTripFormats(t *testing.T) {
 	ctx := context.Background()
 	id := record(t, s, fromChat)
 
-	// Also record an Explorer-copied .gif Files item and verify Summary.Animated + clean CF_HDROP Formats().
+	gifPath := filepath.Join(t.TempDir(), "sticker.gif")
+	if err := os.WriteFile(gifPath, gifRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	explorerItem, err := Snapshot{Files: []string{gifPath}, Source: "explorer.exe"}.Item()
 	if err != nil {
 		t.Fatal(err)
@@ -342,13 +358,13 @@ func TestAnimatedGIFCaptureAndRoundTripFormats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Formats(storedGIF): %v", err)
 	}
-	var hasHDrop, hasGIFStream, hasDIB, hasPNG, hasText bool
+	var hasHDrop, hasGIFStream, hasDIB, hasPNG, hasHTML, hasText bool
 	for _, f := range fmts {
 		switch f.Format {
 		case winclip.CFHDrop:
 			paths, decErr := winclip.DecodeDrop(f.Data)
 			if decErr != nil || len(paths) != 1 || !strings.EqualFold(filepath.Ext(paths[0]), ".gif") {
-				t.Fatalf("expected .gif CF_HDROP path, got %v (%v)", paths, decErr)
+				t.Fatalf("expected materialized .gif CF_HDROP path (never .jpg), got %v (%v)", paths, decErr)
 			}
 			hasHDrop = true
 		case cfGIF, cfMimeGIF:
@@ -359,18 +375,21 @@ func TestAnimatedGIFCaptureAndRoundTripFormats(t *testing.T) {
 			hasDIB = true
 		case cfPNG:
 			hasPNG = true
+		case cfHTML:
+			hasHTML = true
 		case winclip.CFUnicodeText:
 			hasText = true
 		}
 	}
-	if !hasHDrop || !hasGIFStream || !hasDIB {
-		t.Fatalf("missing expected GIF clipboard formats: hdrop=%v gif=%v dib=%v", hasHDrop, hasGIFStream, hasDIB)
+	if !hasHDrop || !hasGIFStream {
+		t.Fatalf("missing expected GIF clipboard formats: hdrop=%v gif=%v", hasHDrop, hasGIFStream)
 	}
-	if hasPNG || hasText {
-		t.Fatalf("animated GIF Formats must not emit static PNG or text path: hasPNG=%v hasText=%v", hasPNG, hasText)
+	if hasDIB || hasPNG || hasHTML || hasText {
+		t.Fatalf("animated GIF Formats must not emit static bitmap/HTML/text: dib=%v png=%v html=%v text=%v",
+			hasDIB, hasPNG, hasHTML, hasText)
 	}
 	if fmts[0].Format != winclip.CFHDrop {
-		t.Fatalf("CF_HDROP must come first so apps pick animated .gif over static CF_DIB, got format %d first", fmts[0].Format)
+		t.Fatalf("CF_HDROP must come first, got format %d first", fmts[0].Format)
 	}
 
 	// Verify Explorer-copied .gif Files item does NOT pollute CF_UNICODETEXT on normal paste,
@@ -391,6 +410,30 @@ func TestAnimatedGIFCaptureAndRoundTripFormats(t *testing.T) {
 	plainFmts, err := Formats(storedFile, true)
 	if err != nil || len(plainFmts) != 1 || plainFmts[0].Format != winclip.CFUnicodeText {
 		t.Fatalf("plain Files paste should emit CF_UNICODETEXT path, got %+v (%v)", plainFmts, err)
+	}
+
+	// Optional read-only verification on live Windows clipboard when SNIPGLYPH_VERIFY_LIVE_CLIP=1.
+	if os.Getenv("SNIPGLYPH_VERIFY_LIVE_CLIP") == "1" {
+		snap, rErr := Read(ctx)
+		if rErr == nil {
+			liveIt, iErr := snap.Item()
+			if iErr == nil && winclip.IsGIFBytes(liveIt.PNG) {
+				frms, dls, w, h, gErr := winclip.DecodeGIFAnimation(liveIt.PNG, 640)
+				liveFmts, fErr := Formats(liveIt, false)
+				var hdropPath string
+				for _, f := range liveFmts {
+					if f.Format == winclip.CFHDrop {
+						if ps, _ := winclip.DecodeDrop(f.Data); len(ps) > 0 {
+							hdropPath = ps[0]
+						}
+					}
+				}
+				t.Logf("LIVE CLIPBOARD VERIFIED: source=%q kind=%s text=%q bytes=%d orig=%dx%d frames=%d delay0=%v hdrop=%q gErr=%v fErr=%v",
+					liveIt.Source, liveIt.Kind, liveIt.Text, len(liveIt.PNG), w, h, len(frms), dls[0], hdropPath, gErr, fErr)
+			} else {
+				t.Logf("LIVE CLIPBOARD SNAPSHOT: source=%q files=%v gifLen=%d iErr=%v", snap.Source, snap.Files, len(snap.GIF), iErr)
+			}
+		}
 	}
 }
 

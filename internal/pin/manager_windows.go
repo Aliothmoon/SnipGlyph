@@ -151,10 +151,11 @@ func (m *Manager) PinFromClipboard(ctx context.Context) error {
 		return err
 	}
 	if len(rich.GIF) > 0 && strings.TrimSpace(rich.Text) == "" {
-		if len(rich.Files) == 1 && strings.EqualFold(filepath.Ext(rich.Files[0]), ".gif") {
-			return m.PinDynamicFile(rich.Files[0])
+		title := "GIF 动图"
+		if len(rich.Files) == 1 {
+			title = filepath.Base(rich.Files[0])
 		}
-		return m.PinDynamicBytes(".gif", "GIF 动图", rich.GIF)
+		return m.PinDynamicBytes(".gif", title, rich.GIF)
 	}
 	kind := AutoClassifyClipboard(rich.Text, rich.HTML, rich.Image, rich.Files)
 	if kind == "" {
