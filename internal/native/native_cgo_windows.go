@@ -159,6 +159,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -168,6 +169,14 @@ var (
 	abiOnce sync.Once
 	abiErr  error
 )
+
+func validPixelBuf(buf []byte, width, height int) bool {
+	if width <= 0 || height <= 0 || width > math.MaxInt32 || height > math.MaxInt32 {
+		return false
+	}
+	need := uint64(width) * uint64(height) * 4
+	return need <= uint64(len(buf))
+}
 
 func checkABI() error {
 	abiOnce.Do(func() {
@@ -576,7 +585,7 @@ func DecodeBarcodesBGRA(bgra []byte, width, height int, qrOnly bool) ([]BarcodeH
 	if err := checkABI(); err != nil {
 		return nil, err
 	}
-	if width <= 0 || height <= 0 || len(bgra) < width*height*4 {
+	if !validPixelBuf(bgra, width, height) {
 		return nil, errors.New("invalid BGRA dimensions")
 	}
 	p, _ := cSlicePtrLen(bgra)
@@ -612,7 +621,7 @@ func EncodeWebPBGRA(bgra []byte, width, height int, quality int, exif []byte) ([
 	if err := checkABI(); err != nil {
 		return nil, err
 	}
-	if width <= 0 || height <= 0 || len(bgra) < width*height*4 {
+	if !validPixelBuf(bgra, width, height) {
 		return nil, errors.New("invalid BGRA dimensions")
 	}
 	p, _ := cSlicePtrLen(bgra)
@@ -960,7 +969,7 @@ func EncodeImageRGBA(rgba []byte, width, height int, params ExportParams, exif, 
 	if err := checkABI(); err != nil {
 		return nil, err
 	}
-	if width <= 0 || height <= 0 || len(rgba) < width*height*4 {
+	if !validPixelBuf(rgba, width, height) {
 		return nil, errors.New("invalid RGBA dimensions")
 	}
 	if params.PNGColors == 0 {
@@ -1038,7 +1047,7 @@ func ResizeRGBA(rgba []byte, srcW, srcH, dstW, dstH int, filter ResizeFilter) ([
 	if err := checkABI(); err != nil {
 		return nil, err
 	}
-	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 || len(rgba) < srcW*srcH*4 {
+	if !validPixelBuf(rgba, srcW, srcH) || dstW <= 0 || dstH <= 0 || dstW > math.MaxInt32 || dstH > math.MaxInt32 {
 		return nil, errors.New("invalid resize RGBA dimensions")
 	}
 	p, n := cSlicePtrLen(rgba)
@@ -1059,7 +1068,7 @@ func DominantPaletteRGBA(rgba []byte, width, height int, maxColors uint8) ([][3]
 	if err := checkABI(); err != nil {
 		return nil, err
 	}
-	if width <= 0 || height <= 0 || len(rgba) < width*height*4 || maxColors == 0 {
+	if !validPixelBuf(rgba, width, height) || maxColors == 0 {
 		return nil, nil
 	}
 	p, n := cSlicePtrLen(rgba)

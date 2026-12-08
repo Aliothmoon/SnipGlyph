@@ -513,6 +513,7 @@ def build_native_archive(toolchain: dict[str, str], fast_native: bool = False) -
                     run_cmd(
                         [
                             str(objcopy),
+                            "--strip-debug",
                             "--remove-section=.llvmbc",
                             "--remove-section=.llvmcmd",
                             "--remove-section=.drectve",
@@ -841,7 +842,7 @@ def main() -> int:
         stale_dll.unlink()
 
     pgo_flag = "-pgo=off" if args.no_pgo else "-pgo=auto"
-    ldflags = f"-H=windowsgui -s -w -X main.version={version} -extldflags=-Wl,--subsystem,windows,-S"
+    ldflags = f"-H=windowsgui -s -w -X main.version={version} -extldflags=-Wl,--subsystem,windows,--gc-sections,-S"
 
     log(f"Linking single-executable {out_exe} (version={version}, {pgo_flag}, WINDOWS_GUI)...")
     run_cmd(

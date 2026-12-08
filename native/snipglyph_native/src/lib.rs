@@ -1,7 +1,6 @@
 mod barcode;
 mod codec;
 mod export;
-use std::panic;
 mod html;
 mod imgcodec;
 mod math;
@@ -153,8 +152,13 @@ pub unsafe extern "C" fn sg_free(ptr: *mut u8, len: usize) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sg_last_error(out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
-    let msg = LAST_ERROR.with(|slot| slot.borrow().clone());
-    unsafe { write_out_bytes(msg.into_bytes(), out_ptr, out_len) }
+    match catch_unwind(AssertUnwindSafe(|| unsafe {
+        let msg = LAST_ERROR.with(|slot| slot.borrow().clone());
+        write_out_bytes(msg.into_bytes(), out_ptr, out_len)
+    })) {
+        Ok(code) => code,
+        Err(_) => SG_ERR_PANIC,
+    }
 }
 
 // ---------- Formula Engine ----------
@@ -780,47 +784,28 @@ pub unsafe extern "C" fn sg_encode_image_rgba(
     out_ptr: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    clear_last_error();
-    if rgba_ptr.is_null() || rgba_len == 0 || out_ptr.is_null() || out_len.is_null() {
-        set_last_error("null pointer argument".to_string());
-        return -1;
-    }
-    let result = panic::catch_unwind(|| -> Result<(), String> {
-        let rgba = unsafe { std::slice::from_raw_parts(rgba_ptr, rgba_len) };
-        let params_json = if params_ptr.is_null() || params_len == 0 {
-            ""
-        } else {
-            let s = unsafe { std::slice::from_raw_parts(params_ptr, params_len) };
-            std::str::from_utf8(s).map_err(|e| format!("invalid utf-8 params: {e}"))?
-        };
+    run_ffi(|| unsafe {
+        if rgba_ptr.is_null() || rgba_len == 0 || out_ptr.is_null() || out_len.is_null() {
+            return Err("null pointer argument".to_string());
+        }
+        let rgba = read_bytes(rgba_ptr, rgba_len)?;
+        let params_json = read_utf8(params_ptr, params_len)?;
         let exif = if exif_ptr.is_null() || exif_len == 0 {
             None
         } else {
-            Some(unsafe { std::slice::from_raw_parts(exif_ptr, exif_len) })
+            Some(read_bytes(exif_ptr, exif_len)?)
         };
         let icc = if icc_ptr.is_null() || icc_len == 0 {
             None
         } else {
-            Some(unsafe { std::slice::from_raw_parts(icc_ptr, icc_len) })
+            Some(read_bytes(icc_ptr, icc_len)?)
         };
         let encoded = export::encode_image_rgba(rgba, width, height, params_json, exif, icc)?;
-        let code = unsafe { write_out_bytes(encoded, out_ptr, out_len) };
-        if code != 0 {
+        if write_out_bytes(encoded, out_ptr, out_len) != SG_OK {
             return Err("failed to write encoded image bytes".to_string());
         }
         Ok(())
-    });
-    match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            -1
-        }
-        Err(_) => {
-            set_last_error("panic in sg_encode_image_rgba".to_string());
-            -2
-        }
-    }
+    })
 }
 
 /// Losslessly re-optimizes existing PNG bytes via oxipng + libdeflate/zopfli.
@@ -836,37 +821,19 @@ pub unsafe extern "C" fn sg_optimize_png(
     out_ptr: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    clear_last_error();
-    if png_ptr.is_null() || png_len == 0 || out_ptr.is_null() || out_len.is_null() {
-        set_last_error("null pointer argument".to_string());
-        return -1;
-    }
-    let result = panic::catch_unwind(|| -> Result<(), String> {
-        let data = unsafe { std::slice::from_raw_parts(png_ptr, png_len) };
-        let strip_mode = if strip_mode_ptr.is_null() || strip_mode_len == 0 {
-            "privacy"
-        } else {
-            let s = unsafe { std::slice::from_raw_parts(strip_mode_ptr, strip_mode_len) };
-            std::str::from_utf8(s).unwrap_or("privacy")
-        };
+    run_ffi(|| unsafe {
+        if png_ptr.is_null() || png_len == 0 || out_ptr.is_null() || out_len.is_null() {
+            return Err("null pointer argument".to_string());
+        }
+        let data = read_bytes(png_ptr, png_len)?;
+        let strip_raw = read_utf8(strip_mode_ptr, strip_mode_len).unwrap_or("privacy");
+        let strip_mode = if strip_raw.is_empty() { "privacy" } else { strip_raw };
         let out = export::optimize_png_bytes(data, effort, optimize_alpha != 0, strip_mode, max_threads)?;
-        let code = unsafe { write_out_bytes(out, out_ptr, out_len) };
-        if code != 0 {
+        if write_out_bytes(out, out_ptr, out_len) != SG_OK {
             return Err("failed to write optimized png bytes".to_string());
         }
         Ok(())
-    });
-    match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            -1
-        }
-        Err(_) => {
-            set_last_error("panic in sg_optimize_png".to_string());
-            -2
-        }
-    }
+    })
 }
 
 /// SIMD premultiplied-alpha safe resize of straight RGBA8 pixels.
@@ -883,31 +850,17 @@ pub unsafe extern "C" fn sg_resize_rgba(
     out_ptr: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    clear_last_error();
-    if rgba_ptr.is_null() || rgba_len == 0 || out_ptr.is_null() || out_len.is_null() {
-        set_last_error("null pointer argument".to_string());
-        return -1;
-    }
-    let result = panic::catch_unwind(|| -> Result<(), String> {
-        let rgba = unsafe { std::slice::from_raw_parts(rgba_ptr, rgba_len) };
+    run_ffi(|| unsafe {
+        if rgba_ptr.is_null() || rgba_len == 0 || out_ptr.is_null() || out_len.is_null() {
+            return Err("null pointer argument".to_string());
+        }
+        let rgba = read_bytes(rgba_ptr, rgba_len)?;
         let resized = export::resize_rgba(rgba, src_w, src_h, dst_w, dst_h, filter)?;
-        let code = unsafe { write_out_bytes(resized, out_ptr, out_len) };
-        if code != 0 {
+        if write_out_bytes(resized, out_ptr, out_len) != SG_OK {
             return Err("failed to write resized rgba bytes".to_string());
         }
         Ok(())
-    });
-    match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            -1
-        }
-        Err(_) => {
-            set_last_error("panic in sg_resize_rgba".to_string());
-            -2
-        }
-    }
+    })
 }
 
 /// Extracts dominant RGB swatch triples (`[r0,g0,b0, r1,g1,b1, ...]`) from straight RGBA8 pixels.
@@ -921,35 +874,21 @@ pub unsafe extern "C" fn sg_dominant_palette_rgba(
     out_ptr: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    clear_last_error();
-    if rgba_ptr.is_null() || rgba_len == 0 || out_ptr.is_null() || out_len.is_null() {
-        set_last_error("null pointer argument".to_string());
-        return -1;
-    }
-    let result = panic::catch_unwind(|| -> Result<(), String> {
-        let rgba = unsafe { std::slice::from_raw_parts(rgba_ptr, rgba_len) };
+    run_ffi(|| unsafe {
+        if rgba_ptr.is_null() || rgba_len == 0 || out_ptr.is_null() || out_len.is_null() {
+            return Err("null pointer argument".to_string());
+        }
+        let rgba = read_bytes(rgba_ptr, rgba_len)?;
         let pal = export::dominant_palette_rgba(rgba, width, height, max_colors);
         let mut flat = Vec::with_capacity(pal.len() * 3);
         for rgb in pal {
             flat.extend_from_slice(&rgb);
         }
-        let code = unsafe { write_out_bytes(flat, out_ptr, out_len) };
-        if code != 0 {
+        if write_out_bytes(flat, out_ptr, out_len) != SG_OK {
             return Err("failed to write palette bytes".to_string());
         }
         Ok(())
-    });
-    match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(msg)) => {
-            set_last_error(msg);
-            -1
-        }
-        Err(_) => {
-            set_last_error("panic in sg_dominant_palette_rgba".to_string());
-            -2
-        }
-    }
+    })
 }
 
 #[cfg(test)]

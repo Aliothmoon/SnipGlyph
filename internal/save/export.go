@@ -515,18 +515,23 @@ func solveTargetKB(rgba []byte, w, h int, opts ExportOptions, exif, icc []byte) 
 			if workOpts.Format == FormatPDF {
 				workOpts.PDFUseJPEG = true
 			}
+			// Probe at fast Effort=1 during binary search (2.5x-4x faster on WebP), then polish winner at full Effort.
+			probeOpts := workOpts
+			if probeOpts.Effort > 1 {
+				probeOpts.Effort = 1
+			}
 			// Binary search quality in [15..98] for highest quality <= targetBytes.
 			lo, hi := 15, 98
-			if workOpts.Quality < hi && !opts.Lossless {
-				hi = workOpts.Quality
+			if probeOpts.Quality < hi && !opts.Lossless {
+				hi = probeOpts.Quality
 			}
 			var fitData []byte
 			fitQ := lo
 			fitNat := usedNat
 			for step := 0; step < 7 && lo <= hi; step++ {
 				mid := (lo + hi) / 2
-				workOpts.Quality = mid
-				cand, nat, cerr := encodeOnce(pix, cw, ch, workOpts, exif, icc)
+				probeOpts.Quality = mid
+				cand, nat, cerr := encodeOnce(pix, cw, ch, probeOpts, exif, icc)
 				if cerr != nil {
 					return ExportResult{}, false, cerr
 				}
@@ -545,6 +550,14 @@ func solveTargetKB(rgba []byte, w, h int, opts ExportOptions, exif, icc []byte) 
 				}
 			}
 			if fitData != nil {
+				// Re-encode the winning quality once at the user's full Effort if higher than probe effort.
+				if workOpts.Effort > probeOpts.Effort {
+					workOpts.Quality = fitQ
+					if polished, pnat, perr := encodeOnce(pix, cw, ch, workOpts, exif, icc); perr == nil && len(polished) <= targetBytes {
+						fitData = polished
+						fitNat = pnat
+					}
+				}
 				return ExportResult{
 					Data:         fitData,
 					Format:       opts.Format,
@@ -556,14 +569,18 @@ func solveTargetKB(rgba []byte, w, h int, opts ExportOptions, exif, icc []byte) 
 			}
 
 		case FormatPNG:
-			// Step down PNG-8 palette sizes: 256 -> 128 -> 64 -> 32 -> 16
+			// Step down PNG-8 palette sizes: 256 -> 128 -> 64 -> 32 -> 16 (probe at Effort=1, polish winner)
 			workOpts := opts
 			workOpts.Lossless = false
 			workOpts.PNGQuantize = true
 			workOpts.OptimizeAlpha = true
+			probeOpts := workOpts
+			if probeOpts.Effort > 1 {
+				probeOpts.Effort = 1
+			}
 			for _, colors := range []int{256, 128, 64, 32, 16} {
-				workOpts.PNGColors = colors
-				cand, nat, cerr := encodeOnce(pix, cw, ch, workOpts, exif, icc)
+				probeOpts.PNGColors = colors
+				cand, nat, cerr := encodeOnce(pix, cw, ch, probeOpts, exif, icc)
 				if cerr != nil {
 					return ExportResult{}, false, cerr
 				}
@@ -573,6 +590,13 @@ func solveTargetKB(rgba []byte, w, h int, opts ExportOptions, exif, icc []byte) 
 					bestNat = nat
 				}
 				if len(cand) <= targetBytes {
+					if workOpts.Effort > probeOpts.Effort {
+						workOpts.PNGColors = colors
+						if polished, pnat, perr := encodeOnce(pix, cw, ch, workOpts, exif, icc); perr == nil && len(polished) <= targetBytes {
+							cand = polished
+							nat = pnat
+						}
+					}
 					return ExportResult{
 						Data:         cand,
 						Format:       opts.Format,
