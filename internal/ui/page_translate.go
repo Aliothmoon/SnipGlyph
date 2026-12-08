@@ -357,8 +357,9 @@ func (p *translatePage) layout(r gfx.Rect) {
 	p.srcCardR = gfx.Rect{X: r.X, Y: bodyY, W: colW, H: bodyH}
 	p.resCardR = gfx.Rect{X: p.srcCardR.Right() + gap, Y: bodyY, W: r.W - colW - gap, H: bodyH}
 
-	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 86, Y: p.srcCardR.Y + 8, W: 78, H: 24}
-	p.clearSrc.Bounds = gfx.Rect{X: p.copySrc.Bounds.X - 30, Y: p.srcCardR.Y + 8, W: 26, H: 24}
+	wCopySrc := uiLinkBtnWidth(&p.copySrc)
+	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 10 - wCopySrc, Y: p.srcCardR.Y + 8, W: wCopySrc, H: 24}
+	p.clearSrc.Bounds = gfx.Rect{X: p.copySrc.Bounds.X - 4 - 24, Y: p.srcCardR.Y + 8, W: 24, H: 24}
 	p.source.SetBounds(gfx.Rect{
 		X: p.srcCardR.X + 12,
 		Y: p.srcCardR.Y + 38,
@@ -366,7 +367,8 @@ func (p *translatePage) layout(r gfx.Rect) {
 		H: max(40, p.srcCardR.H-48),
 	})
 
-	p.copyRes.Bounds = gfx.Rect{X: p.resCardR.Right() - 86, Y: p.resCardR.Y + 8, W: 78, H: 24}
+	wCopyRes := uiLinkBtnWidth(&p.copyRes)
+	p.copyRes.Bounds = gfx.Rect{X: p.resCardR.Right() - 10 - wCopyRes, Y: p.resCardR.Y + 8, W: wCopyRes, H: 24}
 	p.result.SetBounds(gfx.Rect{
 		X: p.resCardR.X + 12,
 		Y: p.resCardR.Y + 38,

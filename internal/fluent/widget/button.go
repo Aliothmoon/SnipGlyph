@@ -202,12 +202,12 @@ func (b *Button) drawContent(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, fg gfx.
 		const padX float32 = 7
 		natW, _ := c.Device().MeasureText(b.Text, st, 4096, r.H)
 		availW := max(1, r.W-icSz-gap-padX*2)
-		dispW := min(natW+2, availW)
+		dispW := min(natW, availW)
 		totalW := icSz + gap + dispW
 		sx := r.X + max(padX, (r.W-totalW)*0.5)
 		tx := sx + icSz + gap
 		icons.Draw(c, b.Icon, gfx.Rect{X: sx, Y: r.Y + (r.H-icSz)*0.5, W: icSz, H: icSz}, fg)
-		c.DrawText(b.Text, gfx.Rect{X: tx, Y: r.Y, W: max(1, r.Right()-tx-3), H: r.H}, st, fg)
+		c.DrawText(b.Text, gfx.Rect{X: tx, Y: r.Y, W: max(1, r.Right()-tx-2), H: r.H}, st, fg)
 		return
 	}
 	c.DrawText(b.Text, r.Inset(5, 0), gfx.TextStyle{

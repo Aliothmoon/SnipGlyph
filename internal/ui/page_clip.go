@@ -182,7 +182,7 @@ func newClipPage(ws *Workspace) *clipPage {
 
 	cp.pasteBt = widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Clipboard, Text: stripMenuShortcut(tr.ClipMenuPaste), OnClick: func() { cp.paste(false) }}
 	cp.pastePlainBt = widget.Button{Kind: widget.ButtonStandard, Text: stripMenuShortcut(tr.ClipMenuPastePlain), OnClick: func() { cp.paste(true) }}
-	cp.copyBt = widget.Button{Kind: widget.ButtonLink, Text: tr.PopupCopy, OnClick: cp.copyPreview}
+	cp.copyBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Copy, Text: tr.PopupCopy, OnClick: cp.copyPreview}
 	cp.translateBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Translate, Text: tr.ClipMenuTranslate, OnClick: func() {
 		if sel, ok := cp.selected(); ok && sel.Kind == cliphist.Text {
 			cp.translateItem(sel.ID, false)
@@ -226,8 +226,10 @@ func (p *clipPage) reloadLabels() {
 	tr := i18n.Current()
 	p.pasteBt.Text = stripMenuShortcut(tr.ClipMenuPaste)
 	p.pastePlainBt.Text = stripMenuShortcut(tr.ClipMenuPastePlain)
-	p.copyBt.Text = tr.PopupCopy
-	p.copyBt.Icon = icons.None
+	if p.copyBt.Icon != icons.Check {
+		p.copyBt.Text = tr.PopupCopy
+		p.copyBt.Icon = icons.Copy
+	}
 	p.translateBt.Text = tr.ClipMenuTranslate
 	if p.copyTrBt.Icon == icons.None {
 		p.copyTrBt.Text = tr.PopupCopy
@@ -498,7 +500,7 @@ func (p *clipPage) loadSelectedDetail() {
 	p.detailFrameIdx = 0
 	p.detailLastTick = time.Time{}
 	p.copyBt.Text = i18n.Current().PopupCopy
-	p.copyBt.Icon = icons.None
+	p.copyBt.Icon = icons.Copy
 	com.Release(&p.detailBmp)
 	p.detailW, p.detailH = 0, 0
 	p.detailOrigW, p.detailOrigH = 0, 0
@@ -884,7 +886,7 @@ func (p *clipPage) copyPreview() {
 		tr := i18n.Current()
 		if err != nil {
 			p.copyBt.Text = tr.PopupCopyRetry
-			p.copyBt.Icon = icons.None
+			p.copyBt.Icon = icons.Copy
 		} else {
 			p.copyBt.Text = tr.PopupCopied
 			p.copyBt.Icon = icons.Check
@@ -895,7 +897,7 @@ func (p *clipPage) copyPreview() {
 				Post(func() {
 					if !p.ws.disposed {
 						p.copyBt.Text = i18n.Current().PopupCopy
-						p.copyBt.Icon = icons.None
+						p.copyBt.Icon = icons.Copy
 						p.ws.invalidate()
 					}
 				})
@@ -921,7 +923,7 @@ func (p *clipPage) copyPreview() {
 		tr := i18n.Current()
 		if err != nil {
 			p.copyBt.Text = tr.PopupCopyRetry
-			p.copyBt.Icon = icons.None
+			p.copyBt.Icon = icons.Copy
 		} else {
 			p.copyBt.Text = tr.PopupCopied
 			p.copyBt.Icon = icons.Check
@@ -932,7 +934,7 @@ func (p *clipPage) copyPreview() {
 				Post(func() {
 					if !p.ws.disposed {
 						p.copyBt.Text = i18n.Current().PopupCopy
-						p.copyBt.Icon = icons.None
+						p.copyBt.Icon = icons.Copy
 						p.ws.invalidate()
 					}
 				})
@@ -1548,21 +1550,24 @@ func (p *clipPage) layout(area gfx.Rect) {
 		rw := max(220, area.Right()-rx)
 		p.prevCard = gfx.Rect{X: rx, Y: y, W: rw, H: bodyH}
 		if sel, ok := p.selected(); ok && p.editing == 0 {
+			const hdrGap float32 = 4
 			hx := p.prevCard.Right() - 10
-			p.copyBt.Bounds = gfx.Rect{X: hx - 66, Y: p.prevCard.Y + 7, W: 66, H: 25}
-			hx = p.copyBt.Bounds.X - 4
+			placeHdrBtn := func(bt *widget.Button) {
+				bw := uiLinkBtnWidth(bt)
+				bt.Bounds = gfx.Rect{X: hx - bw, Y: p.prevCard.Y + 7, W: bw, H: 25}
+				hx = bt.Bounds.X - hdrGap
+			}
+
+			placeHdrBtn(&p.copyBt)
 			if sel.Kind == cliphist.Text {
-				p.translateBt.Bounds = gfx.Rect{X: hx - 68, Y: p.prevCard.Y + 7, W: 68, H: 25}
-				hx = p.translateBt.Bounds.X - 4
-				p.editBt.Bounds = gfx.Rect{X: hx - 82, Y: p.prevCard.Y + 7, W: 82, H: 25}
-				hx = p.editBt.Bounds.X - 4
+				placeHdrBtn(&p.translateBt)
+				placeHdrBtn(&p.editBt)
 				p.viewImgBt.Bounds = gfx.Rect{}
 			} else {
 				p.translateBt.Bounds = gfx.Rect{}
 				p.editBt.Bounds = gfx.Rect{}
 				if p.isItemPreviewableImage(sel) {
-					p.viewImgBt.Bounds = gfx.Rect{X: hx - 62, Y: p.prevCard.Y + 7, W: 62, H: 25}
-					hx = p.viewImgBt.Bounds.X - 4
+					placeHdrBtn(&p.viewImgBt)
 				} else {
 					p.viewImgBt.Bounds = gfx.Rect{}
 				}
@@ -1571,13 +1576,12 @@ func (p *clipPage) layout(area gfx.Rect) {
 				p.pinItemBt.Icon = icons.PinFilled
 				p.pinItemBt.Text = "已置顶"
 				p.pinItemBt.Active = true
-				p.pinItemBt.Bounds = gfx.Rect{X: hx - 68, Y: p.prevCard.Y + 7, W: 68, H: 25}
 			} else {
 				p.pinItemBt.Icon = icons.Pin
 				p.pinItemBt.Text = "置顶"
 				p.pinItemBt.Active = false
-				p.pinItemBt.Bounds = gfx.Rect{X: hx - 58, Y: p.prevCard.Y + 7, W: 58, H: 25}
 			}
+			placeHdrBtn(&p.pinItemBt)
 		} else {
 			p.copyBt.Bounds = gfx.Rect{}
 			p.translateBt.Bounds = gfx.Rect{}
@@ -1601,7 +1605,8 @@ func (p *clipPage) layout(area gfx.Rect) {
 			p.trBoxR = gfx.Rect{X: p.prevCard.X + 10, Y: trY, W: max(80, p.prevCard.W-20), H: trH}
 			p.closeTrBt.Bounds = gfx.Rect{X: p.trBoxR.Right() - 28, Y: p.trBoxR.Y + 5, W: 22, H: 22}
 			p.openTrBt.Bounds = gfx.Rect{X: p.closeTrBt.Bounds.X - 26, Y: p.trBoxR.Y + 5, W: 22, H: 22}
-			p.copyTrBt.Bounds = gfx.Rect{X: p.openTrBt.Bounds.X - 62, Y: p.trBoxR.Y + 4, W: 58, H: 24}
+			wCopyTr := uiLinkBtnWidth(&p.copyTrBt)
+			p.copyTrBt.Bounds = gfx.Rect{X: p.openTrBt.Bounds.X - 4 - wCopyTr, Y: p.trBoxR.Y + 4, W: wCopyTr, H: 24}
 			p.trResultEd.SetBounds(gfx.Rect{
 				X: p.trBoxR.X + 10,
 				Y: p.trBoxR.Y + 32,
@@ -1628,7 +1633,7 @@ func (p *clipPage) layout(area gfx.Rect) {
 			x := p.prevFoot.Right()
 			x -= 76
 			p.pasteBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 76, H: 30}
-			if sel, ok := p.selected(); ok && sel.Rich {
+			if sel, ok := p.selected(); ok && (sel.Rich || sel.Kind == cliphist.Files) {
 				x -= 114
 				p.pastePlainBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 108, H: 30}
 			} else {

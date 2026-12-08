@@ -669,6 +669,37 @@ func uiBtnWidth(b *widget.Button) float32 {
 	return max(48, w)
 }
 
+// uiLinkBtnWidth measures the exact tight pill width for a compact header ButtonLink
+// (7 DIP horizontal padding on each side, plus 14 DIP icon + 6 DIP gap when b.Icon != icons.None)
+// so neighboring header link buttons maintain identical visual spacing regardless of label length.
+func uiLinkBtnWidth(b *widget.Button) float32 {
+	if b == nil || b.Text == "" {
+		return 0
+	}
+	th := theme.Current()
+	var tw float32
+	if dev := host.Device(); dev != nil {
+		tw, _ = dev.MeasureText(b.Text, gfx.TextStyle{
+			Family: th.FontSans,
+			Size:   theme.BaseFontSize,
+			Weight: com.DWRITE_FONT_WEIGHT_MEDIUM,
+		}, 4096, 28)
+	} else {
+		for _, r := range b.Text {
+			if r > 127 {
+				tw += 13
+			} else {
+				tw += 7.5
+			}
+		}
+	}
+	w := float32(math.Ceil(float64(tw))) + 14
+	if b.Icon != icons.None {
+		w += 20
+	}
+	return w
+}
+
 func (p *formulaPage) layout(area gfx.Rect) {
 	y := area.Y
 	p.topBarR = gfx.Rect{X: area.X, Y: y, W: area.W, H: 32}
