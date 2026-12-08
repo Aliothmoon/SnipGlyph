@@ -25,6 +25,7 @@ import (
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/viewer"
 )
 
 // Action is something the user can trigger by hotkey or tray menu. Its value
@@ -164,9 +165,13 @@ type Options struct {
 	ConfigDir           string
 	DataDir             string
 	LogDir              string
-	StartupScriptInline string
-	StartupScriptFile   string
-	StartupPinFiles     []string
+	StartupScriptInline   string
+	StartupScriptFile     string
+	StartupPinFiles       []string
+	StartupViewOpen       bool
+	StartupViewFiles      []string
+	StartupViewFullscreen bool
+	StartupViewSlideshow  bool
 	// HistoryPath is the translation history database, ClipboardPath the
 	// clipboard history database.
 	HistoryPath   string
@@ -307,7 +312,7 @@ func Run(opts Options) error {
 			slog.Error("make unified workspace", "err", err)
 			return
 		}
-		if !opts.StartInBackground {
+		if !opts.StartInBackground && !opts.StartupViewOpen && len(opts.StartupViewFiles) == 0 {
 			a.workspace.OpenPage(ui.PageClipboard)
 		}
 		a.onStartupReady()
@@ -422,6 +427,7 @@ func (a *App) menu() []ui.MenuItem {
 		item(ScreenshotOCR),
 		item(ScreenshotTranslate),
 		item(MinimizeToTray),
+		{Text: i18n.Tr("打开看图器"), OnClick: func() { a.openViewerFiles(nil, viewer.OpenOptions{}) }},
 	}
 	if a.trayMin != nil {
 		if wins := a.trayMin.List(); len(wins) > 0 {

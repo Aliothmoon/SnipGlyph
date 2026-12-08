@@ -3,6 +3,7 @@
 package com
 
 import (
+	"unsafe"
 	"math"
 	"testing"
 	"unicode/utf16"
@@ -191,4 +192,136 @@ func TestDirectXDirect2DDirectWriteCOM(t *testing.T) {
 	}
 	dc.SetTarget(nil)
 	t.Logf("Rendered OK! text=%.1fx%.1f lines=%d gamma=%.2f compClock=%v", m.Width, m.Height, m.LineCount, gamma, HasCompositorClock())
+}
+
+func TestD2D1ViewerCapabilities(t *testing.T) {
+	d3d, d3dCtx, _, err := CreateD3D11Device(false)
+	if err != nil {
+		t.Skipf("no D3D11 device: %v", err)
+	}
+	defer Release(&d3dCtx)
+	defer Release(&d3d)
+
+	dxgi, err := d3d.QueryDXGIDevice()
+	if err != nil {
+		t.Fatalf("QueryDXGIDevice: %v", err)
+	}
+	defer Release(&dxgi)
+
+	factory, err := D2D1CreateFactory1(D2D1_FACTORY_TYPE_SINGLE_THREADED)
+	if err != nil {
+		t.Fatalf("CreateD2D1Factory1: %v", err)
+	}
+	defer Release(&factory)
+
+	dev, err := factory.CreateDevice(dxgi)
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	defer Release(&dev)
+
+	dc, err := dev.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+	if err != nil {
+		t.Fatalf("CreateDeviceContext: %v", err)
+	}
+	defer Release(&dc)
+
+	maxSz := dc.GetMaximumBitmapSize()
+	if maxSz < 2048 || maxSz > 65536 {
+		t.Fatalf("unexpected GetMaximumBitmapSize = %d", maxSz)
+	}
+
+	px := []byte{
+		255, 255, 255, 255, 200, 200, 200, 255,
+		200, 200, 200, 255, 255, 255, 255, 255,
+	}
+	props := D2D1_BITMAP_PROPERTIES1{
+		PixelFormat: D2D1_PIXEL_FORMAT{Format: DXGI_FORMAT_B8G8R8A8_UNORM, AlphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED},
+		DpiX:        96,
+		DpiY:        96,
+	}
+	bmp, err := dc.CreateBitmap1(D2D1_SIZE_U{Width: 2, Height: 2}, unsafe.Pointer(&px[0]), 8, &props)
+	if err != nil {
+		t.Fatalf("CreateBitmap1: %v", err)
+	}
+	defer Release(&bmp)
+
+	bbProps := D2D1_BITMAP_BRUSH_PROPERTIES1{
+		ExtendModeX:       D2D1_EXTEND_MODE_WRAP,
+		ExtendModeY:       D2D1_EXTEND_MODE_WRAP,
+		InterpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+	}
+	bProps := D2D1_BRUSH_PROPERTIES{Opacity: 1, Transform: MatrixIdentity()}
+	brush, err := dc.CreateBitmapBrush(bmp, &bbProps, &bProps)
+	if err != nil {
+		t.Fatalf("CreateBitmapBrush: %v", err)
+	}
+	defer Release(&brush)
+
+	cc, err := dc.CreateColorContext(D2D1_COLOR_SPACE_SRGB, nil)
+	if err != nil {
+		t.Fatalf("CreateColorContext(SRGB): %v", err)
+	}
+	defer Release(&cc)
+
+	cmm, err := dc.CreateEffect(&CLSID_D2D1ColorManagement)
+	if err != nil {
+		t.Fatalf("CreateEffect(ColorManagement): %v", err)
+	}
+	defer Release(&cmm)
+	cmm.SetInput(0, &bmp.ID2D1Image, true)
+	if hr := cmm.SetValuePtr(D2D1_COLORMANAGEMENT_PROP_SOURCE_COLOR_CONTEXT, uintptr(unsafe.Pointer(cc))); hr.Failed() {
+		t.Fatalf("ColorManagement SetSourceContext: %v", hr)
+	}
+	if hr := cmm.SetValuePtr(D2D1_COLORMANAGEMENT_PROP_DESTINATION_COLOR_CONTEXT, uintptr(unsafe.Pointer(cc))); hr.Failed() {
+		t.Fatalf("ColorManagement SetDestContext: %v", hr)
+	}
+	if hr := cmm.SetValueU32(D2D1_COLORMANAGEMENT_PROP_QUALITY, D2D1_COLORMANAGEMENT_QUALITY_BEST); hr.Failed() {
+		t.Fatalf("ColorManagement SetQuality: %v", hr)
+	}
+	cmmOut := cmm.GetOutput()
+	if cmmOut == nil {
+		t.Fatalf("ColorManagement GetOutput nil")
+	}
+	defer Release(&cmmOut)
+
+	cmEff, err := dc.CreateEffect(&CLSID_D2D1ColorMatrix)
+	if err != nil {
+		t.Fatalf("CreateEffect(ColorMatrix): %v", err)
+	}
+	defer Release(&cmEff)
+	cmEff.SetInput(0, &bmp.ID2D1Image, true)
+	mat := D2D1_MATRIX_5X4_F{M: [5][4]float32{
+		{1, 0, 0, 0},
+		{0, 1, 0, 0},
+		{0, 0, 1, 0},
+		{0, 0, 0, 1},
+		{0, 0, 0, 0},
+	}}
+	if hr := cmEff.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, unsafe.Pointer(&mat), uint32(unsafe.Sizeof(mat))); hr.Failed() {
+		t.Fatalf("ColorMatrix SetValue: %v", hr)
+	}
+	outImg := cmEff.GetOutput()
+	if outImg == nil {
+		t.Fatalf("ColorMatrix GetOutput returned nil")
+	}
+	defer Release(&outImg)
+
+	tProps := props
+	tProps.BitmapOptions = D2D1_BITMAP_OPTIONS_TARGET
+	target, err := dc.CreateBitmap1(D2D1_SIZE_U{Width: 16, Height: 16}, nil, 0, &tProps)
+	if err != nil {
+		t.Fatalf("CreateBitmap1(target): %v", err)
+	}
+	defer Release(&target)
+	dc.SetTarget(target)
+	dc.BeginDraw()
+	dst := D2D1_RECT_F{Left: 0, Top: 0, Right: 16, Bottom: 16}
+	dc.FillRectangleBrush(&dst, &brush.ID2D1Brush)
+	dc.DrawBitmap1(bmp, &dst, 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nil, nil)
+	dc.DrawImage(outImg, nil, nil, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER)
+	if hr := dc.EndDraw(); hr.Failed() {
+		t.Fatalf("EndDraw: %v", hr)
+	}
+	t.Logf("D2D1 Viewer Capabilities verified: MaxBitmapSize=%d", maxSz)
 }

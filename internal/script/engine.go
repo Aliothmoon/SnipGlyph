@@ -65,6 +65,7 @@ type Host interface {
 	PinFromClipboard()
 	PinFromFiles(paths []string)
 	PinSelectedFile()
+	OpenImageViewer(paths []string)
 	RestoreLastClosedPin()
 	CloseAllPin()
 	DestroyAllPin()
@@ -363,6 +364,24 @@ func (e *Engine) installGlobals() {
 			if e.host != nil {
 				e.host.PinSelectedFile()
 			}
+		},
+		"openViewer": func(call goja.FunctionCall) goja.Value {
+			if e.host == nil || len(call.Arguments) == 0 {
+				return goja.Undefined()
+			}
+			var paths []string
+			if exported := call.Argument(0).Export(); exported != nil {
+				switch v := exported.(type) {
+				case []any:
+					for _, x := range v {
+						paths = append(paths, fmt.Sprint(x))
+					}
+				case string:
+					paths = append(paths, v)
+				}
+			}
+			e.host.OpenImageViewer(paths)
+			return goja.Undefined()
 		},
 		"restoreLastClosedPin": func() {
 			if e.host != nil {

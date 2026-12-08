@@ -22,9 +22,14 @@ const PipeName = `\\.\pipe\SnipGlyph_ScriptIPC_v1`
 
 // IPCRequest is sent from a CLI invocation (`--pin-file`, `-r`, or `-f`) to the primary SnipGlyph instance.
 type IPCRequest struct {
-	PinFiles   []string `json:"pin_files,omitempty"`
-	InlineCode string   `json:"inline_code,omitempty"`
-	FilePath   string   `json:"file_path,omitempty"`
+	PinFiles       []string `json:"pin_files,omitempty"`
+	ViewFiles      []string `json:"view_files,omitempty"`
+	ViewOpen       bool     `json:"view_open,omitempty"`
+	ViewFullscreen bool     `json:"view_fullscreen,omitempty"`
+	ViewNewWindow  bool     `json:"view_new_window,omitempty"`
+	ViewSlideshow  bool     `json:"view_slideshow,omitempty"`
+	InlineCode     string   `json:"inline_code,omitempty"`
+	FilePath       string   `json:"file_path,omitempty"`
 }
 
 // IPCResponse is returned synchronously after the primary instance processes the request.

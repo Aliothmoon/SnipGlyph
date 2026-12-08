@@ -91,9 +91,15 @@ type WorkspaceOptions struct {
 	OnStitchSave      func(img *image.NRGBA, caps stitch.ExportCapabilities) string
 	OnOpenBBox        func(img *image.NRGBA, name string)
 	OnTestHWAccel     func() error
-	OnPrtScTakeover   func(enable bool) error
-	OnExplorerMenu    func(enable bool) error
-	OnToast           func(msg string)
+	OnPrtScTakeover         func(enable bool) error
+	OnExplorerMenu          func(enable bool) error
+	OnOpenViewer            func(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int)
+	OnOpenViewerFiles       func(paths []string)
+	OnRegisterViewerAssoc   func() error
+	OnUnregisterViewerAssoc func() error
+	OnOpenDefaultApps       func() error
+	ViewerAssocStatus       func() (registered bool, owned int, total int)
+	OnToast                 func(msg string)
 
 	// Tray-minimized background windows (Traymond-style)
 	TrayMin                 *traymin.Manager
@@ -542,35 +548,12 @@ func (ws *Workspace) OpenInBBox(img *image.NRGBA, name string) {
 	ws.OpenPage(PageBBox)
 }
 
-// OpenImageViewer launches SnipGlyph's built-in Image Viewer wired to Pin, Annotate, Save, Workbench, and BBox callbacks.
+// OpenImageViewer launches SnipGlyph's unified GPU Image Viewer wired to Pin, OCR, Translate, Annotate, Save, Workbench, and BBox callbacks.
 func (ws *Workspace) OpenImageViewer(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int) {
-	if ws.disposed {
+	if ws.disposed || ws.opts.OnOpenViewer == nil {
 		return
 	}
-	var onSave func(img *image.NRGBA)
-	if ws.opts.OnStitchSave != nil {
-		onSave = func(img *image.NRGBA) {
-			ws.opts.OnStitchSave(img, stitch.ExportCapabilities{
-				Width: img.Bounds().Dx(), Height: img.Bounds().Dy(),
-				CanCopyEdit: true, CanJPG: true,
-			})
-		}
-	}
-	_, _ = OpenImageViewer(ImageViewerOptions{
-		Title:      title,
-		Initial:    initial,
-		Gallery:    gallery,
-		InitialIdx: initialIdx,
-		OnPin:      ws.opts.OnStitchPin,
-		OnPinGIF:   ws.opts.OnPinGIF,
-		OnEdit:     ws.opts.OnStitchEdit,
-		OnSave:     onSave,
-		OnOpenBench: func(img *image.NRGBA, _ string) {
-			ws.OpenStitchImages(img)
-		},
-		OnOpenBBox: ws.opts.OnOpenBBox,
-		OnToast:    ws.opts.OnToast,
-	})
+	ws.opts.OnOpenViewer(initial, title, gallery, initialIdx)
 }
 
 // StitchView exposes the embedded stitching workbench for recovery checks.

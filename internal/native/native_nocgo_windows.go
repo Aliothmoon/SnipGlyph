@@ -57,3 +57,29 @@ func NewGIFEncoder(int, int, uint32) (*GIFEncoder, error)       { return nil, Er
 func (*GIFEncoder) AddFrameBGRA([]byte, uint32, uint32) error   { return ErrUnavailable }
 func (*GIFEncoder) Finish() ([]byte, error)                     { return nil, ErrUnavailable }
 func (*GIFEncoder) Abort()                                      {}
+
+func ProbeImage([]byte) (ImageMeta, []byte, error) {
+	return ImageMeta{}, nil, ErrUnavailable
+}
+
+func DecodeImageBGRA([]byte, uint32, uint32) (BGRAImage, ImageMeta, []byte, error) {
+	return BGRAImage{}, ImageMeta{}, nil, ErrUnavailable
+}
+
+type AnimDecoder struct{ Info AnimInfo }
+
+func OpenAnim([]byte) (*AnimDecoder, error)        { return nil, ErrUnavailable }
+func (*AnimDecoder) NextFrame() (AnimFrame, error) { return AnimFrame{}, ErrUnavailable }
+func (*AnimDecoder) Seek(int) (AnimFrame, error)   { return AnimFrame{}, ErrUnavailable }
+func (*AnimDecoder) Close()                        {}
+
+type SVGDocument struct {
+	Width  float32
+	Height float32
+}
+
+func OpenSVG([]byte) (*SVGDocument, error)                                                 { return nil, ErrUnavailable }
+func (*SVGDocument) RenderViewport(int, int, float32, float32, float32) (BGRAImage, error) { return BGRAImage{}, ErrUnavailable }
+func (*SVGDocument) Close()                                                                {}
+
+func ApplyICCBGRA([]byte, []byte, []byte) ([]byte, error) { return nil, ErrUnavailable }

@@ -125,6 +125,52 @@ type TrayMinSettings struct {
 	LivePreview bool `json:"live_preview"`
 }
 
+// ViewerSettings configures the built-in Fluent 2 GPU Image Viewer.
+type ViewerSettings struct {
+	MultiWindow          bool    `json:"multi_window"`
+	DefaultZoomMode      string  `json:"default_zoom_mode"`
+	FreePan              bool    `json:"free_pan"`
+	NearestThreshold     float32 `json:"nearest_threshold"`
+	CheckerMode          int     `json:"checker_mode"`
+	CheckerSize          int     `json:"checker_size"`
+	CacheMemoryMB        int     `json:"cache_memory_mb"`
+	ShowToolbar          bool    `json:"show_toolbar"`
+	ShowFilmstrip        bool    `json:"show_filmstrip"`
+	ShowStatusBar        bool    `json:"show_status_bar"`
+	WatchDirectory       bool    `json:"watch_directory"`
+	ColorManagement      bool    `json:"color_management"`
+	WheelAction          string  `json:"wheel_action"`
+	SortField            string  `json:"sort_field"`
+	SortDesc             bool    `json:"sort_desc"`
+	SlideshowIntervalSec int     `json:"slideshow_interval_sec"`
+	WindowWidth          int     `json:"window_width"`
+	WindowHeight         int     `json:"window_height"`
+}
+
+// DefaultViewerSettings returns the recommended Image Viewer defaults.
+func DefaultViewerSettings() ViewerSettings {
+	return ViewerSettings{
+		MultiWindow:          false,
+		DefaultZoomMode:      "auto",
+		FreePan:              true,
+		NearestThreshold:     2.0,
+		CheckerMode:          1,
+		CheckerSize:          10,
+		CacheMemoryMB:        256,
+		ShowToolbar:          true,
+		ShowFilmstrip:        true,
+		ShowStatusBar:        true,
+		WatchDirectory:       true,
+		ColorManagement:      true,
+		WheelAction:          "zoom",
+		SortField:            "name",
+		SortDesc:             false,
+		SlideshowIntervalSec: 4,
+		WindowWidth:          1080,
+		WindowHeight:         740,
+	}
+}
+
 // SuiteConfig aggregates all extended feature settings under `config.json`'s `suite` key.
 type SuiteConfig struct {
 	Capture               CaptureSettings   `json:"capture"`
@@ -143,6 +189,7 @@ type SuiteConfig struct {
 	PrtScTakeover         bool              `json:"prtsc_takeover"`
 	ExplorerContextMenu   bool              `json:"explorer_context_menu"`
 	TrayMin               TrayMinSettings   `json:"tray_min"`
+	Viewer                ViewerSettings    `json:"viewer"`
 }
 
 // DefaultSuiteConfig constructs the full SnipGlyph default configuration tree.
@@ -204,6 +251,7 @@ func DefaultSuiteConfig() SuiteConfig {
 		TrayMin: TrayMinSettings{
 			LivePreview: true,
 		},
+		Viewer: DefaultViewerSettings(),
 	}
 }
 
@@ -227,7 +275,7 @@ func DefaultPinMouseBindings() []PinMouseBinding {
 	}
 }
 
-// BuiltInShortcutTabs lists all 8 Built-In Shortcut tabs in exact order.
+// BuiltInShortcutTabs lists all 9 Built-In Shortcut tabs in exact order.
 var BuiltInShortcutTabs = []string{
 	"截图与贴图",
 	"截图",
@@ -237,6 +285,7 @@ var BuiltInShortcutTabs = []string{
 	"动态贴图",
 	"文本贴图",
 	"窗口贴图",
+	"看图器",
 }
 
 // DefaultBuiltInShortcuts returns all implemented, rebindable built-in shortcuts across the 8 tabs.
@@ -247,6 +296,7 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 	}
 	t0, t1, t2, t3 := BuiltInShortcutTabs[0], BuiltInShortcutTabs[1], BuiltInShortcutTabs[2], BuiltInShortcutTabs[3]
 	t4, t5, t6, t7 := BuiltInShortcutTabs[4], BuiltInShortcutTabs[5], BuiltInShortcutTabs[6], BuiltInShortcutTabs[7]
+	t8 := BuiltInShortcutTabs[8]
 
 	return []BuiltInShortcut{
 		// Tab 1: 截图与贴图
@@ -357,6 +407,48 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 
 		// Tab 8: 窗口贴图
 		mk(t7, "winpin.freeze", "冻结转为静态图像贴图", "P"),
+
+		// Tab 9: 看图器（独立窗口作用域，不与截图/贴图冲突）
+		mk(t8, "viewer.prev", "上一张图像", "Left"),
+		mk(t8, "viewer.prev_page", "上一张（翻页）", "PageUp"),
+		mk(t8, "viewer.next", "下一张图像", "Right"),
+		mk(t8, "viewer.next_page", "下一张（翻页）", "PageDown"),
+		mk(t8, "viewer.first", "跳转到第一张", "Home"),
+		mk(t8, "viewer.last", "跳转到最后一张", "End"),
+		mk(t8, "viewer.zoom_in", "放大视图", "+"),
+		mk(t8, "viewer.zoom_out", "缩小视图", "-"),
+		mk(t8, "viewer.zoom_fit", "缩放适应窗口", "0"),
+		mk(t8, "viewer.zoom_actual", "实际像素 (1:1)", "1"),
+		mk(t8, "viewer.rotate_cw", "顺时针旋转 90°", "R"),
+		mk(t8, "viewer.rotate_ccw", "逆时针旋转 90°", "Shift+R"),
+		mk(t8, "viewer.flip_h", "水平翻转", "H"),
+		mk(t8, "viewer.flip_v", "垂直翻转", "V"),
+		mk(t8, "viewer.checker", "切换透明棋盘格", "B"),
+		mk(t8, "viewer.invert", "反色滤镜", "Ctrl+I"),
+		mk(t8, "viewer.info", "图像信息与 EXIF", "I"),
+		mk(t8, "viewer.filmstrip", "显示/隐藏底部缩略图", "F"),
+		mk(t8, "viewer.window_fit", "窗口自适应图像", "F9"),
+		mk(t8, "viewer.frameless", "无边框极简模式", "F10"),
+		mk(t8, "viewer.fullscreen", "全屏沉浸模式", "F11"),
+		mk(t8, "viewer.slideshow", "幻灯片放映", "F12"),
+		mk(t8, "viewer.topmost", "窗口置顶", "Ctrl+T"),
+		mk(t8, "viewer.copy_image", "复制像素图像", "Ctrl+C"),
+		mk(t8, "viewer.copy_file", "复制文件", "Ctrl+Shift+C"),
+		mk(t8, "viewer.copy_path", "复制文件路径", "Ctrl+Alt+C"),
+		mk(t8, "viewer.cut_file", "剪切文件", "Ctrl+X"),
+		mk(t8, "viewer.paste", "粘贴剪贴板图像", "Ctrl+V"),
+		mk(t8, "viewer.open", "打开图像文件", "Ctrl+O"),
+		mk(t8, "viewer.save", "另存为", "Ctrl+S"),
+		mk(t8, "viewer.print", "打印图像", "Ctrl+P"),
+		mk(t8, "viewer.rename", "重命名文件", "F2"),
+		mk(t8, "viewer.properties", "系统文件属性", "Alt+Enter"),
+		mk(t8, "viewer.delete", "删除到回收站", "Delete"),
+		mk(t8, "viewer.delete_perm", "永久删除文件", "Shift+Delete"),
+		mk(t8, "viewer.pin", "置顶贴图", "P"),
+		mk(t8, "viewer.ocr", "OCR 文字识别", "O"),
+		mk(t8, "viewer.translate", "图像翻译", "T"),
+		mk(t8, "viewer.edit", "标注编辑", "E"),
+		mk(t8, "viewer.copy_color", "复制像素色值", "K"),
 	}
 }
 
@@ -394,6 +486,7 @@ func DetectShortcutConflicts(list []BuiltInShortcut) []ShortcutConflict {
 	// Map tab -> normalized key -> items.
 	byTab := make(map[string]map[string][]BuiltInShortcut)
 	sharedTab := BuiltInShortcutTabs[0]
+	viewerTab := BuiltInShortcutTabs[len(BuiltInShortcutTabs)-1]
 	for _, s := range list {
 		k := strings.ToLower(strings.TrimSpace(s.Binding))
 		if k == "" {
@@ -409,7 +502,7 @@ func DetectShortcutConflicts(list []BuiltInShortcut) []ShortcutConflict {
 	for tab, m := range byTab {
 		for k, items := range m {
 			combined := append([]BuiltInShortcut(nil), items...)
-			if tab != sharedTab {
+			if tab != sharedTab && tab != viewerTab {
 				if sharedItems, ok := byTab[sharedTab][k]; ok {
 					combined = append(combined, sharedItems...)
 				}

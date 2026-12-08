@@ -21,6 +21,7 @@ import (
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/viewer"
 )
 
 // runName is the program's value under the Run key.
@@ -102,9 +103,24 @@ func (a *App) ensureWorkspace() error {
 		},
 		OnStitchSave:      func(img *image.NRGBA, _ stitch.ExportCapabilities) string { a.openModernSave(img); return "" },
 		OnTestHWAccel:     recorder.TestHardwareAccel,
-		OnPrtScTakeover:   hook.SetPrtScTakeover,
-		OnExplorerMenu:    func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },
-		OnToast:           func(msg string) { toast.Show(msg, image.Rectangle{}) },
+		OnPrtScTakeover:         hook.SetPrtScTakeover,
+		OnExplorerMenu:          func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },
+		OnOpenViewer:            a.openViewerMemory,
+		OnOpenViewerFiles:       func(paths []string) { a.openViewerFiles(paths, viewer.OpenOptions{}) },
+		OnRegisterViewerAssoc: func() error {
+			if err := hook.RegisterImageViewerAssociations(a.opts.Exe, nil); err != nil {
+				return err
+			}
+			return hook.OpenDefaultAppsSettings()
+		},
+		OnUnregisterViewerAssoc: func() error { return hook.UnregisterImageViewerAssociations(nil) },
+		OnOpenDefaultApps:       hook.OpenDefaultAppsSettings,
+		ViewerAssocStatus: func() (bool, int, int) {
+			reg := hook.IsImageViewerRegistered()
+			owned, total := hook.QueryDefaultAssociationCount(nil)
+			return reg, owned, total
+		},
+		OnToast: func(msg string) { toast.Show(msg, image.Rectangle{}) },
 		TrayMin:           a.trayMin,
 		OnPinLiveWindow:   a.pinLiveTrayWindow,
 		OnToggleTrayLivePreview: func(on bool) {

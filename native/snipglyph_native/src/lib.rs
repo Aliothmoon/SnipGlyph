@@ -1,6 +1,7 @@
 mod barcode;
 mod codec;
 mod html;
+mod imgcodec;
 mod math;
 mod svg;
 
@@ -524,6 +525,241 @@ pub unsafe extern "C" fn sg_gif_finish(
 #[unsafe(no_mangle)]
 pub extern "C" fn sg_gif_abort(handle: u64) -> i32 {
     run_ffi(|| codec::gif_abort(handle))
+}
+
+// ---------- Unified Image Codec, Streaming Animation, Vector SVG & ICC ----------
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_img_probe(
+    data_ptr: *const u8,
+    data_len: usize,
+    out_meta_ptr: *mut *mut u8,
+    out_meta_len: *mut usize,
+    out_icc_ptr: *mut *mut u8,
+    out_icc_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        let data = read_bytes(data_ptr, data_len)?;
+        let (meta, icc) = imgcodec::probe_image(data)?;
+        let json = serde_json::to_vec(&meta).map_err(|e| format!("serialize meta: {e}"))?;
+        if write_out_bytes(json, out_meta_ptr, out_meta_len) != SG_OK {
+            return Err("failed to write probe meta".to_string());
+        }
+        if !out_icc_ptr.is_null() && !out_icc_len.is_null() {
+            if icc.is_empty() {
+                *out_icc_ptr = std::ptr::null_mut();
+                *out_icc_len = 0;
+            } else if write_out_bytes(icc, out_icc_ptr, out_icc_len) != SG_OK {
+                return Err("failed to write icc".to_string());
+            }
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_img_decode_bgra(
+    data_ptr: *const u8,
+    data_len: usize,
+    max_dim: u32,
+    frame_idx: u32,
+    out_w: *mut u32,
+    out_h: *mut u32,
+    out_px_ptr: *mut *mut u8,
+    out_px_len: *mut usize,
+    out_meta_ptr: *mut *mut u8,
+    out_meta_len: *mut usize,
+    out_icc_ptr: *mut *mut u8,
+    out_icc_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        if out_w.is_null() || out_h.is_null() {
+            return Err("null out dimensions".to_string());
+        }
+        let data = read_bytes(data_ptr, data_len)?;
+        let (w, h, px, meta, icc) = imgcodec::decode_image_bgra(data, max_dim, frame_idx)?;
+        *out_w = w;
+        *out_h = h;
+        if write_out_bytes(px, out_px_ptr, out_px_len) != SG_OK {
+            return Err("failed to write decoded pixels".to_string());
+        }
+        if !out_meta_ptr.is_null() && !out_meta_len.is_null() {
+            let json = serde_json::to_vec(&meta).map_err(|e| format!("serialize meta: {e}"))?;
+            if write_out_bytes(json, out_meta_ptr, out_meta_len) != SG_OK {
+                return Err("failed to write decoded meta".to_string());
+            }
+        }
+        if !out_icc_ptr.is_null() && !out_icc_len.is_null() {
+            if icc.is_empty() {
+                *out_icc_ptr = std::ptr::null_mut();
+                *out_icc_len = 0;
+            } else if write_out_bytes(icc, out_icc_ptr, out_icc_len) != SG_OK {
+                return Err("failed to write decoded icc".to_string());
+            }
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_anim_open(
+    data_ptr: *const u8,
+    data_len: usize,
+    out_handle: *mut u64,
+    out_info_ptr: *mut *mut u8,
+    out_info_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        if out_handle.is_null() {
+            return Err("null out_handle".to_string());
+        }
+        let data = read_bytes(data_ptr, data_len)?;
+        let (h, info) = imgcodec::anim_open(data)?;
+        *out_handle = h;
+        let json = serde_json::to_vec(&info).map_err(|e| format!("serialize anim info: {e}"))?;
+        if write_out_bytes(json, out_info_ptr, out_info_len) != SG_OK {
+            return Err("failed to write anim info".to_string());
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_anim_next_frame(
+    handle: u64,
+    out_w: *mut u32,
+    out_h: *mut u32,
+    out_delay_ms: *mut u32,
+    out_frame_idx: *mut u32,
+    out_px_ptr: *mut *mut u8,
+    out_px_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        if out_w.is_null() || out_h.is_null() || out_delay_ms.is_null() || out_frame_idx.is_null() {
+            return Err("null anim frame out ptr".to_string());
+        }
+        let (w, h, delay, idx, px) = imgcodec::anim_next_frame(handle)?;
+        *out_w = w;
+        *out_h = h;
+        *out_delay_ms = delay;
+        *out_frame_idx = idx;
+        if write_out_bytes(px, out_px_ptr, out_px_len) != SG_OK {
+            return Err("failed to write anim frame".to_string());
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_anim_seek(
+    handle: u64,
+    frame_idx: u32,
+    out_w: *mut u32,
+    out_h: *mut u32,
+    out_delay_ms: *mut u32,
+    out_frame_idx: *mut u32,
+    out_px_ptr: *mut *mut u8,
+    out_px_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        if out_w.is_null() || out_h.is_null() || out_delay_ms.is_null() || out_frame_idx.is_null() {
+            return Err("null anim seek out ptr".to_string());
+        }
+        let (w, h, delay, idx, px) = imgcodec::anim_seek(handle, frame_idx)?;
+        *out_w = w;
+        *out_h = h;
+        *out_delay_ms = delay;
+        *out_frame_idx = idx;
+        if write_out_bytes(px, out_px_ptr, out_px_len) != SG_OK {
+            return Err("failed to write sought frame".to_string());
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sg_anim_close(handle: u64) -> i32 {
+    run_ffi(|| imgcodec::anim_close(handle))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_svg_open(
+    svg_ptr: *const u8,
+    svg_len: usize,
+    out_handle: *mut u64,
+    out_w: *mut f32,
+    out_h: *mut f32,
+) -> i32 {
+    run_ffi(|| unsafe {
+        if out_handle.is_null() || out_w.is_null() || out_h.is_null() {
+            return Err("null svg open out ptr".to_string());
+        }
+        let data = read_bytes(svg_ptr, svg_len)?;
+        let (h, w, hh) = svg::svg_open(data)?;
+        *out_handle = h;
+        *out_w = w;
+        *out_h = hh;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_svg_render_viewport(
+    handle: u64,
+    out_w: u32,
+    out_h: u32,
+    tx: f32,
+    ty: f32,
+    scale: f32,
+    res_w: *mut u32,
+    res_h: *mut u32,
+    out_px_ptr: *mut *mut u8,
+    out_px_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        if res_w.is_null() || res_h.is_null() {
+            return Err("null svg render out dims".to_string());
+        }
+        let (w, h, px) = svg::svg_render_viewport(handle, out_w, out_h, tx, ty, scale)?;
+        *res_w = w;
+        *res_h = h;
+        if write_out_bytes(px, out_px_ptr, out_px_len) != SG_OK {
+            return Err("failed to write svg viewport".to_string());
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sg_svg_close(handle: u64) -> i32 {
+    run_ffi(|| svg::svg_close(handle))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_apply_icc_bgra(
+    bgra_ptr: *const u8,
+    bgra_len: usize,
+    src_icc_ptr: *const u8,
+    src_icc_len: usize,
+    dst_icc_ptr: *const u8,
+    dst_icc_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        let bgra = read_bytes(bgra_ptr, bgra_len)?;
+        let src_icc = read_bytes(src_icc_ptr, src_icc_len)?;
+        let dst_icc = if dst_icc_ptr.is_null() || dst_icc_len == 0 {
+            None
+        } else {
+            Some(read_bytes(dst_icc_ptr, dst_icc_len)?)
+        };
+        let mapped = imgcodec::apply_icc_bgra(bgra, src_icc, dst_icc)?;
+        if write_out_bytes(mapped, out_ptr, out_len) != SG_OK {
+            return Err("failed to write icc bgra".to_string());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

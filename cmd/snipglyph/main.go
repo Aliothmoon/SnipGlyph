@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	
 	"golang.org/x/sys/windows"
 
@@ -37,6 +38,10 @@ const (
 	portableFlag   = "--portable"
 	backgroundFlag = "--background"
 	pinFileFlag    = "--pin-file"
+	viewFlag       = "--view"
+	fullscreenFlag = "--fullscreen"
+	newWindowFlag  = "--new-window"
+	slideshowFlag  = "--slideshow"
 )
 
 func main() {
@@ -47,37 +52,51 @@ func main() {
 		}
 		os.Exit(runWorker(os.Args[2], customDir))
 	}
-	portable := false
-	background := false
-	var scriptInline, scriptFile string
-	var pinFiles []string
+	var cli cliArgs
 	for i := 1; i < len(os.Args); i++ {
 		arg := os.Args[i]
 		switch arg {
 		case portableFlag, "-portable":
-			portable = true
+			cli.portable = true
 		case backgroundFlag, "-background", "--silent", "-silent":
-			background = true
+			cli.background = true
 		case pinFileFlag:
 			if i+1 < len(os.Args) {
 				i++
 				if os.Args[i] != "" {
-					pinFiles = append(pinFiles, os.Args[i])
+					cli.pinFiles = append(cli.pinFiles, os.Args[i])
 				}
 			}
+		case viewFlag, "-view":
+			cli.viewOpen = true
+			if i+1 < len(os.Args) && os.Args[i+1] != "" && !strings.HasPrefix(os.Args[i+1], "-") {
+				i++
+				cli.viewFiles = append(cli.viewFiles, os.Args[i])
+			}
+		case fullscreenFlag, "-fullscreen":
+			cli.viewFullscreen = true
+		case newWindowFlag, "-new-window":
+			cli.viewNewWindow = true
+		case slideshowFlag, "-slideshow":
+			cli.viewSlideshow = true
 		case "-r", "--run":
 			if i+1 < len(os.Args) {
 				i++
-				scriptInline = os.Args[i]
+				cli.scriptInline = os.Args[i]
 			}
 		case "-f", "--file":
 			if i+1 < len(os.Args) {
 				i++
-				scriptFile = os.Args[i]
+				cli.scriptFile = os.Args[i]
+			}
+		default:
+			if arg != "" && !strings.HasPrefix(arg, "-") {
+				cli.viewOpen = true
+				cli.viewFiles = append(cli.viewFiles, arg)
 			}
 		}
 	}
-	os.Exit(run(portable, background, scriptInline, scriptFile, pinFiles))
+	os.Exit(run(cli))
 }
 
 // runWorker serves OCR over stdin/stdout; logs go to stderr, which the
@@ -94,22 +113,50 @@ func runWorker(cacheDir, customDir string) int {
 	return 0
 }
 
-func run(forcePortable, background bool, scriptInline, scriptFile string, pinFiles []string) int {
+type cliArgs struct {
+	portable       bool
+	background     bool
+	scriptInline   string
+	scriptFile     string
+	pinFiles       []string
+	viewOpen       bool
+	viewFiles      []string
+	viewFullscreen bool
+	viewNewWindow  bool
+	viewSlideshow  bool
+}
+
+func run(cli cliArgs) int {
+	forcePortable := cli.portable
+	background := cli.background
 	i18n.Set(i18n.Auto)
 	tr := i18n.Current()
 
 	release, err := instance.Acquire("SnipGlyph")
 	if errors.Is(err, instance.ErrRunning) {
-		// Forward structured --pin-file or CLI -r / -f requests over Named Pipe IPC.
-		if len(pinFiles) > 0 {
-			resp, ipcErr := script.SendIPCRequest(script.IPCRequest{PinFiles: pinFiles})
+		// Forward structured --view, --pin-file, or CLI -r / -f requests over Named Pipe IPC.
+		if cli.viewOpen || len(cli.viewFiles) > 0 {
+			resp, ipcErr := script.SendIPCRequest(script.IPCRequest{
+				ViewFiles:      cli.viewFiles,
+				ViewOpen:       true,
+				ViewFullscreen: cli.viewFullscreen,
+				ViewNewWindow:  cli.viewNewWindow,
+				ViewSlideshow:  cli.viewSlideshow,
+			})
 			if ipcErr != nil || !resp.OK {
 				return 1
 			}
 			return 0
 		}
-		if scriptInline != "" || scriptFile != "" {
-			resp, ipcErr := script.SendIPCRequest(script.IPCRequest{InlineCode: scriptInline, FilePath: scriptFile})
+		if len(cli.pinFiles) > 0 {
+			resp, ipcErr := script.SendIPCRequest(script.IPCRequest{PinFiles: cli.pinFiles})
+			if ipcErr != nil || !resp.OK {
+				return 1
+			}
+			return 0
+		}
+		if cli.scriptInline != "" || cli.scriptFile != "" {
+			resp, ipcErr := script.SendIPCRequest(script.IPCRequest{InlineCode: cli.scriptInline, FilePath: cli.scriptFile})
 			if ipcErr != nil || !resp.OK {
 				return 1
 			}
@@ -160,9 +207,13 @@ func run(forcePortable, background bool, scriptInline, scriptFile string, pinFil
 		ConfigDir:           paths.ConfigDir,
 		DataDir:             paths.DataDir,
 		LogDir:              paths.LogDir,
-		StartupScriptInline: scriptInline,
-		StartupScriptFile:   scriptFile,
-		StartupPinFiles:     pinFiles,
+		StartupScriptInline:   cli.scriptInline,
+		StartupScriptFile:     cli.scriptFile,
+		StartupPinFiles:       cli.pinFiles,
+		StartupViewOpen:       cli.viewOpen,
+		StartupViewFiles:      cli.viewFiles,
+		StartupViewFullscreen: cli.viewFullscreen,
+		StartupViewSlideshow:  cli.viewSlideshow,
 		HistoryPath:   filepath.Join(paths.DataDir, history.FileName),
 		ClipboardPath: filepath.Join(paths.DataDir, cliphist.FileName),
 		Exe:           exe,

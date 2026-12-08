@@ -35,9 +35,22 @@ resvg = "0.50.0"
 # 20+ industrial barcodes & QR decoding (Apache-2.0, trimmed of heavy image/rav1e features)
 rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "full_barcode_format_support", "multi_barcode_readers"] }
 
-# Permissive WebP & Animated GIF encoding (Apache-2.0 / MIT)
+# Permissive multi-format image decoding, animation, metadata & color management
 image-webp = "0.2.5"
 gif = "0.14.2"
+png = "0.18.1"
+flate2 = "1"
+zune-jpeg = "0.5.15"
+zune-png = "0.5.2"
+moxcms = "0.8.1"
+kamadak-exif = "0.6.2"
+jxl-oxide = { version = "0.12.6", default-features = false, features = ["rayon"] }
+psd = "0.3.5"
+tiff = "0.11.3"
+imagesize = "0.15.0"
+avif-parse = "2.1.0"
+rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "ico", "tiff", "tga", "qoi", "dds", "hdr", "pnm"] }
 
 # Utilities
 serde = { version = "1", features = ["derive"] }
@@ -73,4 +86,19 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.zune-png]
+opt-level = 3
+
+[profile.release.package.jxl-oxide]
+opt-level = 3
+
+[profile.release.package.rav1d]
+opt-level = 3
+
+[profile.release.package.moxcms]
 opt-level = 3

@@ -17,10 +17,15 @@ const (
 	VKMenu      uint32 = 0x12
 	VKEscape    uint32 = 0x1B
 	VKSpace     uint32 = 0x20
+	VKPageUp    uint32 = 0x21
+	VKPageDown  uint32 = 0x22
+	VKEnd       uint32 = 0x23
+	VKHome      uint32 = 0x24
 	VKLeft      uint32 = 0x25
 	VKUp        uint32 = 0x26
 	VKRight     uint32 = 0x27
 	VKDown      uint32 = 0x28
+	VKInsert    uint32 = 0x2D
 	VKDelete    uint32 = 0x2E
 	VKNumpad0   uint32 = 0x60
 	VKNumpad9   uint32 = 0x69
@@ -29,13 +34,17 @@ const (
 	VKDecimal   uint32 = 0x6E
 	VKF1        uint32 = 0x70
 	VKF24       uint32 = 0x87
+	VKOEM1      uint32 = 0xBA // ; :
 	VKOEMPlus   uint32 = 0xBB
 	VKOEMComma  uint32 = 0xBC
 	VKOEMMinus  uint32 = 0xBD
 	VKOEMPeriod uint32 = 0xBE
+	VKOEM2      uint32 = 0xBF // / ?
 	VKOEM3      uint32 = 0xC0 // ` ~
 	VKOEM4      uint32 = 0xDB // [ {
+	VKOEM5      uint32 = 0xDC // \ |
 	VKOEM6      uint32 = 0xDD // ] }
+	VKOEM7      uint32 = 0xDE // ' "
 )
 
 // KeyCombo represents one parsed keyboard shortcut combination.
@@ -154,6 +163,14 @@ func parseKeyToken(lower string) (uint32, bool) {
 			return VKOEM4, true
 		case ']':
 			return VKOEM6, true
+		case ';':
+			return VKOEM1, true
+		case '/':
+			return VKOEM2, true
+		case '\\':
+			return VKOEM5, true
+		case '\'':
+			return VKOEM7, true
 		}
 	}
 	if strings.HasPrefix(lower, "f") && len(lower) >= 2 && len(lower) <= 3 {
@@ -170,6 +187,16 @@ func parseKeyToken(lower string) (uint32, bool) {
 		return VKSpace, true
 	case "tab":
 		return VKTab, true
+	case "home":
+		return VKHome, true
+	case "end":
+		return VKEnd, true
+	case "pageup", "pgup":
+		return VKPageUp, true
+	case "pagedown", "pgdn":
+		return VKPageDown, true
+	case "ins", "insert":
+		return VKInsert, true
 	case "del", "delete":
 		return VKDelete, true
 	case "back", "backspace":
@@ -304,7 +331,7 @@ func ParseMouseGesture(raw string) (MouseGesture, bool) {
 			}
 		}
 		switch lower {
-		case "wheel", "left", "doubleleft", "middle", "right", "leftdrag", "rightdrag":
+		case "wheel", "left", "doubleleft", "middle", "right", "leftdrag", "rightdrag", "x1", "x2":
 			mg.Trigger = lower
 		default:
 			return MouseGesture{}, false

@@ -78,6 +78,8 @@ const (
 	ButtonLeft
 	ButtonRight
 	ButtonMiddle
+	ButtonX1
+	ButtonX2
 )
 
 // EventKind categorizes window input & lifecycle events.
@@ -179,6 +181,11 @@ type Window struct {
 	opaqueBg    gfx.Color
 	fade        windowFade
 	destroyRan  bool
+
+	fullscreen    bool
+	fsSavedBounds image.Rectangle
+	fsSavedMax    bool
+	fsSavedRound  RoundMode
 }
 
 const (
@@ -520,6 +527,74 @@ func (w *Window) renderFrame(now time.Time) (keepAnimating, deviceLost bool) {
 		slog.Warn("end frame", "err", err)
 	}
 	return keepAnimating, lost
+}
+
+// SetTitle updates the native Win32 window title (taskbar / Alt+Tab label).
+func (w *Window) SetTitle(title string) {
+	if w == nil || w.closed || w.hwnd == 0 {
+		return
+	}
+	w.cfg.Title = title
+	if p, err := windows.UTF16PtrFromString(title); err == nil {
+		winapi.SetWindowTextW.Call(w.hwnd, uintptr(unsafe.Pointer(p)))
+	}
+}
+
+func (w *Window) IsFullscreen() bool {
+	return w != nil && w.fullscreen
+}
+
+// SetFullscreen toggles true borderless monitor fullscreen while preserving and restoring
+// the previous windowed bounds, maximized state, and Win11 rounded corners cleanly.
+func (w *Window) SetFullscreen(on bool) {
+	if w == nil || w.closed || w.hwnd == 0 || w.fullscreen == on {
+		return
+	}
+	if on {
+		w.fsSavedMax = w.maximized
+		w.fsSavedRound = w.cfg.Round
+		if !w.maximized {
+			w.fsSavedBounds = w.BoundsPx()
+		}
+		w.fullscreen = true
+		if w.maximized {
+			winapi.ShowWindow.Call(w.hwnd, swRestore)
+			w.maximized = false
+		}
+		mon, _ := MonitorBoundsForWindow(w.hwnd)
+		w.transparent = ApplyChrome(w.hwnd, w.cfg.Dark, w.cfg.Backdrop, RoundNone, true)
+		if !mon.Empty() {
+			z := uintptr(0)
+			flags := uintptr(swpNoZOrder | swpFrameChanged)
+			if w.cfg.TopMost {
+				z = hwndTopMost
+				flags = swpFrameChanged
+			}
+			winapi.SetWindowPos.Call(
+				w.hwnd, z,
+				uintptr(mon.Min.X), uintptr(mon.Min.Y),
+				uintptr(mon.Dx()), uintptr(mon.Dy()),
+				flags,
+			)
+		}
+		w.Invalidate()
+		return
+	}
+	w.fullscreen = false
+	w.cfg.Round = w.fsSavedRound
+	w.transparent = ApplyChrome(w.hwnd, w.cfg.Dark, w.cfg.Backdrop, w.cfg.Round, w.fsSavedMax)
+	if !w.fsSavedBounds.Empty() {
+		winapi.SetWindowPos.Call(
+			w.hwnd, 0,
+			uintptr(w.fsSavedBounds.Min.X), uintptr(w.fsSavedBounds.Min.Y),
+			uintptr(w.fsSavedBounds.Dx()), uintptr(w.fsSavedBounds.Dy()),
+			swpNoZOrder|swpFrameChanged,
+		)
+	}
+	if w.fsSavedMax {
+		winapi.ShowWindow.Call(w.hwnd, swShowMaximized)
+	}
+	w.Invalidate()
 }
 
 func (w *Window) SetPosition(xPx, yPx int) {
@@ -864,8 +939,8 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			winapi.ScreenToClient.
 				Call(hwnd, uintptr(unsafe.Pointer(&pt)))
 			xDIP, yDIP := w.toDIP(pt.X), w.toDIP(pt.Y)
-			// Resize border hit-test when resizable and not maximized.
-			if w.cfg.Resizable && !w.maximized {
+			// Resize border hit-test when resizable and neither maximized nor fullscreen.
+			if w.cfg.Resizable && !w.maximized && !w.fullscreen {
 				edge := w.cfg.ResizeEdgeDIP
 				if edge <= 0 {
 					edge = 6
@@ -1007,6 +1082,20 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case wmMButtonUp:
 		w.emit(Event{Kind: EventMouseUp, Button: ButtonMiddle, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
 		return 0
+	case 0x020B: // WM_XBUTTONDOWN
+		btn := ButtonX1
+		if ((wp >> 16) & 0xFFFF) == 2 {
+			btn = ButtonX2
+		}
+		w.emit(Event{Kind: EventMouseDown, Button: btn, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
+		return 1
+	case 0x020C: // WM_XBUTTONUP
+		btn := ButtonX1
+		if ((wp >> 16) & 0xFFFF) == 2 {
+			btn = ButtonX2
+		}
+		w.emit(Event{Kind: EventMouseUp, Button: btn, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
+		return 1
 
 	case wmMouseWheel, wmMouseHWheel:
 		pt := pointW{X: signedLoWord(lp), Y: signedHiWord(lp)}

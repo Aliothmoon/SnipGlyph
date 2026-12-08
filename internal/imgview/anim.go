@@ -1,0 +1,345 @@
+//go:build windows
+
+package imgview
+
+import (
+	"sync"
+	"time"
+
+	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/imgcodec"
+)
+
+const animRingSize = 4
+
+// AnimPlayer drives streaming, zero-allocation GPU playback for GIF, animated WebP, APNG, and JXL.
+// Frames are pre-decoded off the UI thread into a bounded 4-frame ring buffer and uploaded into
+// a single persistent ID2D1Bitmap1 via CopyFromMemory.
+type AnimPlayer struct {
+	mu       sync.Mutex
+	stream   imgcodec.AnimStream
+	playing  bool
+	speed    float64
+	curFrame imgcodec.AnimFrame
+	hasFrame bool
+	nextDue  time.Time
+
+	queue   chan imgcodec.AnimFrame
+	stopCh  chan struct{}
+	seekCh  chan int
+	wg      sync.WaitGroup
+	closed  bool
+
+	gpuBmp   *com.ID2D1Bitmap1
+	gpuEpoch uint64
+	gpuDirty bool
+}
+
+// NewAnimPlayer wraps a streaming AnimStream and starts prefetching frames off-thread.
+func NewAnimPlayer(stream imgcodec.AnimStream) *AnimPlayer {
+	p := &AnimPlayer{
+		stream:  stream,
+		playing: true,
+		speed:   1.0,
+		queue:   make(chan imgcodec.AnimFrame, animRingSize),
+		stopCh:  make(chan struct{}),
+		seekCh:  make(chan int, 2),
+	}
+	// Synchronously pull frame 0 so first paint has pixels immediately.
+	if f, err := stream.NextFrame(); err == nil && len(f.BGRA) > 0 {
+		p.curFrame = f
+		p.hasFrame = true
+		p.gpuDirty = true
+		p.nextDue = time.Now().Add(p.scaledDelay(f.Delay))
+	}
+	p.wg.Add(1)
+	go p.decodeLoop()
+	return p
+}
+
+func (p *AnimPlayer) decodeLoop() {
+	defer p.wg.Done()
+	for {
+		// Prioritize pending seek requests before decoding sequential frames.
+		select {
+		case <-p.stopCh:
+			return
+		case idx := <-p.seekCh:
+			// Drain stale buffered frames
+			for len(p.queue) > 0 {
+				select {
+				case <-p.queue:
+				default:
+				}
+			}
+			if f, err := p.stream.Seek(idx); err == nil && len(f.BGRA) > 0 {
+				p.mu.Lock()
+				p.curFrame = f
+				p.hasFrame = true
+				p.gpuDirty = true
+				p.nextDue = time.Now().Add(p.scaledDelay(f.Delay))
+				p.mu.Unlock()
+			}
+			continue
+		default:
+		}
+
+		// Prefetch next frame and enqueue (interruptible by stop or seek)
+		f, err := p.stream.NextFrame()
+		if err != nil || len(f.BGRA) == 0 {
+			select {
+			case <-p.stopCh:
+				return
+			case <-time.After(50 * time.Millisecond):
+				continue
+			}
+		}
+		select {
+		case p.queue <- f:
+		case idx := <-p.seekCh:
+			select {
+			case p.seekCh <- idx:
+			default:
+			}
+		case <-p.stopCh:
+			return
+		}
+	}
+}
+
+func (p *AnimPlayer) scaledDelay(d time.Duration) time.Duration {
+	if d <= 0 {
+		d = 100 * time.Millisecond
+	}
+	sp := p.speed
+	if sp <= 0.05 {
+		sp = 1.0
+	}
+	out := time.Duration(float64(d) / sp)
+	if out < 8*time.Millisecond {
+		out = 8 * time.Millisecond
+	}
+	if out > 10*time.Second {
+		out = 10 * time.Second
+	}
+	return out
+}
+
+// Advance checks the monotonic frame clock and consumes the next buffered frame when due.
+// Returns (frameChanged, keepAnimating).
+func (p *AnimPlayer) Advance(now time.Time) (bool, bool) {
+	if p == nil {
+		return false, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || !p.playing {
+		return p.gpuDirty, false
+	}
+	if p.nextDue.IsZero() {
+		p.nextDue = now.Add(p.scaledDelay(p.curFrame.Delay))
+	}
+	if now.Before(p.nextDue) {
+		return p.gpuDirty, true
+	}
+	select {
+	case f := <-p.queue:
+		p.curFrame = f
+		p.hasFrame = true
+		p.gpuDirty = true
+		// Drift-compensated schedule (clamped so tab/sleep pauses never fast-forward wildly)
+		step := p.scaledDelay(f.Delay)
+		next := p.nextDue.Add(step)
+		if now.Sub(next) > 250*time.Millisecond {
+			next = now.Add(step)
+		}
+		p.nextDue = next
+		return true, true
+	default:
+		// Prefetch worker catching up; keep ticking cleanly
+		return p.gpuDirty, true
+	}
+}
+
+// Upload ensures the single persistent ID2D1Bitmap1 matches the current frame and GPU epoch.
+func (p *AnimPlayer) Upload(surf *gfx.Surface) *com.ID2D1Bitmap1 {
+	if p == nil || surf == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.hasFrame || len(p.curFrame.BGRA) == 0 {
+		return nil
+	}
+	ep := surf.Device().Epoch()
+	if p.gpuBmp != nil && p.gpuEpoch != ep {
+		com.Release(&p.gpuBmp)
+		p.gpuDirty = true
+	}
+	if p.gpuDirty || p.gpuBmp == nil {
+		_ = surf.UpdateBitmapFromPremulBGRA(&p.gpuBmp, p.curFrame.Width, p.curFrame.Height, p.curFrame.Width*4, p.curFrame.BGRA)
+		p.gpuEpoch = ep
+		p.gpuDirty = false
+	}
+	return p.gpuBmp
+}
+
+func (p *AnimPlayer) Playing() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.playing
+}
+
+func (p *AnimPlayer) TogglePlay() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.playing = !p.playing
+	if p.playing {
+		p.nextDue = time.Now().Add(p.scaledDelay(p.curFrame.Delay))
+	}
+	return p.playing
+}
+
+func (p *AnimPlayer) SetPlaying(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.playing = on
+	if on {
+		p.nextDue = time.Now().Add(p.scaledDelay(p.curFrame.Delay))
+	}
+}
+
+func (p *AnimPlayer) Speed() float64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.speed
+}
+
+func (p *AnimPlayer) SetSpeed(sp float64) {
+	if sp < 0.1 {
+		sp = 0.1
+	}
+	if sp > 8.0 {
+		sp = 8.0
+	}
+	p.mu.Lock()
+	p.speed = sp
+	p.mu.Unlock()
+}
+
+func (p *AnimPlayer) CycleSpeed() float64 {
+	steps := []float64{0.25, 0.5, 1.0, 1.5, 2.0, 4.0}
+	cur := p.Speed()
+	for _, s := range steps {
+		if s > cur+0.05 {
+			p.SetSpeed(s)
+			return s
+		}
+	}
+	p.SetSpeed(steps[0])
+	return steps[0]
+}
+
+func (p *AnimPlayer) FrameIndex() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.curFrame.Index
+}
+
+func (p *AnimPlayer) FrameCount() int {
+	if p == nil || p.stream == nil {
+		return 0
+	}
+	return p.stream.FrameCount()
+}
+
+func (p *AnimPlayer) Width() int {
+	if p == nil || p.stream == nil {
+		return 0
+	}
+	return p.stream.Width()
+}
+
+func (p *AnimPlayer) Height() int {
+	if p == nil || p.stream == nil {
+		return 0
+	}
+	return p.stream.Height()
+}
+
+// Step pauses playback and seeks forward or backward by delta frames.
+func (p *AnimPlayer) Step(delta int) {
+	if p == nil || p.stream == nil {
+		return
+	}
+	n := p.stream.FrameCount()
+	if n <= 1 {
+		return
+	}
+	p.mu.Lock()
+	p.playing = false
+	target := ((p.curFrame.Index + delta) % n + n) % n
+	p.mu.Unlock()
+	select {
+	case p.seekCh <- target:
+	default:
+		// Replace stale pending seek
+		select {
+		case <-p.seekCh:
+		default:
+		}
+		select {
+		case p.seekCh <- target:
+		default:
+		}
+	}
+}
+
+// CurrentDecoded returns a DecodedImage snapshot of the currently displayed frame (for pixel inspector / export).
+func (p *AnimPlayer) CurrentDecoded() *imgcodec.DecodedImage {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.hasFrame || len(p.curFrame.BGRA) == 0 {
+		return nil
+	}
+	cp := make([]byte, len(p.curFrame.BGRA))
+	copy(cp, p.curFrame.BGRA)
+	return &imgcodec.DecodedImage{
+		Width:      p.curFrame.Width,
+		Height:     p.curFrame.Height,
+		Stride:     p.curFrame.Width * 4,
+		PremulBGRA: cp,
+		Meta: imgcodec.Meta{
+			Width:      p.curFrame.Width,
+			Height:     p.curFrame.Height,
+			Kind:       imgcodec.MediaAnimated,
+			FrameCount: p.stream.FrameCount(),
+			Orientation: 1,
+			Format:     p.stream.Format(),
+			HasAlpha:   true,
+		},
+	}
+}
+
+// Close stops the decode goroutine and releases both the stream and GPU bitmap.
+func (p *AnimPlayer) Close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	close(p.stopCh)
+	p.mu.Unlock()
+
+	p.wg.Wait()
+	if p.stream != nil {
+		p.stream.Close()
+		p.stream = nil
+	}
+	com.Release(&p.gpuBmp)
+}

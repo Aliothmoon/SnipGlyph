@@ -45,3 +45,49 @@ type BGRAImage struct {
 	Height int
 	Pix    []byte
 }
+
+// ExifInfo holds structured camera/photo metadata parsed from EXIF blocks.
+type ExifInfo struct {
+	CameraMake   string   `json:"camera_make,omitempty"`
+	CameraModel  string   `json:"camera_model,omitempty"`
+	LensModel    string   `json:"lens_model,omitempty"`
+	ExposureTime string   `json:"exposure_time,omitempty"`
+	FNumber      string   `json:"f_number,omitempty"`
+	ISO          string   `json:"iso,omitempty"`
+	FocalLength  string   `json:"focal_length,omitempty"`
+	DateTaken    string   `json:"date_taken,omitempty"`
+	GPSLat       *float64 `json:"gps_lat,omitempty"`
+	GPSLon       *float64 `json:"gps_lon,omitempty"`
+}
+
+// ImageMeta mirrors imgcodec::ImageMetaJson from snipglyph_native.
+type ImageMeta struct {
+	Width        int      `json:"width"`
+	Height       int      `json:"height"`
+	Kind         string   `json:"kind"` // "static" | "animated" | "multipage" | "vector"
+	FrameCount   int      `json:"frame_count"`
+	Orientation  uint8    `json:"orientation"`
+	BitsPerPixel uint8    `json:"bits_per_pixel"`
+	HasAlpha     bool     `json:"has_alpha"`
+	IsHDR        bool     `json:"is_hdr"`
+	Format       string   `json:"format"`
+	EXIF         ExifInfo `json:"exif"`
+	GenPrompt    string   `json:"gen_prompt,omitempty"`
+	HasICC       bool     `json:"has_icc"`
+}
+
+// AnimInfo describes a streaming animation opened in Rust.
+type AnimInfo struct {
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	FrameCount int    `json:"frame_count"`
+	LoopCount  int    `json:"loop_count"`
+	Format     string `json:"format"`
+}
+
+// AnimFrame is one composited premultiplied BGRA8888 frame from AnimDecoder.
+type AnimFrame struct {
+	Image   BGRAImage
+	DelayMs int
+	Index   int
+}

@@ -44,7 +44,8 @@ func NewCanvasFromDC(factory *com.ID2D1Factory1, roundStroke *com.ID2D1StrokeSty
 	}
 }
 
-func (c *Canvas) Device() *Device { return c.dev }
+func (c *Canvas) Device() *Device             { return c.dev }
+func (c *Canvas) DC() *com.ID2D1DeviceContext { return c.dc }
 func (c *Canvas) DPI() float32    { return c.dpi }
 func (c *Canvas) Width() float32 {
 	if c.surf != nil {
@@ -239,6 +240,43 @@ func (c *Canvas) DrawBitmap(bmp *com.ID2D1Bitmap1, dst Rect, opacity float32, ne
 	}
 	dr := dst.D2D()
 	c.dc.DrawBitmap(bmp, &dr, opacity, mode, nil)
+}
+
+// DrawBitmapSrc draws a bitmap (or optional source sub-rectangle) using Direct2D 1.1's
+// full interpolation modes (NearestNeighbor, Linear, Cubic, MultiSampleLinear, Anisotropic, HighQualityCubic).
+func (c *Canvas) DrawBitmapSrc(bmp *com.ID2D1Bitmap1, dst Rect, src *Rect, opacity float32, interp uint32) {
+	if bmp == nil || opacity <= 0 || dst.Empty() {
+		return
+	}
+	dr := dst.D2D()
+	var sr *com.D2D1_RECT_F
+	if src != nil {
+		tmp := src.D2D()
+		sr = &tmp
+	}
+	c.dc.DrawBitmap1(bmp, &dr, opacity, interp, sr, nil)
+}
+
+// DrawImage draws any ID2D1Image (bitmap or D2D1 Effect output) at targetOffset with full interpolation.
+func (c *Canvas) DrawImage(img *com.ID2D1Image, targetOffset *com.D2D1_POINT_2F, src *Rect, interp uint32) {
+	if img == nil {
+		return
+	}
+	var sr *com.D2D1_RECT_F
+	if src != nil {
+		tmp := src.D2D()
+		sr = &tmp
+	}
+	c.dc.DrawImage(img, targetOffset, sr, interp, com.D2D1_COMPOSITE_MODE_SOURCE_OVER)
+}
+
+// FillBitmapBrush fills r in a single GPU draw call using a tiled ID2D1BitmapBrush1.
+func (c *Canvas) FillBitmapBrush(r Rect, brush *com.ID2D1BitmapBrush1) {
+	if brush == nil || r.Empty() {
+		return
+	}
+	dr := r.D2D()
+	c.dc.FillRectangleBrush(&dr, &brush.ID2D1Brush)
 }
 
 
@@ -466,7 +504,18 @@ func (s *Surface) NewBitmapFromNRGBA(w, h int, nrgba []byte) (*com.ID2D1Bitmap1,
 // NewBitmapFromPremulBGRA uploads already-premultiplied BGRA8888 pixels directly
 // to Direct2D with zero swizzling and zero intermediate allocations.
 func (s *Surface) NewBitmapFromPremulBGRA(w, h int, bgra []byte) (*com.ID2D1Bitmap1, error) {
-	if w <= 0 || h <= 0 || len(bgra) < w*h*4 {
+	return s.NewBitmapFromPremulBGRAWithStride(w, h, w*4, bgra)
+}
+
+// NewBitmapFromPremulBGRAWithStride uploads premultiplied BGRA8888 pixels with arbitrary row stride.
+func (s *Surface) NewBitmapFromPremulBGRAWithStride(w, h, stride int, bgra []byte) (*com.ID2D1Bitmap1, error) {
+	if w <= 0 || h <= 0 {
+		return nil, nil
+	}
+	if stride <= 0 {
+		stride = w * 4
+	}
+	if len(bgra) < (h-1)*stride+w*4 {
 		return nil, nil
 	}
 	props := com.D2D1_BITMAP_PROPERTIES1{
@@ -481,9 +530,62 @@ func (s *Surface) NewBitmapFromPremulBGRA(w, h int, bgra []byte) (*com.ID2D1Bitm
 	return s.dc.CreateBitmap1(
 		com.D2D1_SIZE_U{Width: uint32(w), Height: uint32(h)},
 		unsafe.Pointer(&bgra[0]),
-		uint32(w*4),
+		uint32(stride),
 		&props,
 	)
+}
+
+// UpdateBitmapFromPremulBGRA updates *bmp in-place via CopyFromMemory when dimensions match.
+func (s *Surface) UpdateBitmapFromPremulBGRA(bmp **com.ID2D1Bitmap1, w, h, stride int, bgra []byte) error {
+	if bmp == nil || w <= 0 || h <= 0 {
+		return nil
+	}
+	if stride <= 0 {
+		stride = w * 4
+	}
+	if len(bgra) < (h-1)*stride+w*4 {
+		return nil
+	}
+	if *bmp != nil {
+		sz := (*bmp).GetPixelSize()
+		if int(sz.Width) == w && int(sz.Height) == h {
+			hr := (*bmp).CopyFromMemory(nil, unsafe.Pointer(&bgra[0]), uint32(stride))
+			if !hr.Failed() {
+				return nil
+			}
+		}
+		com.Release(bmp)
+	}
+	created, err := s.NewBitmapFromPremulBGRAWithStride(w, h, stride, bgra)
+	if err != nil {
+		return err
+	}
+	*bmp = created
+	return nil
+}
+
+// UpdateBitmapSubrectFromPremulBGRA uploads only a dirty sub-rectangle into an existing GPU bitmap.
+func (s *Surface) UpdateBitmapSubrectFromPremulBGRA(bmp *com.ID2D1Bitmap1, x, y, w, h, stride int, bgra []byte) error {
+	if bmp == nil || w <= 0 || h <= 0 || x < 0 || y < 0 {
+		return nil
+	}
+	if stride <= 0 {
+		stride = w * 4
+	}
+	if len(bgra) < (h-1)*stride+w*4 {
+		return nil
+	}
+	dst := com.D2D1_RECT_U{
+		Left:   uint32(x),
+		Top:    uint32(y),
+		Right:  uint32(x + w),
+		Bottom: uint32(y + h),
+	}
+	hr := bmp.CopyFromMemory(&dst, unsafe.Pointer(&bgra[0]), uint32(stride))
+	if hr.Failed() {
+		return hr.Err("CopyFromMemory(subrect)")
+	}
+	return nil
 }
 
 // UpdateBitmapFromNRGBA updates *bmp in-place via ID2D1Bitmap1::CopyFromMemory

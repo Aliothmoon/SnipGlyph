@@ -25,6 +25,7 @@ func (m *mockHost) GifShotPause()                       { m.calls = append(m.cal
 func (m *mockHost) PinFromClipboard()                   { m.calls = append(m.calls, "pinClip") }
 func (m *mockHost) PinFromFiles(p []string)             { m.calls = append(m.calls, "pinFiles:"+strings.Join(p, ",")) }
 func (m *mockHost) PinSelectedFile()                    { m.calls = append(m.calls, "pinSel") }
+func (m *mockHost) OpenImageViewer(p []string)          { m.calls = append(m.calls, "openViewer:"+strings.Join(p, ",")) }
 func (m *mockHost) RestoreLastClosedPin()               { m.calls = append(m.calls, "restorePin") }
 func (m *mockHost) CloseAllPin()                        { m.calls = append(m.calls, "closeAll") }
 func (m *mockHost) DestroyAllPin()                      { m.calls = append(m.calls, "destroyAll") }
@@ -52,6 +53,7 @@ func TestScriptEngineAllHostAPIs(t *testing.T) {
 			snipglyph.directScreenShot(r2, ShotAction.CopyOcrText);
 			snipglyph.pinFromClipBoard();
 			snipglyph.pinFromFiles(["a.png", "b.png"]);
+			snipglyph.openViewer(["photo.avif"]);
 			snipglyph.destroyAllPin();
 			snipglyph.switchPinGroup("Work");
 			var saved = snipglyph.saveAllPinImageTo("C:/tmp");
@@ -66,7 +68,7 @@ func TestScriptEngineAllHostAPIs(t *testing.T) {
 		t.Fatalf("expected return '3', got %q", out)
 	}
 	joined := strings.Join(mh.calls, "|")
-	for _, want := range []string{"direct:CopyOcrText", "pinClip", "pinFiles:a.png,b.png", "destroyAll", "group:Work", "saveAll:C:/tmp"} {
+	for _, want := range []string{"direct:CopyOcrText", "pinClip", "pinFiles:a.png,b.png", "openViewer:photo.avif", "destroyAll", "group:Work", "saveAll:C:/tmp"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing host call %q in %q", want, joined)
 		}

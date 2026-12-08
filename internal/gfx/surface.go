@@ -201,6 +201,21 @@ func (s *Surface) HeightDIP() float32 {
 	return float32(s.heightPx) * 96.0 / float32(s.dpi)
 }
 
+func (s *Surface) DC() *com.ID2D1DeviceContext { return s.dc }
+func (s *Surface) Device() *Device             { return s.dev }
+
+// MaxBitmapSize queries the underlying Direct3D/Direct2D hardware maximum texture edge.
+func (s *Surface) MaxBitmapSize() int {
+	if s == nil || s.dc == nil {
+		return 16384
+	}
+	m := int(s.dc.GetMaximumBitmapSize())
+	if m < 2048 {
+		return 2048
+	}
+	return m
+}
+
 // BeginFrame starts a Direct2D frame and clears the swap chain backbuffer with zero heap allocations.
 func (s *Surface) BeginFrame(clearTransparent bool, opaqueBg Color) *Canvas {
 	s.dc.BeginDraw()

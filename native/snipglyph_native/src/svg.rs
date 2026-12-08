@@ -1,5 +1,10 @@
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use flate2::read::GzDecoder;
 use resvg::{tiny_skia, usvg};
-use std::sync::{Arc, LazyLock};
 
 static FONTDB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     let mut db = usvg::fontdb::Database::new();
@@ -7,18 +12,85 @@ static FONTDB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     Arc::new(db)
 });
 
-/// Rasterizes arbitrary SVG 1.1 bytes into premultiplied BGRA8888 for Direct2D.
+static SVG_NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static SVG_TREES: LazyLock<Mutex<HashMap<u64, Arc<usvg::Tree>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn maybe_gunzip_svg(data: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+    if data.len() >= 2 && data[0] == 0x1F && data[1] == 0x8B {
+        let dec = GzDecoder::new(data);
+        let mut out = Vec::new();
+        dec.take(32 * 1024 * 1024)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("svgz gunzip error: {e}"))?;
+        Ok(std::borrow::Cow::Owned(out))
+    } else {
+        Ok(std::borrow::Cow::Borrowed(data))
+    }
+}
+
+fn parse_tree(svg_bytes: &[u8]) -> Result<usvg::Tree, String> {
+    let raw = maybe_gunzip_svg(svg_bytes)?;
+    let mut opts = usvg::Options::default();
+    opts.fontdb = Arc::clone(&FONTDB);
+    usvg::Tree::from_data(&raw, &opts).map_err(|e| format!("usvg parse error: {e}"))
+}
+
+pub fn probe_svg_size(svg_bytes: &[u8]) -> Result<(f32, f32), String> {
+    let tree = parse_tree(svg_bytes)?;
+    let sz = tree.size();
+    Ok((sz.width().max(1.0), sz.height().max(1.0)))
+}
+
+pub fn svg_open(svg_bytes: &[u8]) -> Result<(u64, f32, f32), String> {
+    let tree = parse_tree(svg_bytes)?;
+    let sz = tree.size();
+    let w = sz.width().max(1.0);
+    let h = sz.height().max(1.0);
+    let id = SVG_NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    SVG_TREES.lock().unwrap().insert(id, Arc::new(tree));
+    Ok((id, w, h))
+}
+
+pub fn svg_render_viewport(
+    handle: u64,
+    out_w: u32,
+    out_h: u32,
+    tx: f32,
+    ty: f32,
+    scale: f32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let tree = {
+        let guard = SVG_TREES.lock().unwrap();
+        guard.get(&handle).cloned().ok_or("invalid svg handle")?
+    };
+    let cw = out_w.clamp(1, 8192);
+    let ch = out_h.clamp(1, 8192);
+    let sc = scale.clamp(0.01, 256.0);
+    let mut pixmap = tiny_skia::Pixmap::new(cw, ch)
+        .ok_or_else(|| format!("failed to allocate svg viewport pixmap {cw}x{ch}"))?;
+    let transform = tiny_skia::Transform::from_scale(sc, sc).post_translate(tx, ty);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let mut bgra = pixmap.take();
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Ok((cw, ch, bgra))
+}
+
+pub fn svg_close(handle: u64) -> Result<(), String> {
+    SVG_TREES.lock().unwrap().remove(&handle);
+    Ok(())
+}
+
+/// Rasterizes arbitrary SVG/SVGZ 1.1 bytes into premultiplied BGRA8888 for Direct2D.
 pub fn render_svg_bgra(
     svg_bytes: &[u8],
     target_w: u32,
     target_h: u32,
     scale_x100: u32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
-    let mut opts = usvg::Options::default();
-    opts.fontdb = Arc::clone(&FONTDB);
-
-    let tree = usvg::Tree::from_data(svg_bytes, &opts)
-        .map_err(|e| format!("usvg parse error: {e}"))?;
+    let tree = parse_tree(svg_bytes)?;
 
     let svg_size = tree.size();
     let sw = svg_size.width().max(1.0);
@@ -54,8 +126,7 @@ pub fn render_svg_bgra(
     let transform = tiny_skia::Transform::from_scale(sx, sy);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
-    // tiny-skia stores premultiplied RGBA; swizzle in-place to premultiplied BGRA for Direct2D
-    // (0 extra heap allocation, auto-vectorized to SSSE3/AVX2 pshufb under opt-level = 3).
+    // tiny-skia stores premultiplied RGBA; swizzle in-place to premultiplied BGRA for Direct2D.
     let mut bgra = pixmap.take();
     for px in bgra.chunks_exact_mut(4) {
         px.swap(0, 2);

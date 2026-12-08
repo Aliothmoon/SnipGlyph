@@ -362,6 +362,26 @@ func WorkAreaForWindow(hwnd uintptr) (image.Rectangle, int) {
 	return monitorInfoAndDPI(hmon)
 }
 
+// MonitorBoundsForWindow returns the full physical monitor rectangle (including taskbar area)
+// and effective DPI for the monitor hosting hwnd, used for borderless fullscreen mode.
+func MonitorBoundsForWindow(hwnd uintptr) (image.Rectangle, int) {
+	hmon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	dpi := 96
+	var mon image.Rectangle
+	var mi monitorInfoW
+	mi.Size = uint32(unsafe.Sizeof(mi))
+	if r1, _, _ := winapi.GetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&mi))); r1 != 0 {
+		mon = image.Rect(int(mi.Monitor.Left), int(mi.Monitor.Top), int(mi.Monitor.Right), int(mi.Monitor.Bottom))
+	}
+	if procGetDpiForMonitor.Find() == nil {
+		var dx, dy uint32
+		if r1, _, _ := procGetDpiForMonitor.Call(hmon, mdtEffectiveDPI, uintptr(unsafe.Pointer(&dx)), uintptr(unsafe.Pointer(&dy))); r1 == 0 && dy >= 72 {
+			dpi = int(dy)
+		}
+	}
+	return mon, dpi
+}
+
 func ForegroundWindow() uintptr {
 	h, _, _ := winapi.GetForegroundWindow.Call()
 	return h

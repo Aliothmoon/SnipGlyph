@@ -73,6 +73,57 @@ extern int32_t sg_gif_add_frame_bgra(
 extern int32_t sg_gif_finish(
     uint64_t handle, uint8_t** out_ptr, size_t* out_len);
 extern int32_t sg_gif_abort(uint64_t handle);
+
+extern int32_t sg_img_probe(
+    const uint8_t* data_ptr, size_t data_len,
+    uint8_t** out_meta_ptr, size_t* out_meta_len,
+    uint8_t** out_icc_ptr, size_t* out_icc_len);
+
+extern int32_t sg_img_decode_bgra(
+    const uint8_t* data_ptr, size_t data_len,
+    uint32_t max_dim, uint32_t frame_idx,
+    uint32_t* out_w, uint32_t* out_h,
+    uint8_t** out_px_ptr, size_t* out_px_len,
+    uint8_t** out_meta_ptr, size_t* out_meta_len,
+    uint8_t** out_icc_ptr, size_t* out_icc_len);
+
+extern int32_t sg_anim_open(
+    const uint8_t* data_ptr, size_t data_len,
+    uint64_t* out_handle,
+    uint8_t** out_info_ptr, size_t* out_info_len);
+
+extern int32_t sg_anim_next_frame(
+    uint64_t handle,
+    uint32_t* out_w, uint32_t* out_h,
+    uint32_t* out_delay_ms, uint32_t* out_frame_idx,
+    uint8_t** out_px_ptr, size_t* out_px_len);
+
+extern int32_t sg_anim_seek(
+    uint64_t handle, uint32_t frame_idx,
+    uint32_t* out_w, uint32_t* out_h,
+    uint32_t* out_delay_ms, uint32_t* out_frame_idx,
+    uint8_t** out_px_ptr, size_t* out_px_len);
+
+extern int32_t sg_anim_close(uint64_t handle);
+
+extern int32_t sg_svg_open(
+    const uint8_t* svg_ptr, size_t svg_len,
+    uint64_t* out_handle, float* out_w, float* out_h);
+
+extern int32_t sg_svg_render_viewport(
+    uint64_t handle,
+    uint32_t out_w, uint32_t out_h,
+    float tx, float ty, float scale,
+    uint32_t* res_w, uint32_t* res_h,
+    uint8_t** out_px_ptr, size_t* out_px_len);
+
+extern int32_t sg_svg_close(uint64_t handle);
+
+extern int32_t sg_apply_icc_bgra(
+    const uint8_t* bgra_ptr, size_t bgra_len,
+    const uint8_t* src_icc_ptr, size_t src_icc_len,
+    const uint8_t* dst_icc_ptr, size_t dst_icc_len,
+    uint8_t** out_ptr, size_t* out_len);
 */
 import "C"
 
@@ -634,4 +685,243 @@ func (g *GIFEncoder) Abort() {
 	h := g.handle
 	g.handle = 0
 	C.sg_gif_abort(C.uint64_t(h))
+}
+
+// ProbeImage inspects image headers, EXIF, AI generation prompt, and embedded ICC profile.
+func ProbeImage(data []byte) (ImageMeta, []byte, error) {
+	if err := checkABI(); err != nil {
+		return ImageMeta{}, nil, err
+	}
+	if len(data) == 0 {
+		return ImageMeta{}, nil, errors.New("empty image data")
+	}
+	p, n := cSlicePtrLen(data)
+	var metaPtr, iccPtr *C.uint8_t
+	var metaLen, iccLen C.size_t
+	if err := callFFI("img_probe", func() C.int32_t {
+		r := C.sg_img_probe(p, n, &metaPtr, &metaLen, &iccPtr, &iccLen)
+		runtime.KeepAlive(data)
+		return r
+	}); err != nil {
+		return ImageMeta{}, nil, err
+	}
+	metaBytes := takeBytes(metaPtr, metaLen)
+	iccBytes := takeBytes(iccPtr, iccLen)
+	var meta ImageMeta
+	if len(metaBytes) > 0 {
+		if err := json.Unmarshal(metaBytes, &meta); err != nil {
+			return ImageMeta{}, nil, err
+		}
+	}
+	return meta, iccBytes, nil
+}
+
+// DecodeImageBGRA decodes an image into premultiplied BGRA8888 (optionally downscaled to maxDim)
+// along with parsed metadata and optional embedded ICC profile bytes.
+func DecodeImageBGRA(data []byte, maxDim, frameIdx uint32) (BGRAImage, ImageMeta, []byte, error) {
+	if err := checkABI(); err != nil {
+		return BGRAImage{}, ImageMeta{}, nil, err
+	}
+	if len(data) == 0 {
+		return BGRAImage{}, ImageMeta{}, nil, errors.New("empty image data")
+	}
+	p, n := cSlicePtrLen(data)
+	var outW, outH C.uint32_t
+	var pxPtr, metaPtr, iccPtr *C.uint8_t
+	var pxLen, metaLen, iccLen C.size_t
+	if err := callFFI("img_decode_bgra", func() C.int32_t {
+		r := C.sg_img_decode_bgra(
+			p, n,
+			C.uint32_t(maxDim), C.uint32_t(frameIdx),
+			&outW, &outH,
+			&pxPtr, &pxLen,
+			&metaPtr, &metaLen,
+			&iccPtr, &iccLen,
+		)
+		runtime.KeepAlive(data)
+		return r
+	}); err != nil {
+		return BGRAImage{}, ImageMeta{}, nil, err
+	}
+	px := takeBytes(pxPtr, pxLen)
+	metaBytes := takeBytes(metaPtr, metaLen)
+	iccBytes := takeBytes(iccPtr, iccLen)
+	var meta ImageMeta
+	if len(metaBytes) > 0 {
+		_ = json.Unmarshal(metaBytes, &meta)
+	}
+	return BGRAImage{Width: int(outW), Height: int(outH), Pix: px}, meta, iccBytes, nil
+}
+
+// AnimDecoder streams composited premultiplied BGRA frames for GIF, WebP, APNG, and JXL animations.
+type AnimDecoder struct {
+	handle uint64
+	Info   AnimInfo
+}
+
+// OpenAnim opens a streaming animation decoder session in Rust.
+func OpenAnim(data []byte) (*AnimDecoder, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, errors.New("empty animation data")
+	}
+	p, n := cSlicePtrLen(data)
+	var handle C.uint64_t
+	var infoPtr *C.uint8_t
+	var infoLen C.size_t
+	if err := callFFI("anim_open", func() C.int32_t {
+		r := C.sg_anim_open(p, n, &handle, &infoPtr, &infoLen)
+		runtime.KeepAlive(data)
+		return r
+	}); err != nil {
+		return nil, err
+	}
+	infoBytes := takeBytes(infoPtr, infoLen)
+	var info AnimInfo
+	if len(infoBytes) > 0 {
+		_ = json.Unmarshal(infoBytes, &info)
+	}
+	return &AnimDecoder{handle: uint64(handle), Info: info}, nil
+}
+
+// NextFrame advances the streaming animation by one frame.
+func (a *AnimDecoder) NextFrame() (AnimFrame, error) {
+	if a == nil || a.handle == 0 {
+		return AnimFrame{}, errors.New("closed anim decoder")
+	}
+	var w, h, delayMs, idx C.uint32_t
+	var pxPtr *C.uint8_t
+	var pxLen C.size_t
+	hnd := a.handle
+	if err := callFFI("anim_next_frame", func() C.int32_t {
+		return C.sg_anim_next_frame(C.uint64_t(hnd), &w, &h, &delayMs, &idx, &pxPtr, &pxLen)
+	}); err != nil {
+		return AnimFrame{}, err
+	}
+	return AnimFrame{
+		Image:   BGRAImage{Width: int(w), Height: int(h), Pix: takeBytes(pxPtr, pxLen)},
+		DelayMs: int(delayMs),
+		Index:   int(idx),
+	}, nil
+}
+
+// Seek jumps to a specific frame index and returns its composited BGRA frame.
+func (a *AnimDecoder) Seek(frameIdx int) (AnimFrame, error) {
+	if a == nil || a.handle == 0 {
+		return AnimFrame{}, errors.New("closed anim decoder")
+	}
+	if frameIdx < 0 {
+		frameIdx = 0
+	}
+	var w, h, delayMs, idx C.uint32_t
+	var pxPtr *C.uint8_t
+	var pxLen C.size_t
+	hnd := a.handle
+	if err := callFFI("anim_seek", func() C.int32_t {
+		return C.sg_anim_seek(C.uint64_t(hnd), C.uint32_t(frameIdx), &w, &h, &delayMs, &idx, &pxPtr, &pxLen)
+	}); err != nil {
+		return AnimFrame{}, err
+	}
+	return AnimFrame{
+		Image:   BGRAImage{Width: int(w), Height: int(h), Pix: takeBytes(pxPtr, pxLen)},
+		DelayMs: int(delayMs),
+		Index:   int(idx),
+	}, nil
+}
+
+// Close frees the underlying Rust animation session.
+func (a *AnimDecoder) Close() {
+	if a == nil || a.handle == 0 {
+		return
+	}
+	h := a.handle
+	a.handle = 0
+	C.sg_anim_close(C.uint64_t(h))
+}
+
+// SVGDocument holds a cached parsed usvg::Tree for instant viewport re-rasterization at any zoom.
+type SVGDocument struct {
+	handle uint64
+	Width  float32
+	Height float32
+}
+
+// OpenSVG parses SVG or gzipped SVGZ bytes into a reusable Rust vector tree handle.
+func OpenSVG(data []byte) (*SVGDocument, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, errors.New("empty svg data")
+	}
+	p, n := cSlicePtrLen(data)
+	var handle C.uint64_t
+	var w, h C.float
+	if err := callFFI("svg_open", func() C.int32_t {
+		r := C.sg_svg_open(p, n, &handle, &w, &h)
+		runtime.KeepAlive(data)
+		return r
+	}); err != nil {
+		return nil, err
+	}
+	return &SVGDocument{handle: uint64(handle), Width: float32(w), Height: float32(h)}, nil
+}
+
+// RenderViewport renders a translated/scaled region of the cached SVG tree at exact output resolution.
+func (s *SVGDocument) RenderViewport(outW, outH int, tx, ty, scale float32) (BGRAImage, error) {
+	if s == nil || s.handle == 0 {
+		return BGRAImage{}, errors.New("closed svg document")
+	}
+	var rw, rh C.uint32_t
+	var pxPtr *C.uint8_t
+	var pxLen C.size_t
+	hnd := s.handle
+	if err := callFFI("svg_render_viewport", func() C.int32_t {
+		return C.sg_svg_render_viewport(
+			C.uint64_t(hnd),
+			C.uint32_t(outW), C.uint32_t(outH),
+			C.float(tx), C.float(ty), C.float(scale),
+			&rw, &rh, &pxPtr, &pxLen,
+		)
+	}); err != nil {
+		return BGRAImage{}, err
+	}
+	return BGRAImage{Width: int(rw), Height: int(rh), Pix: takeBytes(pxPtr, pxLen)}, nil
+}
+
+// Close releases the cached SVG tree.
+func (s *SVGDocument) Close() {
+	if s == nil || s.handle == 0 {
+		return
+	}
+	h := s.handle
+	s.handle = 0
+	C.sg_svg_close(C.uint64_t(h))
+}
+
+// ApplyICCBGRA converts premultiplied BGRA pixels from srcICC to dstICC (or sRGB if dstICC is empty).
+func ApplyICCBGRA(bgra, srcICC, dstICC []byte) ([]byte, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if len(bgra) == 0 || len(srcICC) == 0 {
+		return bgra, nil
+	}
+	bp, bn := cSlicePtrLen(bgra)
+	sp, sn := cSlicePtrLen(srcICC)
+	dp, dn := cSlicePtrLen(dstICC)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	if err := callFFI("apply_icc_bgra", func() C.int32_t {
+		r := C.sg_apply_icc_bgra(bp, bn, sp, sn, dp, dn, &outPtr, &outLen)
+		runtime.KeepAlive(bgra)
+		runtime.KeepAlive(srcICC)
+		runtime.KeepAlive(dstICC)
+		return r
+	}); err != nil {
+		return nil, err
+	}
+	return takeBytes(outPtr, outLen), nil
 }

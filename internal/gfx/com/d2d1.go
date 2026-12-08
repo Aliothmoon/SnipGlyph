@@ -15,6 +15,12 @@ var (
 
 var (
 	IID_ID2D1Factory1 = GUID{Data1: 0xbb12d362, Data2: 0xdaee, Data3: 0x4b9a, Data4: [8]byte{0xaa, 0x1d, 0x14, 0xba, 0x40, 0x1c, 0xfa, 0x1f}}
+
+	// Built-in Direct2D 1.1 Effect CLSIDs (verified against d2d1effects.h).
+	CLSID_D2D1ColorMatrix       = GUID{Data1: 0x921f03d6, Data2: 0x641c, Data3: 0x47df, Data4: [8]byte{0x85, 0x2d, 0xb4, 0xbb, 0x61, 0x53, 0xae, 0x11}}
+	CLSID_D2D1ColorManagement   = GUID{Data1: 0x1a28524c, Data2: 0xfdd6, Data3: 0x4aa4, Data4: [8]byte{0xae, 0x8f, 0x83, 0x7e, 0xb8, 0x26, 0x7b, 0x37}}
+	CLSID_D2D1Scale             = GUID{Data1: 0x9daf9369, Data2: 0x3846, Data3: 0x4d0e, Data4: [8]byte{0xa4, 0x4e, 0x0c, 0x60, 0x79, 0x34, 0xa5, 0xd7}}
+	CLSID_D2D12DAffineTransform = GUID{Data1: 0x6aa97485, Data2: 0x6354, Data3: 0x4cfc, Data4: [8]byte{0x90, 0x8c, 0xe4, 0xa7, 0x4f, 0x62, 0xc9, 0x6c}}
 )
 
 const (
@@ -52,9 +58,43 @@ const (
 
 	D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR     uint32 = 0
 	D2D1_INTERPOLATION_MODE_LINEAR               uint32 = 1
+	D2D1_INTERPOLATION_MODE_CUBIC                uint32 = 2
+	D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR  uint32 = 3
+	D2D1_INTERPOLATION_MODE_ANISOTROPIC          uint32 = 4
 	D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC   uint32 = 5
 
 	D2D1_COMPOSITE_MODE_SOURCE_OVER uint32 = 0
+
+	D2D1_EXTEND_MODE_CLAMP  uint32 = 0
+	D2D1_EXTEND_MODE_WRAP   uint32 = 1
+	D2D1_EXTEND_MODE_MIRROR uint32 = 2
+
+	D2D1_COLOR_SPACE_CUSTOM uint32 = 0
+	D2D1_COLOR_SPACE_SRGB   uint32 = 1
+	D2D1_COLOR_SPACE_SCRGB  uint32 = 2
+
+	D2D1_PROPERTY_TYPE_UNKNOWN uint32 = 0
+
+	D2D1_COLORMATRIX_PROP_COLOR_MATRIX uint32 = 0
+	D2D1_COLORMATRIX_PROP_ALPHA_MODE   uint32 = 1
+	D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT uint32 = 2
+
+	D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED uint32 = 1
+	D2D1_COLORMATRIX_ALPHA_MODE_STRAIGHT      uint32 = 2
+
+	D2D1_COLORMANAGEMENT_PROP_SOURCE_COLOR_CONTEXT        uint32 = 0
+	D2D1_COLORMANAGEMENT_PROP_SOURCE_RENDERING_INTENT     uint32 = 1
+	D2D1_COLORMANAGEMENT_PROP_DESTINATION_COLOR_CONTEXT   uint32 = 2
+	D2D1_COLORMANAGEMENT_PROP_DESTINATION_RENDERING_INTENT uint32 = 3
+	D2D1_COLORMANAGEMENT_PROP_ALPHA_MODE                  uint32 = 4
+	D2D1_COLORMANAGEMENT_PROP_QUALITY                     uint32 = 5
+
+	D2D1_COLORMANAGEMENT_ALPHA_MODE_PREMULTIPLIED uint32 = 1
+	D2D1_COLORMANAGEMENT_ALPHA_MODE_STRAIGHT      uint32 = 2
+
+	D2D1_COLORMANAGEMENT_QUALITY_PROOF  uint32 = 0
+	D2D1_COLORMANAGEMENT_QUALITY_NORMAL uint32 = 1
+	D2D1_COLORMANAGEMENT_QUALITY_BEST   uint32 = 2
 
 	D2D1_CAP_STYLE_FLAT     uint32 = 0
 	D2D1_CAP_STYLE_SQUARE   uint32 = 1
@@ -159,6 +199,85 @@ func MatrixScaleAround(sx, sy, cx, cy float32) D2D1_MATRIX_3X2_F {
 	}
 }
 
+// MatrixMultiply computes row-vector matrix composition a * b (apply a then b).
+func MatrixMultiply(a, b D2D1_MATRIX_3X2_F) D2D1_MATRIX_3X2_F {
+	return D2D1_MATRIX_3X2_F{
+		M11: a.M11*b.M11 + a.M12*b.M21,
+		M12: a.M11*b.M12 + a.M12*b.M22,
+		M21: a.M21*b.M11 + a.M22*b.M21,
+		M22: a.M21*b.M12 + a.M22*b.M22,
+		M31: a.M31*b.M11 + a.M32*b.M21 + b.M31,
+		M32: a.M31*b.M12 + a.M32*b.M22 + b.M32,
+	}
+}
+
+// MatrixFlipH mirrors a [0,w] x [0,h] image horizontally.
+func MatrixFlipH(w float32) D2D1_MATRIX_3X2_F {
+	return D2D1_MATRIX_3X2_F{M11: -1, M22: 1, M31: w}
+}
+
+// MatrixFlipV mirrors a [0,w] x [0,h] image vertically.
+func MatrixFlipV(h float32) D2D1_MATRIX_3X2_F {
+	return D2D1_MATRIX_3X2_F{M11: 1, M22: -1, M32: h}
+}
+
+// MatrixRotation90CW rotates a [0,w] x [0,h] rectangle clockwise by turns*90 degrees
+// and translates the result back into positive coordinates [0,outW] x [0,outH].
+func MatrixRotation90CW(turns int, w, h float32) D2D1_MATRIX_3X2_F {
+	switch ((turns % 4) + 4) % 4 {
+	case 1:
+		return D2D1_MATRIX_3X2_F{M12: 1, M21: -1, M31: h}
+	case 2:
+		return D2D1_MATRIX_3X2_F{M11: -1, M22: -1, M31: w, M32: h}
+	case 3:
+		return D2D1_MATRIX_3X2_F{M12: -1, M21: 1, M32: w}
+	default:
+		return MatrixIdentity()
+	}
+}
+
+// MatrixEXIFOrientation maps raw pixel coordinates [0,w] x [0,h] into upright display
+// coordinates for EXIF Orientation tags 1..8, returning the matrix and upright dimensions.
+func MatrixEXIFOrientation(orient uint8, w, h float32) (D2D1_MATRIX_3X2_F, float32, float32) {
+	switch orient {
+	case 2:
+		return MatrixFlipH(w), w, h
+	case 3:
+		return MatrixRotation90CW(2, w, h), w, h
+	case 4:
+		return MatrixFlipV(h), w, h
+	case 5:
+		return D2D1_MATRIX_3X2_F{M12: 1, M21: 1}, h, w
+	case 6:
+		return MatrixRotation90CW(1, w, h), h, w
+	case 7:
+		return D2D1_MATRIX_3X2_F{M12: -1, M21: -1, M31: h, M32: w}, h, w
+	case 8:
+		return MatrixRotation90CW(3, w, h), h, w
+	default:
+		return MatrixIdentity(), w, h
+	}
+}
+
+type D2D1_MATRIX_4X4_F struct {
+	M [4][4]float32
+}
+
+type D2D1_MATRIX_5X4_F struct {
+	M [5][4]float32
+}
+
+type D2D1_BRUSH_PROPERTIES struct {
+	Opacity   float32
+	Transform D2D1_MATRIX_3X2_F
+}
+
+type D2D1_BITMAP_BRUSH_PROPERTIES1 struct {
+	ExtendModeX       uint32
+	ExtendModeY       uint32
+	InterpolationMode uint32
+}
+
 type D2D1_PIXEL_FORMAT struct {
 	Format    uint32
 	AlphaMode uint32
@@ -210,6 +329,10 @@ type ID2D1Resource struct{ IUnknown }
 type ID2D1Image struct{ ID2D1Resource }
 type ID2D1Brush struct{ ID2D1Resource }
 type ID2D1SolidColorBrush struct{ ID2D1Brush }
+type ID2D1BitmapBrush1 struct{ ID2D1Brush }
+type ID2D1ColorContext struct{ ID2D1Resource }
+type ID2D1Properties struct{ IUnknown }
+type ID2D1Effect struct{ ID2D1Properties }
 type ID2D1Bitmap struct{ ID2D1Image }
 type ID2D1Bitmap1 struct{ ID2D1Bitmap }
 type ID2D1StrokeStyle struct{ ID2D1Resource }
@@ -553,9 +676,132 @@ func (dc *ID2D1DeviceContext) SetUnitMode(mode uint32) {
 	Call(unsafe.Pointer(dc), 80, uintptr(mode))
 }
 
+// ID2D1RenderTarget slot 55: GetMaximumBitmapSize
+func (dc *ID2D1DeviceContext) GetMaximumBitmapSize() uint32 {
+	r := Call(unsafe.Pointer(dc), 55)
+	return uint32(r)
+}
+
+// ID2D1RenderTarget slot 17: FillRectangle accepting any ID2D1Brush (e.g. ID2D1BitmapBrush1).
+func (dc *ID2D1DeviceContext) FillRectangleBrush(r *D2D1_RECT_F, brush *ID2D1Brush) {
+	Call(unsafe.Pointer(dc), 17, uintptr(unsafe.Pointer(r)), uintptr(unsafe.Pointer(brush)))
+}
+
+// ID2D1DeviceContext slot 59: CreateColorContext
+func (dc *ID2D1DeviceContext) CreateColorContext(space uint32, profile []byte) (*ID2D1ColorContext, error) {
+	var cc *ID2D1ColorContext
+	var ptr uintptr
+	if len(profile) > 0 {
+		ptr = uintptr(unsafe.Pointer(&profile[0]))
+	}
+	hr := CallHR(unsafe.Pointer(dc), 59,
+		uintptr(space),
+		ptr,
+		uintptr(len(profile)),
+		uintptr(unsafe.Pointer(&cc)),
+	)
+	if hr.Failed() {
+		return nil, hr.Err("CreateColorContext")
+	}
+	return cc, nil
+}
+
+// ID2D1DeviceContext slot 63: CreateEffect
+func (dc *ID2D1DeviceContext) CreateEffect(clsid *GUID) (*ID2D1Effect, error) {
+	var eff *ID2D1Effect
+	hr := CallHR(unsafe.Pointer(dc), 63,
+		uintptr(unsafe.Pointer(clsid)),
+		uintptr(unsafe.Pointer(&eff)),
+	)
+	if hr.Failed() {
+		return nil, hr.Err("CreateEffect")
+	}
+	return eff, nil
+}
+
+// ID2D1DeviceContext slot 66: CreateBitmapBrush (returns ID2D1BitmapBrush1)
+func (dc *ID2D1DeviceContext) CreateBitmapBrush(bmp *ID2D1Bitmap1, bmpProps *D2D1_BITMAP_BRUSH_PROPERTIES1, brushProps *D2D1_BRUSH_PROPERTIES) (*ID2D1BitmapBrush1, error) {
+	var b *ID2D1BitmapBrush1
+	hr := CallHR(unsafe.Pointer(dc), 66,
+		uintptr(unsafe.Pointer(bmp)),
+		uintptr(unsafe.Pointer(bmpProps)),
+		uintptr(unsafe.Pointer(brushProps)),
+		uintptr(unsafe.Pointer(&b)),
+	)
+	if hr.Failed() {
+		return nil, hr.Err("CreateBitmapBrush")
+	}
+	return b, nil
+}
+
+// ID2D1DeviceContext slot 83: DrawImage
+func (dc *ID2D1DeviceContext) DrawImage(img *ID2D1Image, targetOffset *D2D1_POINT_2F, imgRect *D2D1_RECT_F, interp uint32, composite uint32) {
+	Call(unsafe.Pointer(dc), 83,
+		uintptr(unsafe.Pointer(img)),
+		uintptr(unsafe.Pointer(targetOffset)),
+		uintptr(unsafe.Pointer(imgRect)),
+		uintptr(interp),
+		uintptr(composite),
+	)
+}
+
+// ID2D1DeviceContext slot 85: DrawBitmap (v1.1 with D2D1_INTERPOLATION_MODE & optional perspective)
+func (dc *ID2D1DeviceContext) DrawBitmap1(bmp *ID2D1Bitmap1, dst *D2D1_RECT_F, opacity float32, interp uint32, src *D2D1_RECT_F, perspective *D2D1_MATRIX_4X4_F) {
+	Call(unsafe.Pointer(dc), 85,
+		uintptr(unsafe.Pointer(bmp)),
+		uintptr(unsafe.Pointer(dst)),
+		F32(opacity),
+		uintptr(interp),
+		uintptr(unsafe.Pointer(src)),
+		uintptr(unsafe.Pointer(perspective)),
+	)
+}
+
 // ID2D1DeviceContext slot 86: PushLayer (D2D1_LAYER_PARAMETERS1, nil layer uses internal pool)
 func (dc *ID2D1DeviceContext) PushLayer1(params *D2D1_LAYER_PARAMETERS1) {
 	Call(unsafe.Pointer(dc), 86, uintptr(unsafe.Pointer(params)), 0)
+}
+
+// ID2D1Properties slot 9: SetValue (passing D2D1_PROPERTY_TYPE_UNKNOWN delegates type validation to D2D).
+func (p *ID2D1Properties) SetValue(index uint32, data unsafe.Pointer, size uint32) HRESULT {
+	return CallHR(unsafe.Pointer(p), 9,
+		uintptr(index),
+		uintptr(D2D1_PROPERTY_TYPE_UNKNOWN),
+		uintptr(data),
+		uintptr(size),
+	)
+}
+
+func (p *ID2D1Properties) SetValueU32(index, v uint32) HRESULT {
+	return p.SetValue(index, unsafe.Pointer(&v), 4)
+}
+
+func (p *ID2D1Properties) SetValueBool(index uint32, v bool) HRESULT {
+	var b uint32
+	if v {
+		b = 1
+	}
+	return p.SetValue(index, unsafe.Pointer(&b), 4)
+}
+
+func (p *ID2D1Properties) SetValuePtr(index uint32, unk uintptr) HRESULT {
+	return p.SetValue(index, unsafe.Pointer(&unk), uint32(unsafe.Sizeof(unk)))
+}
+
+// ID2D1Effect slot 14: SetInput
+func (e *ID2D1Effect) SetInput(index uint32, input *ID2D1Image, invalidate bool) {
+	var inv uintptr
+	if invalidate {
+		inv = 1
+	}
+	Call(unsafe.Pointer(e), 14, uintptr(index), uintptr(unsafe.Pointer(input)), inv)
+}
+
+// ID2D1Effect slot 18: GetOutput (caller must Release returned ID2D1Image)
+func (e *ID2D1Effect) GetOutput() *ID2D1Image {
+	var out *ID2D1Image
+	Call(unsafe.Pointer(e), 18, uintptr(unsafe.Pointer(&out)))
+	return out
 }
 
 type D2D1_RENDER_TARGET_PROPERTIES struct {

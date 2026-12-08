@@ -18,6 +18,8 @@ import (
 	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/hook"
+	"SnipGlyph/internal/imgcodec"
+	"SnipGlyph/internal/imglist"
 	"SnipGlyph/internal/longshot"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/ocr"
@@ -32,11 +34,13 @@ import (
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/traymin"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/viewer"
 	"SnipGlyph/internal/winclip"
 )
 
 type suiteState struct {
 	pinMgr         *pin.Manager
+	viewerMgr      *viewer.Manager
 	trayMin        *traymin.Manager
 	floatBall      *floatball.Controller
 	globalHook     *hook.GlobalManager
@@ -151,7 +155,40 @@ func (a *App) initSuite() {
 		}
 	})
 
-	// 5. Embedded goja JS Script Engine + Named Pipe IPC for `-r` / `-f` CLI!
+	// 4.5 Unified GPU Fluent 2 Image Viewer Manager (single-instance reuse by default)
+	a.viewerMgr = viewer.NewManager(
+		viewerSettingsFromConfig(a.cfg.Suite.Viewer),
+		a.cfg.Suite.BuildKeyTable(),
+		viewer.Callbacks{
+			OnPin: func(img *image.NRGBA) { a.pinImageSimple(img) },
+			OnPinGIF: func(gifBytes []byte, title string) {
+				if a.pinMgr != nil && len(gifBytes) > 0 {
+					go func() { _ = a.pinMgr.PinDynamicBytes(".gif", title, gifBytes) }()
+				}
+			},
+			OnOCR:          func(img *image.NRGBA) { go a.openOCRForImage(img) },
+			OnTranslate:    func(img *image.NRGBA) { go a.openTranslateForImage(img, "") },
+			OnEdit:         func(img *image.NRGBA) { a.openImageEditor(img, nil) },
+			OnSave:         func(img *image.NRGBA) { a.openModernSave(img) },
+			OnOpenBench:    func(img *image.NRGBA, _ string) { a.openStitchImages(img) },
+			OnOpenBBox: func(img *image.NRGBA, name string) {
+				if a.ensureWorkspace() == nil && a.workspace != nil {
+					a.workspace.OpenInBBox(img, name)
+				}
+			},
+			OnOpenSettings: func() { a.openSettings() },
+			OnToast:        func(msg string) { toast.Show(msg, image.Rectangle{}) },
+			OnWindowSizeSave: func(wDIP, hDIP int) {
+				if wDIP >= 640 && hDIP >= 440 && (a.cfg.Suite.Viewer.WindowWidth != wDIP || a.cfg.Suite.Viewer.WindowHeight != hDIP) {
+					a.cfg.Suite.Viewer.WindowWidth = wDIP
+					a.cfg.Suite.Viewer.WindowHeight = hDIP
+					_ = config.Save(a.opts.ConfigPath, a.cfg)
+				}
+			},
+		},
+	)
+
+	// 5. Embedded goja JS Script Engine + Named Pipe IPC for `--view` / `--pin-file` / `-r` / `-f` CLI!
 	a.scriptEng = script.NewEngine(&appScriptHost{app: a})
 	a.stopIPC = script.StartIPCServer(func(req script.IPCRequest) script.IPCResponse {
 		var out string
@@ -159,7 +196,17 @@ func (a *App) initSuite() {
 		done := make(chan struct{})
 		ui.Post(func() {
 			defer close(done)
-			if len(req.PinFiles) > 0 {
+			if req.ViewOpen || len(req.ViewFiles) > 0 {
+				if a.viewerMgr == nil {
+					err = fmt.Errorf("image viewer unavailable")
+				} else {
+					_, err = a.viewerMgr.OpenFiles(req.ViewFiles, viewer.OpenOptions{
+						Fullscreen:     req.ViewFullscreen,
+						ForceNewWindow: req.ViewNewWindow,
+						Slideshow:      req.ViewSlideshow,
+					})
+				}
+			} else if len(req.PinFiles) > 0 {
 				if a.pinMgr == nil {
 					err = fmt.Errorf("pin manager unavailable")
 				} else {
@@ -234,6 +281,13 @@ func (a *App) onStartupReady() {
 			slog.Warn("upgrade explorer context menu command", "err", err)
 		}
 	}
+	// Open Image Viewer requested on cold-start via --view or file association double-click.
+	if (a.opts.StartupViewOpen || len(a.opts.StartupViewFiles) > 0) && a.viewerMgr != nil {
+		a.openViewerFiles(a.opts.StartupViewFiles, viewer.OpenOptions{
+			Fullscreen: a.opts.StartupViewFullscreen,
+			Slideshow:  a.opts.StartupViewSlideshow,
+		})
+	}
 	// Pin files requested on cold-start via --pin-file (never routed through JS eval).
 	if len(a.opts.StartupPinFiles) > 0 && a.pinMgr != nil {
 		if err := a.pinMgr.PinPathsAuto(a.opts.StartupPinFiles); err != nil {
@@ -266,6 +320,9 @@ func (a *App) applySuiteConfig() {
 			a.cfg.Suite.Pin.UnpinnedShowsTaskbar,
 		)
 	}
+	if a.viewerMgr != nil {
+		a.viewerMgr.UpdateConfig(viewerSettingsFromConfig(a.cfg.Suite.Viewer), a.cfg.Suite.BuildKeyTable())
+	}
 	if a.trayMin != nil {
 		a.trayMin.SetLivePreviewAndConvert(a.cfg.Suite.TrayMin.LivePreview)
 	}
@@ -282,6 +339,9 @@ func (a *App) applySuiteConfig() {
 }
 
 func (a *App) closeSuite() {
+	if a.viewerMgr != nil {
+		a.viewerMgr.CloseAll()
+	}
 	if a.trayMin != nil {
 		a.trayMin.Dispose()
 	}
@@ -1282,6 +1342,103 @@ func (h *appScriptHost) PinFromFiles(paths []string) {
 func (h *appScriptHost) PinSelectedFile() {
 	if h.app.pinMgr != nil {
 		_ = h.app.pinMgr.PinSelectedExplorerFiles()
+	}
+}
+func (h *appScriptHost) OpenImageViewer(paths []string) {
+	ui.Do(func() { h.app.openViewerFiles(paths, viewer.OpenOptions{}) })
+}
+
+func viewerSettingsFromConfig(s config.ViewerSettings) viewer.Settings {
+	def := viewer.DefaultSettings()
+	out := viewer.Settings{
+		MultiWindow:          s.MultiWindow,
+		DefaultZoomMode:      s.DefaultZoomMode,
+		FreePan:              s.FreePan,
+		NearestThreshold:     s.NearestThreshold,
+		CheckerMode:          s.CheckerMode,
+		CheckerSize:          s.CheckerSize,
+		CacheMemoryMB:        s.CacheMemoryMB,
+		ShowToolbar:          s.ShowToolbar,
+		ShowFilmstrip:        s.ShowFilmstrip,
+		ShowStatusBar:        s.ShowStatusBar,
+		WatchDirectory:       s.WatchDirectory,
+		ColorManagement:      s.ColorManagement,
+		WheelAction:          s.WheelAction,
+		SortField:            s.SortField,
+		SortDesc:             s.SortDesc,
+		SlideshowIntervalSec: s.SlideshowIntervalSec,
+		WindowWidth:          s.WindowWidth,
+		WindowHeight:         s.WindowHeight,
+	}
+	if out.DefaultZoomMode == "" {
+		out.DefaultZoomMode = def.DefaultZoomMode
+	}
+	if out.NearestThreshold <= 0 {
+		out.NearestThreshold = def.NearestThreshold
+	}
+	if out.CheckerSize <= 0 {
+		out.CheckerSize = def.CheckerSize
+	}
+	if out.CacheMemoryMB <= 0 {
+		out.CacheMemoryMB = def.CacheMemoryMB
+	}
+	if out.WheelAction == "" {
+		out.WheelAction = def.WheelAction
+	}
+	if out.SortField == "" {
+		out.SortField = def.SortField
+	}
+	if out.SlideshowIntervalSec <= 0 {
+		out.SlideshowIntervalSec = def.SlideshowIntervalSec
+	}
+	if out.WindowWidth < 640 {
+		out.WindowWidth = def.WindowWidth
+	}
+	if out.WindowHeight < 440 {
+		out.WindowHeight = def.WindowHeight
+	}
+	return out
+}
+
+func (a *App) openViewerFiles(paths []string, opts viewer.OpenOptions) {
+	if a.viewerMgr == nil {
+		return
+	}
+	if _, err := a.viewerMgr.OpenFiles(paths, opts); err != nil {
+		slog.Warn("open image viewer failed", "err", err)
+		toast.Show(i18n.Tr("打开看图器失败：")+err.Error(), image.Rectangle{})
+	}
+}
+
+func (a *App) openViewerMemory(initial *image.NRGBA, title string, gallery []ui.ImageViewerEntry, initialIdx int) {
+	if a.viewerMgr == nil {
+		return
+	}
+	var entries []imglist.Entry
+	if len(gallery) > 0 {
+		entries = make([]imglist.Entry, len(gallery))
+		for i, g := range gallery {
+			gCopy := g
+			entries[i] = imglist.Entry{
+				Key:   fmt.Sprintf("ui-mem-%d-%s", i, gCopy.Title),
+				Title: gCopy.Title,
+				Load: func() (*imgcodec.DecodedImage, error) {
+					if gCopy.Load == nil {
+						return nil, fmt.Errorf("empty image loader")
+					}
+					im, err := gCopy.Load()
+					if err != nil || im == nil {
+						return nil, err
+					}
+					return imgcodec.FromNRGBA(im), nil
+				},
+				LoadRaw: gCopy.LoadRaw,
+			}
+		}
+	}
+	if _, err := a.viewerMgr.OpenMemory(initial, title, entries, initialIdx, viewer.OpenOptions{}); err != nil {
+		slog.Warn("open memory viewer failed", "err", err)
+		toast.Show(i18n.Tr("打开看图器失败：")+err.Error(), image.Rectangle{})
 	}
 }
 func (h *appScriptHost) RestoreLastClosedPin() { h.app.runRestoreClosedPin() }

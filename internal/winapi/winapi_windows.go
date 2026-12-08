@@ -16,6 +16,7 @@ var (
 	Ole32    = windows.NewLazySystemDLL("ole32.dll")
 	Dwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
 	Shcore   = windows.NewLazySystemDLL("shcore.dll")
+	Shlwapi  = windows.NewLazySystemDLL("shlwapi.dll")
 )
 
 // Shared user32.dll procedures.
@@ -66,7 +67,9 @@ var (
 	SetWindowDisplayAffinity = User32.NewProc("SetWindowDisplayAffinity")
 	SetWindowLongPtrW = User32.NewProc("SetWindowLongPtrW")
 	SetWindowPos = User32.NewProc("SetWindowPos")
+	SetWindowTextW = User32.NewProc("SetWindowTextW")
 	SetWindowsHookExW = User32.NewProc("SetWindowsHookExW")
+	SystemParametersInfoW = User32.NewProc("SystemParametersInfoW")
 	ShowWindow = User32.NewProc("ShowWindow")
 	TranslateMessage = User32.NewProc("TranslateMessage")
 	UnhookWindowsHookEx = User32.NewProc("UnhookWindowsHookEx")
@@ -88,8 +91,16 @@ var (
 var (
 	IsUserAnAdmin = Shell32.NewProc("IsUserAnAdmin")
 	SHQueryUserNotificationState = Shell32.NewProc("SHQueryUserNotificationState")
+	SHChangeNotify = Shell32.NewProc("SHChangeNotify")
+	SHCreateItemFromParsingName = Shell32.NewProc("SHCreateItemFromParsingName")
+	ShellExecuteExW = Shell32.NewProc("ShellExecuteExW")
 	ShellExecuteW = Shell32.NewProc("ShellExecuteW")
 	Shell_NotifyIconW = Shell32.NewProc("Shell_NotifyIconW")
+)
+
+// Shared shlwapi.dll procedures.
+var (
+	StrCmpLogicalW = Shlwapi.NewProc("StrCmpLogicalW")
 )
 
 // Shared ole32.dll procedures.

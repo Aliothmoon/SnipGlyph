@@ -124,6 +124,25 @@ type settingsPage struct {
 	expConfBt   widget.Button
 	impConfBt   widget.Button
 
+	// Sub-tab 6: Built-in GPU Image Viewer & Windows File Associations
+	viewerMultiTog     *widget.Toggle
+	viewerFreePanTog   *widget.Toggle
+	viewerFilmstripTog *widget.Toggle
+	viewerWatchTog     *widget.Toggle
+	viewerICCTog       *widget.Toggle
+	viewerZoomModes    []string
+	viewerZoomDD       *widget.Dropdown
+	viewerWheelModes   []string
+	viewerWheelDD      *widget.Dropdown
+	viewerCacheVals    []int
+	viewerCacheDD      *widget.Dropdown
+	viewerRegBt        widget.Button
+	viewerUnregBt      widget.Button
+	viewerOpenBt       widget.Button
+	viewerAssocReg     bool
+	viewerAssocOwned   int
+	viewerAssocTotal   int
+
 	// Action bar
 	saveBt            widget.Button
 	resetBt           widget.Button
@@ -155,9 +174,12 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		tr.SettingsGeneral,
 		tr.SettingsAppearance,
 		tr.SettingsHotkeys,
-		tr.SettingsTranslate, i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"),
+		tr.SettingsTranslate, i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"), i18n.Tr("看图器"),
 	}, 0, th)
-	p.subTabs.OnSelect = func(int) {
+	p.subTabs.OnSelect = func(idx int) {
+		if idx == 6 {
+			p.refreshViewerAssoc()
+		}
 		p.closeAllDropdowns()
 		p.stopAllHotkeyRec()
 		p.scroller.SetImmediate(0)
@@ -437,6 +459,71 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		}
 	}}
 
+	// Sub-tab 6: Built-in GPU Image Viewer
+	p.viewerMultiTog = widget.NewToggle(false)
+	p.viewerMultiTog.OnChange = func(bool) { markDirty() }
+	p.viewerFreePanTog = widget.NewToggle(true)
+	p.viewerFreePanTog.OnChange = func(bool) { markDirty() }
+	p.viewerFilmstripTog = widget.NewToggle(true)
+	p.viewerFilmstripTog.OnChange = func(bool) { markDirty() }
+	p.viewerWatchTog = widget.NewToggle(true)
+	p.viewerWatchTog.OnChange = func(bool) { markDirty() }
+	p.viewerICCTog = widget.NewToggle(true)
+	p.viewerICCTog.OnChange = func(bool) { markDirty() }
+
+	p.viewerZoomModes = []string{"auto", "fit", "lock", "fill", "width", "height", "actual"}
+	p.viewerZoomDD = widget.NewDropdown([]string{
+		i18n.Tr("自动适应"), i18n.Tr("适应窗口"), i18n.Tr("锁定缩放"),
+		i18n.Tr("填充窗口"), i18n.Tr("适应宽度"), i18n.Tr("适应高度"), i18n.Tr("实际像素 1:1"),
+	}, 0)
+	p.viewerZoomDD.OnChange = func(int) { markDirty() }
+
+	p.viewerWheelModes = []string{"zoom", "nav"}
+	p.viewerWheelDD = widget.NewDropdown([]string{i18n.Tr("缩放视图"), i18n.Tr("切换上下张")}, 0)
+	p.viewerWheelDD.OnChange = func(int) { markDirty() }
+
+	p.viewerCacheVals = []int{128, 256, 512, 1024}
+	p.viewerCacheDD = widget.NewDropdown([]string{"128 MB", "256 MB", "512 MB", "1024 MB"}, 1)
+	p.viewerCacheDD.OnChange = func(int) { markDirty() }
+
+	p.viewerRegBt = widget.Button{Kind: widget.ButtonPrimary, Text: i18n.Tr("设为默认看图器"), OnClick: func() {
+		if ws.opts.OnRegisterViewerAssoc == nil {
+			return
+		}
+		if err := ws.opts.OnRegisterViewerAssoc(); err != nil {
+			p.statusText = i18n.Tr("注册失败：") + err.Error()
+			p.statusErr = true
+			p.statusOK = false
+		} else {
+			p.refreshViewerAssoc()
+			p.statusText = i18n.Tr("已注册，请在系统默认应用中确认")
+			p.statusErr = false
+			p.statusOK = true
+		}
+		ws.invalidate()
+	}}
+	p.viewerUnregBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("取消关联"), OnClick: func() {
+		if ws.opts.OnUnregisterViewerAssoc == nil {
+			return
+		}
+		if err := ws.opts.OnUnregisterViewerAssoc(); err != nil {
+			p.statusText = i18n.Tr("取消关联失败：") + err.Error()
+			p.statusErr = true
+			p.statusOK = false
+		} else {
+			p.refreshViewerAssoc()
+			p.statusText = i18n.Tr("已取消看图器文件关联")
+			p.statusErr = false
+			p.statusOK = true
+		}
+		ws.invalidate()
+	}}
+	p.viewerOpenBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("打开看图器"), OnClick: func() {
+		if ws.opts.OnOpenViewerFiles != nil {
+			ws.opts.OnOpenViewerFiles(nil)
+		}
+	}}
+
 	p.reloadFromConfig()
 	return p
 }
@@ -451,6 +538,13 @@ func (p *settingsPage) currentConfig() config.Config {
 func (p *settingsPage) refreshCachedStats(cfg config.Config) {
 	p.nonDefaultCount = len(config.NonDefaultPaths(cfg))
 	p.shortcutConflicts = config.DetectShortcutConflicts(cfg.Suite.BuiltInShortcuts)
+	p.refreshViewerAssoc()
+}
+
+func (p *settingsPage) refreshViewerAssoc() {
+	if p.ws != nil && p.ws.opts.ViewerAssocStatus != nil {
+		p.viewerAssocReg, p.viewerAssocOwned, p.viewerAssocTotal = p.ws.opts.ViewerAssocStatus()
+	}
 }
 
 func (p *settingsPage) reloadFromConfig() {
@@ -540,6 +634,19 @@ func (p *settingsPage) reloadFromConfig() {
 	p.aiKey.SetText(string(cfg.Suite.AI.APIKey))
 	p.aiAppID.SetText(cfg.Suite.AI.AppID)
 	p.aiAppSecret.SetText(string(cfg.Suite.AI.AppSecret))
+
+	p.viewerMultiTog.SetChecked(cfg.Suite.Viewer.MultiWindow, instant)
+	p.viewerFreePanTog.SetChecked(cfg.Suite.Viewer.FreePan, instant)
+	p.viewerFilmstripTog.SetChecked(cfg.Suite.Viewer.ShowFilmstrip, instant)
+	p.viewerWatchTog.SetChecked(cfg.Suite.Viewer.WatchDirectory, instant)
+	p.viewerICCTog.SetChecked(cfg.Suite.Viewer.ColorManagement, instant)
+	p.viewerZoomDD.Selected = max(0, slices.Index(p.viewerZoomModes, strings.ToLower(cfg.Suite.Viewer.DefaultZoomMode)))
+	p.viewerWheelDD.Selected = max(0, slices.Index(p.viewerWheelModes, strings.ToLower(cfg.Suite.Viewer.WheelAction)))
+	cacheIdx := slices.Index(p.viewerCacheVals, cfg.Suite.Viewer.CacheMemoryMB)
+	if cacheIdx < 0 {
+		cacheIdx = 1
+	}
+	p.viewerCacheDD.Selected = cacheIdx
 }
 
 func (p *settingsPage) reloadLabels() {
@@ -549,7 +656,7 @@ func (p *settingsPage) reloadLabels() {
 		tr.SettingsGeneral,
 		tr.SettingsAppearance,
 		tr.SettingsHotkeys,
-		tr.SettingsTranslate, i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"),
+		tr.SettingsTranslate, i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"), i18n.Tr("看图器"),
 	}, p.subTabs.Active, th)
 
 	p.langDD.Items = []string{tr.LangAuto, tr.LangZhCN, tr.LangEn}
@@ -586,6 +693,14 @@ func (p *settingsPage) reloadLabels() {
 	p.testBt.Text = tr.SettingsTest
 	p.saveBt.Text = tr.SettingsSave
 	p.resetBt.Text = tr.SettingsReset
+	p.viewerZoomDD.Items = []string{
+		i18n.Tr("自动适应"), i18n.Tr("适应窗口"), i18n.Tr("锁定缩放"),
+		i18n.Tr("填充窗口"), i18n.Tr("适应宽度"), i18n.Tr("适应高度"), i18n.Tr("实际像素 1:1"),
+	}
+	p.viewerWheelDD.Items = []string{i18n.Tr("缩放视图"), i18n.Tr("切换上下张")}
+	p.viewerRegBt.Text = i18n.Tr("设为默认看图器")
+	p.viewerUnregBt.Text = i18n.Tr("取消关联")
+	p.viewerOpenBt.Text = i18n.Tr("打开看图器")
 }
 
 func (p *settingsPage) revertPreviewIfUnsaved() {
@@ -690,6 +805,14 @@ func (p *settingsPage) collect() (config.Config, error) {
 	cfg.Suite.AI.APIKey = config.Secret(strings.TrimSpace(p.aiKey.Text()))
 	cfg.Suite.AI.AppID = strings.TrimSpace(p.aiAppID.Text())
 	cfg.Suite.AI.AppSecret = config.Secret(strings.TrimSpace(p.aiAppSecret.Text()))
+	cfg.Suite.Viewer.MultiWindow = p.viewerMultiTog.Checked
+	cfg.Suite.Viewer.FreePan = p.viewerFreePanTog.Checked
+	cfg.Suite.Viewer.ShowFilmstrip = p.viewerFilmstripTog.Checked
+	cfg.Suite.Viewer.WatchDirectory = p.viewerWatchTog.Checked
+	cfg.Suite.Viewer.ColorManagement = p.viewerICCTog.Checked
+	cfg.Suite.Viewer.DefaultZoomMode = p.viewerZoomModes[max(0, min(p.viewerZoomDD.Selected, len(p.viewerZoomModes)-1))]
+	cfg.Suite.Viewer.WheelAction = p.viewerWheelModes[max(0, min(p.viewerWheelDD.Selected, len(p.viewerWheelModes)-1))]
+	cfg.Suite.Viewer.CacheMemoryMB = p.viewerCacheVals[max(0, min(p.viewerCacheDD.Selected, len(p.viewerCacheVals)-1))]
 	return cfg, nil
 }
 
@@ -792,7 +915,11 @@ func (p *settingsPage) runTestBaidu() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.themeDD, p.backdropDD, p.accentDD, p.animDD, p.targetDD, p.proxyDD, p.saveFmtDD, p.recFpsDD, p.recQualDD, p.lsEntryDD, p.pinOrderDD, p.aiProvDD}
+	return []*widget.Dropdown{p.langDD, p.themeDD, p.backdropDD, p.accentDD, p.animDD, p.targetDD, p.proxyDD, p.saveFmtDD, p.recFpsDD, p.recQualDD, p.lsEntryDD, p.pinOrderDD, p.aiProvDD, p.viewerZoomDD, p.viewerWheelDD, p.viewerCacheDD}
+}
+
+func (p *settingsPage) allViewerToggles() []*widget.Toggle {
+	return []*widget.Toggle{p.viewerMultiTog, p.viewerFreePanTog, p.viewerFilmstripTog, p.viewerWatchTog, p.viewerICCTog}
 }
 
 func (p *settingsPage) allSuiteToggles() []*widget.Toggle {
@@ -869,7 +996,11 @@ func (p *settingsPage) layoutControls() {
 	for _, tg := range p.allSuiteToggles() {
 		tg.Bounds = gfx.Rect{}
 	}
+	for _, tg := range p.allViewerToggles() {
+		tg.Bounds = gfx.Rect{}
+	}
 	p.hwTestBt.Bounds, p.expConfBt.Bounds, p.impConfBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
+	p.viewerRegBt.Bounds, p.viewerUnregBt.Bounds, p.viewerOpenBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
 
 	r := p.contentRect
 	x := r.X + 2
@@ -962,6 +1093,23 @@ func (p *settingsPage) layoutControls() {
 		p.expConfBt.Bounds = gfx.Rect{X: x + 16, Y: y + 12, W: 132, H: 32}
 		p.impConfBt.Bounds = gfx.Rect{X: x + 158, Y: y + 12, W: 132, H: 32}
 		p.scroller.SetBounds(300, r.H)
+
+	case 6: // Built-in GPU Image Viewer
+		p.viewerRegBt.Bounds = gfx.Rect{X: x + 16, Y: y + 48, W: 148, H: 32}
+		p.viewerUnregBt.Bounds = gfx.Rect{X: x + 174, Y: y + 48, W: 100, H: 32}
+		p.viewerOpenBt.Bounds = gfx.Rect{X: x + 284, Y: y + 48, W: 112, H: 32}
+		y += 102
+		vtogs := p.allViewerToggles()
+		for _, tg := range vtogs {
+			tg.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 15, W: 44, H: 22}
+			y += 56
+		}
+		vdds := []*widget.Dropdown{p.viewerZoomDD, p.viewerWheelDD, p.viewerCacheDD}
+		for _, dd := range vdds {
+			dd.Bounds = gfx.Rect{X: x + w - 180 - 16, Y: y + 11, W: 180, H: 32}
+			y += 58
+		}
+		p.scroller.SetBounds(float32(102+len(vtogs)*56+len(vdds)*58+24), r.H)
 	}
 }
 
@@ -1012,7 +1160,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		dirty = true
 	}
 
-	for _, bt := range []*widget.Button{&p.saveBt, &p.resetBt, &p.applyKeyBt, &p.testBt, &p.hwTestBt, &p.expConfBt, &p.impConfBt} {
+	for _, bt := range []*widget.Button{&p.saveBt, &p.resetBt, &p.applyKeyBt, &p.testBt, &p.hwTestBt, &p.expConfBt, &p.impConfBt, &p.viewerRegBt, &p.viewerUnregBt, &p.viewerOpenBt} {
 		if c, d := bt.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -1029,6 +1177,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 	}
 
 	allTogs := append([]*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.trayLiveTog}, p.allSuiteToggles()...)
+	allTogs = append(allTogs, p.allViewerToggles()...)
 	for _, tog := range allTogs {
 		if c, d := tog.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
@@ -1399,6 +1548,62 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		nd := p.nonDefaultCount
 		c.DrawText(i18n.Trf("已修改 %d 项设置（导出不包含密钥）", nd), gfx.Rect{X: p.impConfBt.Bounds.Right() + 12, Y: y + 12, W: max(80, w-316), H: 32},
 			gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
+
+	case 6: // Built-in GPU Image Viewer
+		cardR := gfx.Rect{X: x, Y: y, W: w, H: 92}
+		c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
+		c.DrawText(i18n.Tr("Windows 默认看图器（免管理员权限）"), gfx.Rect{X: x + 16, Y: y + 10, W: max(120, w-32), H: 18},
+			gfx.TextStyle{Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink)
+		assocSub := i18n.Tr("尚未注册到系统默认应用")
+		if p.viewerAssocReg {
+			assocSub = i18n.Trf("已注册 · 当前默认接管 %d/%d 项常见格式", p.viewerAssocOwned, p.viewerAssocTotal)
+		}
+		c.DrawText(assocSub, gfx.Rect{X: x + 16, Y: y + 29, W: max(120, w-32), H: 16},
+			gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
+		if p.viewerRegBt.Draw(c, th, now) {
+			keep = true
+		}
+		if p.viewerUnregBt.Draw(c, th, now) {
+			keep = true
+		}
+		if p.viewerOpenBt.Draw(c, th, now) {
+			keep = true
+		}
+		y += 102
+
+		viewerToggleRows := []struct {
+			t   string
+			sub string
+			tg  *widget.Toggle
+		}{
+			{i18n.Tr("多窗口模式"), i18n.Tr("关闭时复用单个看图窗口"), p.viewerMultiTog},
+			{i18n.Tr("自由拖动画布"), i18n.Tr("允许在任意缩放比例下平移图片"), p.viewerFreePanTog},
+			{i18n.Tr("显示底部缩略图条"), i18n.Tr("浏览目录时显示快速导航胶片条"), p.viewerFilmstripTog},
+			{i18n.Tr("监视目录文件变更"), i18n.Tr("图片增删改时自动同步当前列表"), p.viewerWatchTog},
+			{i18n.Tr("ICC 色彩管理"), i18n.Tr("按图片内嵌色彩配置文件还原显示"), p.viewerICCTog},
+		}
+		for _, r := range viewerToggleRows {
+			drawSettingRow(y, 50, r.t, r.sub, 72)
+			if r.tg.Draw(c, th, now) {
+				keep = true
+			}
+			y += 56
+		}
+		viewerDDRows := []struct {
+			t  string
+			dd *widget.Dropdown
+		}{
+			{i18n.Tr("默认缩放模式"), p.viewerZoomDD},
+			{i18n.Tr("鼠标滚轮行为"), p.viewerWheelDD},
+			{i18n.Tr("预加载内存上限"), p.viewerCacheDD},
+		}
+		for _, r := range viewerDDRows {
+			drawSettingRow(y, 52, r.t, "", 208)
+			if r.dd.Draw(c, th, now) {
+				keep = true
+			}
+			y += 58
+		}
 	}
 
 	if thumb, ok := p.scroller.ThumbRect(p.contentRect); ok {
