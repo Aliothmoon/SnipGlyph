@@ -426,11 +426,11 @@ func (p *trayPage) statusSummary() (hint, count string, isErr bool) {
 		}
 	}
 	if tr.Lang == i18n.En {
-		hint = fmt.Sprintf("%s minimize foreground · Enter / double-click restore · Del close", hk)
+		hint = fmt.Sprintf("%s hide · Enter restore · Del close", hk)
 		count = fmt.Sprintf("%d windows", len(p.items))
 		return hint, count, false
 	}
-	hint = fmt.Sprintf("%s 收纳前景窗口 · 双击或 Enter 还原 · 单击托盘图标直接还原", hk)
+	hint = fmt.Sprintf("%s 收纳 · Enter 还原 · Del 关闭", hk)
 	if strings.TrimSpace(p.query) != "" {
 		count = fmt.Sprintf("找到 %d / %d 个", len(p.items), p.allCount)
 	} else {
@@ -714,29 +714,13 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	if p.liveToggle.Draw(c, th, now) {
 		keep = true
 	}
-	togLabel := "实时预览保活"
-	togSub := "后台画面 60 FPS 实时刷新"
-	if !p.liveToggle.Checked {
-		togSub = "经典省电隐藏（静态快照）"
-	}
+	togLabel := "实时预览"
 	if tr.Lang == i18n.En {
 		togLabel = "Live Preview"
-		if p.liveToggle.Checked {
-			togSub = "60 FPS DWM live stream"
-		} else {
-			togSub = "Power-saving SW_HIDE snapshot"
-		}
 	}
 	c.DrawText(togLabel, gfx.Rect{X: p.liveToggleHitR.X, Y: p.subBarR.Y, W: 100, H: p.subBarR.H}, gfx.TextStyle{
 		Family: th.FontSans, Size: 13, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 	}, pal.Ink)
-	subX := p.liveToggleHitR.X + 94
-	subW := max(40, p.restoreAllBt.Bounds.X-subX-12)
-	if subW > 60 {
-		c.DrawText("· "+togSub, gfx.Rect{X: subX, Y: p.subBarR.Y, W: subW, H: p.subBarR.H}, gfx.TextStyle{
-			Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Ellipsis: true,
-		}, pal.Ink3)
-	}
 	if p.restoreAllBt.Draw(c, th, now) {
 		keep = true
 	}
@@ -745,25 +729,18 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	c.DrawFluentSurface(p.listCardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
 	c.PushClip(p.listViewR)
 	if len(p.items) == 0 {
-		emptyTitle := "暂无已收纳的后台窗口"
-		emptyDesc := "按 Win+Shift+Z 将当前活动窗口收纳到托盘\n单击托盘图标立即还原，或在此实时预览后台画面"
-		if p.ws.opts.CurrentConfig != nil {
-			if hk := strings.TrimSpace(p.ws.opts.CurrentConfig().Hotkeys.MinimizeToTray); hk != "" {
-				emptyDesc = fmt.Sprintf("按 %s 将当前活动窗口收纳到托盘\n单击托盘图标立即还原，或在此实时预览后台画面", hk)
-			}
+		msg := "暂无收纳窗口"
+		if strings.TrimSpace(p.query) != "" {
+			msg = "无匹配窗口"
 		}
 		if tr.Lang == i18n.En {
-			emptyTitle = "No tray-minimized windows"
-			emptyDesc = "Press Win+Shift+Z to hide the active window to tray.\nSingle-click its tray icon to restore anytime."
+			msg = "No hidden windows"
+			if strings.TrimSpace(p.query) != "" {
+				msg = "No matching windows"
+			}
 		}
-		cy := p.listViewR.Y + p.listViewR.H*0.5 - 38
-		iconR := gfx.Rect{X: p.listViewR.X + (p.listViewR.W-28)*0.5, Y: cy, W: 28, H: 28}
-		icons.Draw(c, icons.WindowPin, iconR, pal.Ink3)
-		c.DrawText(emptyTitle, gfx.Rect{X: p.listViewR.X + 16, Y: cy + 36, W: p.listViewR.W - 32, H: 22}, gfx.TextStyle{
-			Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
-		}, pal.Ink2)
-		c.DrawText(emptyDesc, gfx.Rect{X: p.listViewR.X + 16, Y: cy + 62, W: p.listViewR.W - 32, H: 46}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, Wrap: true,
+		c.DrawText(msg, p.listViewR.Inset(20, 0), gfx.TextStyle{
+			Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
 		}, pal.Ink3)
 	} else {
 		off := p.scroller.Offset()
@@ -850,9 +827,9 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	it, hasSel := p.current()
 	if !hasSel {
 		p.live.Hide()
-		placeholder := "选择左侧已收纳的窗口以查看后台预览"
+		placeholder := "选择窗口以预览"
 		if tr.Lang == i18n.En {
-			placeholder = "Select a tray-minimized window to inspect its background preview"
+			placeholder = "Select a window"
 		}
 		c.DrawText(placeholder, p.previewCardR.Inset(24, 24), gfx.TextStyle{
 			Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
@@ -930,18 +907,18 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			c.DrawBitmapRounded(bmp, fitR, 6, 1)
 			c.StrokeRoundedRect(fitR, 6, pal.StrokeStrong, 1)
 		} else {
-			noPrev := "该窗口无法捕获预览画面（可点击下方「还原并聚焦」查看）"
+			noPrev := "暂无预览"
 			if tr.Lang == i18n.En {
-				noPrev = "Preview unavailable for this window. Click Restore to view."
+				noPrev = "No preview"
 			}
 			c.DrawText(noPrev, snapArea, gfx.TextStyle{
 				Family: th.FontSans, Size: 12.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
 			}, pal.Ink3)
 		}
 		if it.Mode == traymin.ModeClassicSWHide {
-			classicNote := "经典省电隐藏模式（显示收纳前快照）· 开启上方「实时预览保活」可实时刷新画面"
+			classicNote := "静态快照"
 			if tr.Lang == i18n.En {
-				classicNote = "Classic SW_HIDE mode (static snapshot) · Enable Live Preview above for 60 FPS stream"
+				classicNote = "Static snapshot"
 			}
 			c.DrawText(classicNote, gfx.Rect{X: innerStage.X, Y: innerStage.Bottom() - 20, W: innerStage.W, H: 20}, gfx.TextStyle{
 				Family: th.FontSans, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
