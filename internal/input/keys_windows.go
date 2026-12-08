@@ -37,10 +37,17 @@ type keyInput struct {
 
 const (
 	inputKeyboard = 1
+	keyExtended   = 0x0001
 	keyUp         = 0x0002
 	vkControl     = 0x11
-	// vkMask is unassigned; AutoHotkey uses it for the same purpose.
+	vkRControl    = 0xA3
+	scanControl   = 0x1D
+	// vkMask is unassigned; used for Alt menu-bar masking and when Ctrl is already held.
 	vkMask = 0xE8
+
+	// MaskExtraInfo tags synthetic mask keystrokes injected by SnipGlyph so our own
+	// WH_KEYBOARD_LL hook passes them straight through without re-triggering logic.
+	MaskExtraInfo uintptr = 0x53474D41534B
 )
 
 func sendKeys(keys ...keyInput) error {
@@ -59,8 +66,32 @@ func sendKeys(keys ...keyInput) error {
 // its menu bar, and releasing Win alone opens Start. Call it as soon as the
 // hotkey fires.
 func MaskHotkey() {
-	if err := sendKeys(keyInput{Vk: vkMask}, keyInput{Vk: vkMask, Flags: keyUp}); err != nil {
+	if err := sendKeys(
+		keyInput{Vk: vkMask, Extra: MaskExtraInfo},
+		keyInput{Vk: vkMask, Flags: keyUp, Extra: MaskExtraInfo},
+	); err != nil {
 		slog.Warn("mask hotkey", "err", err)
+	}
+}
+
+// MaskWinKey suppresses the Windows 11 Start Menu when a Win+Mouse gesture finishes.
+// On Windows 11 23H2+, unassigned VK 0xE8 (scan 0) is ignored by StartMenuExperienceHost
+// for standalone Win-key suppression during swallowed mouse drags, whereas an extended
+// VK_RCONTROL (0xA3, scan 0x1D) tap reliably marks the Win press as consumed in win32k
+// without triggering OS shortcuts or PowerToys Find-My-Mouse (which watches Left Ctrl).
+// If physical Ctrl is already held (e.g. Win+Ctrl+Drag), it falls back to vkMask so the
+// user's physical Ctrl state is never prematurely released.
+func MaskWinKey() {
+	st, _, _ := procGetAsyncKeyState.Call(vkControl)
+	if st&0x8000 != 0 {
+		MaskHotkey()
+		return
+	}
+	if err := sendKeys(
+		keyInput{Vk: vkRControl, Scan: scanControl, Flags: keyExtended, Extra: MaskExtraInfo},
+		keyInput{Vk: vkRControl, Scan: scanControl, Flags: keyExtended | keyUp, Extra: MaskExtraInfo},
+	); err != nil {
+		slog.Warn("mask win key", "err", err)
 	}
 }
 

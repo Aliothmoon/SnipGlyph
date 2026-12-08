@@ -41,22 +41,30 @@ var (
 )
 
 const (
-	whMouseLLHK = 14
-	wmQuitHK      = 0x0012
-	wmMouseMoveHK = 0x0200
-	wmLBtnDnHK    = 0x0201
-	wmLBtnUpHK  = 0x0202
-	wmRBtnDnHK  = 0x0204
-	wmRBtnUpHK  = 0x0205
-	wmMBtnDnHK  = 0x0207
-	wmMBtnUpHK  = 0x0208
+	whKeyboardLLHK = 13
+	whMouseLLHK    = 14
+	wmQuitHK       = 0x0012
+	wmKeyDownHK    = 0x0100
+	wmKeyUpHK      = 0x0101
+	wmSysKeyDownHK = 0x0104
+	wmSysKeyUpHK   = 0x0105
+	wmMouseMoveHK  = 0x0200
+	wmLBtnDnHK     = 0x0201
+	wmLBtnUpHK     = 0x0202
+	wmRBtnDnHK     = 0x0204
+	wmRBtnUpHK     = 0x0205
+	wmMBtnDnHK     = 0x0207
+	wmMBtnUpHK     = 0x0208
 
-	gaRootHK         = 2
-	gwlExStyleHK     = -20
-	wsExTopmostHK    = 0x00000008
-	hwndTopmostHK    = ^uintptr(0)     // (HWND)-1
-	hwndNoTopmostHK  = ^uintptr(0) - 1 // (HWND)-2
-	swpNoSizeNoMove  = 0x0001 | 0x0002 | 0x0010
+	vkLWinHK = 0x5B
+	vkRWinHK = 0x5C
+
+	gaRootHK        = 2
+	gwlExStyleHK    = -20
+	wsExTopmostHK   = 0x00000008
+	hwndTopmostHK   = ^uintptr(0)     // (HWND)-1
+	hwndNoTopmostHK = ^uintptr(0) - 1 // (HWND)-2
+	swpNoSizeNoMove = 0x0001 | 0x0002 | 0x0010
 )
 
 type pt32 struct{ X, Y int32 }
@@ -64,6 +72,14 @@ type pt32 struct{ X, Y int32 }
 type msllHK struct {
 	Pt          pt32
 	MouseData   uint32
+	Flags       uint32
+	Time        uint32
+	DwExtraInfo uintptr
+}
+
+type kbdllHK struct {
+	VkCode      uint32
+	ScanCode    uint32
 	Flags       uint32
 	Time        uint32
 	DwExtraInfo uintptr
@@ -81,16 +97,17 @@ type msgHK struct {
 // GlobalManager runs the Windows WH_MOUSE_LL Global Mouse gesture detector (all 10 actions),
 // checking cursor-under-window process ignore lists and fullscreen game suppression.
 type GlobalManager struct {
-	mu        sync.Mutex
-	cfg       Config
-	disabled  bool
-	onGesture func(action GlobalMouseActionID, rect capture.Rect)
-	onDrag    func(rect capture.Rect, active bool)
+	mu          sync.Mutex
+	cfg         Config
+	disabled    bool
+	captureBusy bool
+	onGesture   func(action GlobalMouseActionID, rect capture.Rect)
+	onDrag      func(rect capture.Rect, active bool)
 
-	dragging     bool
-	dragShown    bool
-	dragAction   GlobalMouseActionID
-	dragButton   MouseButtonKind
+	dragging       bool
+	dragShown      bool
+	dragAction     GlobalMouseActionID
+	dragButton     MouseButtonKind
 	startX, startY int
 
 	threadID uint32
@@ -102,8 +119,11 @@ var (
 	activeGMu          sync.Mutex
 	activeGM           *GlobalManager
 	activeDraggingFast atomic.Bool
-	globHookOnce sync.Once
-	globMouseCB  uintptr
+	winDownFast        atomic.Bool
+	winMenuSuppressed  atomic.Bool
+	globHookOnce       sync.Once
+	globMouseCB        uintptr
+	globKbdCB          uintptr
 )
 
 // StartGlobalManager installs the Global Mouse WH_MOUSE_LL hook and invokes `onGesture` when a
@@ -173,12 +193,33 @@ func (gm *GlobalManager) SetDisabled(off bool) {
 	gm.mu.Unlock()
 }
 
-// Stop uninstalls the global mouse hook cleanly.
+// SetCaptureBusy temporarily suspends global mouse gesture initiation while SnipGlyph's
+// own full-screen interactive capture overlay is active on screen.
+func (gm *GlobalManager) SetCaptureBusy(busy bool) {
+	if gm == nil {
+		return
+	}
+	gm.mu.Lock()
+	gm.captureBusy = busy
+	if busy && gm.dragging {
+		gm.dragging = false
+		activeDraggingFast.Store(false)
+		if gm.dragShown && gm.onDrag != nil {
+			gm.dragShown = false
+			go gm.onDrag(capture.Rect{}, false)
+		}
+	}
+	gm.mu.Unlock()
+}
+
+// Stop uninstalls the global mouse & keyboard hooks cleanly.
 func (gm *GlobalManager) Stop() {
 	if gm == nil {
 		return
 	}
 	gm.stopHook()
+	winDownFast.Store(false)
+	winMenuSuppressed.Store(false)
 	activeGMu.Lock()
 	if activeGM == gm {
 		activeGM = nil
@@ -203,13 +244,20 @@ func (gm *GlobalManager) loop() {
 
 	globHookOnce.Do(func() {
 		globMouseCB = syscall.NewCallback(globalMouseProc)
+		globKbdCB = syscall.NewCallback(globalKeyboardProc)
 	})
-	h, _, _ := procSetWinHookHK.Call(whMouseLLHK, globMouseCB, 0, 0)
+	hMouse, _, _ := procSetWinHookHK.Call(whMouseLLHK, globMouseCB, 0, 0)
+	hKbd, _, _ := procSetWinHookHK.Call(whKeyboardLLHK, globKbdCB, 0, 0)
 	close(gm.readyCh)
 	defer func() {
-		if h != 0 {
-			procUnhookWinHK.Call(h)
+		if hMouse != 0 {
+			procUnhookWinHK.Call(hMouse)
 		}
+		if hKbd != 0 {
+			procUnhookWinHK.Call(hKbd)
+		}
+		winDownFast.Store(false)
+		winMenuSuppressed.Store(false)
 	}()
 
 	for {
@@ -235,7 +283,7 @@ func currentModMask() ModMask {
 	if down(0x12) {
 		m |= ModAlt
 	}
-	if down(0x5B) || down(0x5C) {
+	if winDownFast.Load() || down(vkLWinHK) || down(vkRWinHK) {
 		m |= ModWin
 	}
 	return m
@@ -266,10 +314,51 @@ func globalMouseProc(code int32, wParam uintptr, ms *msllHK) uintptr {
 	return ret
 }
 
+// handleWinKeyboardEvent updates fast Win-key state, swallows hardware auto-repeat
+// VK_LWIN/VK_RWIN keydowns while a Win mouse gesture is active, and runs maskFn
+// synchronously right before physical VK_LWIN/VK_RWIN key-up reaches win32k.
+func handleWinKeyboardEvent(wParam uintptr, vk uint32, extra uintptr, maskFn func()) (swallow bool) {
+	if extra == input.MaskExtraInfo {
+		return false
+	}
+	if vk != vkLWinHK && vk != vkRWinHK {
+		return false
+	}
+	switch wParam {
+	case wmKeyDownHK, wmSysKeyDownHK:
+		winDownFast.Store(true)
+		if winMenuSuppressed.Load() {
+			return true // Swallow hardware auto-repeat while Win gesture is active/consumed.
+		}
+	case wmKeyUpHK, wmSysKeyUpHK:
+		winDownFast.Store(false)
+		if winMenuSuppressed.CompareAndSwap(true, false) && maskFn != nil {
+			maskFn()
+		}
+	}
+	return false
+}
+
+// globalKeyboardProc monitors VK_LWIN / VK_RWIN on the same low-level hook thread so:
+//  1. Auto-repeated VK_LWIN/VK_RWIN keydowns during >500ms full-screen drags are swallowed
+//     (preventing Windows 11 hardware key repeat from re-arming the Start Menu).
+//  2. Immediately before physical VK_LWIN/VK_RWIN key-up reaches win32k after a Win+Drag
+//     gesture, an invisible MaskWinKey() chord tap is injected so Start never opens,
+//     while VK_LWIN/VK_RWIN key-up itself always passes through cleanly (never stuck).
+func globalKeyboardProc(code int32, wParam uintptr, kb *kbdllHK) uintptr {
+	if code >= 0 && kb != nil {
+		if handleWinKeyboardEvent(wParam, kb.VkCode, kb.DwExtraInfo, input.MaskWinKey) {
+			return 1
+		}
+	}
+	ret, _, _ := procCallNextHK.Call(0, uintptr(code), wParam, uintptr(unsafe.Pointer(kb)))
+	return ret
+}
+
 func (gm *GlobalManager) processEvent(msg uint32, ms *msllHK) bool {
 	gm.mu.Lock()
 	defer gm.mu.Unlock()
-	if gm.disabled || !gm.cfg.Enabled {
+	if gm.disabled || gm.captureBusy || !gm.cfg.Enabled {
 		if gm.dragging {
 			gm.dragging = false
 			activeDraggingFast.Store(false)
@@ -349,10 +438,13 @@ func (gm *GlobalManager) processEvent(msg uint32, ms *msllHK) bool {
 				return false
 			}
 		}
-		// Inject mask key (VK 0xE8) while Win/Alt is held so releasing Win will
-		// NOT pop open the Windows Start Menu after the swallowed mouse drag!
-		if mods&(ModWin|ModAlt) != 0 {
-			go input.MaskHotkey()
+		// Immediately disarm Windows Start Menu (for Win) or app menu bar (for Alt)
+		// and arm WH_KEYBOARD_LL auto-repeat & key-up Start Menu suppression.
+		if mods&ModWin != 0 {
+			winMenuSuppressed.Store(true)
+			input.MaskWinKey()
+		} else if mods&ModAlt != 0 {
+			input.MaskHotkey()
 		}
 		gm.dragging = true
 		gm.dragShown = false
@@ -369,8 +461,9 @@ func (gm *GlobalManager) processEvent(msg uint32, ms *msllHK) bool {
 		wasShown := gm.dragShown
 		gm.dragShown = false
 		activeDraggingFast.Store(false)
-		if wasShown && gm.onDrag != nil {
-			gm.onDrag(capture.Rect{}, false)
+		if currentModMask()&ModWin != 0 {
+			winMenuSuppressed.Store(true)
+			input.MaskWinKey()
 		}
 		x0, y0 := gm.startX, gm.startY
 		x1, y1 := int(ms.Pt.X), int(ms.Pt.Y)
@@ -392,7 +485,11 @@ func (gm *GlobalManager) processEvent(msg uint32, ms *msllHK) bool {
 			}
 			act := gm.dragAction
 			fn := gm.onGesture
+			// Let onGesture synchronously HideImmediate + DwmFlush before DirectGrab;
+			// do not post an un-flushed async hide ahead of it.
 			go fn(act, r)
+		} else if wasShown && gm.onDrag != nil {
+			gm.onDrag(capture.Rect{}, false)
 		}
 		return true
 	}
@@ -401,11 +498,14 @@ func (gm *GlobalManager) processEvent(msg uint32, ms *msllHK) bool {
 
 // ---------- Windows System Helpers (Process Ignore, Fullscreen Game, PrtSc, Explorer Menu, Topmost) ----------
 
-// IsFullscreenGameRunning checks SHQueryUserNotificationState for D3D fullscreen / busy presentation.
+// IsFullscreenGameRunning checks SHQueryUserNotificationState for exclusive D3D
+// fullscreen presentation (QUNS_RUNNING_D3D_FULL_SCREEN = 3). Note: QUNS_BUSY (2)
+// is intentionally NOT treated as a game because Windows reports QUNS_BUSY whenever
+// any regular browser or desktop app is maximized/F11-fullscreen.
 func IsFullscreenGameRunning() bool {
 	var state uint32
 	hr, _, _ := procQueryNotifHK.Call(uintptr(unsafe.Pointer(&state)))
-	return int32(hr) >= 0 && (state == 2 || state == 3)
+	return int32(hr) >= 0 && state == 3
 }
 
 // ProcessPathUnderPoint resolves the executable path of the top-level window under screen pixel (x, y).

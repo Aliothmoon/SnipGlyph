@@ -56,15 +56,11 @@ func (a *App) screenshotOCR(act Action, silent bool) {
 }
 
 func (a *App) screenshotOCREx(act Action, silent, hideWorkspace bool) {
-	if !a.busy.CompareAndSwap(false, true) {
+	releaseBusy, ok := a.acquireCaptureBusy()
+	if !ok {
 		return // one screenshot at a time; a second hotkey press is ignored
 	}
-	defer a.busy.Store(false)
-
-	if a.floatBall != nil {
-		a.floatBall.SetCaptureActive(true)
-		defer a.floatBall.SetCaptureActive(false)
-	}
+	defer releaseBusy()
 	if !hideWorkspace {
 		ui.Do(func() {
 			if a.workspace != nil {

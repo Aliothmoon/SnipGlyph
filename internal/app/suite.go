@@ -273,16 +273,39 @@ func (a *App) defaultCaptureOptions() capture.SessionOptions {
 	}
 }
 
-func (a *App) runInteractiveCapture(opts capture.SessionOptions) {
+// acquireCaptureBusy atomically acquires the interactive capture lock, hides any
+// in-flight global gesture frame, and suspends global mouse gestures + floating ball
+// so interactive capture overlays and mouse gestures can never overlap or capture each other.
+func (a *App) acquireCaptureBusy() (func(), bool) {
 	if !a.busy.CompareAndSwap(false, true) {
-		return
+		return nil, false
 	}
-	defer a.busy.Store(false)
-
+	if a.globalHook != nil {
+		a.globalHook.SetCaptureBusy(true)
+	}
+	if a.gestureOverlay != nil {
+		a.gestureOverlay.HideImmediate()
+	}
 	if a.floatBall != nil {
 		a.floatBall.SetCaptureActive(true)
-		defer a.floatBall.SetCaptureActive(false)
 	}
+	return func() {
+		if a.floatBall != nil {
+			a.floatBall.SetCaptureActive(false)
+		}
+		if a.globalHook != nil {
+			a.globalHook.SetCaptureBusy(false)
+		}
+		a.busy.Store(false)
+	}, true
+}
+
+func (a *App) runInteractiveCapture(opts capture.SessionOptions) {
+	releaseBusy, ok := a.acquireCaptureBusy()
+	if !ok {
+		return
+	}
+	defer releaseBusy()
 	ui.Do(func() {
 		if a.workspace != nil {
 			a.workspace.SetCaptureActive(true)
@@ -489,6 +512,9 @@ func (a *App) runGlobalMouseAction(action hook.GlobalMouseActionID, r capture.Re
 	if a.gestureOverlay != nil {
 		a.gestureOverlay.HideImmediate()
 	}
+	if a.busy.Load() {
+		return
+	}
 	img, bgra, err := capture.DirectGrab(r, a.cfg.Suite.Capture.IncludeCursor)
 	if err != nil || img == nil {
 		return
@@ -522,15 +548,11 @@ func (a *App) runGlobalMouseAction(action hook.GlobalMouseActionID, r capture.Re
 // selectRegionForTool opens the dimmed-surround interactive box selector (auto-highlighting
 // windows under the cursor or drag-framing any custom box; right-click / Esc cancels).
 func (a *App) selectRegionForTool() (capture.Rect, bool) {
-	if !a.busy.CompareAndSwap(false, true) {
+	releaseBusy, ok := a.acquireCaptureBusy()
+	if !ok {
 		return capture.Rect{}, false
 	}
-	defer a.busy.Store(false)
-
-	if a.floatBall != nil {
-		a.floatBall.SetCaptureActive(true)
-		defer a.floatBall.SetCaptureActive(false)
-	}
+	defer releaseBusy()
 	ui.Do(func() {
 		if a.workspace != nil {
 			a.workspace.SetCaptureActive(true)
@@ -835,15 +857,11 @@ func (a *App) recognizeFormulaStrings(ctx context.Context, img *image.NRGBA) ([]
 }
 
 func (a *App) screenshotFormulaToWorkspace() {
-	if !a.busy.CompareAndSwap(false, true) {
+	releaseBusy, ok := a.acquireCaptureBusy()
+	if !ok {
 		return
 	}
-	defer a.busy.Store(false)
-
-	if a.floatBall != nil {
-		a.floatBall.SetCaptureActive(true)
-		defer a.floatBall.SetCaptureActive(false)
-	}
+	defer releaseBusy()
 	a.prepareDesktopForCapture(true)
 
 	shot, err := capture.Select(ui.Context())
@@ -865,15 +883,11 @@ func (a *App) screenshotFormulaToWorkspace() {
 }
 
 func (a *App) screenshotToBBox() {
-	if !a.busy.CompareAndSwap(false, true) {
+	releaseBusy, ok := a.acquireCaptureBusy()
+	if !ok {
 		return
 	}
-	defer a.busy.Store(false)
-
-	if a.floatBall != nil {
-		a.floatBall.SetCaptureActive(true)
-		defer a.floatBall.SetCaptureActive(false)
-	}
+	defer releaseBusy()
 	a.prepareDesktopForCapture(true)
 
 	shot, err := capture.Select(ui.Context())

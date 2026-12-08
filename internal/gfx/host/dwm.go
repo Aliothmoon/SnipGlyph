@@ -473,11 +473,14 @@ func SetShadowEnabled(hwnd uintptr, enabled bool) {
 	}
 	const dwmwaNCRenderingPolicy = 2
 	var policy uint32 = 1 // DWMNCRP_DISABLED
-	type margins struct{ L, R, T, B int32 }
-	var m margins
+	m := margins{}
 	if enabled {
 		policy = 2 // DWMNCRP_ENABLED
 		m = margins{1, 1, 1, 1}
+	} else if w := rt.windows[hwnd]; w != nil && w.cfg.Backdrop == BackdropTransparent {
+		// Preserve full-client glass sheet margins (-1) on BackdropTransparent windows
+		// so disabling drop shadow never reverts DWM to an opaque/tinted frame sheet.
+		m = margins{-1, -1, -1, -1}
 	}
 	procDwmSetWindowAttribute.Call(hwnd, dwmwaNCRenderingPolicy, uintptr(unsafe.Pointer(&policy)), 4)
 	procDwmExtendFrameIntoClient.Call(hwnd, uintptr(unsafe.Pointer(&m)))
