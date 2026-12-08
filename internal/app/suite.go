@@ -635,32 +635,9 @@ func (a *App) pinLiveTrayWindow(hwnd uintptr, title string) {
 	}
 }
 
-func (a *App) toggleFloatingBall() {
-	a.cfg.Suite.FloatBall.Enabled = !a.cfg.Suite.FloatBall.Enabled
-	a.cfg.Suite.FloatBall.PermanentlyClosed = !a.cfg.Suite.FloatBall.Enabled
-	a.cfg.Suite.FloatBall.HideUntilDate = ""
-	if a.floatBall != nil {
-		a.floatBall.ApplyConfig(a.cfg.Suite.FloatBall)
-	}
-}
 
-func (a *App) openClearRecords() {
-	_, _ = ui.OpenClearRecordsDialog(func(sel ui.ClearRecordsSelection) {
-		if sel.PinHistory && a.pinMgr != nil && a.pinMgr.Store() != nil {
-			_ = a.pinMgr.Store().ClearAllClosedHistory()
-		}
-		if sel.ActivePins && a.pinMgr != nil {
-			a.pinMgr.DestroyAll()
-		}
-		if sel.CaptureHistory {
-			capture.GlobalHistory.ClearShots()
-		}
-		if sel.CaptureRectHist {
-			capture.GlobalHistory.ClearRects()
-		}
-		toast.Show("已清除选定记录", image.Rectangle{})
-	})
-}
+
+
 
 func (a *App) runGlobalMouseAction(action hook.GlobalMouseActionID, r capture.Rect) {
 	if a.gestureOverlay != nil {

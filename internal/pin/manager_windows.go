@@ -658,11 +658,7 @@ func (m *Manager) HideOrShowAll() {
 }
 
 // IsAllHidden reports whether pins are globally hidden.
-func (m *Manager) IsAllHidden() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.allHidden
-}
+
 
 // HideOrShowExcept hides/restores all pins except keepIDs (`V` key or shake-hide-others).
 func (m *Manager) HideOrShowExcept(keepID int64) {

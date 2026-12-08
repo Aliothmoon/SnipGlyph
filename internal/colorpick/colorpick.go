@@ -67,7 +67,32 @@ func ColorPinCopyEntries(c color.NRGBA) []CopyEntry {
 //   - Extended spaces: %Cy, %Ma, %Ye, %Ke (CMYK 0-100), %HsiI (HSI intensity 0-100),
 //     %LabL, %LabA, %LabB (CIE Lab), %OkL, %OkA, %OkB (Oklab), %OklchL, %OklchC, %OklchH (Oklch), %XyzX, %XyzY, %XyzZ (XYZ).
 //   - %% outputs a literal '%'.
+const (
+	hexUpperLUT = "0123456789ABCDEF"
+	hexLowerLUT = "0123456789abcdef"
+)
+
 func Format(tmpl string, c color.NRGBA) string {
+	switch tmpl {
+	case "#%ReX%GrX%BlX":
+		buf := [7]byte{'#', hexUpperLUT[c.R>>4], hexUpperLUT[c.R&15], hexUpperLUT[c.G>>4], hexUpperLUT[c.G&15], hexUpperLUT[c.B>>4], hexUpperLUT[c.B&15]}
+		return string(buf[:])
+	case "#%Rex%Grx%Blx":
+		buf := [7]byte{'#', hexLowerLUT[c.R>>4], hexLowerLUT[c.R&15], hexLowerLUT[c.G>>4], hexLowerLUT[c.G&15], hexLowerLUT[c.B>>4], hexLowerLUT[c.B&15]}
+		return string(buf[:])
+	case "%ReX%GrX%BlX":
+		buf := [6]byte{hexUpperLUT[c.R>>4], hexUpperLUT[c.R&15], hexUpperLUT[c.G>>4], hexUpperLUT[c.G&15], hexUpperLUT[c.B>>4], hexUpperLUT[c.B&15]}
+		return string(buf[:])
+	case "%Rex%Grx%Blx":
+		buf := [6]byte{hexLowerLUT[c.R>>4], hexLowerLUT[c.R&15], hexLowerLUT[c.G>>4], hexLowerLUT[c.G&15], hexLowerLUT[c.B>>4], hexLowerLUT[c.B&15]}
+		return string(buf[:])
+	case "#%ReX%GrX%BlX%AlX":
+		buf := [9]byte{'#', hexUpperLUT[c.R>>4], hexUpperLUT[c.R&15], hexUpperLUT[c.G>>4], hexUpperLUT[c.G&15], hexUpperLUT[c.B>>4], hexUpperLUT[c.B&15], hexUpperLUT[c.A>>4], hexUpperLUT[c.A&15]}
+		return string(buf[:])
+	case "#%Rex%Grx%Blx%Alx":
+		buf := [9]byte{'#', hexLowerLUT[c.R>>4], hexLowerLUT[c.R&15], hexLowerLUT[c.G>>4], hexLowerLUT[c.G&15], hexLowerLUT[c.B>>4], hexLowerLUT[c.B&15], hexLowerLUT[c.A>>4], hexLowerLUT[c.A&15]}
+		return string(buf[:])
+	}
 	var (
 		hasHSV, hasHSL, hasCMYK, hasHSI, hasXYZ, hasLab, hasOklab bool
 		h, sv, v                                                  float64
@@ -625,16 +650,7 @@ func RGBToCMYK255(r, g, b byte) (c, m, y, k int) {
 	return int(math.Round(cf * 255)), int(math.Round(mf * 255)), int(math.Round(yf * 255)), int(math.Round(kf * 255))
 }
 
-func RGBToHSI(r, g, b byte) (h, s, i float64) {
-	rf, gf, bf := float64(r)/255, float64(g)/255, float64(b)/255
-	i = (rf + gf + bf) / 3
-	mn := math.Min(rf, math.Min(gf, bf))
-	if i > 0 {
-		s = 1 - mn/i
-	}
-	h, _, _ = RGBToHSV(r, g, b)
-	return h, s, i
-}
+
 
 var srgbLinearLUT [256]float64
 
@@ -684,6 +700,16 @@ type cssColorEntry struct {
 
 var cssColorSlice []cssColorEntry
 
+type cssGridCell struct {
+	off uint16
+	n   uint8
+}
+
+var (
+	cssGridCells [4096]cssGridCell
+	cssGridData  []uint8
+)
+
 func init() {
 	for i := 0; i < 256; i++ {
 		f := float64(i) / 255.0
@@ -706,15 +732,77 @@ func init() {
 		}
 		cssColorSlice[j+1] = cur
 	}
+
+	// Build exact 16x16x16 RGB spatial cell candidate index.
+	// Proof of exactness: for every cell cube C = [r0,r1]x[g0,g1]x[b0,b1],
+	// let U = min_k max_{p in C} d^2(p, k). Any color j with min_{p in C} d^2(p, j) > U
+	// is strictly dominated on every point of C and can never be nearest (nor tie).
+	// Candidates are stored in ascending cssColorSlice index order, preserving exact tie-breaking.
+	cssGridData = make([]uint8, 0, 8192)
+	for cr := 0; cr < 16; cr++ {
+		r0, r1 := cr*16, cr*16+15
+		for cg := 0; cg < 16; cg++ {
+			g0, g1 := cg*16, cg*16+15
+			for cb := 0; cb < 16; cb++ {
+				b0, b1 := cb*16, cb*16+15
+				minMaxD := math.MaxInt
+				for k := range cssColorSlice {
+					e := &cssColorSlice[k]
+					dr := max(absIntDiff(int(e.r)-r0), absIntDiff(int(e.r)-r1))
+					dg := max(absIntDiff(int(e.g)-g0), absIntDiff(int(e.g)-g1))
+					db := max(absIntDiff(int(e.b)-b0), absIntDiff(int(e.b)-b1))
+					if md := dr*dr + dg*dg + db*db; md < minMaxD {
+						minMaxD = md
+					}
+				}
+				off := uint16(len(cssGridData))
+				for k := range cssColorSlice {
+					e := &cssColorSlice[k]
+					dr := clampBoxDist(int(e.r), r0, r1)
+					dg := clampBoxDist(int(e.g), g0, g1)
+					db := clampBoxDist(int(e.b), b0, b1)
+					if dr*dr+dg*dg+db*db <= minMaxD {
+						cssGridData = append(cssGridData, uint8(k))
+					}
+				}
+				cssGridCells[(cr<<8)|(cg<<4)|cb] = cssGridCell{
+					off: off,
+					n:   uint8(len(cssGridData) - int(off)),
+				}
+			}
+		}
+	}
 }
 
-// NearestCSSName returns the exact or closest CSS named color using a flat cache-friendly slice scan.
+func absIntDiff(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func clampBoxDist(v, lo, hi int) int {
+	if v < lo {
+		return lo - v
+	}
+	if v > hi {
+		return v - hi
+	}
+	return 0
+}
+
+// NearestCSSName returns the exact or closest CSS named color using an exact 16x16x16 RGB spatial index.
 func NearestCSSName(r, g, b byte) string {
+	cell := cssGridCells[(int(r>>4)<<8)|(int(g>>4)<<4)|int(b>>4)]
+	if cell.n == 1 {
+		return cssColorSlice[cssGridData[cell.off]].name
+	}
+	cands := cssGridData[cell.off : int(cell.off)+int(cell.n)]
 	bestName := "black"
 	bestDist := math.MaxInt
 	ri, gi, bi := int(r), int(g), int(b)
-	for i := range cssColorSlice {
-		e := &cssColorSlice[i]
+	for _, idx := range cands {
+		e := &cssColorSlice[idx]
 		dr := ri - int(e.r)
 		dg := gi - int(e.g)
 		db := bi - int(e.b)

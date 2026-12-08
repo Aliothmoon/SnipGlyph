@@ -80,13 +80,62 @@ func FillRGBA32(dst []byte, r, g, b, a uint8) {
 	}
 }
 
+// AllOpaque reports whether every 4-byte pixel in src has alpha == 255.
+func AllOpaque(src []byte) bool {
+	return allOpaqueArch(src)
+}
+
+func allOpaqueSWAR(src []byte) bool {
+	n := len(src) &^ 3
+	i := 0
+	for ; i+8 <= n; i += 8 {
+		if (binary.LittleEndian.Uint64(src[i:]) & 0xFF000000FF000000) != 0xFF000000FF000000 {
+			return false
+		}
+	}
+	for ; i+4 <= n; i += 4 {
+		if src[i+3] != 0xFF {
+			return false
+		}
+	}
+	return true
+}
+
+// RGBA32ToBGR24 packs 4-byte RGBA/NRGBA pixels from src into 3-byte BGR pixels in dst.
+func RGBA32ToBGR24(dst, src []byte) {
+	rgba32ToBGR24Arch(dst, src)
+}
+
+func rgba32ToBGR24SWAR(dst, src []byte) {
+	nPx := min(len(src)/4, len(dst)/3)
+	i := 0
+	for ; i+4 <= nPx; i += 4 {
+		so, do := i*4, i*3
+		s := src[so : so+16]
+		d := dst[do : do+12]
+		w0 := uint64(s[2]) | uint64(s[1])<<8 | uint64(s[0])<<16 |
+			uint64(s[6])<<24 | uint64(s[5])<<32 | uint64(s[4])<<40 |
+			uint64(s[10])<<48 | uint64(s[9])<<56
+		w1 := uint32(s[8]) | uint32(s[14])<<8 | uint32(s[13])<<16 | uint32(s[12])<<24
+		binary.LittleEndian.PutUint64(d[0:8], w0)
+		binary.LittleEndian.PutUint32(d[8:12], w1)
+	}
+	for ; i < nPx; i++ {
+		so, do := i*4, i*3
+		dst[do], dst[do+1], dst[do+2] = src[so+2], src[so+1], src[so]
+	}
+}
+
 // Transpose32 transposes a 2D w x h grid of 32-bit pixels into an h x w grid
-// using 32x32 L1D-resident cache blocking (4 KB source tile + 4 KB dest tile),
-// avoiding L1/L2 cache and dTLB thrashing on wide horizontal screenshots.
+// using AVX2 8x8 register shuffles tiled in 32x32 L1D-resident blocks.
 func Transpose32(dst []byte, dstStrideBytes int, src []byte, srcStrideBytes int, srcW, srcH int) {
 	if srcW <= 0 || srcH <= 0 {
 		return
 	}
+	transpose32Arch(dst, dstStrideBytes, src, srcStrideBytes, srcW, srcH)
+}
+
+func transpose32Scalar(dst []byte, dstStrideBytes int, src []byte, srcStrideBytes int, srcW, srcH int) {
 	const tile = 32
 	srcStride := srcStrideBytes >> 2
 	dstStride := dstStrideBytes >> 2

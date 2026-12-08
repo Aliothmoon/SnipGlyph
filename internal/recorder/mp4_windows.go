@@ -446,19 +446,7 @@ func (w *MP4Writer) WriteAudioChunk(samples []int16) error {
 }
 
 // WriteAudioPCM writes 48kHz stereo S16LE PCM samples in 100ms chunks to the AAC stream.
-func (w *MP4Writer) WriteAudioPCM(samples []int16) error {
-	if !w.started || !w.hasAudio || len(samples) == 0 {
-		return nil
-	}
-	const chunkSamples = (AudioSampleRate / 10) * AudioChannels // 100ms
-	for off := 0; off < len(samples); off += chunkSamples {
-		end := min(len(samples), off+chunkSamples)
-		if err := w.WriteAudioChunk(samples[off:end]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
+
 
 // Finalize flushes and closes the MP4 container cleanly.
 func (w *MP4Writer) Finalize() error {

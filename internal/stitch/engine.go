@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sort"
 	"sync"
@@ -277,7 +278,10 @@ func (d *Document) pushUndoLocked() {
 	const maxUndo = 40
 	d.undoStack = append(d.undoStack, d.captureSnapshotLocked())
 	if len(d.undoStack) > maxUndo {
-		d.undoStack = d.undoStack[len(d.undoStack)-maxUndo:]
+		drop := len(d.undoStack) - maxUndo
+		copy(d.undoStack, d.undoStack[drop:])
+		clear(d.undoStack[maxUndo:])
+		d.undoStack = d.undoStack[:maxUndo]
 	}
 	d.redoStack = nil
 	d.Dirty = true
@@ -643,11 +647,7 @@ func (d *Document) SetPerGapLive(gapIdx, px int) {
 }
 
 // GapAt returns the effective gap in pixels after Items[gapIdx].
-func (d *Document) GapAt(gapIdx int) int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.gapAtLocked(gapIdx)
-}
+
 
 func (d *Document) gapAtLocked(gapIdx int) int {
 	if gapIdx >= 0 && gapIdx < len(d.PerGaps) && d.PerGaps[gapIdx] >= 0 {
@@ -708,11 +708,7 @@ func (d *Document) SetBackground(mode BackgroundMode, custom color.NRGBA) {
 }
 
 // Relayout recomputes item positions, canvas dimensions, and interactive gap handles.
-func (d *Document) Relayout() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.relayoutLocked()
-}
+
 
 func (d *Document) relayoutLocked() {
 	d.syncPerGapsLocked()
@@ -1260,14 +1256,7 @@ func blitScaledOver(dst, src *image.NRGBA, dx, dy, dw, dh int) {
 		for y := y0; y < y1; y++ {
 			sRow := src.Pix[(sb.Min.Y-src.Rect.Min.Y+y)*src.Stride+sBaseX : (sb.Min.Y-src.Rect.Min.Y+y)*src.Stride+sBaseX+spanBytes]
 			dRow := dst.Pix[(dy+y-db.Min.Y)*dst.Stride+dBaseX : (dy+y-db.Min.Y)*dst.Stride+dBaseX+spanBytes]
-			allOpaque := true
-			for i := 3; i < spanBytes; i += 4 {
-				if sRow[i] != 255 {
-					allOpaque = false
-					break
-				}
-			}
-			if allOpaque {
+			if simd.AllOpaque(sRow) {
 				copy(dRow, sRow)
 				continue
 			}
@@ -1294,6 +1283,7 @@ func blitScaledOver(dst, src *image.NRGBA, dx, dy, dw, dh int) {
 		off0 int32
 		off1 int32
 		fx   uint32
+		ifx  uint32
 	}
 	sOriginX := sb.Min.X - src.Rect.Min.X
 	sOriginY := sb.Min.Y - src.Rect.Min.Y
@@ -1312,48 +1302,93 @@ func blitScaledOver(dst, src *image.NRGBA, dx, dy, dw, dh int) {
 			off0: int32((sOriginX + sx0) * 4),
 			off1: int32((sOriginX + sx1) * 4),
 			fx:   fx,
+			ifx:  256 - fx,
 		}
+	}
+
+	srcOpaque := false
+	if sOriginX == 0 && sw*4 == src.Stride {
+		srcOpaque = simd.AllOpaque(src.Pix[sOriginY*src.Stride : (sOriginY+sh)*src.Stride])
 	}
 
 	yScale := float64(sh) / float64(dh)
 	dBaseX := (dx + xStart - db.Min.X) * 4
-	for y := yStart; y < yEnd; y++ {
-		syf := (float64(y)+0.5)*yScale - 0.5
-		sy0 := int(math.Floor(syf))
-		fy := uint32(math.Round((syf - float64(sy0)) * 256.0))
-		if fy > 256 {
-			fy = 256
-		}
-		ify := 256 - fy
-		sy1 := min(sh-1, max(0, sy0+1))
-		sy0 = min(sh-1, max(0, sy0))
+	renderBand := func(bandY0, bandY1 int) {
+		for y := bandY0; y < bandY1; y++ {
+			syf := (float64(y)+0.5)*yScale - 0.5
+			sy0 := int(math.Floor(syf))
+			fy := uint32(math.Round((syf - float64(sy0)) * 256.0))
+			if fy > 256 {
+				fy = 256
+			}
+			ify := 256 - fy
+			sy1 := min(sh-1, max(0, sy0+1))
+			sy0 = min(sh-1, max(0, sy0))
 
-		r0 := src.Pix[(sOriginY+sy0)*src.Stride:]
-		r1 := src.Pix[(sOriginY+sy1)*src.Stride:]
-		dRow := dst.Pix[(dy+y-db.Min.Y)*dst.Stride+dBaseX:]
+			r0 := src.Pix[(sOriginY+sy0)*src.Stride:]
+			r1 := src.Pix[(sOriginY+sy1)*src.Stride:]
+			dRow := dst.Pix[(dy+y-db.Min.Y)*dst.Stride+dBaseX:]
+			if len(xLut) > 0 {
+				_ = dRow[len(xLut)*4-1]
+			}
 
-		for i := range xLut {
-			e := xLut[i]
-			o0, o1 := e.off0, e.off1
-			fx, ifx := e.fx, 256-e.fx
-			w00 := ifx * ify
-			w10 := fx * ify
-			w01 := ifx * fy
-			w11 := fx * fy
+			if srcOpaque {
+				for i := range xLut {
+					e := xLut[i]
+					o0, o1 := e.off0, e.off1
+					w00 := e.ifx * ify
+					w10 := e.fx * ify
+					w01 := e.ifx * fy
+					w11 := e.fx * fy
+					do := i * 4
+					dRow[do] = byte((uint32(r0[o0])*w00 + uint32(r0[o1])*w10 + uint32(r1[o0])*w01 + uint32(r1[o1])*w11 + 32768) >> 16)
+					dRow[do+1] = byte((uint32(r0[o0+1])*w00 + uint32(r0[o1+1])*w10 + uint32(r1[o0+1])*w01 + uint32(r1[o1+1])*w11 + 32768) >> 16)
+					dRow[do+2] = byte((uint32(r0[o0+2])*w00 + uint32(r0[o1+2])*w10 + uint32(r1[o0+2])*w01 + uint32(r1[o1+2])*w11 + 32768) >> 16)
+					dRow[do+3] = 255
+				}
+				continue
+			}
 
-			sr := byte((uint32(r0[o0])*w00 + uint32(r0[o1])*w10 + uint32(r1[o0])*w01 + uint32(r1[o1])*w11 + 32768) >> 16)
-			sg := byte((uint32(r0[o0+1])*w00 + uint32(r0[o1+1])*w10 + uint32(r1[o0+1])*w01 + uint32(r1[o1+1])*w11 + 32768) >> 16)
-			sbv := byte((uint32(r0[o0+2])*w00 + uint32(r0[o1+2])*w10 + uint32(r1[o0+2])*w01 + uint32(r1[o1+2])*w11 + 32768) >> 16)
-			sa := byte((uint32(r0[o0+3])*w00 + uint32(r0[o1+3])*w10 + uint32(r1[o0+3])*w01 + uint32(r1[o1+3])*w11 + 32768) >> 16)
+			for i := range xLut {
+				e := xLut[i]
+				o0, o1 := e.off0, e.off1
+				w00 := e.ifx * ify
+				w10 := e.fx * ify
+				w01 := e.ifx * fy
+				w11 := e.fx * fy
 
-			do := i * 4
-			if sa == 255 {
-				dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = sr, sg, sbv, 255
-			} else if sa > 0 {
-				blendStraightNRGBA(dRow[do:do+4], sr, sg, sbv, sa)
+				sr := byte((uint32(r0[o0])*w00 + uint32(r0[o1])*w10 + uint32(r1[o0])*w01 + uint32(r1[o1])*w11 + 32768) >> 16)
+				sg := byte((uint32(r0[o0+1])*w00 + uint32(r0[o1+1])*w10 + uint32(r1[o0+1])*w01 + uint32(r1[o1+1])*w11 + 32768) >> 16)
+				sbv := byte((uint32(r0[o0+2])*w00 + uint32(r0[o1+2])*w10 + uint32(r1[o0+2])*w01 + uint32(r1[o1+2])*w11 + 32768) >> 16)
+				sa := byte((uint32(r0[o0+3])*w00 + uint32(r0[o1+3])*w10 + uint32(r1[o0+3])*w01 + uint32(r1[o1+3])*w11 + 32768) >> 16)
+
+				do := i * 4
+				if sa == 255 {
+					dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = sr, sg, sbv, 255
+				} else if sa > 0 {
+					blendStraightNRGBA(dRow[do:do+4], sr, sg, sbv, sa)
+				}
 			}
 		}
 	}
+
+	rows := yEnd - yStart
+	workers := min(runtime.GOMAXPROCS(0), 8)
+	if rows*(xEnd-xStart) >= 32768 && workers > 1 {
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for p := 0; p < workers; p++ {
+			b0 := yStart + (p*rows)/workers
+			b1 := yStart + ((p+1)*rows)/workers
+			go func(b0, b1 int) {
+				defer wg.Done()
+				renderBand(b0, b1)
+			}(b0, b1)
+		}
+		wg.Wait()
+		return
+	}
+	renderBand(yStart, yEnd)
 }
 
 func blendStraightNRGBA(dst []byte, sr, sg, sb, sa byte) {

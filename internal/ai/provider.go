@@ -237,7 +237,14 @@ func NewClient(cfg Config) *Client {
 // IsLocalEndpoint reports whether rawURL points to localhost, a loopback address,
 // a .local mDNS host, or an RFC-1918/private LAN address (Ollama, LM Studio, vLLM, llama.cpp, etc.).
 func IsLocalEndpoint(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return false
+	}
+	if !strings.Contains(s, "://") {
+		s = "http://" + s
+	}
+	u, err := url.Parse(s)
 	if err != nil || u.Host == "" {
 		return false
 	}
@@ -249,7 +256,7 @@ func IsLocalEndpoint(rawURL string) bool {
 	if ip == nil {
 		return false
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
 }
 
 // TranslateText translates plain text via OpenAI-compatible VLM, Baidu, or Youdao.

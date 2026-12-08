@@ -123,30 +123,7 @@ func (s *Store) ensureDefaultGroup() error {
 }
 
 // SetMaxHistory updates the per-group closed history cap and immediately purges excess old records.
-func (s *Store) SetMaxHistory(cap int) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cap < 0 {
-		cap = 0
-	}
-	s.maxHist = cap
-	rows, err := s.db.Query(`SELECT id FROM pin_groups`)
-	if err != nil {
-		return err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
-		}
-	}
-	_ = rows.Close()
-	for _, gid := range ids {
-		s.pruneClosedLocked(gid)
-	}
-	return nil
-}
+
 
 // SaveBlob writes binary payload bytes into the internal pin_blobs folder (so dynamic pins survive source deletion).
 func (s *Store) SaveBlob(ext string, data []byte) (string, error) {
@@ -239,42 +216,13 @@ func (s *Store) CreateGroup(name, colorHex string) (PinGroup, error) {
 }
 
 // UpdateGroup renames/recolors a pin group (works on default group too).
-func (s *Store) UpdateGroup(id int64, name, colorHex string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return errors.New("group name cannot be empty")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE pin_groups SET name = ?, color_hex = ? WHERE id = ?`, name, colorHex, id)
-	return err
-}
+
 
 // ReorderGroups persists manual drag order of group IDs.
-func (s *Store) ReorderGroups(orderedIDs []int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	for i, id := range orderedIDs {
-		if _, err := tx.Exec(`UPDATE pin_groups SET sort_order = ? WHERE id = ?`, i, id); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-	}
-	return tx.Commit()
-}
+
 
 // ClearGroup deletes all active and closed pins in groupID while preserving the group itself.
-func (s *Store) ClearGroup(groupID int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.deleteBlobsForQueryLocked(`SELECT blob_path FROM pins WHERE group_id = ?`, groupID)
-	_, err := s.db.Exec(`DELETE FROM pins WHERE group_id = ?`, groupID)
-	return err
-}
+
 
 // DeleteGroup removes a non-default group. If migrateToID > 0, migrates BOTH unclosed pins
 // AND closed history to migrateToID; otherwise deletes them permanently.
@@ -401,13 +349,7 @@ func (s *Store) TransitionUnclosedToClosed() error {
 }
 
 // ClearAllClosedHistory purges closed pin history across ALL groups (Tray -> 清除记录).
-func (s *Store) ClearAllClosedHistory() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.deleteBlobsForQueryLocked(`SELECT blob_path FROM pins WHERE state = 'closed'`)
-	_, err := s.db.Exec(`DELETE FROM pins WHERE state = 'closed'`)
-	return err
-}
+
 
 func (s *Store) pruneClosedLocked(groupID int64) {
 	if s.maxHist == 0 {

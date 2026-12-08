@@ -226,27 +226,25 @@ func sanitizeFilename(name string) string {
 			}
 		}
 	}
-	return strings.TrimSpace(b.String())
+	s := strings.TrimRight(strings.TrimSpace(b.String()), ". ")
+	if s == "" || s == "." || s == ".." {
+		return ""
+	}
+	stem := s
+	if dot := strings.IndexByte(stem, '.'); dot >= 0 {
+		stem = stem[:dot]
+	}
+	switch strings.ToUpper(stem) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		s = "_" + s
+	}
+	return s
 }
 
 // ResolveConflict returns a non-colliding path according to policy.
-func ResolveConflict(path string, policy ConflictPolicy) string {
-	if policy == ConflictOverwrite {
-		return path
-	}
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return path
-	}
-	ext := filepath.Ext(path)
-	stem := strings.TrimSuffix(path, ext)
-	for i := 1; i < 100000; i++ {
-		cand := fmt.Sprintf("%s_%d%s", stem, i, ext)
-		if _, err := os.Stat(cand); os.IsNotExist(err) {
-			return cand
-		}
-	}
-	return path
-}
+
 
 func newUUIDv4() string {
 	var b [16]byte

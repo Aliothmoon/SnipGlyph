@@ -73,20 +73,34 @@ func fit(img Image) (Image, func(Point) Point) {
 }
 
 func shrink(img Image, k int) Image {
-	w, h := img.Width/k, img.Height/k
+	w := max(1, img.Width/k)
+	h := max(1, img.Height/k)
 	out := Image{Width: w, Height: h, Pix: make([]byte, w*h*4)}
-	n := k * k
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			var sum [4]int
+			n := 0
 			for dy := 0; dy < k; dy++ {
-				row := ((y*k+dy)*img.Width + x*k) * 4
-				for dx := 0; dx < k*4; dx += 4 {
-					sum[0] += int(img.Pix[row+dx])
-					sum[1] += int(img.Pix[row+dx+1])
-					sum[2] += int(img.Pix[row+dx+2])
-					sum[3] += int(img.Pix[row+dx+3])
+				sy := y*k + dy
+				if sy >= img.Height {
+					break
 				}
+				rowOff := sy * img.Width
+				for dx := 0; dx < k; dx++ {
+					sx := x*k + dx
+					if sx >= img.Width {
+						break
+					}
+					o := (rowOff + sx) * 4
+					sum[0] += int(img.Pix[o])
+					sum[1] += int(img.Pix[o+1])
+					sum[2] += int(img.Pix[o+2])
+					sum[3] += int(img.Pix[o+3])
+					n++
+				}
+			}
+			if n == 0 {
+				continue
 			}
 			o := (y*w + x) * 4
 			for c := range 4 {
@@ -111,6 +125,9 @@ func pad(img Image, w, h, offX, offY int) Image {
 }
 
 func edgeMean(img Image) [4]byte {
+	if img.Width <= 0 || img.Height <= 0 || len(img.Pix) < img.Width*img.Height*4 {
+		return [4]byte{0xFF, 0xFF, 0xFF, 0xFF}
+	}
 	var sum [4]int
 	n := 0
 	add := func(x, y int) {

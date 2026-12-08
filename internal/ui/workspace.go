@@ -574,12 +574,7 @@ func (ws *Workspace) OpenImageViewer(initial *image.NRGBA, title string, gallery
 }
 
 // StitchView exposes the embedded stitching workbench for recovery checks.
-func (ws *Workspace) StitchView() *stitch.WorkbenchView {
-	if ws.stitchP == nil {
-		return nil
-	}
-	return ws.stitchP.view
-}
+
 
 func (ws *Workspace) OpenInTranslateAndRun(source string) {
 	ws.OpenPage(PageTranslate)

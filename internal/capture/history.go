@@ -41,16 +41,7 @@ func NewHistory(maxShots, maxRects int) *History {
 }
 
 // SetLimits updates count retention limits and immediately evicts excess older entries.
-func (h *History) SetLimits(maxShots, maxRects int) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.maxShots = max(0, maxShots)
-	h.maxRects = max(0, maxRects)
-	h.trimShotsLocked()
-	if len(h.rects) > h.maxRects {
-		h.rects = append([]Rect(nil), h.rects[len(h.rects)-h.maxRects:]...)
-	}
-}
+
 
 // SetByteLimit updates the maximum total pixel bytes retained across screenshot history
 // (0 disables the byte cap, enforcing only maxShots) and immediately evicts oldest entries.
@@ -161,13 +152,7 @@ func (h *History) Shots() []ShotRecord {
 }
 
 // ClearShots deletes all stored screenshot history records and releases pixel memory.
-func (h *History) ClearShots() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	clear(h.shots)
-	h.shots = nil
-	h.curBytes = 0
-}
+
 
 // ClearRects deletes all stored selection-rectangle history records.
 func (h *History) ClearRects() {

@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"math"
 	"sort"
+	"sync"
 
 	"SnipGlyph/internal/simd"
 )
@@ -192,6 +193,74 @@ func applyBorder(src *image.NRGBA, bw, cornerRadius int, col color.NRGBA) *image
 	return dst
 }
 
+var shadowScratchPool = sync.Pool{
+	New: func() any { return new(shadowScratch) },
+}
+
+type shadowScratch struct {
+	alpha   []uint8
+	tmp     []uint8
+	colSums []uint32
+}
+
+func (s *shadowScratch) ensure(n, w int) {
+	if cap(s.alpha) < n {
+		s.alpha = make([]uint8, n)
+	} else {
+		s.alpha = s.alpha[:n]
+	}
+	if cap(s.tmp) < n {
+		s.tmp = make([]uint8, n)
+	} else {
+		s.tmp = s.tmp[:n]
+	}
+	if cap(s.colSums) < w {
+		s.colSums = make([]uint32, w)
+	} else {
+		s.colSums = s.colSums[:w]
+	}
+}
+
+// isSymmetricOpaqueRoundedRect verifies whether src has an opaque interior [cr..sw-cr) x [cr..sh-cr)
+// and 4-way mirror-symmetric alpha in its four cr x cr corners.
+func isSymmetricOpaqueRoundedRect(src *image.NRGBA, cr int) bool {
+	sw, sh := src.Bounds().Dx(), src.Bounds().Dy()
+	if cr < 0 || cr*2 > sw || cr*2 > sh {
+		return false
+	}
+	if sw*4 == src.Stride {
+		if sh > cr*2 && !simd.AllOpaque(src.Pix[cr*src.Stride:(sh-cr)*src.Stride]) {
+			return false
+		}
+	} else {
+		for y := cr; y < sh-cr; y++ {
+			if !simd.AllOpaque(src.Pix[y*src.Stride : y*src.Stride+sw*4]) {
+				return false
+			}
+		}
+	}
+	if cr == 0 {
+		return true
+	}
+	for y := 0; y < cr; y++ {
+		topRow := src.Pix[y*src.Stride:]
+		botRow := src.Pix[(sh-1-y)*src.Stride:]
+		if !simd.AllOpaque(topRow[cr*4 : (sw-cr)*4]) {
+			return false
+		}
+		if !simd.AllOpaque(botRow[cr*4 : (sw-cr)*4]) {
+			return false
+		}
+		for x := 0; x < cr; x++ {
+			a := topRow[x*4+3]
+			if topRow[(sw-1-x)*4+3] != a || botRow[x*4+3] != a || botRow[(sw-1-x)*4+3] != a {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func applyDropShadow(src *image.NRGBA, blurRadius, cornerRadius int, col color.NRGBA) *image.NRGBA {
 	sw, sh := src.Bounds().Dx(), src.Bounds().Dy()
 	pad := blurRadius * 2
@@ -199,8 +268,151 @@ func applyDropShadow(src *image.NRGBA, blurRadius, cornerRadius int, col color.N
 	dw, dh := sw+pad*2, sh+pad*2+offY
 	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
 
-	// Build 8-bit silhouette alpha buffer positioned at (pad, pad+offY) — 16x smaller than []float64!
-	alpha := make([]uint8, dw*dh)
+	r := max(1, blurRadius/2)
+	cr := max(0, cornerRadius)
+	reach := 3 * r
+
+	// Bit-exact 4-way symmetric rounded-rect fast path:
+	// Since pad = 2*blurRadius >= 4*r > 3*r, the 3-pass box blur never touches canvas edges
+	// and is mathematically identical to blurring a compact miniature proxy silhouette,
+	// while skipping shadow writes behind src's opaque interior.
+	if sw >= 2*(cr+reach+2) && sh >= 2*(cr+reach+2) && pad > reach && isSymmetricOpaqueRoundedRect(src, cr) {
+		margin := reach + 1
+		halfRect := cr + reach + 1
+		mRect := 2*halfRect + 1
+		mSize := mRect + 2*margin
+
+		sc := shadowScratchPool.Get().(*shadowScratch)
+		sc.ensure(mSize*mSize, mSize)
+		clear(sc.alpha)
+		for y := 0; y < mRect; y++ {
+			row := sc.alpha[(y+margin)*mSize+margin : (y+margin)*mSize+margin+mRect]
+			for i := range row {
+				row[i] = 255
+			}
+		}
+		for y := 0; y < cr; y++ {
+			sRow := src.Pix[y*src.Stride:]
+			tRow := sc.alpha[(margin+y)*mSize:]
+			bRow := sc.alpha[(margin+mRect-1-y)*mSize:]
+			for x := 0; x < cr; x++ {
+				a := sRow[x*4+3]
+				tRow[margin+x] = a
+				tRow[margin+mRect-1-x] = a
+				bRow[margin+x] = a
+				bRow[margin+mRect-1-x] = a
+			}
+		}
+		boxBlurAlphaPass(sc.alpha, sc.tmp, sc.colSums, mSize, mSize, r)
+		boxBlurAlphaPass(sc.alpha, sc.tmp, sc.colSums, mSize, mSize, r)
+		boxBlurAlphaPass(sc.alpha, sc.tmp, sc.colSums, mSize, mSize, r)
+
+		var saLUT [256]uint8
+		ca := uint32(col.A)
+		for av := 1; av < 256; av++ {
+			t := uint32(av)*ca + 128
+			saLUT[av] = uint8((t + (t >> 8)) >> 8)
+		}
+
+		sy0 := max(0, pad+offY-reach)
+		sy1 := min(dh, pad+offY+sh+reach)
+		sx0 := max(0, pad-reach)
+		sx1 := min(dw, pad+sw+reach)
+		midX0 := pad + cr + reach
+		midX1 := pad + sw - cr - reach
+		midY0 := pad + offY + cr + reach
+		midY1 := pad + offY + sh - cr - reach
+		mMid := margin + halfRect
+
+		paintShadowSpan := func(dRow []byte, mRow []uint8, xa, xb int) {
+			if xa >= xb {
+				return
+			}
+			lEnd := min(xb, midX0)
+			for x := xa; x < lEnd; x++ {
+				sa := saLUT[mRow[margin+(x-pad)]]
+				if sa != 0 {
+					do := x * 4
+					dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = col.R, col.G, col.B, sa
+				}
+			}
+			mStart := max(xa, midX0)
+			mEnd := min(xb, midX1)
+			if mStart < mEnd {
+				sa := saLUT[mRow[mMid]]
+				if sa != 0 {
+					simd.FillRGBA32(dRow[mStart*4:mEnd*4], col.R, col.G, col.B, sa)
+				}
+			}
+			rStart := max(xa, midX1)
+			for x := rStart; x < xb; x++ {
+				mx := mSize - 1 - margin - (pad + sw - 1 - x)
+				sa := saLUT[mRow[mx]]
+				if sa != 0 {
+					do := x * 4
+					dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = col.R, col.G, col.B, sa
+				}
+			}
+		}
+
+		for y := sy0; y < sy1; y++ {
+			var my int
+			if y < midY0 {
+				my = margin + (y - (pad + offY))
+			} else if y < midY1 {
+				my = mMid
+			} else {
+				my = mSize - 1 - margin - (pad + offY + sh - 1 - y)
+			}
+			mRow := sc.alpha[my*mSize : (my+1)*mSize]
+			dRow := dst.Pix[y*dst.Stride:]
+			if y >= pad+cr && y < pad+sh-cr {
+				paintShadowSpan(dRow, mRow, sx0, pad)
+				paintShadowSpan(dRow, mRow, pad+sw, sx1)
+			} else if y >= pad && y < pad+sh {
+				paintShadowSpan(dRow, mRow, sx0, pad+cr)
+				paintShadowSpan(dRow, mRow, pad+sw-cr, sx1)
+			} else {
+				paintShadowSpan(dRow, mRow, sx0, sx1)
+			}
+		}
+		shadowScratchPool.Put(sc)
+
+		for y := 0; y < sh; y++ {
+			sRow := src.Pix[y*src.Stride : y*src.Stride+sw*4]
+			dRow := dst.Pix[(y+pad)*dst.Stride+pad*4 : (y+pad)*dst.Stride+(pad+sw)*4]
+			if y >= cr && y < sh-cr {
+				copy(dRow, sRow)
+				continue
+			}
+			copy(dRow[cr*4:(sw-cr)*4], sRow[cr*4:(sw-cr)*4])
+			for x := 0; x < cr; x++ {
+				o := x * 4
+				sa := sRow[o+3]
+				if sa == 255 {
+					dRow[o], dRow[o+1], dRow[o+2], dRow[o+3] = sRow[o], sRow[o+1], sRow[o+2], 255
+				} else if sa > 0 {
+					blendOver(dRow[o:o+4], sRow[o:o+4])
+				}
+			}
+			for x := sw - cr; x < sw; x++ {
+				o := x * 4
+				sa := sRow[o+3]
+				if sa == 255 {
+					dRow[o], dRow[o+1], dRow[o+2], dRow[o+3] = sRow[o], sRow[o+1], sRow[o+2], 255
+				} else if sa > 0 {
+					blendOver(dRow[o:o+4], sRow[o:o+4])
+				}
+			}
+		}
+		return dst
+	}
+
+	// General arbitrary-alpha silhouette fallback (e.g., lasso polygon or translucent PNG).
+	sc := shadowScratchPool.Get().(*shadowScratch)
+	sc.ensure(dw*dh, dw)
+	alpha := sc.alpha
+	clear(alpha)
 	for y := 0; y < sh; y++ {
 		sRow := src.Pix[y*src.Stride:]
 		aRow := alpha[(y+pad+offY)*dw+pad:]
@@ -209,13 +421,9 @@ func applyDropShadow(src *image.NRGBA, blurRadius, cornerRadius int, col color.N
 		}
 	}
 
-	// 3-pass separable box blur using a single reusable scratch buffer & row-major L1D column accumulator!
-	r := max(1, blurRadius/2)
-	tmp := make([]uint8, dw*dh)
-	colSums := make([]uint32, dw)
-	boxBlurAlphaPass(alpha, tmp, colSums, dw, dh, r)
-	boxBlurAlphaPass(alpha, tmp, colSums, dw, dh, r)
-	boxBlurAlphaPass(alpha, tmp, colSums, dw, dh, r)
+	boxBlurAlphaPass(alpha, sc.tmp, sc.colSums, dw, dh, r)
+	boxBlurAlphaPass(alpha, sc.tmp, sc.colSums, dw, dh, r)
+	boxBlurAlphaPass(alpha, sc.tmp, sc.colSums, dw, dh, r)
 
 	ca := uint32(col.A)
 	for y := 0; y < dh; y++ {
@@ -238,24 +446,14 @@ func applyDropShadow(src *image.NRGBA, blurRadius, cornerRadius int, col color.N
 			dRow[do+3] = sa
 		}
 	}
+	shadowScratchPool.Put(sc)
 
-	// Composite sharp image on top at (pad, pad), fast-copying opaque interior spans.
-	cr := max(0, cornerRadius)
 	for y := 0; y < sh; y++ {
 		sRow := src.Pix[y*src.Stride : y*src.Stride+sw*4]
 		dRow := dst.Pix[(y+pad)*dst.Stride+pad*4 : (y+pad)*dst.Stride+(pad+sw)*4]
-		if y >= cr && y < sh-cr {
-			allOpaque := true
-			for i := 3; i < len(sRow); i += 4 {
-				if sRow[i] != 255 {
-					allOpaque = false
-					break
-				}
-			}
-			if allOpaque {
-				copy(dRow, sRow)
-				continue
-			}
+		if y >= cr && y < sh-cr && simd.AllOpaque(sRow) {
+			copy(dRow, sRow)
+			continue
 		}
 		for x := 0; x < sw; x++ {
 			o := x * 4
@@ -276,41 +474,65 @@ func boxBlurAlphaPass(buf, tmp []uint8, colSums []uint32, w, h, r int) {
 	}
 	div := uint32(2*r + 1)
 	recip := ((uint32(1) << 24) + div/2) / div
+	midEnd := w - r - 1
 
-	// 1. Horizontal pass: buf -> tmp (row-major)
 	for y := 0; y < h; y++ {
 		sRow := buf[y*w : (y+1)*w]
 		dRow := tmp[y*w : (y+1)*w]
+		_ = sRow[w-1]
+		_ = dRow[w-1]
 		sum := uint32(sRow[0]) * uint32(r+1)
 		for k := 1; k <= r; k++ {
 			sum += uint32(sRow[min(k, w-1)])
 		}
-		for x := 0; x < w; x++ {
-			dRow[x] = uint8((sum * recip) >> 24)
-			addIdx := min(x+r+1, w-1)
-			subIdx := max(x-r, 0)
-			sum += uint32(sRow[addIdx]) - uint32(sRow[subIdx])
+		if r+1 < midEnd {
+			first := uint32(sRow[0])
+			for x := 0; x <= r; x++ {
+				dRow[x] = uint8((sum * recip) >> 24)
+				sum += uint32(sRow[x+r+1]) - first
+			}
+			for x := r + 1; x < midEnd; x++ {
+				dRow[x] = uint8((sum * recip) >> 24)
+				sum += uint32(sRow[x+r+1]) - uint32(sRow[x-r])
+			}
+			last := uint32(sRow[w-1])
+			for x := midEnd; x < w; x++ {
+				dRow[x] = uint8((sum * recip) >> 24)
+				sum += last - uint32(sRow[x-r])
+			}
+		} else {
+			for x := 0; x < w; x++ {
+				dRow[x] = uint8((sum * recip) >> 24)
+				sum += uint32(sRow[min(x+r+1, w-1)]) - uint32(sRow[max(x-r, 0)])
+			}
 		}
 	}
 
-	// 2. Vertical pass: tmp -> buf (PURE ROW-MAJOR via L1D-resident colSums!)
 	firstRow := tmp[:w]
+	cs := colSums[:w]
+	_ = firstRow[w-1]
+	_ = cs[w-1]
+	rPlus1 := uint32(r + 1)
 	for x := 0; x < w; x++ {
-		colSums[x] = uint32(firstRow[x]) * uint32(r+1)
+		cs[x] = uint32(firstRow[x]) * rPlus1
 	}
 	for k := 1; k <= r; k++ {
 		kRow := tmp[min(k, h-1)*w : (min(k, h-1)+1)*w]
+		_ = kRow[w-1]
 		for x := 0; x < w; x++ {
-			colSums[x] += uint32(kRow[x])
+			cs[x] += uint32(kRow[x])
 		}
 	}
 	for y := 0; y < h; y++ {
 		outRow := buf[y*w : (y+1)*w]
 		addRow := tmp[min(y+r+1, h-1)*w : (min(y+r+1, h-1)+1)*w]
 		subRow := tmp[max(y-r, 0)*w : (max(y-r, 0)+1)*w]
+		_ = outRow[w-1]
+		_ = addRow[w-1]
+		_ = subRow[w-1]
 		for x := 0; x < w; x++ {
-			outRow[x] = uint8((colSums[x] * recip) >> 24)
-			colSums[x] += uint32(addRow[x]) - uint32(subRow[x])
+			outRow[x] = uint8((cs[x] * recip) >> 24)
+			cs[x] += uint32(addRow[x]) - uint32(subRow[x])
 		}
 	}
 }
@@ -511,19 +733,7 @@ func RoundPolygonCorners(pts []PointF, radiusPx float64) []PointF {
 	return out
 }
 
-func pointInPoly(x, y float64, poly []PointF) bool {
-	inside := false
-	j := len(poly) - 1
-	for i := 0; i < len(poly); i++ {
-		xi, yi := poly[i].X, poly[i].Y
-		xj, yj := poly[j].X, poly[j].Y
-		if ((yi > y) != (yj > y)) && (x < (xj-xi)*(y-yi)/(yj-yi+1e-12)+xi) {
-			inside = !inside
-		}
-		j = i
-	}
-	return inside
-}
+
 
 func clamp01(v float64) float64 {
 	if v < 0 {

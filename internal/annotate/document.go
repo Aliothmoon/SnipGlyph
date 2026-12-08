@@ -185,7 +185,10 @@ func (d *Document) applySnapshot(s docSnapshot) {
 func (d *Document) SaveUndo() {
 	d.undoStack = append(d.undoStack, d.cloneSnapshot())
 	if len(d.undoStack) > 128 {
-		d.undoStack = d.undoStack[len(d.undoStack)-128:]
+		drop := len(d.undoStack) - 128
+		copy(d.undoStack, d.undoStack[drop:])
+		clear(d.undoStack[128:])
+		d.undoStack = d.undoStack[:128]
 	}
 	d.redoStack = nil
 }
@@ -334,7 +337,16 @@ func (d *Document) Delete(id uint64) bool {
 		d.SelectedID = 0
 	}
 	if removed.Tool == ToolSerial && d.RenumberOnDelete {
-		d.renumberContiguousSerials(removed.SerialFormat, removed.SerialNumber)
+		stillPresent := false
+		for _, it := range d.Items {
+			if it.Tool == ToolSerial && it.SerialFormat == removed.SerialFormat && it.SerialNumber == removed.SerialNumber {
+				stillPresent = true
+				break
+			}
+		}
+		if !stillPresent {
+			d.renumberContiguousSerials(removed.SerialFormat, removed.SerialNumber)
+		}
 	}
 	return true
 }

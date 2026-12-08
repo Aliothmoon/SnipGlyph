@@ -19,6 +19,7 @@ import (
 	"golang.org/x/image/tiff"
 
 	"SnipGlyph/internal/native"
+	"SnipGlyph/internal/simd"
 )
 
 // Format selects the output container format.
@@ -368,32 +369,40 @@ func flattenOverWhite(src *image.NRGBA) *image.RGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	ox := b.Min.X - src.Rect.Min.X
+	oy := b.Min.Y - src.Rect.Min.Y
+	if ox == 0 && w*4 == src.Stride && simd.AllOpaque(src.Pix[oy*src.Stride:(oy+h)*src.Stride]) {
+		copy(dst.Pix, src.Pix[oy*src.Stride:(oy+h)*src.Stride])
+		return dst
+	}
 	for y := 0; y < h; y++ {
-		sOff := (b.Min.Y+y-src.Rect.Min.Y)*src.Stride + (b.Min.X-src.Rect.Min.X)*4
-		dOff := y * dst.Stride
-		for x := 0; x < w; x++ {
-			sr := uint32(src.Pix[sOff+0])
-			sg := uint32(src.Pix[sOff+1])
-			sb := uint32(src.Pix[sOff+2])
-			sa := uint32(src.Pix[sOff+3])
+		sRow := src.Pix[(oy+y)*src.Stride+ox*4 : (oy+y)*src.Stride+(ox+w)*4]
+		dRow := dst.Pix[y*dst.Stride : y*dst.Stride+w*4]
+		if simd.AllOpaque(sRow) {
+			copy(dRow, sRow)
+			continue
+		}
+		for i := 0; i < w*4; i += 4 {
+			sa := uint32(sRow[i+3])
 			switch sa {
 			case 255:
-				dst.Pix[dOff+0] = uint8(sr)
-				dst.Pix[dOff+1] = uint8(sg)
-				dst.Pix[dOff+2] = uint8(sb)
+				dRow[i] = sRow[i]
+				dRow[i+1] = sRow[i+1]
+				dRow[i+2] = sRow[i+2]
 			case 0:
-				dst.Pix[dOff+0] = 255
-				dst.Pix[dOff+1] = 255
-				dst.Pix[dOff+2] = 255
+				dRow[i] = 255
+				dRow[i+1] = 255
+				dRow[i+2] = 255
 			default:
 				inv := 255 - sa
-				dst.Pix[dOff+0] = uint8((sr*sa + 255*inv + 127) / 255)
-				dst.Pix[dOff+1] = uint8((sg*sa + 255*inv + 127) / 255)
-				dst.Pix[dOff+2] = uint8((sb*sa + 255*inv + 127) / 255)
+				tr := uint32(sRow[i])*sa + 255*inv + 128
+				tg := uint32(sRow[i+1])*sa + 255*inv + 128
+				tb := uint32(sRow[i+2])*sa + 255*inv + 128
+				dRow[i] = uint8((tr + (tr >> 8)) >> 8)
+				dRow[i+1] = uint8((tg + (tg >> 8)) >> 8)
+				dRow[i+2] = uint8((tb + (tb >> 8)) >> 8)
 			}
-			dst.Pix[dOff+3] = 255
-			sOff += 4
-			dOff += 4
+			dRow[i+3] = 255
 		}
 	}
 	return dst

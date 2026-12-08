@@ -62,14 +62,24 @@ type AutoSaveConfig struct {
 }
 
 // AutoSaver deduplicates auto-saves within a single capture session ID.
+type autoSaveFlight struct {
+	done chan struct{}
+	path string
+	err  error
+}
+
 type AutoSaver struct {
-	mu      sync.Mutex
-	savedID map[string]string
+	mu       sync.Mutex
+	savedID  map[string]string
+	inFlight map[string]*autoSaveFlight
 }
 
 // NewAutoSaver constructs a session-deduplicating AutoSaver.
 func NewAutoSaver() *AutoSaver {
-	return &AutoSaver{savedID: make(map[string]string)}
+	return &AutoSaver{
+		savedID:  make(map[string]string),
+		inFlight: make(map[string]*autoSaveFlight),
+	}
 }
 
 // MaybeSave writes img if cfg.Enabled and trigger is enabled, at most once per sessionID.
@@ -80,12 +90,52 @@ func (a *AutoSaver) MaybeSave(sessionID string, trig Trigger, img *image.NRGBA, 
 	if cfg.EnabledTypes != nil && !cfg.EnabledTypes[trig] {
 		return "", nil
 	}
-	a.mu.Lock()
-	if prev, ok := a.savedID[sessionID]; ok && sessionID != "" {
+	var flight *autoSaveFlight
+	if sessionID != "" {
+		a.mu.Lock()
+		if prev, ok := a.savedID[sessionID]; ok {
+			a.mu.Unlock()
+			return prev, nil
+		}
+		if a.inFlight == nil {
+			a.inFlight = make(map[string]*autoSaveFlight)
+		}
+		if existing, ok := a.inFlight[sessionID]; ok {
+			a.mu.Unlock()
+			<-existing.done
+			return existing.path, existing.err
+		}
+		flight = &autoSaveFlight{done: make(chan struct{})}
+		a.inFlight[sessionID] = flight
 		a.mu.Unlock()
-		return prev, nil
 	}
-	a.mu.Unlock()
+
+	finishFlight := func(path string, err error) (string, error) {
+		if flight == nil {
+			return path, err
+		}
+		a.mu.Lock()
+		if err == nil && path != "" {
+			if a.savedID == nil {
+				a.savedID = make(map[string]string)
+			}
+			a.savedID[sessionID] = path
+			if len(a.savedID) > 256 {
+				for k := range a.savedID {
+					if k != sessionID {
+						delete(a.savedID, k)
+						break
+					}
+				}
+			}
+		}
+		delete(a.inFlight, sessionID)
+		flight.path = path
+		flight.err = err
+		close(flight.done)
+		a.mu.Unlock()
+		return path, err
+	}
 
 	if meta.Width == 0 {
 		meta.Width = img.Bounds().Dx()
@@ -108,30 +158,15 @@ func (a *AutoSaver) MaybeSave(sessionID string, trig Trigger, img *image.NRGBA, 
 		Now:       meta.Now,
 	}, cfg.Conflict)
 	if err != nil {
-		return "", err
+		return finishFlight("", err)
 	}
 	_ = recordAutoSavedFile(finalPath, meta.Now)
-
-	if sessionID != "" {
-		a.mu.Lock()
-		a.savedID[sessionID] = finalPath
-		// Bound dedup map size.
-		if len(a.savedID) > 256 {
-			for k := range a.savedID {
-				if k != sessionID {
-					delete(a.savedID, k)
-					break
-				}
-			}
-		}
-		a.mu.Unlock()
-	}
 
 	if cfg.CleanupDays > 0 {
 		root := autoSaveCleanupRoot(tmpl, finalPath)
 		_ = CleanupOlderFilesTree(root, cfg.CleanupDays, meta.Now)
 	}
-	return finalPath, nil
+	return finishFlight(finalPath, nil)
 }
 
 // CleanupOlderFiles removes files in dir (non-recursively) matching ext whose mtime is older than days.

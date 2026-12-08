@@ -178,3 +178,80 @@ func BenchmarkNRGBAToNV12AVX2_1080p(b *testing.B) {
 		NRGBAToNV12(dst, w, h, src, w*4, w, h)
 	}
 }
+
+func TestAllOpaque(t *testing.T) {
+	for _, nPx := range []int{0, 1, 2, 7, 8, 9, 31, 32, 33, 1024, 1029} {
+		buf := make([]byte, nPx*4)
+		for i := 3; i < len(buf); i += 4 {
+			buf[i] = 255
+		}
+		if !AllOpaque(buf) {
+			t.Fatalf("nPx=%d: expected AllOpaque=true", nPx)
+		}
+		if nPx > 0 {
+			for _, bad := range []int{0, nPx / 2, nPx - 1} {
+				buf[bad*4+3] = 254
+				if AllOpaque(buf) {
+					t.Fatalf("nPx=%d bad=%d: expected AllOpaque=false", nPx, bad)
+				}
+				buf[bad*4+3] = 255
+			}
+		}
+	}
+}
+
+func TestRGBA32ToBGR24(t *testing.T) {
+	for _, nPx := range []int{0, 1, 3, 4, 5, 15, 16, 17, 31, 32, 67, 1920} {
+		src := make([]byte, nPx*4)
+		for i := range src {
+			src[i] = byte((i*37 + 11) & 0xFF)
+		}
+		// Add sentinel bytes after dst to prove zero out-of-bounds write.
+		dstBuf := make([]byte, nPx*3+16)
+		for i := range dstBuf {
+			dstBuf[i] = 0xA5
+		}
+		RGBA32ToBGR24(dstBuf[:nPx*3], src)
+		for i := 0; i < nPx; i++ {
+			so, do := i*4, i*3
+			if dstBuf[do] != src[so+2] || dstBuf[do+1] != src[so+1] || dstBuf[do+2] != src[so] {
+				t.Fatalf("nPx=%d px=%d: got [%d,%d,%d], want [%d,%d,%d]",
+					nPx, i, dstBuf[do], dstBuf[do+1], dstBuf[do+2], src[so+2], src[so+1], src[so])
+			}
+		}
+		for i := nPx * 3; i < len(dstBuf); i++ {
+			if dstBuf[i] != 0xA5 {
+				t.Fatalf("nPx=%d: out-of-bounds write at sentinel offset %d (got 0x%02x)", nPx, i-nPx*3, dstBuf[i])
+			}
+		}
+	}
+}
+
+func TestTranspose32AVX2(t *testing.T) {
+	dims := [][2]int{{1, 1}, {7, 9}, {8, 8}, {15, 17}, {32, 32}, {37, 65}, {128, 73}}
+	for _, d := range dims {
+		w, h := d[0], d[1]
+		src := make([]byte, w*h*4)
+		for i := range src {
+			src[i] = byte((i*13 + 7) & 0xFF)
+		}
+		got := make([]byte, w*h*4)
+		want := make([]byte, w*h*4)
+		Transpose32(got, h*4, src, w*4, w, h)
+		transpose32Scalar(want, h*4, src, w*4, w, h)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("Transpose32 %dx%d mismatch vs scalar", w, h)
+		}
+	}
+}
+
+func BenchmarkTranspose32_1080p(b *testing.B) {
+	const w, h = 1920, 1080
+	src := make([]byte, w*h*4)
+	dst := make([]byte, w*h*4)
+	b.SetBytes(int64(len(src)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		Transpose32(dst, h*4, src, w*4, w, h)
+	}
+}

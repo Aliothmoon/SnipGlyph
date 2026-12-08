@@ -71,3 +71,52 @@ func absInt(x int) int {
 	}
 	return x
 }
+
+func TestNearestCSSNameExactGrid(t *testing.T) {
+	brute := func(r, g, b byte) string {
+		bestName := "black"
+		bestDist := 1 << 30
+		ri, gi, bi := int(r), int(g), int(b)
+		for i := range cssColorSlice {
+			e := &cssColorSlice[i]
+			dr := ri - int(e.r)
+			dg := gi - int(e.g)
+			db := bi - int(e.b)
+			d := dr*dr + dg*dg + db*db
+			if d < bestDist {
+				bestDist = d
+				bestName = e.name
+				if d == 0 {
+					return bestName
+				}
+			}
+		}
+		return bestName
+	}
+	// Verify every cell corner, midpoint, and a dense 32^3 lattice (32,768 RGB points) + all exact CSS colors.
+	for _, e := range cssColorSlice {
+		if got, want := NearestCSSName(e.r, e.g, e.b), brute(e.r, e.g, e.b); got != want {
+			t.Fatalf("exact color (%d,%d,%d): got %q, want %q", e.r, e.g, e.b, got, want)
+		}
+	}
+	for r := 0; r < 256; r += 8 {
+		for g := 0; g < 256; g += 8 {
+			for b := 0; b < 256; b += 8 {
+				if got, want := NearestCSSName(byte(r), byte(g), byte(b)), brute(byte(r), byte(g), byte(b)); got != want {
+					t.Fatalf("RGB(%d,%d,%d): got %q, want %q", r, g, b, got, want)
+				}
+			}
+		}
+	}
+	// Also test boundary points (15, 16, 255) on all axes.
+	edges := []byte{0, 1, 15, 16, 17, 127, 128, 239, 240, 254, 255}
+	for _, r := range edges {
+		for _, g := range edges {
+			for _, b := range edges {
+				if got, want := NearestCSSName(r, g, b), brute(r, g, b); got != want {
+					t.Fatalf("edge RGB(%d,%d,%d): got %q, want %q", r, g, b, got, want)
+				}
+			}
+		}
+	}
+}

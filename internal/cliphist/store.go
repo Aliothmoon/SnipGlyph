@@ -100,8 +100,9 @@ CREATE TABLE items (
 );
 CREATE INDEX items_order ON items(tab, pinned DESC, used DESC, id DESC);
 CREATE INDEX items_used  ON items(used DESC);
-CREATE INDEX items_hash  ON items(tab, hash);
-CREATE INDEX items_kind  ON items(tab, kind, is_gif);
+CREATE INDEX items_hash   ON items(tab, hash);
+CREATE INDEX items_kind   ON items(tab, kind, is_gif);
+CREATE INDEX items_source ON items(tab, source);
 
 CREATE TABLE item_blobs (
 	item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
@@ -252,7 +253,8 @@ func (s *Store) migrate() error {
 	case 1:
 		return s.migrateV1ToV2()
 	case 2:
-		return nil
+		_, err := s.db.Exec("CREATE INDEX IF NOT EXISTS items_source ON items(tab, source)")
+		return err
 	}
 	return fmt.Errorf("database version %d is newer than this program", version)
 }
@@ -340,8 +342,9 @@ ALTER TABLE items_v2 RENAME TO items;
 
 CREATE INDEX items_order ON items(tab, pinned DESC, used DESC, id DESC);
 CREATE INDEX items_used  ON items(used DESC);
-CREATE INDEX items_hash  ON items(tab, hash);
-CREATE INDEX items_kind  ON items(tab, kind, is_gif);
+CREATE INDEX items_hash   ON items(tab, hash);
+CREATE INDEX items_kind   ON items(tab, kind, is_gif);
+CREATE INDEX items_source ON items(tab, source);
 
 CREATE VIRTUAL TABLE items_fts USING fts5(
 	text, content='items', content_rowid='id', tokenize='trigram'
@@ -431,9 +434,16 @@ func (s *Store) Record(ctx context.Context, it Item) (int64, error) {
 	err = tx.QueryRowContext(ctx, `SELECT id FROM items WHERE tab = ? AND hash = ? LIMIT 1`, DefaultTab, it.Hash).Scan(&id)
 	switch {
 	case err == nil:
-		_, err = tx.ExecContext(ctx,
-			`UPDATE items SET text = ?, width = ?, height = ?, source = ?, has_rich = ?, has_thumb = ?, is_gif = ?, used = ? WHERE id = ?`,
-			it.Text, it.Width, it.Height, it.Source, hasRich, hasThumb, isGIF, nextUsed(ctx, tx), id)
+		// Preserve previously indexed OCR text on Image items when re-copied with empty text.
+		if it.Kind == Image && it.Text == "" {
+			_, err = tx.ExecContext(ctx,
+				`UPDATE items SET width = ?, height = ?, source = ?, has_rich = ?, has_thumb = ?, is_gif = ?, used = ? WHERE id = ?`,
+				it.Width, it.Height, it.Source, hasRich, hasThumb, isGIF, nextUsed(ctx, tx), id)
+		} else {
+			_, err = tx.ExecContext(ctx,
+				`UPDATE items SET text = ?, width = ?, height = ?, source = ?, has_rich = ?, has_thumb = ?, is_gif = ?, used = ? WHERE id = ?`,
+				it.Text, it.Width, it.Height, it.Source, hasRich, hasThumb, isGIF, nextUsed(ctx, tx), id)
+		}
 		if err == nil {
 			if hasBlobs {
 				_, err = tx.ExecContext(ctx, `INSERT INTO item_blobs (item_id, thumb, html, rtf, png)
@@ -759,7 +769,27 @@ func (s *Store) exec(ctx context.Context, q string, args ...any) error {
 // SetPinned pins an item to the top of its tab, where the limit does not
 // reach it, or unpins it. Updates only the compact `items` row.
 func (s *Store) SetPinned(ctx context.Context, id int64, pinned bool) error {
-	return s.exec(ctx, `UPDATE items SET pinned = ? WHERE id = ?`, pinned, id)
+	if pinned {
+		return s.exec(ctx, `UPDATE items SET pinned = 1 WHERE id = ?`, id)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE items SET pinned = 0 WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM items WHERE id IN (
+		SELECT id FROM items WHERE tab = ? AND pinned = 0 ORDER BY used DESC, id DESC LIMIT -1 OFFSET ?)`,
+		DefaultTab, s.currentLimit()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetText replaces a text item's text. Its HTML and RTF no longer match
@@ -809,7 +839,27 @@ func (s *Store) SetLimit(limit int) {
 
 // MoveTo puts an item in another tab, at the top.
 func (s *Store) MoveTo(ctx context.Context, id, tab int64) error {
-	return s.exec(ctx, `UPDATE items SET tab = ?, used = ? WHERE id = ?`, tab, nextUsed(ctx, s.db), id)
+	if tab != DefaultTab {
+		return s.exec(ctx, `UPDATE items SET tab = ?, used = ? WHERE id = ?`, tab, nextUsed(ctx, s.db), id)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE items SET tab = ?, used = ? WHERE id = ?`, tab, nextUsed(ctx, tx), id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM items WHERE id IN (
+		SELECT id FROM items WHERE tab = ? AND pinned = 0 ORDER BY used DESC, id DESC LIMIT -1 OFFSET ?)`,
+		DefaultTab, s.currentLimit()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // CopyTo adds a copy of an item (and its `item_blobs` row, if any) to another tab, at the top.
@@ -839,6 +889,13 @@ func (s *Store) CopyTo(ctx context.Context, id, tab int64) (int64, error) {
 		SELECT ?, thumb, html, rtf, png FROM item_blobs WHERE item_id = ?`,
 		newID, id); err != nil {
 		return 0, err
+	}
+	if tab == DefaultTab {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM items WHERE id IN (
+			SELECT id FROM items WHERE tab = ? AND pinned = 0 ORDER BY used DESC, id DESC LIMIT -1 OFFSET ?)`,
+			DefaultTab, s.currentLimit()); err != nil {
+			return 0, err
+		}
 	}
 	return newID, tx.Commit()
 }

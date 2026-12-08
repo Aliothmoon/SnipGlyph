@@ -185,10 +185,7 @@ func EncodeDIB(img image.Image) []byte {
 			row := pix[(h-1-y)*stride:]
 			sRow := src.Pix[(oy+y)*src.Stride+ox*4 : (oy+y)*src.Stride+(ox+w)*4]
 			if opaque {
-				for x := 0; x < w; x++ {
-					so, do := x*4, x*3
-					row[do], row[do+1], row[do+2] = sRow[so+2], sRow[so+1], sRow[so]
-				}
+				simd.RGBA32ToBGR24(row[:w*3], sRow)
 			} else {
 				simd.SwizzleBGRA(row[:w*4], sRow, false)
 			}
@@ -201,10 +198,7 @@ func EncodeDIB(img image.Image) []byte {
 			row := pix[(h-1-y)*stride:]
 			sRow := src.Pix[(oy+y)*src.Stride+ox*4 : (oy+y)*src.Stride+(ox+w)*4]
 			if opaque {
-				for x := 0; x < w; x++ {
-					so, do := x*4, x*3
-					row[do], row[do+1], row[do+2] = sRow[so+2], sRow[so+1], sRow[so]
-				}
+				simd.RGBA32ToBGR24(row[:w*3], sRow)
 			} else {
 				for x := 0; x < w; x++ {
 					so, do := x*4, x*4
@@ -248,18 +242,13 @@ func isOpaque(img image.Image) bool {
 		}
 		ox := b.Min.X - nrgba.Rect.Min.X
 		oy := b.Min.Y - nrgba.Rect.Min.Y
+		if ox == 0 && w*4 == nrgba.Stride {
+			return simd.AllOpaque(nrgba.Pix[oy*nrgba.Stride : (oy+h)*nrgba.Stride])
+		}
 		for y := 0; y < h; y++ {
 			sRow := nrgba.Pix[(oy+y)*nrgba.Stride+ox*4 : (oy+y)*nrgba.Stride+(ox+w)*4]
-			i := 0
-			for ; i+8 <= len(sRow); i += 8 {
-				if (binary.LittleEndian.Uint64(sRow[i:]) & 0xFF000000FF000000) != 0xFF000000FF000000 {
-					return false
-				}
-			}
-			for ; i+4 <= len(sRow); i += 4 {
-				if sRow[i+3] != 0xFF {
-					return false
-				}
+			if !simd.AllOpaque(sRow) {
+				return false
 			}
 		}
 		return true

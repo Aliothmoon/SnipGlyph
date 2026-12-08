@@ -730,14 +730,7 @@ func (w *Window) ToggleMaximize() {
 }
 
 // BeginDrag initiates a native Windows title-bar drag (supporting Aero Snap).
-func (w *Window) BeginDrag() {
-	if w.closed {
-		return
-	}
-	procReleaseCaptureAndDrag.Call()
-	const scMove = 0xF012
-	procSendMessageW.Call(w.hwnd, wmSysCommand, scMove, 0)
-}
+
 
 func (w *Window) runDestroyOnce() {
 	if w == nil || w.destroyRan {

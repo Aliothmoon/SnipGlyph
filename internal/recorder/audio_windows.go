@@ -77,9 +77,7 @@ type waveFormatExtensibleStruct struct {
 	SubFormat   guid
 }
 
-type comObj struct {
-	vtbl *uintptr
-}
+
 
 func vtblMethod(obj unsafe.Pointer, idx uintptr) uintptr {
 	vtbl := *(**uintptr)(obj)

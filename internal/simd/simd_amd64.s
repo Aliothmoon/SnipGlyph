@@ -343,3 +343,125 @@ nv12_loop8:
 nv12_done:
 	VZEROUPPER
 	RET
+
+// Shuffle mask packing 4 RGBA32 pixels (16 bytes) -> 4 BGR24 pixels (12 bytes):
+// [2,1,0, 6,5,4, 10,9,8, 14,13,12, 0x80,0x80,0x80,0x80]
+DATA bgr24Mask<>+0x00(SB)/8, $0x090a040506000102
+DATA bgr24Mask<>+0x08(SB)/8, $0x808080800c0d0e08
+GLOBL bgr24Mask<>(SB), (RODATA|NOPTR), $16
+
+// func rgba32ToBGR24SSSE3(dst, src *byte, nPx int)
+// Requires nPx >= 4 && nPx % 4 == 0. Never writes past dst + 3*nPx.
+TEXT ·rgba32ToBGR24SSSE3(SB), NOSPLIT, $0-24
+	MOVQ  dst+0(FP), DI
+	MOVQ  src+8(FP), SI
+	MOVQ  nPx+16(FP), CX
+	MOVOU bgr24Mask<>(SB), X4
+
+bgr24_loop16:
+	CMPQ   CX, $16
+	JL     bgr24_loop4
+	MOVOU  0(SI), X0
+	MOVOU  16(SI), X1
+	MOVOU  32(SI), X2
+	MOVOU  48(SI), X3
+	PSHUFB X4, X0
+	PSHUFB X4, X1
+	PSHUFB X4, X2
+	PSHUFB X4, X3
+	MOVOU  X0, 0(DI)
+	MOVOU  X1, 12(DI)
+	MOVOU  X2, 24(DI)
+	MOVQ   X3, 36(DI)
+	PSRLDQ $8, X3
+	MOVL   X3, 44(DI)
+	ADDQ   $64, SI
+	ADDQ   $48, DI
+	SUBQ   $16, CX
+	JMP    bgr24_loop16
+
+bgr24_loop4:
+	CMPQ   CX, $4
+	JL     bgr24_done
+	MOVOU  0(SI), X0
+	PSHUFB X4, X0
+	MOVQ   X0, 0(DI)
+	PSRLDQ $8, X0
+	MOVL   X0, 8(DI)
+	ADDQ   $16, SI
+	ADDQ   $12, DI
+	SUBQ   $4, CX
+	JMP    bgr24_loop4
+
+bgr24_done:
+	RET
+
+// func transpose8x8AVX2(dst, src *byte, dstStrideBytes, srcStrideBytes int)
+// Transposes an 8x8 block of 32-bit pixels using AVX2 register shuffles.
+TEXT ·transpose8x8AVX2(SB), NOSPLIT, $0-32
+	MOVQ dst+0(FP), DI
+	MOVQ src+8(FP), SI
+	MOVQ dstStrideBytes+16(FP), R9
+	MOVQ srcStrideBytes+24(FP), R8
+
+	VMOVDQU 0(SI), Y0
+	ADDQ    R8, SI
+	VMOVDQU 0(SI), Y1
+	ADDQ    R8, SI
+	VMOVDQU 0(SI), Y2
+	ADDQ    R8, SI
+	VMOVDQU 0(SI), Y3
+	ADDQ    R8, SI
+	VMOVDQU 0(SI), Y4
+	ADDQ    R8, SI
+	VMOVDQU 0(SI), Y5
+	ADDQ    R8, SI
+	VMOVDQU 0(SI), Y6
+	ADDQ    R8, SI
+	VMOVDQU 0(SI), Y7
+
+	VPUNPCKLDQ Y1, Y0, Y8
+	VPUNPCKHDQ Y1, Y0, Y9
+	VPUNPCKLDQ Y3, Y2, Y10
+	VPUNPCKHDQ Y3, Y2, Y11
+	VPUNPCKLDQ Y5, Y4, Y12
+	VPUNPCKHDQ Y5, Y4, Y13
+	VPUNPCKLDQ Y7, Y6, Y14
+	VPUNPCKHDQ Y7, Y6, Y15
+
+	VPUNPCKLQDQ Y10, Y8, Y0
+	VPUNPCKHQDQ Y10, Y8, Y1
+	VPUNPCKLQDQ Y11, Y9, Y2
+	VPUNPCKHQDQ Y11, Y9, Y3
+	VPUNPCKLQDQ Y14, Y12, Y4
+	VPUNPCKHQDQ Y14, Y12, Y5
+	VPUNPCKLQDQ Y15, Y13, Y6
+	VPUNPCKHQDQ Y15, Y13, Y7
+
+	VPERM2I128 $0x20, Y4, Y0, Y8
+	VPERM2I128 $0x20, Y5, Y1, Y9
+	VPERM2I128 $0x20, Y6, Y2, Y10
+	VPERM2I128 $0x20, Y7, Y3, Y11
+	VPERM2I128 $0x31, Y4, Y0, Y12
+	VPERM2I128 $0x31, Y5, Y1, Y13
+	VPERM2I128 $0x31, Y6, Y2, Y14
+	VPERM2I128 $0x31, Y7, Y3, Y15
+
+	VMOVDQU Y8, 0(DI)
+	ADDQ    R9, DI
+	VMOVDQU Y9, 0(DI)
+	ADDQ    R9, DI
+	VMOVDQU Y10, 0(DI)
+	ADDQ    R9, DI
+	VMOVDQU Y11, 0(DI)
+	ADDQ    R9, DI
+	VMOVDQU Y12, 0(DI)
+	ADDQ    R9, DI
+	VMOVDQU Y13, 0(DI)
+	ADDQ    R9, DI
+	VMOVDQU Y14, 0(DI)
+	ADDQ    R9, DI
+	VMOVDQU Y15, 0(DI)
+
+	VZEROUPPER
+	RET

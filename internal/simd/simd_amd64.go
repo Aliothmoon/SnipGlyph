@@ -2,7 +2,11 @@
 
 package simd
 
-import "golang.org/x/sys/cpu"
+import (
+	"unsafe"
+
+	"golang.org/x/sys/cpu"
+)
 
 var (
 	hasAVX2  = cpu.X86.HasAVX2
@@ -114,4 +118,103 @@ func nv12RowPairArch(yRow0, yRow1, uvRow, srcRow0, srcRow1 []byte, fastW int) {
 		return
 	}
 	nv12RowPairScalar(yRow0, yRow1, uvRow, srcRow0, srcRow1, fastW)
+}
+
+//go:noescape
+func rgba32ToBGR24SSSE3(dst, src *byte, nPx int)
+
+//go:noescape
+func transpose8x8AVX2(dst, src *byte, dstStrideBytes, srcStrideBytes int)
+
+func allOpaqueArch(src []byte) bool {
+	n := len(src) &^ 3
+	if n == 0 {
+		return true
+	}
+	if hasAVX2 && n >= 32 {
+		vec := n &^ 31
+		const chunk = 4096
+		i := 0
+		for ; i+chunk <= vec; i += chunk {
+			if countOpaqueAVX2(&src[i], chunk) != chunk {
+				return false
+			}
+		}
+		if i < vec {
+			rem := vec - i
+			if countOpaqueAVX2(&src[i], rem) != rem {
+				return false
+			}
+		}
+		return allOpaqueSWAR(src[vec:n])
+	}
+	return allOpaqueSWAR(src[:n])
+}
+
+func rgba32ToBGR24Arch(dst, src []byte) {
+	nPx := min(len(src)/4, len(dst)/3)
+	if nPx <= 0 {
+		return
+	}
+	if hasSSSE3 && nPx >= 4 {
+		vecPx := nPx &^ 3
+		rgba32ToBGR24SSSE3(&dst[0], &src[0], vecPx)
+		if vecPx < nPx {
+			rgba32ToBGR24SWAR(dst[vecPx*3:], src[vecPx*4:])
+		}
+		return
+	}
+	rgba32ToBGR24SWAR(dst, src)
+}
+
+func transpose32Arch(dst []byte, dstStrideBytes int, src []byte, srcStrideBytes int, srcW, srcH int) {
+	if !hasAVX2 || srcW < 8 || srcH < 8 {
+		transpose32Scalar(dst, dstStrideBytes, src, srcStrideBytes, srcW, srcH)
+		return
+	}
+	const tile = 32
+	fullW := srcW &^ 7
+	fullH := srcH &^ 7
+	for by := 0; by < fullH; by += tile {
+		yEnd := min(fullH, by+tile)
+		for bx := 0; bx < fullW; bx += tile {
+			xEnd := min(fullW, bx+tile)
+			for y := by; y < yEnd; y += 8 {
+				for x := bx; x < xEnd; x += 8 {
+					transpose8x8AVX2(
+						&dst[x*dstStrideBytes+y*4],
+						&src[y*srcStrideBytes+x*4],
+						dstStrideBytes,
+						srcStrideBytes,
+					)
+				}
+			}
+		}
+	}
+	// Remainder right columns [fullW..srcW) x [0..srcH)
+	if fullW < srcW {
+		srcStride := srcStrideBytes >> 2
+		dstStride := dstStrideBytes >> 2
+		src32 := unsafe.Slice((*uint32)(unsafe.Pointer(&src[0])), (srcH-1)*srcStride+srcW)
+		dst32 := unsafe.Slice((*uint32)(unsafe.Pointer(&dst[0])), (srcW-1)*dstStride+srcH)
+		for y := 0; y < srcH; y++ {
+			sRow := src32[y*srcStride:]
+			for x := fullW; x < srcW; x++ {
+				dst32[x*dstStride+y] = sRow[x]
+			}
+		}
+	}
+	// Remainder bottom rows [0..fullW) x [fullH..srcH)
+	if fullH < srcH {
+		srcStride := srcStrideBytes >> 2
+		dstStride := dstStrideBytes >> 2
+		src32 := unsafe.Slice((*uint32)(unsafe.Pointer(&src[0])), (srcH-1)*srcStride+srcW)
+		dst32 := unsafe.Slice((*uint32)(unsafe.Pointer(&dst[0])), (srcW-1)*dstStride+srcH)
+		for y := fullH; y < srcH; y++ {
+			sRow := src32[y*srcStride:]
+			for x := 0; x < fullW; x++ {
+				dst32[x*dstStride+y] = sRow[x]
+			}
+		}
+	}
 }

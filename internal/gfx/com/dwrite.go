@@ -285,22 +285,7 @@ func (tl *IDWriteTextLayout) GetMetrics() (DWRITE_TEXT_METRICS, error) {
 	return m, nil
 }
 
-func (tl *IDWriteTextLayout) GetLineMetrics() ([]DWRITE_LINE_METRICS, error) {
-	var count uint32
-	hr := CallHR(unsafe.Pointer(tl), 59, 0, 0, uintptr(unsafe.Pointer(&count)))
-	if count == 0 {
-		if hr.Failed() {
-			return nil, hr.Err("IDWriteTextLayout.GetLineMetrics(count)")
-		}
-		return nil, nil
-	}
-	out := make([]DWRITE_LINE_METRICS, count)
-	hr = CallHR(unsafe.Pointer(tl), 59, uintptr(unsafe.Pointer(&out[0])), uintptr(count), uintptr(unsafe.Pointer(&count)))
-	if hr.Failed() {
-		return nil, hr.Err("IDWriteTextLayout.GetLineMetrics")
-	}
-	return out[:count], nil
-}
+
 
 func (tl *IDWriteTextLayout) HitTestPoint(x, y float32) (trailing, inside bool, m DWRITE_HIT_TEST_METRICS, err error) {
 	var tr, in int32

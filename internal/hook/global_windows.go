@@ -620,7 +620,14 @@ func SetExplorerContextMenu(enable bool, exePath string) error {
 // BuildExplorerContextMenuCommand returns the safe Windows Explorer shell command
 // passing the selected file path as structured data via --pin-file (never interpolating into JS).
 func BuildExplorerContextMenuCommand(exePath string) (string, error) {
-	absExe, err := filepath.Abs(exePath)
+	trimmed := strings.TrimSpace(exePath)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty executable path")
+	}
+	if strings.ContainsAny(trimmed, "\"\x00\r\n") {
+		return "", fmt.Errorf("illegal character in executable path")
+	}
+	absExe, err := filepath.Abs(trimmed)
 	if err != nil {
 		return "", err
 	}

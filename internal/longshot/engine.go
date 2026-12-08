@@ -137,12 +137,15 @@ type Stitcher struct {
 
 	// Cached 1D line signatures for activePix (updated incrementally on append/trim/spill).
 	activeSig []lineSig
-	// Reusable canonicalization buffer for incoming frames (zero per-frame heap allocation).
+	// Reusable buffers for incoming frames (zero per-frame heap allocation).
 	scratchCanon []byte
+	scratchSig   []lineSig
 	// Last captured frame (transposed into canonical axis: mainLen = viewportLen, cross = crossLen).
 	lastFrame []byte
 	// Position of the live viewport within the total [0.. spilledLen+activeLen) coordinate space.
 	viewportPos int
+	// Previous matched scroll delta for O(1) velocity-predicted matching.
+	lastDelta int
 
 	frameCount int
 	failStreak int
@@ -192,12 +195,21 @@ func (s *Stitcher) Reset() {
 	s.viewportLen = 0
 	s.stickyHead = 0
 	s.stickyTail = 0
-	s.activePix = nil
+	if cap(s.activePix) > 32<<20 {
+		s.activePix = nil
+	} else {
+		s.activePix = s.activePix[:0]
+	}
 	s.activeLen = 0
-	s.activeSig = nil
+	if cap(s.activeSig) > 32768 {
+		s.activeSig = nil
+	} else {
+		s.activeSig = s.activeSig[:0]
+	}
 	s.headTrim = 0
-	s.lastFrame = nil
+	s.lastFrame = s.lastFrame[:0]
 	s.viewportPos = 0
+	s.lastDelta = 0
 	s.frameCount = 0
 	s.failStreak = 0
 }
@@ -267,7 +279,6 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 	s.scratchCanon, mainLen, crossLen = canonicalizeFrameInto(s.scratchCanon, frame, s.cfg.Direction)
 	canon := s.scratchCanon
 
-	// First frame seeds the canvas.
 	if s.frameCount == 0 || s.crossLen != crossLen || s.viewportLen != mainLen {
 		_ = s.closeSpillLocked()
 		s.crossLen = crossLen
@@ -284,6 +295,7 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		s.activeSig = computeLineSignaturesInto(s.activeSig[:0], s.activePix, mainLen, crossLen, crossLen-scrollM)
 		s.lastFrame = append(s.lastFrame[:0], canon...)
 		s.viewportPos = 0
+		s.lastDelta = 0
 		s.frameCount = 1
 		s.failStreak = 0
 		return MatchResult{
@@ -305,7 +317,6 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 	}
 	matchCross := crossLen - scrollMargin
 
-	// 1. Check if frame is practically unchanged from previous frame.
 	if sameSim := bandSimilarity(s.lastFrame, canon, 0, 0, mainLen, crossLen, matchCross); sameSim > 0.996 {
 		return MatchResult{
 			Matched:     true,
@@ -319,10 +330,7 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		}
 	}
 
-	// 2. Detect static sticky header / footer strips between previous frame and current frame.
-	// Pixels that are virtually identical at the exact same screen Y while the interior moved are sticky bars.
 	detHead, detTail := detectStickyMargins(s.lastFrame, canon, mainLen, crossLen, matchCross)
-	// Keep sticky detection conservative (max 25% of viewport each).
 	if detHead > s.stickyHead && detHead <= mainLen/4 {
 		s.stickyHead = detHead
 	}
@@ -337,123 +345,50 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 	}
 	innerLen := innerEnd - innerStart
 
-	// 3. Build search window inside activePix around the current viewportPos.
-	// We search both forward (delta > 0, overlap with tail of active) and backward (delta < 0, earlier canvas).
 	relVP := s.viewportPos - s.spilledLen
 	if relVP < 0 {
 		relVP = 0
 	}
-
-	bestDelta := 0
-	bestConf := -1.0
-
-	// Search candidates in activePix: where does canon[innerStart:innerEnd] match in activePix?
-	// Candidate placement `pos` in activePix means canon[0] aligns with activePix[pos - innerStart],
-	// so viewportStart = spilledLen + (pos - innerStart), and delta = viewportStart - s.viewportPos.
-	// To find forward scrolls beyond the current end of activePix, we match the TOP portion of
-	// canon[innerStart:] against the TAIL of activePix (overlap >= minOverlap).
+	headFloor := max(0, s.headTrim-s.spilledLen)
 	minOverlap := max(16, innerLen/5)
 	if minOverlap > innerLen {
 		minOverlap = innerLen
 	}
-
-	// Precompute 1D row/line signatures for incoming frame; reuse cached incremental s.activeSig!
-	frameSig := computeLineSignatures(canon, mainLen, crossLen, matchCross)
-	if len(s.activeSig) != s.activeLen {
-		s.activeSig = computeLineSignaturesInto(s.activeSig[:0], s.activePix, s.activeLen, crossLen, matchCross)
-	}
-	activeSig := s.activeSig
-
-	// Search range for `candVP` (position of frame line 0 inside activePix):
-	// Backward search: up to 3 viewports before relVP.
-	minCandVP := max(0, relVP-mainLen*3)
-	// Forward search: up to activeLen - innerStart - minOverlap (so at least minOverlap lines overlap active tail).
+	minCandVP := max(headFloor, relVP-mainLen*3)
 	maxCandVP := s.activeLen - innerStart - minOverlap
 	if maxCandVP < minCandVP {
 		maxCandVP = minCandVP
 	}
 
-	// Coarse pass (step 2 lines) using 1D signatures.
-	type candidate struct {
-		vp    int
-		score float64
-	}
-	var topCands [8]candidate
-	topCount := 0
-	insertCand := func(vp int, score float64) {
-		if topCount < len(topCands) {
-			topCands[topCount] = candidate{vp: vp, score: score}
-			topCount++
-		} else {
-			minIdx := 0
-			for i := 1; i < topCount; i++ {
-				if topCands[i].score < topCands[minIdx].score {
-					minIdx = i
-				}
-			}
-			if score > topCands[minIdx].score {
-				topCands[minIdx] = candidate{vp: vp, score: score}
-			}
-		}
-	}
-
-	for candVP := minCandVP; candVP <= maxCandVP; candVP += 2 {
-		ovStart := innerStart
+	evalCandOverlap := func(candVP int) (ovStart, ovLen int) {
+		ovStart = innerStart
 		ovEnd := innerEnd
 		if candVP+ovEnd > s.activeLen {
 			ovEnd = s.activeLen - candVP
 		}
-		ovLen := ovEnd - ovStart
-		if ovLen < minOverlap {
-			continue
-		}
-		// Compare against interior of activePix (also excluding stickyTail of the very end if appending).
 		if candVP+ovEnd > s.activeLen-s.stickyTail && candVP > relVP {
-			// Trim overlap end so we don't compare moving content against the sticky footer baked at active tail.
 			adjEnd := (s.activeLen - s.stickyTail) - candVP
 			if adjEnd-ovStart >= minOverlap {
 				ovEnd = adjEnd
-				ovLen = ovEnd - ovStart
 			}
 		}
-		sigSim := compareSignatures(activeSig, frameSig, candVP+ovStart, ovStart, ovLen)
-		if sigSim >= 0.72 {
-			insertCand(candVP, sigSim)
-		}
+		return ovStart, ovEnd - ovStart
 	}
 
-	// Fine pass: refine +/- 2 lines around each top coarse candidate using stack-allocated dedup list.
-	var checked [48]int
-	checkedN := 0
-	for i := 0; i < topCount; i++ {
-		base := topCands[i].vp
-		for candVP := max(minCandVP, base-2); candVP <= min(maxCandVP, base+2); candVP++ {
-			dup := false
-			for k := 0; k < checkedN; k++ {
-				if checked[k] == candVP {
-					dup = true
-					break
-				}
-			}
-			if dup {
+	bestDelta := 0
+	bestConf := -1.0
+	var frameSig []lineSig
+
+	// O(1) velocity-predicted fast path: check relVP + lastDelta (and +/-1) first.
+	hintMatched := false
+	if s.lastDelta != 0 {
+		hintBase := relVP + s.lastDelta
+		for _, off := range [3]int{0, -1, 1} {
+			candVP := hintBase + off
+			if candVP < minCandVP || candVP > maxCandVP {
 				continue
 			}
-			if checkedN < len(checked) {
-				checked[checkedN] = candVP
-				checkedN++
-			}
-			ovStart := innerStart
-			ovEnd := innerEnd
-			if candVP+ovEnd > s.activeLen {
-				ovEnd = s.activeLen - candVP
-			}
-			if candVP+ovEnd > s.activeLen-s.stickyTail && candVP > relVP {
-				adjEnd := (s.activeLen - s.stickyTail) - candVP
-				if adjEnd-ovStart >= minOverlap {
-					ovEnd = adjEnd
-				}
-			}
-			ovLen := ovEnd - ovStart
+			ovStart, ovLen := evalCandOverlap(candVP)
 			if ovLen < minOverlap {
 				continue
 			}
@@ -461,6 +396,87 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 			if sim > bestConf {
 				bestConf = sim
 				bestDelta = (s.spilledLen + candVP) - s.viewportPos
+			}
+			if sim >= 0.992 {
+				hintMatched = true
+				break
+			}
+		}
+		if bestConf >= 0.985 {
+			hintMatched = true
+		}
+	}
+
+	if !hintMatched {
+		s.scratchSig = computeLineSignaturesInto(s.scratchSig[:0], canon, mainLen, crossLen, matchCross)
+		frameSig = s.scratchSig
+		if len(s.activeSig) != s.activeLen {
+			s.activeSig = computeLineSignaturesInto(s.activeSig[:0], s.activePix, s.activeLen, crossLen, matchCross)
+		}
+		activeSig := s.activeSig
+
+		type candidate struct {
+			vp    int
+			score float64
+		}
+		var topCands [8]candidate
+		topCount := 0
+		insertCand := func(vp int, score float64) {
+			if topCount < len(topCands) {
+				topCands[topCount] = candidate{vp: vp, score: score}
+				topCount++
+			} else {
+				minIdx := 0
+				for i := 1; i < topCount; i++ {
+					if topCands[i].score < topCands[minIdx].score {
+						minIdx = i
+					}
+				}
+				if score > topCands[minIdx].score {
+					topCands[minIdx] = candidate{vp: vp, score: score}
+				}
+			}
+		}
+
+		for candVP := minCandVP; candVP <= maxCandVP; candVP += 2 {
+			ovStart, ovLen := evalCandOverlap(candVP)
+			if ovLen < minOverlap {
+				continue
+			}
+			sigSim := compareSignatures(activeSig, frameSig, candVP+ovStart, ovStart, ovLen)
+			if sigSim >= 0.72 {
+				insertCand(candVP, sigSim)
+			}
+		}
+
+		var checked [48]int
+		checkedN := 0
+		for i := 0; i < topCount; i++ {
+			base := topCands[i].vp
+			for candVP := max(minCandVP, base-2); candVP <= min(maxCandVP, base+2); candVP++ {
+				dup := false
+				for k := 0; k < checkedN; k++ {
+					if checked[k] == candVP {
+						dup = true
+						break
+					}
+				}
+				if dup {
+					continue
+				}
+				if checkedN < len(checked) {
+					checked[checkedN] = candVP
+					checkedN++
+				}
+				ovStart, ovLen := evalCandOverlap(candVP)
+				if ovLen < minOverlap {
+					continue
+				}
+				sim := bandSimilarity(s.activePix, canon, candVP+ovStart, ovStart, ovLen, crossLen, matchCross)
+				if sim > bestConf {
+					bestConf = sim
+					bestDelta = (s.spilledLen + candVP) - s.viewportPos
+				}
 			}
 		}
 	}
@@ -486,17 +502,17 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		newVP = 0
 	}
 	s.viewportPos = newVP
+	if bestDelta != 0 {
+		s.lastDelta = bestDelta
+	}
 	s.lastFrame = append(s.lastFrame[:0], canon...)
 	s.frameCount++
 
 	changed := bestDelta != 0
 	relNewVP := newVP - s.spilledLen
 
-	// Forward extension beyond current canvas tail!
 	neededActiveLen := relNewVP + mainLen
 	if neededActiveLen > s.activeLen {
-		// Replace the old stickyTail region at the previous tail with the fresh interior lines from canon,
-		// then append the new tail including canon's footer.
 		writeFromInFrame := s.activeLen - s.stickyTail - relNewVP
 		if writeFromInFrame < innerStart {
 			writeFromInFrame = innerStart
@@ -508,7 +524,6 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		if writeDstLine < 0 {
 			writeDstLine = 0
 		}
-		// Ensure activePix capacity for neededActiveLen lines.
 		neededBytes := neededActiveLen * lineStride
 		if cap(s.activePix) < neededBytes {
 			newCap := max(neededBytes, len(s.activePix)*2)
@@ -520,7 +535,7 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		}
 		copy(s.activePix[writeDstLine*lineStride:neededActiveLen*lineStride], canon[writeFromInFrame*lineStride:mainLen*lineStride])
 		s.activeLen = neededActiveLen
-		// Incrementally update activeSig only for [writeDstLine .. neededActiveLen)!
+
 		if cap(s.activeSig) < neededActiveLen {
 			grownSig := make([]lineSig, neededActiveLen, max(neededActiveLen, cap(s.activeSig)*2))
 			copy(grownSig, s.activeSig)
@@ -528,27 +543,44 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		} else {
 			s.activeSig = s.activeSig[:neededActiveLen]
 		}
-		copy(s.activeSig[writeDstLine:neededActiveLen], frameSig[writeFromInFrame:mainLen])
+		if len(frameSig) == mainLen {
+			copy(s.activeSig[writeDstLine:neededActiveLen], frameSig[writeFromInFrame:mainLen])
+		} else {
+			tailLines := neededActiveLen - writeDstLine
+			if tailLines > 0 {
+				computeLineSignaturesInto(
+					s.activeSig[writeDstLine:neededActiveLen],
+					s.activePix[writeDstLine*lineStride:neededActiveLen*lineStride],
+					tailLines, crossLen, matchCross,
+				)
+			}
+		}
 		changed = true
 
-		// Check if we crossed UltraLongThreshold and need to spill oldest lines to disk.
 		if s.logicalLenLocked() > s.cfg.UltraLongThreshold {
 			_ = s.spillExcessLocked()
 		}
 	} else if bestDelta < 0 && s.cfg.AutoTrim {
-		// Reverse scroll with AutoTrim enabled: trim canvas tail back to the current viewport bottom!
 		trimTo := relNewVP + mainLen
-		if trimTo < s.activeLen && trimTo >= mainLen {
+		minKeepActive := max(mainLen, s.headTrim-s.spilledLen+16)
+		if trimTo < s.activeLen && trimTo >= minKeepActive {
 			s.activeLen = trimTo
 			s.activePix = s.activePix[:s.activeLen*lineStride]
 			if len(s.activeSig) >= s.activeLen {
 				s.activeSig = s.activeSig[:s.activeLen]
 			}
-			// Restore current frame's bottom footer cleanly.
 			if s.stickyTail > 0 && s.activeLen >= s.stickyTail {
 				copy(s.activePix[(s.activeLen-s.stickyTail)*lineStride:], canon[(mainLen-s.stickyTail)*lineStride:])
 				if len(s.activeSig) == s.activeLen {
-					copy(s.activeSig[s.activeLen-s.stickyTail:], frameSig[mainLen-s.stickyTail:])
+					if len(frameSig) == mainLen {
+						copy(s.activeSig[s.activeLen-s.stickyTail:], frameSig[mainLen-s.stickyTail:])
+					} else {
+						computeLineSignaturesInto(
+							s.activeSig[s.activeLen-s.stickyTail:s.activeLen],
+							s.activePix[(s.activeLen-s.stickyTail)*lineStride:s.activeLen*lineStride],
+							s.stickyTail, crossLen, matchCross,
+						)
+					}
 				}
 			}
 			changed = true
@@ -590,7 +622,6 @@ func (s *Stitcher) TrimTail(px int) bool {
 	if px <= 0 || s.logicalLenLocked() <= 16 {
 		return false
 	}
-	// Only trim within active in-memory tail (or clamp to spilledLen+16).
 	minActive := max(16, s.headTrim-s.spilledLen+16)
 	if s.activeLen <= minActive {
 		return false
@@ -603,8 +634,9 @@ func (s *Stitcher) TrimTail(px int) bool {
 	if len(s.activeSig) > s.activeLen {
 		s.activeSig = s.activeSig[:s.activeLen]
 	}
-	if s.viewportPos+s.viewportLen > s.rawTotalLenLocked() {
-		s.viewportPos = max(s.headTrim, s.rawTotalLenLocked()-s.viewportLen)
+	maxVP := max(0, s.rawTotalLenLocked()-s.viewportLen)
+	if s.viewportPos > maxVP {
+		s.viewportPos = maxVP
 	}
 	return true
 }
@@ -992,9 +1024,7 @@ func (m *streamingStitchImage) NRGBAAt(x, y int) color.NRGBA {
 
 // ---------- Canonical Axis Helpers & Fast Matching Primitives ----------
 
-func canonicalizeFrame(img *image.NRGBA, dir Direction) (pix []byte, mainLen, crossLen int) {
-	return canonicalizeFrameInto(nil, img, dir)
-}
+
 
 func canonicalizeFrameInto(dst []byte, img *image.NRGBA, dir Direction) (pix []byte, mainLen, crossLen int) {
 	b := img.Bounds()
@@ -1042,9 +1072,7 @@ type lineSig struct {
 	rgt  uint16 // right-third luma *16
 }
 
-func computeLineSignatures(pix []byte, lines, crossLen, matchCross int) []lineSig {
-	return computeLineSignaturesInto(nil, pix, lines, crossLen, matchCross)
-}
+
 
 func computeLineSignaturesInto(dst []lineSig, pix []byte, lines, crossLen, matchCross int) []lineSig {
 	var sigs []lineSig

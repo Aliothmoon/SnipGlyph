@@ -241,18 +241,7 @@ func (c *Canvas) DrawBitmap(bmp *com.ID2D1Bitmap1, dst Rect, opacity float32, ne
 	c.dc.DrawBitmap(bmp, &dr, opacity, mode, nil)
 }
 
-func (c *Canvas) DrawBitmapSub(bmp *com.ID2D1Bitmap1, dst, src Rect, opacity float32, nearest bool) {
-	if bmp == nil || opacity <= 0 || dst.Empty() || src.Empty() {
-		return
-	}
-	mode := com.D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
-	if nearest {
-		mode = com.D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
-	}
-	dr := dst.D2D()
-	sr := src.D2D()
-	c.dc.DrawBitmap(bmp, &dr, opacity, mode, &sr)
-}
+
 
 func (c *Canvas) DrawBitmapRounded(bmp *com.ID2D1Bitmap1, dst Rect, radius, opacity float32) {
 	if bmp == nil || opacity <= 0 || dst.Empty() {

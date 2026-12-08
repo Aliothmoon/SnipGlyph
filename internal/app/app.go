@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/tailscale/win"
-	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/history"
@@ -485,44 +484,7 @@ func (a *App) menu() []ui.MenuItem {
 
 // reload re-reads the settings file, rebinds hotkeys and rebuilds the
 // translation engines. UI thread.
-func (a *App) reload() {
-	prevLang := i18n.Active()
-	prevOCRDir := a.cfg.OCR.Dir
 
-	cfgErr := a.loadConfig()
-	if a.cfg.OCR.Dir != prevOCRDir {
-		a.ocr.Close()
-	}
-	var problems []string
-	if errors.Is(cfgErr, config.ErrSecretUnreadable) {
-		problems = append(problems, i18n.Current().TraySecretUnreadable)
-		cfgErr = nil
-	}
-	problems = append(problems, a.registerHotkeys()...)
-	problems = append(problems, a.buildEngines()...)
-	if err := a.tray.SetMenu(a.menu()); err != nil {
-		slog.Error("rebuild tray menu", "err", err)
-	}
-	if p := a.applyClipboard(); p != "" {
-		problems = append(problems, p)
-	}
-	a.applySuiteConfig()
-	if a.workspace != nil {
-		a.workspace.SyncRecording(a.cfg.Clipboard.Enabled, a.cfg.History.Enabled)
-		if i18n.Active() != prevLang {
-			a.workspace.ReloadLabels()
-		}
-	}
-	tr := i18n.Current()
-	switch {
-	case cfgErr != nil:
-		a.tray.Warn(tr.TrayConfigErrorTitle, cfgErr.Error())
-	case len(problems) > 0:
-		a.tray.Warn(tr.TrayConfigProblemsTitle, strings.Join(problems, "\n"))
-	default:
-		a.tray.Info(tr.TrayConfigReloaded, "")
-	}
-}
 
 // trigger starts an action without waiting for it. Safe to call from any
 // goroutine, including the UI thread.
@@ -612,13 +574,4 @@ func cursorAnchor() image.Rectangle {
 	return image.Rect(int(pt.X), int(pt.Y), int(pt.X)+1, int(pt.Y)+1)
 }
 
-func openPath(path string) {
-	verb, _ := windows.UTF16PtrFromString("open")
-	p, err := windows.UTF16PtrFromString(path)
-	if err == nil {
-		err = windows.ShellExecute(0, verb, p, nil, nil, windows.SW_SHOWNORMAL)
-	}
-	if err != nil {
-		slog.Warn("open path", "path", path, "err", err)
-	}
-}
+

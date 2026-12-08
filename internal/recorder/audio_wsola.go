@@ -262,12 +262,7 @@ func (m *AudioStreamMixer) HasAudio() bool {
 }
 
 // OutputFrames returns the total number of stereo frames that will be emitted.
-func (m *AudioStreamMixer) OutputFrames() int {
-	if m == nil {
-		return 0
-	}
-	return m.outFrames
-}
+
 
 // EmittedHns returns the output timestamp (in 100-ns Media Foundation units) reached so far.
 func (m *AudioStreamMixer) EmittedHns() int64 {

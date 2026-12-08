@@ -394,14 +394,4 @@ type ToolbarColumn struct {
 }
 
 // DefaultToolbarColumns returns exact 7-column default grouping of all 13 annotation tools.
-func DefaultToolbarColumns() []ToolbarColumn {
-	return []ToolbarColumn{
-		{Tools: []ToolKind{ToolGeometry, ToolSpotlight}},
-		{Tools: []ToolKind{ToolArrow, ToolBrokenLine, ToolMagnifier}},
-		{Tools: []ToolKind{ToolSerial}},
-		{Tools: []ToolKind{ToolPencil, ToolHighlighter}},
-		{Tools: []ToolKind{ToolMosaic, ToolAutoMosaic}},
-		{Tools: []ToolKind{ToolText, ToolWatermark}},
-		{Tools: []ToolKind{ToolEraser}},
-	}
-}
+

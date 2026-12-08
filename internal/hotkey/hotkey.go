@@ -142,6 +142,10 @@ var reserved = map[Hotkey]bool{
 // of Win, Ctrl or Alt (Shift+A is just a capital A) unless it is a function
 // key, PrintScreen or Pause, and not a reserved combination.
 func (h Hotkey) Valid() error {
+	const validMods = ModAlt | ModCtrl | ModShift | ModWin
+	if h.Mods&^validMods != 0 {
+		return errors.New("unknown modifier bits")
+	}
 	if _, ok := parseKey(keyName(h.Key)); !ok {
 		return ErrUnknownKey
 	}

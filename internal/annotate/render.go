@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -450,21 +451,48 @@ func fillPolygon(img *image.NRGBA, pts []Pt, c Color, op float32) {
 	}
 }
 
-func ptInPolyF32(x, y float32, pts []Pt) bool {
-	inside := false
-	j := len(pts) - 1
-	for i := 0; i < len(pts); i++ {
-		xi, yi := pts[i].X, pts[i].Y
-		xj, yj := pts[j].X, pts[j].Y
-		if ((yi > y) != (yj > y)) && (x < (xj-xi)*(y-yi)/(yj-yi+1e-7)+xi) {
-			inside = !inside
-		}
-		j = i
-	}
-	return inside
-}
+
 
 // ---------- 1. Geometry (Rect / RoundedRect / Ellipse / Sector / Annular Sector / Ring) ----------
+
+func blendSpanAlpha(row []byte, x0, x1 int, c Color, alpha float32) {
+	if x0 >= x1 || alpha <= 0 {
+		return
+	}
+	sa := (float32(c.A) / 255.0) * clampF32(alpha, 0, 1)
+	if sa <= 0 {
+		return
+	}
+	span := row[x0*4 : x1*4]
+	if sa >= 0.999 {
+		simd.FillRGBA32(span, c.R, c.G, c.B, 255)
+		return
+	}
+	if simd.AllOpaque(span) {
+		a256 := uint32(sa*256.0 + 0.5)
+		inv := 256 - a256
+		sr := uint32(c.R) * a256
+		sg := uint32(c.G) * a256
+		sb := uint32(c.B) * a256
+		for i := 0; i < len(span); i += 4 {
+			span[i] = byte((sr + uint32(span[i])*inv) >> 8)
+			span[i+1] = byte((sg + uint32(span[i+1])*inv) >> 8)
+			span[i+2] = byte((sb + uint32(span[i+2])*inv) >> 8)
+		}
+		return
+	}
+	for i := 0; i < len(span); i += 4 {
+		da := float32(span[i+3]) / 255.0
+		outA := sa + da*(1-sa)
+		if outA <= 1e-6 {
+			continue
+		}
+		span[i] = byte(clampF32((float32(c.R)*sa+float32(span[i])*da*(1-sa))/outA, 0, 255))
+		span[i+1] = byte(clampF32((float32(c.G)*sa+float32(span[i+1])*da*(1-sa))/outA, 0, 255))
+		span[i+2] = byte(clampF32((float32(c.B)*sa+float32(span[i+2])*da*(1-sa))/outA, 0, 255))
+		span[i+3] = byte(clampF32(outA*255, 0, 255))
+	}
+}
 
 func drawGeometry(img *image.NRGBA, it *Item) {
 	r := it.Rect.Normalized()
@@ -474,21 +502,157 @@ func drawGeometry(img *image.NRGBA, it *Item) {
 	op := itemOpacity(it)
 	sw := max(1, it.StrokeWidth)
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+
+	// Ultra-fast axis-aligned rectangle path (RotationDeg == 0):
+	// Tight AABB, SIMD span fill/blend on flat interior/edges, SDF only on the 4 cr x cr corners.
+	if it.GeoShape == ShapeRect && it.RotationDeg == 0 {
+		hw, hh := r.W/2, r.H/2
+		cr := clampF32(it.CornerRad, 0, min(hw, hh))
+		if !it.Filled && it.Dash != DashSolid {
+			pts := sampleRoundedRect(r, cr, 0)
+			drawDashedPolyline(img, pts, sw, it.Dash, it.Color, op, true)
+			return
+		}
+		pad := float32(1.5)
+		if !it.Filled {
+			pad = sw*0.5 + 1.5
+		}
+		x0 := max(0, int(math.Floor(float64(r.X-pad))))
+		y0 := max(0, int(math.Floor(float64(r.Y-pad))))
+		x1 := min(w-1, int(math.Ceil(float64(r.X+r.W+pad))))
+		y1 := min(h-1, int(math.Ceil(float64(r.Y+r.H+pad))))
+		if x0 > x1 || y0 > y1 {
+			return
+		}
+
+		midX0 := max(x0, int(math.Ceil(float64(cx-(hw-cr)-0.5))))
+		midX1 := min(x1, int(math.Floor(float64(cx+(hw-cr)-0.5))))
+		if it.Filled {
+			inX0 := max(x0, int(math.Ceil(float64(cx-(hw-0.5)-0.5))))
+			inX1 := min(x1, int(math.Floor(float64(cx+(hw-0.5)-0.5))))
+			for y := y0; y <= y1; y++ {
+				ly := float32(y) + 0.5 - cy
+				absLy := absF32(ly)
+				if absLy >= hh+0.5 {
+					continue
+				}
+				row := img.Pix[y*img.Stride:]
+				if absLy <= hh-cr-0.5 && inX0 <= inX1 {
+					blendSpanAlpha(row, inX0, inX1+1, it.Color, op)
+					for x := x0; x < inX0; x++ {
+						cov := clampF32(0.5-(absF32(float32(x)+0.5-cx)-hw), 0, 1)
+						if cov > 0 {
+							setPixelAlpha(img, x, y, it.Color, op*cov)
+						}
+					}
+					for x := inX1 + 1; x <= x1; x++ {
+						cov := clampF32(0.5-(absF32(float32(x)+0.5-cx)-hw), 0, 1)
+						if cov > 0 {
+							setPixelAlpha(img, x, y, it.Color, op*cov)
+						}
+					}
+					continue
+				}
+				if midX0 <= midX1 {
+					cov := clampF32(0.5-(absLy-hh), 0, 1)
+					if cov > 0 {
+						blendSpanAlpha(row, midX0, midX1+1, it.Color, op*cov)
+					}
+					for x := x0; x < midX0; x++ {
+						d := sdRoundedBox(float32(x)+0.5-cx, ly, hw, hh, cr)
+						if cov := clampF32(0.5-d, 0, 1); cov > 0 {
+							setPixelAlpha(img, x, y, it.Color, op*cov)
+						}
+					}
+					for x := midX1 + 1; x <= x1; x++ {
+						d := sdRoundedBox(float32(x)+0.5-cx, ly, hw, hh, cr)
+						if cov := clampF32(0.5-d, 0, 1); cov > 0 {
+							setPixelAlpha(img, x, y, it.Color, op*cov)
+						}
+					}
+				} else {
+					for x := x0; x <= x1; x++ {
+						d := sdRoundedBox(float32(x)+0.5-cx, ly, hw, hh, cr)
+						if cov := clampF32(0.5-d, 0, 1); cov > 0 {
+							setPixelAlpha(img, x, y, it.Color, op*cov)
+						}
+					}
+				}
+			}
+			return
+		}
+
+		halfSW := sw * 0.5
+		strokeInset := max(cr, halfSW+0.5)
+		sMidX0 := max(x0, int(math.Ceil(float64(cx-(hw-strokeInset)-0.5))))
+		sMidX1 := min(x1, int(math.Floor(float64(cx+(hw-strokeInset)-0.5))))
+		vertFlatLimit := hh - strokeInset
+		leftEnd := min(x1, int(math.Ceil(float64(r.X+halfSW+0.5))))
+		rightStart := max(x0, int(math.Floor(float64(r.X+r.W-halfSW-1.5))))
+		for y := y0; y <= y1; y++ {
+			ly := float32(y) + 0.5 - cy
+			absLy := absF32(ly)
+			if absLy >= hh+halfSW+0.5 {
+				continue
+			}
+			row := img.Pix[y*img.Stride:]
+			if absLy <= vertFlatLimit && leftEnd < rightStart {
+				for x := x0; x <= leftEnd; x++ {
+					d := absF32(float32(x)+0.5-cx) - hw
+					if cov := clampF32(halfSW+0.5-absF32(d), 0, 1); cov > 0 {
+						setPixelAlpha(img, x, y, it.Color, op*cov)
+					}
+				}
+				for x := rightStart; x <= x1; x++ {
+					d := absF32(float32(x)+0.5-cx) - hw
+					if cov := clampF32(halfSW+0.5-absF32(d), 0, 1); cov > 0 {
+						setPixelAlpha(img, x, y, it.Color, op*cov)
+					}
+				}
+				continue
+			}
+			if sMidX0 <= sMidX1 {
+				if cov := clampF32(halfSW+0.5-absF32(absLy-hh), 0, 1); cov > 0 {
+					blendSpanAlpha(row, sMidX0, sMidX1+1, it.Color, op*cov)
+				}
+				for x := x0; x < sMidX0; x++ {
+					d := sdRoundedBox(float32(x)+0.5-cx, ly, hw, hh, cr)
+					if cov := clampF32(halfSW+0.5-absF32(d), 0, 1); cov > 0 {
+						setPixelAlpha(img, x, y, it.Color, op*cov)
+					}
+				}
+				for x := sMidX1 + 1; x <= x1; x++ {
+					d := sdRoundedBox(float32(x)+0.5-cx, ly, hw, hh, cr)
+					if cov := clampF32(halfSW+0.5-absF32(d), 0, 1); cov > 0 {
+						setPixelAlpha(img, x, y, it.Color, op*cov)
+					}
+				}
+			} else {
+				for x := x0; x <= x1; x++ {
+					d := sdRoundedBox(float32(x)+0.5-cx, ly, hw, hh, cr)
+					if cov := clampF32(halfSW+0.5-absF32(d), 0, 1); cov > 0 {
+						setPixelAlpha(img, x, y, it.Color, op*cov)
+					}
+				}
+			}
+		}
+		return
+	}
+
 	rad := float64(it.RotationDeg) * math.Pi / 180.0
 	cosA, sinA := float32(math.Cos(-rad)), float32(math.Sin(-rad))
 
-	// Conservative rotated bounding box.
 	diag := float32(math.Hypot(float64(r.W), float64(r.H)))/2 + sw + 2
 	x0 := max(0, int(math.Floor(float64(cx-diag))))
 	y0 := max(0, int(math.Floor(float64(cy-diag))))
-	x1 := min(img.Bounds().Dx()-1, int(math.Ceil(float64(cx+diag))))
-	y1 := min(img.Bounds().Dy()-1, int(math.Ceil(float64(cy+diag))))
+	x1 := min(w-1, int(math.Ceil(float64(cx+diag))))
+	y1 := min(h-1, int(math.Ceil(float64(cy+diag))))
 
 	if it.GeoShape == ShapeRect {
 		hw, hh := r.W/2, r.H/2
 		cr := clampF32(it.CornerRad, 0, min(hw, hh))
 		if !it.Filled && it.Dash != DashSolid {
-			// Trace rounded-rect outline as dashed polyline.
 			pts := sampleRoundedRect(r, cr, it.RotationDeg)
 			drawDashedPolyline(img, pts, sw, it.Dash, it.Color, op, true)
 			return
@@ -514,13 +678,108 @@ func drawGeometry(img *image.NRGBA, it *Item) {
 		return
 	}
 
-	// Ellipse / Sector / Annular Sector / Ring
 	rx, ry := r.W/2, r.H/2
 	sweep := it.SweepAngle
 	if sweep <= 0 || sweep >= 360 {
 		sweep = 360
 	}
 	inner := clampF32(it.InnerRatio, 0, 0.95)
+	if it.RotationDeg == 0 && sweep == 360 && inner == 0 {
+		avgR := (rx + ry) / 2
+		pad := float32(1.5)
+		if !it.Filled {
+			pad = sw*0.5 + 1.5
+		}
+		ex0 := max(0, int(math.Floor(float64(r.X-pad))))
+		ey0 := max(0, int(math.Floor(float64(r.Y-pad))))
+		ex1 := min(w-1, int(math.Ceil(float64(r.X+r.W+pad))))
+		ey1 := min(h-1, int(math.Ceil(float64(r.Y+r.H+pad))))
+		invRx, invRy := 1.0/rx, 1.0/ry
+		outerNorm := 1.0 + pad/max(1, avgR)
+		outerNormSq := outerNorm * outerNorm
+		innerNorm := float32(0)
+		if !it.Filled {
+			innerNorm = max(0, 1.0-pad/max(1, avgR))
+		}
+		innerNormSq := innerNorm * innerNorm
+		halfSW := sw * 0.5
+		for y := ey0; y <= ey1; y++ {
+			ny := (float32(y) + 0.5 - cy) * invRy
+			ny2 := ny * ny
+			if ny2 > outerNormSq {
+				continue
+			}
+			hxOut := rx * float32(math.Sqrt(float64(outerNormSq-ny2)))
+			sx0 := max(ex0, int(math.Floor(float64(cx-hxOut))))
+			sx1 := min(ex1, int(math.Ceil(float64(cx+hxOut))))
+			if sx0 > sx1 {
+				continue
+			}
+			if it.Filled {
+				solidNorm := max(0, 1.0-0.6/max(1, avgR))
+				solidSq := solidNorm * solidNorm
+				if ny2 < solidSq {
+					hxIn := rx * float32(math.Sqrt(float64(solidSq-ny2)))
+					ix0 := max(sx0, int(math.Ceil(float64(cx-hxIn))))
+					ix1 := min(sx1, int(math.Floor(float64(cx+hxIn))))
+					if ix0 <= ix1 {
+						blendSpanAlpha(img.Pix[y*img.Stride:], ix0, ix1+1, it.Color, op)
+						for x := sx0; x < ix0; x++ {
+							nx := (float32(x) + 0.5 - cx) * invRx
+							distOut := (float32(math.Sqrt(float64(nx*nx+ny2))) - 1.0) * avgR
+							if cov := clampF32(0.5-distOut, 0, 1); cov > 0 {
+								setPixelAlpha(img, x, y, it.Color, op*cov)
+							}
+						}
+						for x := ix1 + 1; x <= sx1; x++ {
+							nx := (float32(x) + 0.5 - cx) * invRx
+							distOut := (float32(math.Sqrt(float64(nx*nx+ny2))) - 1.0) * avgR
+							if cov := clampF32(0.5-distOut, 0, 1); cov > 0 {
+								setPixelAlpha(img, x, y, it.Color, op*cov)
+							}
+						}
+						continue
+					}
+				}
+				for x := sx0; x <= sx1; x++ {
+					nx := (float32(x) + 0.5 - cx) * invRx
+					distOut := (float32(math.Sqrt(float64(nx*nx+ny2))) - 1.0) * avgR
+					if cov := clampF32(0.5-distOut, 0, 1); cov > 0 {
+						setPixelAlpha(img, x, y, it.Color, op*cov)
+					}
+				}
+				continue
+			}
+			if innerNormSq > ny2 {
+				hxIn := rx * float32(math.Sqrt(float64(innerNormSq-ny2)))
+				hole0 := max(sx0, int(math.Ceil(float64(cx-hxIn))))
+				hole1 := min(sx1, int(math.Floor(float64(cx+hxIn))))
+				for x := sx0; x < hole0; x++ {
+					nx := (float32(x) + 0.5 - cx) * invRx
+					distOut := (float32(math.Sqrt(float64(nx*nx+ny2))) - 1.0) * avgR
+					if cov := clampF32(halfSW+0.5-absF32(distOut), 0, 1); cov > 0 {
+						setPixelAlpha(img, x, y, it.Color, op*cov)
+					}
+				}
+				for x := hole1 + 1; x <= sx1; x++ {
+					nx := (float32(x) + 0.5 - cx) * invRx
+					distOut := (float32(math.Sqrt(float64(nx*nx+ny2))) - 1.0) * avgR
+					if cov := clampF32(halfSW+0.5-absF32(distOut), 0, 1); cov > 0 {
+						setPixelAlpha(img, x, y, it.Color, op*cov)
+					}
+				}
+			} else {
+				for x := sx0; x <= sx1; x++ {
+					nx := (float32(x) + 0.5 - cx) * invRx
+					distOut := (float32(math.Sqrt(float64(nx*nx+ny2))) - 1.0) * avgR
+					if cov := clampF32(halfSW+0.5-absF32(distOut), 0, 1); cov > 0 {
+						setPixelAlpha(img, x, y, it.Color, op*cov)
+					}
+				}
+			}
+		}
+		return
+	}
 	for y := y0; y <= y1; y++ {
 		for x := x0; x <= x1; x++ {
 			lx := (float32(x)+0.5-cx)*cosA - (float32(y)+0.5-cy)*sinA
@@ -544,7 +803,6 @@ func drawGeometry(img *image.NRGBA, it *Item) {
 					continue
 				}
 			}
-			// Approximate pixel distance from outer & inner ellipse boundaries.
 			avgR := (rx + ry) / 2
 			distOut := (normR - 1.0) * avgR
 			if it.Filled {
@@ -1390,6 +1648,36 @@ func blitPremulBGRAAt(dst *image.NRGBA, rasPix []byte, rasW, rasH, ox, oy int) {
 
 // ---------- 8. Mosaic & 9. Auto-Mosaic (Pixelate / Gaussian Blur / Solid Fill) ----------
 
+type blurScratch struct {
+	patch   []byte
+	tmp     []byte
+	colSums []uint32
+}
+
+func (s *blurScratch) ensure(w, h int) {
+	n := w * h * 4
+	if cap(s.patch) < n {
+		s.patch = make([]byte, n)
+	} else {
+		s.patch = s.patch[:n]
+	}
+	if cap(s.tmp) < n {
+		s.tmp = make([]byte, n)
+	} else {
+		s.tmp = s.tmp[:n]
+	}
+	stride := w * 4
+	if cap(s.colSums) < stride {
+		s.colSums = make([]uint32, stride)
+	} else {
+		s.colSums = s.colSums[:stride]
+	}
+}
+
+var blurScratchPool = sync.Pool{
+	New: func() any { return new(blurScratch) },
+}
+
 func applyMosaicRect(dst, base *image.NRGBA, r RectF, cornerRad, rotDeg float32, mode MosaicMode, strength int, fillCol Color) {
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	x0 := max(0, int(math.Floor(float64(r.X))))
@@ -1472,14 +1760,14 @@ func applyMosaicRect(dst, base *image.NRGBA, r RectF, cornerRad, rotDeg float32,
 		}
 	case MosaicBlur:
 		rad := max(1, strength/2)
-		patch := make([]byte, rw*rh*4)
+		sc := blurScratchPool.Get().(*blurScratch)
+		sc.ensure(rw, rh)
+		patch := sc.patch
 		for y := 0; y < rh; y++ {
 			copy(patch[y*rw*4:(y+1)*rw*4], dst.Pix[(y0+y)*dst.Stride+x0*4:(y0+y)*dst.Stride+x1*4])
 		}
-		tmp := make([]byte, len(patch))
-		colSums := make([]uint32, rw*4)
-		blurRGBAFast(patch, tmp, colSums, rw, rh, rad)
-		blurRGBAFast(patch, tmp, colSums, rw, rh, rad)
+		blurRGBAFast(patch, sc.tmp, sc.colSums, rw, rh, rad)
+		blurRGBAFast(patch, sc.tmp, sc.colSums, rw, rh, rad)
 		if simpleRect {
 			for y := 0; y < rh; y++ {
 				copy(dst.Pix[(y0+y)*dst.Stride+x0*4:(y0+y)*dst.Stride+x1*4], patch[y*rw*4:(y+1)*rw*4])
@@ -1492,13 +1780,18 @@ func applyMosaicRect(dst, base *image.NRGBA, r RectF, cornerRad, rotDeg float32,
 					if inRoundedRect(float32(x0+x)+0.5, float32(y0+y)+0.5, r, cornerRad, rotDeg) {
 						so := x * 4
 						do := (x0 + x) * 4
-						copy(dstRow[do:do+4], srcRow[so:so+4])
+						dstRow[do], dstRow[do+1], dstRow[do+2], dstRow[do+3] = srcRow[so], srcRow[so+1], srcRow[so+2], srcRow[so+3]
 					}
 				}
 			}
 		}
+		blurScratchPool.Put(sc)
 	}
 	_ = base
+}
+
+var mosaicBrushMaskPool = sync.Pool{
+	New: func() any { return new([]uint8) },
 }
 
 func applyMosaicBrush(dst, base *image.NRGBA, it *Item) {
@@ -1524,46 +1817,217 @@ func applyMosaicBrush(dst, base *image.NRGBA, it *Item) {
 		return
 	}
 	pw, ph := x1-x0, y1-y0
-	patch := image.NewNRGBA(image.Rect(0, 0, pw, ph))
-	for y := 0; y < ph; y++ {
-		copy(patch.Pix[y*patch.Stride:y*patch.Stride+pw*4], dst.Pix[(y0+y)*dst.Stride+x0*4:(y0+y)*dst.Stride+x1*4])
+	maskPtr := mosaicBrushMaskPool.Get().(*[]uint8)
+	mask := *maskPtr
+	if cap(mask) < pw*ph {
+		mask = make([]uint8, pw*ph)
+	} else {
+		mask = mask[:pw*ph]
+		clear(mask)
 	}
-	applyMosaicRect(patch, nil, RectF{X: 0, Y: 0, W: float32(pw), H: float32(ph)}, 0, 0, it.MosaicMode, it.MosaicStrength, it.Color)
+	defer func() {
+		*maskPtr = mask
+		mosaicBrushMaskPool.Put(maskPtr)
+	}()
 
-	mask := make([]uint8, pw*ph)
 	rasterizeCapsuleMask(mask, pw, ph, x0, y0, it.Points, rad)
-	for y := 0; y < ph; y++ {
-		mRow := mask[y*pw : (y+1)*pw]
-		dRow := dst.Pix[(y0+y)*dst.Stride:]
-		pRow := patch.Pix[y*patch.Stride:]
-		for x := 0; x < pw; x++ {
-			if mRow[x] != 0 {
-				do := (x0 + x) * 4
-				so := x * 4
-				copy(dRow[do:do+4], pRow[so:so+4])
+
+	switch it.MosaicMode {
+	case MosaicPixelate:
+		for by := 0; by < ph; by += blk {
+			ey := min(ph, by+blk)
+			for bx := 0; bx < pw; bx += blk {
+				ex := min(pw, bx+blk)
+				touched := false
+				for ly := by; ly < ey && !touched; ly++ {
+					mRow := mask[ly*pw+bx : ly*pw+ex]
+					for _, mv := range mRow {
+						if mv != 0 {
+							touched = true
+							break
+						}
+					}
+				}
+				if !touched {
+					continue
+				}
+				var sr, sg, sb, sa, cnt int
+				for ly := by; ly < ey; ly++ {
+					row := dst.Pix[(y0+ly)*dst.Stride:]
+					for lx := bx; lx < ex; lx++ {
+						off := (x0 + lx) * 4
+						sr += int(row[off])
+						sg += int(row[off+1])
+						sb += int(row[off+2])
+						sa += int(row[off+3])
+						cnt++
+					}
+				}
+				if cnt == 0 {
+					continue
+				}
+				ar, ag, ab, aa := byte(sr/cnt), byte(sg/cnt), byte(sb/cnt), byte(sa/cnt)
+				for ly := by; ly < ey; ly++ {
+					mRow := mask[ly*pw:]
+					dRow := dst.Pix[(y0+ly)*dst.Stride:]
+					for lx := bx; lx < ex; lx++ {
+						if mRow[lx] != 0 {
+							do := (x0 + lx) * 4
+							dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = ar, ag, ab, aa
+						}
+					}
+				}
 			}
 		}
+	case MosaicSolidFill:
+		fillCol := it.Color
+		if fillCol.A == 0 {
+			fillCol = Color{R: 0, G: 0, B: 0, A: 255}
+		}
+		for y := 0; y < ph; y++ {
+			mRow := mask[y*pw : (y+1)*pw]
+			dRow := dst.Pix[(y0+y)*dst.Stride:]
+			for x := 0; x < pw; x++ {
+				if mRow[x] != 0 {
+					if fillCol.A == 255 {
+						do := (x0 + x) * 4
+						dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = fillCol.R, fillCol.G, fillCol.B, 255
+					} else {
+						setPixelAlpha(dst, x0+x, y0+y, fillCol, 1.0)
+					}
+				}
+			}
+		}
+	case MosaicBlur:
+		radBlur := max(1, it.MosaicStrength/2)
+		sc := blurScratchPool.Get().(*blurScratch)
+		sc.ensure(pw, ph)
+		patch := sc.patch
+		for y := 0; y < ph; y++ {
+			copy(patch[y*pw*4:(y+1)*pw*4], dst.Pix[(y0+y)*dst.Stride+x0*4:(y0+y)*dst.Stride+x1*4])
+		}
+		blurRGBAFast(patch, sc.tmp, sc.colSums, pw, ph, radBlur)
+		blurRGBAFast(patch, sc.tmp, sc.colSums, pw, ph, radBlur)
+		for y := 0; y < ph; y++ {
+			mRow := mask[y*pw : (y+1)*pw]
+			dRow := dst.Pix[(y0+y)*dst.Stride:]
+			pRow := patch[y*pw*4:]
+			for x := 0; x < pw; x++ {
+				if mRow[x] != 0 {
+					do := (x0 + x) * 4
+					so := x * 4
+					dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = pRow[so], pRow[so+1], pRow[so+2], pRow[so+3]
+				}
+			}
+		}
+		blurScratchPool.Put(sc)
 	}
 	_ = base
+}
+
+func capsuleScanlineSpan(y int, ax, ay, bx, by, dx, dy, l, invL2, rad, radSq float32, w int) (int, int, bool) {
+	py := float32(y) + 0.5
+	lo := float32(math.MaxFloat32)
+	hi := float32(-math.MaxFloat32)
+	hit := false
+
+	if da := py - ay; da*da <= radSq {
+		h := float32(math.Sqrt(float64(radSq - da*da)))
+		lo = min(lo, ax-h)
+		hi = max(hi, ax+h)
+		hit = true
+	}
+	if db := py - by; db*db <= radSq {
+		h := float32(math.Sqrt(float64(radSq - db*db)))
+		lo = min(lo, bx-h)
+		hi = max(hi, bx+h)
+		hit = true
+	}
+	if l > 1e-6 {
+		absDy := absF32(dy)
+		if absDy > 1e-6 {
+			xc := ax + (py-ay)*(dx/dy)
+			halfW := rad * (l / absDy)
+			sLo, sHi := xc-halfW, xc+halfW
+			if absF32(dx) <= 1e-6 {
+				t := (py - ay) / dy
+				if t >= 0 && t <= 1 {
+					lo = min(lo, sLo)
+					hi = max(hi, sHi)
+					hit = true
+				}
+			} else {
+				p0 := ax - (py-ay)*(dy/dx)
+				p1 := ax + (l*l-(py-ay)*dy)/dx
+				if p0 > p1 {
+					p0, p1 = p1, p0
+				}
+				cLo := max(sLo, p0)
+				cHi := min(sHi, p1)
+				if cLo <= cHi {
+					lo = min(lo, cLo)
+					hi = max(hi, cHi)
+					hit = true
+				}
+			}
+		} else if absF32(py-ay) <= rad {
+			lo = min(lo, min(ax, bx))
+			hi = max(hi, max(ax, bx))
+			hit = true
+		}
+	}
+	if !hit {
+		return 0, 0, false
+	}
+	ix0 := max(0, int(math.Ceil(float64(lo-0.5))))
+	ix1 := min(w-1, int(math.Floor(float64(hi-0.5))))
+	if ix0 > ix1 {
+		return 0, 0, false
+	}
+	pyAyDy := (py - ay) * dy
+	inCap := func(x int) bool {
+		px := float32(x) + 0.5
+		t := clampF32(((px-ax)*dx+pyAyDy)*invL2, 0, 1)
+		qx := px - (ax + t*dx)
+		qy := py - (ay + t*dy)
+		return qx*qx+qy*qy <= radSq
+	}
+	for ix0 > 0 && inCap(ix0-1) {
+		ix0--
+	}
+	for ix0 <= ix1 && !inCap(ix0) {
+		ix0++
+	}
+	for ix1+1 < w && inCap(ix1+1) {
+		ix1++
+	}
+	for ix1 >= ix0 && !inCap(ix1) {
+		ix1--
+	}
+	if ix0 > ix1 {
+		return 0, 0, false
+	}
+	return ix0, ix1, true
 }
 
 func rasterizeCapsuleMask(mask []uint8, mw, mh, ox, oy int, pts []Pt, rad float32) {
 	radSq := rad * rad
 	if len(pts) == 1 {
 		ax, ay := pts[0].X-float32(ox), pts[0].Y-float32(oy)
-		lx0 := max(0, int(math.Floor(float64(ax-rad))))
-		lx1 := min(mw-1, int(math.Ceil(float64(ax+rad))))
 		ly0 := max(0, int(math.Floor(float64(ay-rad))))
 		ly1 := min(mh-1, int(math.Ceil(float64(ay+rad))))
 		for y := ly0; y <= ly1; y++ {
-			py := float32(y) + 0.5 - ay
-			py2 := py * py
+			dy := float32(y) + 0.5 - ay
+			rem := radSq - dy*dy
+			if rem < 0 {
+				continue
+			}
+			half := float32(math.Sqrt(float64(rem)))
+			ix0 := max(0, int(math.Ceil(float64(ax-half-0.5))))
+			ix1 := min(mw-1, int(math.Floor(float64(ax+half-0.5))))
 			row := mask[y*mw:]
-			for x := lx0; x <= lx1; x++ {
-				px := float32(x) + 0.5 - ax
-				if px*px+py2 <= radSq {
-					row[x] = 1
-				}
+			for x := ix0; x <= ix1; x++ {
+				row[x] = 1
 			}
 		}
 		return
@@ -1571,47 +2035,32 @@ func rasterizeCapsuleMask(mask []uint8, mw, mh, ox, oy int, pts []Pt, rad float3
 	for i := 0; i+1 < len(pts); i++ {
 		ax, ay := pts[i].X-float32(ox), pts[i].Y-float32(oy)
 		bx, by := pts[i+1].X-float32(ox), pts[i+1].Y-float32(oy)
-		lx0 := max(0, int(math.Floor(float64(min(ax, bx)-rad))))
-		lx1 := min(mw-1, int(math.Ceil(float64(max(ax, bx)+rad))))
 		ly0 := max(0, int(math.Floor(float64(min(ay, by)-rad))))
 		ly1 := min(mh-1, int(math.Ceil(float64(max(ay, by)+rad))))
-		if lx0 > lx1 || ly0 > ly1 {
+		if ly0 > ly1 {
 			continue
 		}
 		dx, dy := bx-ax, by-ay
 		l2 := dx*dx + dy*dy
+		l := float32(math.Sqrt(float64(l2)))
 		invL2 := float32(0)
 		if l2 > 1e-6 {
 			invL2 = 1.0 / l2
 		}
 		for y := ly0; y <= ly1; y++ {
-			py := float32(y) + 0.5
-			pyAyDy := (py - ay) * dy
+			ix0, ix1, ok := capsuleScanlineSpan(y, ax, ay, bx, by, dx, dy, l, invL2, rad, radSq, mw)
+			if !ok {
+				continue
+			}
 			row := mask[y*mw:]
-			for x := lx0; x <= lx1; x++ {
-				if row[x] != 0 {
-					continue
-				}
-				px := float32(x) + 0.5
-				t := clampF32(((px-ax)*dx+pyAyDy)*invL2, 0, 1)
-				qx := px - (ax + t*dx)
-				qy := py - (ay + t*dy)
-				if qx*qx+qy*qy <= radSq {
-					row[x] = 1
-				}
+			for x := ix0; x <= ix1; x++ {
+				row[x] = 1
 			}
 		}
 	}
 }
 
-func blurRGBA(pix []byte, w, h, r int) {
-	if r <= 0 || w <= 0 || h <= 0 {
-		return
-	}
-	tmp := make([]byte, len(pix))
-	colSums := make([]uint32, w*4)
-	blurRGBAFast(pix, tmp, colSums, w, h, r)
-}
+
 
 func blurRGBAFast(pix, tmp []byte, colSums []uint32, w, h, r int) {
 	if r <= 0 || w <= 0 || h <= 0 {
@@ -1621,56 +2070,139 @@ func blurRGBAFast(pix, tmp []byte, colSums []uint32, w, h, r int) {
 	recip := ((uint32(1) << 24) + div/2) / div
 	stride := w * 4
 
-	for y := 0; y < h; y++ {
-		sRow := pix[y*stride : (y+1)*stride]
-		dRow := tmp[y*stride : (y+1)*stride]
-		r0 := uint32(sRow[0]) * uint32(r+1)
-		g0 := uint32(sRow[1]) * uint32(r+1)
-		b0 := uint32(sRow[2]) * uint32(r+1)
-		a0 := uint32(sRow[3]) * uint32(r+1)
-		for k := 1; k <= r; k++ {
-			o := min(k, w-1) * 4
-			r0 += uint32(sRow[o])
-			g0 += uint32(sRow[o+1])
-			b0 += uint32(sRow[o+2])
-			a0 += uint32(sRow[o+3])
-		}
-		for x := 0; x < w; x++ {
-			o := x * 4
-			dRow[o] = byte((r0 * recip) >> 24)
-			dRow[o+1] = byte((g0 * recip) >> 24)
-			dRow[o+2] = byte((b0 * recip) >> 24)
-			dRow[o+3] = byte((a0 * recip) >> 24)
-			addO := min(x+r+1, w-1) * 4
-			subO := max(x-r, 0) * 4
-			r0 += uint32(sRow[addO]) - uint32(sRow[subO])
-			g0 += uint32(sRow[addO+1]) - uint32(sRow[subO+1])
-			b0 += uint32(sRow[addO+2]) - uint32(sRow[subO+2])
-			a0 += uint32(sRow[addO+3]) - uint32(sRow[subO+3])
+	blurHorizRows := func(y0, y1 int) {
+		midEnd := w - r - 1
+		for y := y0; y < y1; y++ {
+			sRow := pix[y*stride : (y+1)*stride]
+			dRow := tmp[y*stride : (y+1)*stride]
+			_ = sRow[stride-1]
+			_ = dRow[stride-1]
+			r0 := uint32(sRow[0]) * uint32(r+1)
+			g0 := uint32(sRow[1]) * uint32(r+1)
+			b0 := uint32(sRow[2]) * uint32(r+1)
+			a0 := uint32(sRow[3]) * uint32(r+1)
+			for k := 1; k <= r; k++ {
+				o := min(k, w-1) * 4
+				r0 += uint32(sRow[o])
+				g0 += uint32(sRow[o+1])
+				b0 += uint32(sRow[o+2])
+				a0 += uint32(sRow[o+3])
+			}
+			if r+1 < midEnd {
+				for x := 0; x <= r; x++ {
+					o := x * 4
+					dRow[o] = byte((r0 * recip) >> 24)
+					dRow[o+1] = byte((g0 * recip) >> 24)
+					dRow[o+2] = byte((b0 * recip) >> 24)
+					dRow[o+3] = byte((a0 * recip) >> 24)
+					addO := (x + r + 1) * 4
+					r0 += uint32(sRow[addO]) - uint32(sRow[0])
+					g0 += uint32(sRow[addO+1]) - uint32(sRow[1])
+					b0 += uint32(sRow[addO+2]) - uint32(sRow[2])
+					a0 += uint32(sRow[addO+3]) - uint32(sRow[3])
+				}
+				for x := r + 1; x < midEnd; x++ {
+					o := x * 4
+					dRow[o] = byte((r0 * recip) >> 24)
+					dRow[o+1] = byte((g0 * recip) >> 24)
+					dRow[o+2] = byte((b0 * recip) >> 24)
+					dRow[o+3] = byte((a0 * recip) >> 24)
+					addO := (x + r + 1) * 4
+					subO := (x - r) * 4
+					r0 += uint32(sRow[addO]) - uint32(sRow[subO])
+					g0 += uint32(sRow[addO+1]) - uint32(sRow[subO+1])
+					b0 += uint32(sRow[addO+2]) - uint32(sRow[subO+2])
+					a0 += uint32(sRow[addO+3]) - uint32(sRow[subO+3])
+				}
+				lastO := (w - 1) * 4
+				lr, lg, lb, la := uint32(sRow[lastO]), uint32(sRow[lastO+1]), uint32(sRow[lastO+2]), uint32(sRow[lastO+3])
+				for x := midEnd; x < w; x++ {
+					o := x * 4
+					dRow[o] = byte((r0 * recip) >> 24)
+					dRow[o+1] = byte((g0 * recip) >> 24)
+					dRow[o+2] = byte((b0 * recip) >> 24)
+					dRow[o+3] = byte((a0 * recip) >> 24)
+					subO := (x - r) * 4
+					r0 += lr - uint32(sRow[subO])
+					g0 += lg - uint32(sRow[subO+1])
+					b0 += lb - uint32(sRow[subO+2])
+					a0 += la - uint32(sRow[subO+3])
+				}
+			} else {
+				for x := 0; x < w; x++ {
+					o := x * 4
+					dRow[o] = byte((r0 * recip) >> 24)
+					dRow[o+1] = byte((g0 * recip) >> 24)
+					dRow[o+2] = byte((b0 * recip) >> 24)
+					dRow[o+3] = byte((a0 * recip) >> 24)
+					addO := min(x+r+1, w-1) * 4
+					subO := max(x-r, 0) * 4
+					r0 += uint32(sRow[addO]) - uint32(sRow[subO])
+					g0 += uint32(sRow[addO+1]) - uint32(sRow[subO+1])
+					b0 += uint32(sRow[addO+2]) - uint32(sRow[subO+2])
+					a0 += uint32(sRow[addO+3]) - uint32(sRow[subO+3])
+				}
+			}
 		}
 	}
 
-	firstRow := tmp[:stride]
-	for i := 0; i < stride; i++ {
-		colSums[i] = uint32(firstRow[i]) * uint32(r+1)
-	}
-	for k := 1; k <= r; k++ {
-		kRow := tmp[min(k, h-1)*stride : (min(k, h-1)+1)*stride]
-		for i := 0; i < stride; i++ {
-			colSums[i] += uint32(kRow[i])
+	blurVertCols := func(c0, c1 int) {
+		firstRow := tmp[:stride]
+		for i := c0; i < c1; i++ {
+			colSums[i] = uint32(firstRow[i]) * uint32(r+1)
+		}
+		for k := 1; k <= r; k++ {
+			kRow := tmp[min(k, h-1)*stride : (min(k, h-1)+1)*stride]
+			for i := c0; i < c1; i++ {
+				colSums[i] += uint32(kRow[i])
+			}
+		}
+		for y := 0; y < h; y++ {
+			outRow := pix[y*stride : (y+1)*stride]
+			addIdx := min(y+r+1, h-1) * stride
+			subIdx := max(y-r, 0) * stride
+			addRow := tmp[addIdx : addIdx+stride]
+			subRow := tmp[subIdx : subIdx+stride]
+			cs := colSums[c0:c1]
+			or := outRow[c0:c1]
+			ar := addRow[c0:c1]
+			sr := subRow[c0:c1]
+			for i := 0; i < len(cs); i++ {
+				or[i] = byte((cs[i] * recip) >> 24)
+				cs[i] += uint32(ar[i]) - uint32(sr[i])
+			}
 		}
 	}
-	for y := 0; y < h; y++ {
-		outRow := pix[y*stride : (y+1)*stride]
-		addIdx := min(y+r+1, h-1) * stride
-		subIdx := max(y-r, 0) * stride
-		addRow := tmp[addIdx : addIdx+stride]
-		subRow := tmp[subIdx : subIdx+stride]
-		for i := 0; i < stride; i++ {
-			outRow[i] = byte((colSums[i] * recip) >> 24)
-			colSums[i] += uint32(addRow[i]) - uint32(subRow[i])
+
+	workers := min(runtime.GOMAXPROCS(0), 8)
+	if w*h >= 32768 && workers > 1 {
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for p := 0; p < workers; p++ {
+			y0 := (p * h) / workers
+			y1 := ((p + 1) * h) / workers
+			go func(y0, y1 int) {
+				defer wg.Done()
+				blurHorizRows(y0, y1)
+			}(y0, y1)
 		}
+		wg.Wait()
+
+		wg.Add(workers)
+		for p := 0; p < workers; p++ {
+			c0 := ((p * w) / workers) * 4
+			c1 := (((p + 1) * w) / workers) * 4
+			go func(c0, c1 int) {
+				defer wg.Done()
+				blurVertCols(c0, c1)
+			}(c0, c1)
+		}
+		wg.Wait()
+		return
 	}
+
+	blurHorizRows(0, h)
+	blurVertCols(0, stride)
 }
 
 // ---------- 10. Eraser (Non-destructive Rect Mask & Brush restoring base) ----------
@@ -1693,21 +2225,19 @@ func applyEraser(dst, base *image.NRGBA, it *Item) {
 	radSq := rad * rad
 	if len(it.Points) == 1 {
 		ax, ay := it.Points[0].X, it.Points[0].Y
-		x0 := max(0, int(math.Floor(float64(ax-rad))))
-		x1 := min(w-1, int(math.Ceil(float64(ax+rad))))
 		y0 := max(0, int(math.Floor(float64(ay-rad))))
 		y1 := min(h-1, int(math.Ceil(float64(ay+rad))))
 		for y := y0; y <= y1; y++ {
-			py := float32(y) + 0.5 - ay
-			py2 := py * py
-			dRow := dst.Pix[y*dst.Stride:]
-			bRow := base.Pix[y*base.Stride:]
-			for x := x0; x <= x1; x++ {
-				px := float32(x) + 0.5 - ax
-				if px*px+py2 <= radSq {
-					o := x * 4
-					copy(dRow[o:o+4], bRow[o:o+4])
-				}
+			dy := float32(y) + 0.5 - ay
+			rem := radSq - dy*dy
+			if rem < 0 {
+				continue
+			}
+			half := float32(math.Sqrt(float64(rem)))
+			ix0 := max(0, int(math.Ceil(float64(ax-half-0.5))))
+			ix1 := min(w-1, int(math.Floor(float64(ax+half-0.5))))
+			if ix0 <= ix1 {
+				copy(dst.Pix[y*dst.Stride+ix0*4:y*dst.Stride+(ix1+1)*4], base.Pix[y*base.Stride+ix0*4:y*base.Stride+(ix1+1)*4])
 			}
 		}
 		return
@@ -1715,33 +2245,22 @@ func applyEraser(dst, base *image.NRGBA, it *Item) {
 	for i := 0; i+1 < len(it.Points); i++ {
 		ax, ay := it.Points[i].X, it.Points[i].Y
 		bx, by := it.Points[i+1].X, it.Points[i+1].Y
-		x0 := max(0, int(math.Floor(float64(min(ax, bx)-rad))))
-		x1 := min(w-1, int(math.Ceil(float64(max(ax, bx)+rad))))
 		y0 := max(0, int(math.Floor(float64(min(ay, by)-rad))))
 		y1 := min(h-1, int(math.Ceil(float64(max(ay, by)+rad))))
-		if x0 > x1 || y0 > y1 {
+		if y0 > y1 {
 			continue
 		}
 		dx, dy := bx-ax, by-ay
 		l2 := dx*dx + dy*dy
+		l := float32(math.Sqrt(float64(l2)))
 		invL2 := float32(0)
 		if l2 > 1e-6 {
 			invL2 = 1.0 / l2
 		}
 		for y := y0; y <= y1; y++ {
-			py := float32(y) + 0.5
-			pyAyDy := (py - ay) * dy
-			dRow := dst.Pix[y*dst.Stride:]
-			bRow := base.Pix[y*base.Stride:]
-			for x := x0; x <= x1; x++ {
-				px := float32(x) + 0.5
-				t := clampF32(((px-ax)*dx+pyAyDy)*invL2, 0, 1)
-				qx := px - (ax + t*dx)
-				qy := py - (ay + t*dy)
-				if qx*qx+qy*qy <= radSq {
-					o := x * 4
-					copy(dRow[o:o+4], bRow[o:o+4])
-				}
+			ix0, ix1, ok := capsuleScanlineSpan(y, ax, ay, bx, by, dx, dy, l, invL2, rad, radSq, w)
+			if ok {
+				copy(dst.Pix[y*dst.Stride+ix0*4:y*dst.Stride+(ix1+1)*4], base.Pix[y*base.Stride+ix0*4:y*base.Stride+(ix1+1)*4])
 			}
 		}
 	}
@@ -1758,12 +2277,20 @@ func applySpotlights(dst *image.NRGBA, spots []*Item, dimOp float32, stroke bool
 		r       RectF
 		x0, y0  int
 		x1, y1  int
+		inX0    int
+		inX1    int
+		inY0    int
+		inY1    int
 		isEllip bool
 		cx, cy  float32
 		rx, ry  float32
+		invRx   float32
+		invRy   float32
+		minR    float32
 		hx, hy  float32
 		cornerR float32
 		feather float32
+		invFeat float32
 	}
 	ps := make([]preSpot, 0, len(spots))
 	minSpotY, maxSpotY := h, -1
@@ -1789,21 +2316,36 @@ func applySpotlights(dst *image.NRGBA, spots []*Item, dimOp float32, stroke bool
 		if sy1 > maxSpotY {
 			maxSpotY = sy1
 		}
+		var inX0, inX1, inY0, inY1 int
+		if sp.GeoShape != ShapeEllipse {
+			inX0 = max(0, int(math.Ceil(float64(r.X+cr))))
+			inX1 = min(w, int(math.Floor(float64(r.X+r.W-cr))))
+			inY0 = max(0, int(math.Ceil(float64(r.Y))))
+			inY1 = min(h, int(math.Floor(float64(r.Y+r.H))))
+		}
 		ps = append(ps, preSpot{
 			r:       r,
 			x0:      sx0,
 			y0:      sy0,
 			x1:      sx1,
 			y1:      sy1,
+			inX0:    inX0,
+			inX1:    inX1,
+			inY0:    inY0,
+			inY1:    inY1,
 			isEllip: sp.GeoShape == ShapeEllipse,
 			cx:      r.X + rx,
 			cy:      r.Y + ry,
 			rx:      rx,
 			ry:      ry,
+			invRx:   1.0 / rx,
+			invRy:   1.0 / ry,
+			minR:    min(rx, ry),
 			hx:      max(0, rx-cr),
 			hy:      max(0, ry-cr),
 			cornerR: cr,
 			feather: feather,
+			invFeat: 1.0 / feather,
 		})
 	}
 
@@ -1812,14 +2354,7 @@ func applySpotlights(dst *image.NRGBA, spots []*Item, dimOp float32, stroke bool
 			return
 		}
 		span := row[xa*4 : xb*4]
-		allOpq := true
-		for i := 3; i < len(span); i += 4 {
-			if span[i] != 255 {
-				allOpq = false
-				break
-			}
-		}
-		if allOpq {
+		if simd.AllOpaque(span) {
 			simd.DarkenBGRA(span, span, keepFactor)
 			return
 		}
@@ -1869,9 +2404,45 @@ func applySpotlights(dst *image.NRGBA, spots []*Item, dimOp float32, stroke bool
 			dimSpan(row, 0, w)
 			continue
 		}
+		rowMinX, rowMaxX := w, 0
+		for i := range ps {
+			if y >= ps[i].y0 && y < ps[i].y1 {
+				if ps[i].x0 < rowMinX {
+					rowMinX = ps[i].x0
+				}
+				if ps[i].x1 > rowMaxX {
+					rowMaxX = ps[i].x1
+				}
+			}
+		}
+		if rowMinX >= rowMaxX {
+			dimSpan(row, 0, w)
+			continue
+		}
+		if rowMinX > 0 {
+			dimSpan(row, 0, rowMinX)
+		}
 		py := float32(y) + 0.5
-		spanStart := 0
-		for x := 0; x < w; x++ {
+		spanStart := rowMinX
+		for x := rowMinX; x < rowMaxX; x++ {
+			skipTo := -1
+			for i := range ps {
+				sp := &ps[i]
+				if !sp.isEllip && y >= sp.inY0 && y < sp.inY1 && x >= sp.inX0 && x < sp.inX1 {
+					if sp.inX1 > skipTo {
+						skipTo = sp.inX1
+					}
+				}
+			}
+			if skipTo > x {
+				if spanStart < x {
+					dimSpan(row, spanStart, x)
+				}
+				spanStart = skipTo
+				x = skipTo - 1
+				continue
+			}
+
 			px := float32(x) + 0.5
 			maxLit := float32(0)
 			for i := range ps {
@@ -1881,22 +2452,36 @@ func applySpotlights(dst *image.NRGBA, spots []*Item, dimOp float32, stroke bool
 				}
 				var sdf float32
 				if sp.isEllip {
-					nx := (px - sp.cx) / sp.rx
-					ny := (py - sp.cy) / sp.ry
-					nd := float32(math.Sqrt(float64(nx*nx + ny*ny)))
-					sdf = (nd - 1.0) * min(sp.rx, sp.ry)
+					nx := (px - sp.cx) * sp.invRx
+					ny := (py - sp.cy) * sp.invRy
+					d2 := nx*nx + ny*ny
+					if d2 <= 1.0 {
+						maxLit = 1.0
+						break
+					}
+					sdf = (float32(math.Sqrt(float64(d2))) - 1.0) * sp.minR
 				} else {
-					dx := max(float32(0), float32(math.Abs(float64(px-sp.cx)))-sp.hx)
-					dy := max(float32(0), float32(math.Abs(float64(py-sp.cy)))-sp.hy)
-					sdf = float32(math.Sqrt(float64(dx*dx+dy*dy))) - sp.cornerR
+					dx := max(float32(0), absF32(px-sp.cx)-sp.hx)
+					dy := max(float32(0), absF32(py-sp.cy)-sp.hy)
+					if dx == 0 && dy == 0 {
+						maxLit = 1.0
+						break
+					}
+					if dx == 0 {
+						sdf = dy - sp.cornerR
+					} else if dy == 0 {
+						sdf = dx - sp.cornerR
+					} else {
+						sdf = float32(math.Sqrt(float64(dx*dx+dy*dy))) - sp.cornerR
+					}
 				}
 				if sdf <= 0 {
 					maxLit = 1.0
 					break
 				}
 				if sdf < sp.feather {
-					t := 1.0 - sdf/sp.feather
-					lit := t * t * (3.0 - 2.0*t) // smoothstep penumbra
+					t := 1.0 - sdf*sp.invFeat
+					lit := t * t * (3.0 - 2.0*t)
 					if lit > maxLit {
 						maxLit = lit
 					}
@@ -1986,31 +2571,59 @@ func drawMagnifier(dst, base *image.NRGBA, it *Item) {
 	swImg, shImg := sampleSrc.Bounds().Dx(), sampleSrc.Bounds().Dy()
 	x0, y0 := max(0, int(math.Floor(float64(lensRect.X)))), max(0, int(math.Floor(float64(lensRect.Y))))
 	x1, y1 := min(dw-1, int(math.Ceil(float64(lensRect.X+lensRect.W)))), min(dh-1, int(math.Ceil(float64(lensRect.Y+lensRect.H))))
+	invZoom := 1.0 / zoom
+	halfLW, halfLH := lw*0.5, lh*0.5
 	for y := y0; y <= y1; y++ {
 		py := float32(y) + 0.5
-		for x := x0; x <= x1; x++ {
-			px := float32(x) + 0.5
-			if it.MagShape == ShapeEllipse {
-				nx := (px - lc.X) / (lw / 2)
-				ny := (py - lc.Y) / (lh / 2)
-				if nx*nx+ny*ny > 1 {
-					continue
-				}
-			} else if !inRoundedRect(px, py, lensRect, it.CornerRad*zoom, 0) {
+		rx0, rx1 := x0, x1
+		if it.MagShape == ShapeEllipse {
+			ny := (py - lc.Y) / halfLH
+			rem := 1.0 - ny*ny
+			if rem < 0 {
 				continue
 			}
-			sx := srSample.X + (px-lensRect.X)/zoom
-			sy := srSample.Y + (py-lensRect.Y)/zoom
-			var c Color
-			if it.MagAntiAlias {
-				c = sampleBilinear(sampleSrc, sx, sy, swImg, shImg)
-			} else {
-				ix := clampI(int(math.Floor(float64(sx))), 0, swImg-1)
-				iy := clampI(int(math.Floor(float64(sy))), 0, shImg-1)
-				o := iy*sampleSrc.Stride + ix*4
-				c = Color{R: sampleSrc.Pix[o], G: sampleSrc.Pix[o+1], B: sampleSrc.Pix[o+2], A: sampleSrc.Pix[o+3]}
+			hx := halfLW * float32(math.Sqrt(float64(rem)))
+			rx0 = max(x0, int(math.Ceil(float64(lc.X-hx-0.5))))
+			rx1 = min(x1, int(math.Floor(float64(lc.X+hx-0.5))))
+			if rx0 > rx1 {
+				continue
 			}
-			setPixelAlpha(dst, x, y, c, 1.0)
+		}
+		sy := srSample.Y + (py-lensRect.Y)*invZoom
+		dRow := dst.Pix[y*dst.Stride:]
+		if !it.MagAntiAlias {
+			iy := clampI(int(math.Floor(float64(sy))), 0, shImg-1)
+			sRow := sampleSrc.Pix[iy*sampleSrc.Stride:]
+			for x := rx0; x <= rx1; x++ {
+				px := float32(x) + 0.5
+				if it.MagShape != ShapeEllipse && !inRoundedRect(px, py, lensRect, it.CornerRad*zoom, 0) {
+					continue
+				}
+				sx := srSample.X + (px-lensRect.X)*invZoom
+				ix := clampI(int(math.Floor(float64(sx))), 0, swImg-1)
+				so := ix * 4
+				if sRow[so+3] == 255 {
+					do := x * 4
+					dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = sRow[so], sRow[so+1], sRow[so+2], 255
+				} else {
+					setPixelAlpha(dst, x, y, Color{R: sRow[so], G: sRow[so+1], B: sRow[so+2], A: sRow[so+3]}, 1.0)
+				}
+			}
+			continue
+		}
+		for x := rx0; x <= rx1; x++ {
+			px := float32(x) + 0.5
+			if it.MagShape != ShapeEllipse && !inRoundedRect(px, py, lensRect, it.CornerRad*zoom, 0) {
+				continue
+			}
+			sx := srSample.X + (px-lensRect.X)*invZoom
+			c := sampleBilinear(sampleSrc, sx, sy, swImg, shImg)
+			if c.A == 255 {
+				do := x * 4
+				dRow[do], dRow[do+1], dRow[do+2], dRow[do+3] = c.R, c.G, c.B, 255
+			} else {
+				setPixelAlpha(dst, x, y, c, 1.0)
+			}
 		}
 	}
 
@@ -2053,17 +2666,7 @@ func inRoundedRect(px, py float32, r RectF, cr, rotDeg float32) bool {
 	return sdRoundedBox(lx, ly, hw, hh, clampF32(cr, 0, min(hw, hh))) <= 0
 }
 
-func hitStroke(px, py float32, pts []Pt, rad float32) bool {
-	if len(pts) == 1 {
-		return float32(math.Hypot(float64(px-pts[0].X), float64(py-pts[0].Y))) <= rad
-	}
-	for i := 0; i+1 < len(pts); i++ {
-		if distPointToSeg(px, py, pts[i].X, pts[i].Y, pts[i+1].X, pts[i+1].Y) <= rad {
-			return true
-		}
-	}
-	return false
-}
+
 
 func itemOpacity(it *Item) float32 {
 	if it.Opacity <= 0 {

@@ -297,14 +297,7 @@ func testBaidu(ctx context.Context, b config.Baidu) (string, error) {
 }
 
 // openHistoryWindow switches the unified workspace to the History page. UI thread.
-func (a *App) openHistoryWindow() {
-	tr := i18n.Current()
-	if a.hist == nil {
-		a.tray.Warn(tr.TrayHistory, tr.HistoryUnavailableLog)
-		return
-	}
-	a.openWorkspacePage(ui.PageHistory)
-}
+
 
 // openEntry reopens a saved result in a popup. Edits and new translations
 // there update the same entry. UI thread.

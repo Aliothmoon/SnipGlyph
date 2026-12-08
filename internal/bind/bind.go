@@ -73,15 +73,15 @@ func ParseKeyCombo(raw string) (KeyCombo, bool) {
 		return KeyCombo{}, false
 	}
 
-	// Preserve literal "+" key at the end (e.g. "+", "Ctrl++", "Shift++").
 	var tokens []string
 	if s == "+" {
 		tokens = []string{"+"}
 	} else if strings.HasSuffix(s, "++") {
 		prefix := strings.TrimSuffix(s, "++")
-		if prefix != "" {
-			tokens = append(tokens, strings.Split(prefix, "+")...)
+		if prefix == "" {
+			return KeyCombo{}, false
 		}
+		tokens = append(tokens, strings.Split(prefix, "+")...)
 		tokens = append(tokens, "+")
 	} else {
 		tokens = strings.Split(s, "+")
@@ -92,22 +92,31 @@ func ParseKeyCombo(raw string) (KeyCombo, bool) {
 	for i, tok := range tokens {
 		t := strings.TrimSpace(tok)
 		if t == "" {
-			continue
+			return KeyCombo{}, false
 		}
 		lower := strings.ToLower(t)
 		isLast := i == len(tokens)-1
 		if !isLast {
 			switch lower {
 			case "ctrl", "control":
+				if kc.Ctrl {
+					return KeyCombo{}, false
+				}
 				kc.Ctrl = true
-				continue
 			case "shift":
+				if kc.Shift {
+					return KeyCombo{}, false
+				}
 				kc.Shift = true
-				continue
 			case "alt", "menu":
+				if kc.Alt {
+					return KeyCombo{}, false
+				}
 				kc.Alt = true
-				continue
+			default:
+				return KeyCombo{}, false
 			}
+			continue
 		}
 		vk, ok := parseKeyToken(lower)
 		if !ok {
