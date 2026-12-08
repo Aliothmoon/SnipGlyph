@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -292,6 +293,7 @@ func (p *clipPage) loadTabs(keepID int64) error {
 	defer cancel()
 	tabs, err := p.ws.opts.ClipStore.Tabs(ctx)
 	if err != nil {
+		slog.Warn("load clipboard tabs", "err", err)
 		return err
 	}
 	p.tabList = tabs
@@ -390,6 +392,7 @@ func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 				return
 			}
 			if err != nil {
+				slog.Warn("list clipboard items", "tab", tabID, "query", query, "err", err)
 				p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
 				p.ws.invalidate()
 				return

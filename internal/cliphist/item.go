@@ -168,6 +168,7 @@ func gifItem(gifData []byte) (Item, error) {
 	}
 	return Item{
 		Kind:   Image,
+		Text:   "GIF",
 		PNG:    gifData,
 		Thumb:  thumb,
 		Width:  cfg.Width,

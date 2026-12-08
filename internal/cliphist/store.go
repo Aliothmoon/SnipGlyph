@@ -119,7 +119,7 @@ func Open(path string, limit int) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
+	db.SetMaxOpenConns(4)
 	s := &Store{db: db, limit: limit}
 	if err := s.migrate(); err != nil {
 		db.Close()
@@ -183,8 +183,8 @@ func (s *Store) Record(ctx context.Context, it Item) (int64, error) {
 	switch {
 	case err == nil:
 		_, err = tx.ExecContext(ctx,
-			`UPDATE items SET html = ?, rtf = ?, png = ?, thumb = ?, width = ?, height = ?, source = ?, used = ? WHERE id = ?`,
-			it.HTML, it.RTF, it.PNG, it.Thumb, it.Width, it.Height, it.Source, nextUsed(ctx, tx), id)
+			`UPDATE items SET text = ?, html = ?, rtf = ?, png = ?, thumb = ?, width = ?, height = ?, source = ?, used = ? WHERE id = ?`,
+			it.Text, it.HTML, it.RTF, it.PNG, it.Thumb, it.Width, it.Height, it.Source, nextUsed(ctx, tx), id)
 	case errors.Is(err, sql.ErrNoRows):
 		id, err = insert(ctx, tx, DefaultTab, it)
 		inserted = true
@@ -228,7 +228,7 @@ func (s *Store) List(ctx context.Context, tab int64, query string, limit int) ([
 	q := `SELECT id, kind, substr(text, 1, 400), width, height, source, pinned,
 		typeof(html) <> 'null' OR typeof(rtf) <> 'null', used, typeof(thumb) <> 'null',
 		CASE kind WHEN 'files' THEN length(text) - length(replace(text, char(10), '')) + 1 ELSE 0 END,
-		(kind = 'image' AND hex(substr(png, 1, 4)) = '47494638') OR (kind = 'files' AND instr(text, char(10)) = 0 AND lower(substr(trim(text), -4)) = '.gif')
+		(kind = 'image' AND text = 'GIF') OR (kind = 'files' AND instr(text, char(10)) = 0 AND lower(substr(trim(text), -4)) = '.gif')
 		FROM items WHERE tab = ?`
 	if where != "" {
 		q += " AND " + where

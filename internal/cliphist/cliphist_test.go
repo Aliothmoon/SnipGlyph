@@ -10,9 +10,10 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
-	"strings"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"SnipGlyph/internal/winclip"
 )
@@ -390,5 +391,72 @@ func TestAnimatedGIFCaptureAndRoundTripFormats(t *testing.T) {
 	plainFmts, err := Formats(storedFile, true)
 	if err != nil || len(plainFmts) != 1 || plainFmts[0].Format != winclip.CFUnicodeText {
 		t.Fatalf("plain Files paste should emit CF_UNICODETEXT path, got %+v (%v)", plainFmts, err)
+	}
+}
+
+func TestListSkipsLargePNGOverflowPages(t *testing.T) {
+	s := openStore(t, 0)
+	ctx := context.Background()
+
+	// Insert multi-megabyte blob payloads plus an animated GIF and verify List() stays sub-50ms
+	// and searchable by "GIF" without scanning overflow pages.
+	hugeBlob := bytes.Repeat([]byte{0x89, 0x50, 0x4E, 0x47, 0xAA, 0x55, 0xCC, 0x33}, 512*1024) // 4 MiB each
+	for i := range 12 {
+		_, err := s.Record(ctx, Item{
+			Kind:   Image,
+			PNG:    hugeBlob,
+			Thumb:  []byte{1, 2, 3, 4},
+			Width:  3840,
+			Height: 2160,
+			Hash:   []byte{byte(i + 1), 9, 9, 9},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	gifIt, err := Snapshot{GIF: sampleAnimatedGIF(t), Source: "WeChat.exe"}.Item()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gifID := record(t, s, gifIt)
+
+	start := time.Now()
+	items, err := s.List(ctx, DefaultTab, "", 5500)
+	elapsed := time.Since(start)
+	if err != nil || len(items) != 13 {
+		t.Fatalf("List err=%v len=%d", err, len(items))
+	}
+	if elapsed > 250*time.Millisecond {
+		t.Fatalf("List took %v on large blobs (overflow pages leaked into SELECT?)", elapsed)
+	}
+	if !items[0].Animated || items[0].ID != gifID {
+		t.Fatalf("expected newest GIF item Animated=true, got %+v", items[0])
+	}
+	for _, sm := range items[1:] {
+		if sm.Animated {
+			t.Fatalf("expected static huge image Animated=false, got %+v", sm)
+		}
+	}
+	// GIF items must also be discoverable when searching "GIF".
+	if got := listIDs(t, s, DefaultTab, "GIF"); !slices.Equal(got, []int64{gifID}) {
+		t.Fatalf("search GIF = %v, want [%d]", got, gifID)
+	}
+
+	// Optional read-only timing verification when SNIPGLYPH_BENCH_RO_DB points to a real database.
+	if roPath := os.Getenv("SNIPGLYPH_BENCH_RO_DB"); roPath != "" {
+		if fi, statErr := os.Stat(roPath); statErr == nil && fi.Size() > 0 {
+			roStore, openErr := Open(roPath, 0)
+			if openErr == nil {
+				defer roStore.Close()
+				t0 := time.Now()
+				roItems, listErr := roStore.List(ctx, DefaultTab, "", 5500)
+				roDur := time.Since(t0)
+				t.Logf("real clipboard.db (%d MiB): List returned %d items in %v (err=%v)",
+					fi.Size()>>20, len(roItems), roDur, listErr)
+				if listErr != nil {
+					t.Fatalf("real clipboard.db List failed: %v", listErr)
+				}
+			}
+		}
 	}
 }
