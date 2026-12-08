@@ -67,8 +67,9 @@ jobs:
           path: |
             ${{ steps.go-dirs.outputs.gomodcache }}
             ${{ steps.go-dirs.outputs.gocache }}
-          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-cgo-v2-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
+            go-cgo-v2-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
             go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
 
       # Layer 2: Unified deterministic Zig compiler + CGO shims + precompiled MinGW-w64 CRT cache (shared with CI).
