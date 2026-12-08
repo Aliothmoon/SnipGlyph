@@ -63,7 +63,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a
-          key: native-staticlib-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**', 'build.py') }}
+          key: native-staticlib-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**') }}
 
       - name: Setup Rust stable toolchain (on native cache miss)
         if: steps.native-lib-cache.outputs.cache-hit != 'true'
@@ -137,9 +137,9 @@ jobs:
         shell: bash
         run: go test -count=1 ./...
 
-      - name: Build single-executable PGO Windows GUI binary
+      - name: Build single-executable Windows GUI binary (reusing test CGO cache)
         shell: bash
-        run: python build.py --version "ci-${GITHUB_SHA::7}"
+        run: python build.py --no-pgo --version "ci-${GITHUB_SHA::7}"
 
       - name: Upload CI executable artifact
         uses: actions/upload-artifact@v4

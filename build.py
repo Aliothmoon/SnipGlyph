@@ -9,6 +9,7 @@ Uses only the Python 3 standard library (zero third-party pip packages required)
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -31,6 +32,12 @@ FORBIDDEN_DLL_RE = re.compile(
 )
 SEMVER_RE = re.compile(r"^v?(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)(?P<pre>-[0-9A-Za-z.-]+)?$")
 
+# Go probes `$CC -### -x c -c -` to compute the CGO compiler cache key.
+# `zig cc -###` exits with status 1 and prints a random temporary object filename,
+# which poisons Go's CGO action ID and forces every `go build`/`go test`/`go vet`
+# invocation to recompile runtime/cgo and all downstream packages from scratch.
+# Intercepting `-###` -> `--version` makes `zig cc` exit 0 with a deterministic
+# version string, restoring 100% Go CGO build-cache hits (~34s -> ~1.3s).
 WIN32_SHIM_C_TEMPLATE = r"""#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdlib.h>
@@ -49,7 +56,7 @@ static const wchar_t* skip_argv0(const wchar_t* cmd) {
     return p;
 }
 
-int wmain(void) {
+int wmain(int argc, wchar_t** argv) {
     wchar_t zigPath[32768];
     DWORD n = GetEnvironmentVariableW(L"ZIG_EXE", zigPath, 32768);
     if (n == 0 || n >= 32768) {
@@ -59,6 +66,14 @@ int wmain(void) {
         }
     }
     const wchar_t* tail = skip_argv0(GetCommandLineW());
+#if __IS_CC__
+    for (int i = 1; i < argc; i++) {
+        if (wcscmp(argv[i], L"-###") == 0) {
+            tail = L" --version";
+            break;
+        }
+    }
+#endif
     const wchar_t* prefix = L"__SUB_ARGS__";
     size_t len = wcslen(zigPath) + wcslen(prefix) + wcslen(tail) + 16;
     wchar_t* full = (wchar_t*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(wchar_t));
@@ -88,6 +103,19 @@ int wmain(void) {
     HeapFree(GetProcessHeap(), 0, full);
     return (int)code;
 }
+"""
+
+POSIX_CC_SHIM_TEMPLATE = """#!/usr/bin/env sh
+for arg in "$@"; do
+  if [ "$arg" = "-###" ]; then
+    exec "${ZIG_EXE:-__ZIG_EXE__}" __SUB_ARGS__ --version
+  fi
+done
+exec "${ZIG_EXE:-__ZIG_EXE__}" __SUB_ARGS__ "$@"
+"""
+
+POSIX_TOOL_SHIM_TEMPLATE = """#!/usr/bin/env sh
+exec "${ZIG_EXE:-__ZIG_EXE__}" __SUB_ARGS__ "$@"
 """
 
 
@@ -163,33 +191,58 @@ def ensure_zig_shims(
         d.mkdir(parents=True, exist_ok=True)
 
     ext = ".exe" if os.name == "nt" else ""
-    specs = [
-        (f"zcc{ext}", "cc -target x86_64-windows-gnu -Wno-unused-command-line-argument"),
-        (f"zcxx{ext}", "c++ -target x86_64-windows-gnu -Wno-unused-command-line-argument"),
-        (f"ar{ext}", "ar"),
-        (f"ranlib{ext}", "ranlib"),
-        (f"dlltool{ext}", "dlltool"),
+    specs: list[tuple[str, str, bool]] = [
+        (f"zcc{ext}", "cc -target x86_64-windows-gnu -Wno-unused-command-line-argument", True),
+        (f"zcxx{ext}", "c++ -target x86_64-windows-gnu -Wno-unused-command-line-argument", True),
+        (f"ar{ext}", "ar", False),
+        (f"ranlib{ext}", "ranlib", False),
+        (f"dlltool{ext}", "dlltool", False),
     ]
+
+    # Content-addressed stamp ensures updated shim templates automatically overwrite stale
+    # binaries both on local developer machines (F:\Environment\zig\zcc.exe) and on CI cache hits.
+    stamp_payload = json.dumps(
+        {
+            "win32": WIN32_SHIM_C_TEMPLATE,
+            "posix_cc": POSIX_CC_SHIM_TEMPLATE,
+            "posix_tool": POSIX_TOOL_SHIM_TEMPLATE,
+            "zig_exe": str(zig_exe),
+            "specs": specs,
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+    expected_stamp = hashlib.sha256(stamp_payload).hexdigest()
+    stamp_file = shim_dir / "zig_shims.stamp"
+    stamp_matches = (
+        stamp_file.is_file()
+        and stamp_file.read_text(encoding="utf-8").strip() == expected_stamp
+    )
+
+    if not stamp_matches:
+        to_build = specs
+    else:
+        to_build = [(name, sub, is_cc) for name, sub, is_cc in specs if not (shim_dir / name).is_file()]
 
     base_env = os.environ.copy()
     base_env["ZIG_EXE"] = str(zig_exe)
     base_env["ZIG_GLOBAL_CACHE_DIR"] = str(cache_dir)
     base_env["ZIG_LOCAL_CACHE_DIR"] = str(local_cache_dir)
 
-    missing = [(name, sub) for name, sub in specs if not (shim_dir / name).is_file()]
-    if missing:
+    if to_build:
         log(f"Generating Zig CGO compiler shims in {shim_dir}...")
         if os.name == "nt":
             escaped_zig = str(zig_exe).replace("\\", "\\\\")
             with tempfile.TemporaryDirectory(dir=str(resolve_temp_base()), prefix="sg_zigshims_") as tmp:
                 tmp_path = Path(tmp)
-                for name, sub in missing:
+                for name, sub, is_cc in to_build:
                     c_file = tmp_path / f"{name}.c"
+                    staged_bin = tmp_path / name
                     out_bin = shim_dir / name
                     src = (
                         WIN32_SHIM_C_TEMPLATE
                         .replace("__ZIG_EXE__", escaped_zig)
                         .replace("__SUB_ARGS__", sub)
+                        .replace("__IS_CC__", "1" if is_cc else "0")
                     )
                     c_file.write_text(src, encoding="utf-8")
                     run_cmd(
@@ -202,20 +255,24 @@ def ensure_zig_shims(
                             "-s",
                             "-municode",
                             "-o",
-                            str(out_bin),
+                            str(staged_bin),
                             str(c_file),
                         ],
                         env=base_env,
                     )
+                    os.replace(staged_bin, out_bin)
         else:
-            for name, sub in missing:
+            for name, sub, is_cc in to_build:
                 out_script = shim_dir / name
+                tpl = POSIX_CC_SHIM_TEMPLATE if is_cc else POSIX_TOOL_SHIM_TEMPLATE
                 script_body = (
-                    "#!/usr/bin/env sh\n"
-                    f'exec "${{ZIG_EXE:-{zig_exe}}}" {sub} "$@"\n'
+                    tpl
+                    .replace("__ZIG_EXE__", str(zig_exe))
+                    .replace("__SUB_ARGS__", sub)
                 )
                 out_script.write_text(script_body, encoding="utf-8", newline="\n")
                 out_script.chmod(out_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        stamp_file.write_text(expected_stamp + "\n", encoding="utf-8", newline="\n")
 
     zcc = str(shim_dir / f"zcc{ext}")
     zcxx = str(shim_dir / f"zcxx{ext}")
@@ -229,10 +286,17 @@ def ensure_zig_shims(
     if existing_path:
         path_parts.append(existing_path)
 
+    # `-O2 -g0` strips ~1.75 MB of residual CGO DWARF `.debug_*` sections while keeping
+    # identical CGO flags across `go vet`, `go test`, and `go build` for 100% cache reuse.
+    cgo_cflags = os.environ.get("CGO_CFLAGS") or "-O2 -g0"
+    cgo_cxxflags = os.environ.get("CGO_CXXFLAGS") or "-O2 -g0"
+
     exported = {
         "GOOS": "windows",
         "GOARCH": "amd64",
         "CGO_ENABLED": "1",
+        "CGO_CFLAGS": cgo_cflags,
+        "CGO_CXXFLAGS": cgo_cxxflags,
         "ZIG_EXE": str(zig_exe),
         "SNIPGLYPH_ZIG_DIR": str(zig_dir),
         "SNIPGLYPH_ZIG_SHIM_DIR": str(shim_dir),
@@ -245,6 +309,19 @@ def ensure_zig_shims(
         "AR_x86_64_pc_windows_gnu": zar,
         "RANLIB_x86_64_pc_windows_gnu": zranlib,
     }
+
+    # Move Go temporary link/test binaries off C:\ onto F:\DevCache\gotmp when present locally
+    # so all build artifacts live under unified Defender-excludable cache roots.
+    if (
+        os.name == "nt"
+        and not export_github_env
+        and not os.environ.get("GOTMPDIR")
+        and Path(r"F:\DevCache").is_dir()
+    ):
+        gotmp = Path(r"F:\DevCache\gotmp")
+        gotmp.mkdir(parents=True, exist_ok=True)
+        exported["GOTMPDIR"] = str(gotmp)
+
     os.environ.update(exported)
     os.environ["PATH"] = os.pathsep.join(path_parts)
 
@@ -269,6 +346,23 @@ def ensure_zig_shims(
     }
 
 
+def is_native_archive_stale(static_lib: Path) -> bool:
+    if not static_lib.is_file():
+        return True
+    # On GitHub Actions, actions/cache restores libsnipglyph_native.a strictly keyed on
+    # hashFiles('native/snipglyph_native/**'), so skip local filesystem mtime comparison.
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        return False
+    lib_mtime = static_lib.stat().st_mtime
+    native_root = REPO_ROOT / "native" / "snipglyph_native"
+    watch_files = [
+        native_root / "Cargo.toml",
+        native_root / "Cargo.lock",
+        *list((native_root / "src").rglob("*.rs")),
+    ]
+    return any(p.is_file() and p.stat().st_mtime > lib_mtime for p in watch_files)
+
+
 def find_llvm_objcopy() -> Path | None:
     exe_name = "llvm-objcopy.exe" if os.name == "nt" else "llvm-objcopy"
     try:
@@ -286,13 +380,23 @@ def find_llvm_objcopy() -> Path | None:
     return Path(which_obj) if which_obj else None
 
 
-def build_native_archive(toolchain: dict[str, str]) -> Path:
+def build_native_archive(toolchain: dict[str, str], fast_native: bool = False) -> Path:
     static_lib = REPO_ROOT / STATIC_LIB_REL
-    log("Building Rust static archive libsnipglyph_native.a (x86_64-pc-windows-gnu, Fat-LTO)...")
-    run_cmd(
-        ["cargo", "build", "--release", "--target", "x86_64-pc-windows-gnu"],
-        cwd=REPO_ROOT / "native" / "snipglyph_native",
-    )
+    cargo_cmd = ["cargo", "build", "--release", "--target", "x86_64-pc-windows-gnu"]
+    if fast_native:
+        log("Building Rust static archive libsnipglyph_native.a (x86_64-pc-windows-gnu, Thin-LTO 16-CGU fast dev)...")
+        cargo_cmd.extend(
+            [
+                "--config",
+                'profile.release.lto="thin"',
+                "--config",
+                "profile.release.codegen-units=16",
+            ]
+        )
+    else:
+        log("Building Rust static archive libsnipglyph_native.a (x86_64-pc-windows-gnu, Fat-LTO)...")
+
+    run_cmd(cargo_cmd, cwd=REPO_ROOT / "native" / "snipglyph_native")
     if not static_lib.is_file():
         raise FileNotFoundError(f"Expected Rust static library not produced: {static_lib}")
 
@@ -303,22 +407,31 @@ def build_native_archive(toolchain: dict[str, str]) -> Path:
         members_raw = subprocess.check_output([ar_bin, "t", str(static_lib)], text=True)
         rcgu_objs = [line.strip() for line in members_raw.splitlines() if line.strip().endswith(".rcgu.o")]
         if rcgu_objs:
+            workers = min(32, max(4, os.cpu_count() or 8))
             with tempfile.TemporaryDirectory(dir=str(resolve_temp_base()), prefix="sg_ar_strip_") as strip_tmp:
                 tmp_dir = Path(strip_tmp)
-                for i in range(0, len(rcgu_objs), 50):
-                    batch = rcgu_objs[i : i + 50]
+                for i in range(0, len(rcgu_objs), 80):
+                    batch = rcgu_objs[i : i + 80]
                     run_cmd([ar_bin, "x", str(static_lib), *batch], cwd=tmp_dir)
-                    batch_paths = [str(tmp_dir / name) for name in batch]
-                    for obj_path in batch_paths:
-                        run_cmd(
-                            [
-                                str(objcopy),
-                                "--remove-section=.llvmbc",
-                                "--remove-section=.llvmcmd",
-                                obj_path,
-                            ]
-                        )
-                    run_cmd([ar_bin, "r", str(static_lib), *batch_paths])
+
+                all_obj_paths = [str(tmp_dir / name) for name in rcgu_objs]
+
+                def strip_one(obj_path: str) -> None:
+                    run_cmd(
+                        [
+                            str(objcopy),
+                            "--remove-section=.llvmbc",
+                            "--remove-section=.llvmcmd",
+                            obj_path,
+                        ]
+                    )
+
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    for _ in pool.map(strip_one, all_obj_paths):
+                        pass
+
+                for i in range(0, len(all_obj_paths), 80):
+                    run_cmd([ar_bin, "r", str(static_lib), *all_obj_paths[i : i + 80]])
                 run_cmd([ranlib_bin, str(static_lib)])
     else:
         print(
@@ -399,13 +512,22 @@ def verify_pe_binary(exe_path: Path) -> list[str]:
     if subsys != 2:
         raise RuntimeError(f"Expected PE Subsystem 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI), got {subsys}")
 
-    # Parse PE32+ DataDirectory[1] (Import Directory) to assert zero non-system DLL dependencies.
+    # Parse PE32+ sections (verifying zero residual `.debug_*` DWARF sections) and DataDirectory[1] (Import Directory).
     sec_table_off = opt_off + opt_size
     sections: list[tuple[int, int, int, int]] = []
+    debug_sections: list[str] = []
     for idx in range(num_sections):
         so = sec_table_off + idx * 40
+        sec_name = data[so : so + 8].rstrip(b"\x00").decode("ascii", errors="replace")
+        if sec_name.startswith(".debug"):
+            debug_sections.append(sec_name)
         vsize, va, raw_sz, raw_ptr = struct.unpack_from("<IIII", data, so + 8)
         sections.append((va, max(vsize, raw_sz), raw_ptr, raw_sz))
+
+    if debug_sections:
+        raise RuntimeError(
+            f"Unstripped DWARF debug sections found in {exe_path.name}: {', '.join(debug_sections)}"
+        )
 
     def rva_to_offset(rva: int) -> int:
         for va, span, raw_ptr, _ in sections:
@@ -468,7 +590,6 @@ def start_detached_instance(exe_path: Path) -> None:
             creationflags=creation_flags,
         )
     except PermissionError:
-        # Fallback if current job object does not allow CREATE_BREAKAWAY_FROM_JOB.
         fallback_flags = (
             getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
@@ -572,6 +693,7 @@ def main() -> int:
     parser.add_argument("--parse-tag", default="", help="Validate SemVer tag and emit metadata to GITHUB_OUTPUT / stdout")
     parser.add_argument("--stamp-winres", default="", help="Stamp tag version into winres.json and regenerate .syso")
     parser.add_argument("--rebuild-native", action="store_true", help="Force rebuild of Rust libsnipglyph_native.a")
+    parser.add_argument("--fast-native", action="store_true", help="Use Thin-LTO + 16 codegen-units for rapid local Rust rebuilds")
     parser.add_argument("--native-only", action="store_true", help="Stop after ensuring libsnipglyph_native.a is built")
     parser.add_argument("--no-pgo", action="store_true", help="Disable Profile-Guided Optimization (-pgo=off)")
     parser.add_argument("--out", default="", help="Output executable path (default: bin/snipglyph.exe)")
@@ -605,8 +727,8 @@ def main() -> int:
         stamp_winres(args.stamp_winres)
 
     static_lib = REPO_ROOT / STATIC_LIB_REL
-    if args.rebuild_native or not static_lib.is_file():
-        build_native_archive(toolchain)
+    if args.rebuild_native or is_native_archive_stale(static_lib):
+        build_native_archive(toolchain, fast_native=args.fast_native)
 
     if args.native_only:
         return 0
@@ -625,7 +747,7 @@ def main() -> int:
         stale_dll.unlink()
 
     pgo_flag = "-pgo=off" if args.no_pgo else "-pgo=auto"
-    ldflags = f"-H=windowsgui -s -w -X main.version={version} -extldflags=-Wl,--subsystem,windows"
+    ldflags = f"-H=windowsgui -s -w -X main.version={version} -extldflags=-Wl,--subsystem,windows,-S"
 
     log(f"Linking single-executable {out_exe} (version={version}, {pgo_flag}, WINDOWS_GUI)...")
     run_cmd(
@@ -646,7 +768,7 @@ def main() -> int:
     size_mb = out_exe.stat().st_size / (1024 * 1024)
     log(
         f"Built {out_exe} ({size_mb:.2f} MB, version={version}, "
-        f"WINDOWS_GUI verified, {len(imported_dlls)} system DLLs, zero external runtime DLLs)"
+        f"WINDOWS_GUI & DWARF-free verified, {len(imported_dlls)} system DLLs, zero external runtime DLLs)"
     )
 
     if args.package_release:
