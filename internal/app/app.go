@@ -167,6 +167,7 @@ type Options struct {
 	LogDir              string
 	StartupScriptInline string
 	StartupScriptFile   string
+	StartupPinFiles     []string
 	// HistoryPath is the translation history database, ClipboardPath the
 	// clipboard history database.
 	HistoryPath   string

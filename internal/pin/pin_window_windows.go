@@ -12,6 +12,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
@@ -410,7 +411,45 @@ func (p *PinWindow) SetHidden(hide bool) {
 		p.win.FadeShow(false, th.ReducedMotion)
 	}
 	p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+	p.persistPin("restore_state")
+}
+
+func (p *PinWindow) persistPin(op string) {
+	if p.mgr == nil || p.mgr.store == nil || p.rec == nil || p.rec.Kind == KindWindow {
+		return
+	}
+	if err := p.mgr.store.SavePin(p.rec); err != nil {
+		slog.Error("persist pin failed", "op", op, "pin_id", p.rec.ID, "err", err)
+		msg := "保存贴图状态失败：" + err.Error()
+		if p.win != nil && !p.win.Closed() {
+			p.showHUD(msg)
+		} else if p.mgr.opts.OnToast != nil {
+			p.mgr.opts.OnToast(msg)
+		}
+	}
+}
+
+func (p *PinWindow) reportCopyResult(okMsg string, err error) {
+	if okMsg == "" {
+		okMsg = "已复制"
+	}
+	host.Post(func() {
+		if err != nil {
+			slog.Warn("pin clipboard write failed", "pin_id", p.rec.ID, "err", err)
+			msg := "复制失败：" + err.Error()
+			if p.win != nil && !p.win.Closed() {
+				p.showHUD(msg)
+			} else if p.mgr != nil && p.mgr.opts.OnToast != nil {
+				p.mgr.opts.OnToast(msg)
+			}
+			return
+		}
+		if p.win != nil && !p.win.Closed() {
+			p.showHUD(okMsg)
+		} else if p.mgr != nil && p.mgr.opts.OnToast != nil {
+			p.mgr.opts.OnToast(okMsg)
+		}
+	})
 }
 
 func (p *PinWindow) syncAnnotRecord() bool {
@@ -437,7 +476,7 @@ func (p *PinWindow) CloseToHistory() {
 	p.rec.State = StateClosed
 	p.rec.ClosedAt = time.Now()
 	p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+	p.persistPin("close_to_history")
 	p.mgr.unregisterPin(p.rec.ID)
 	if p.win != nil && !p.win.Closed() {
 		p.win.FadeClose(theme.Current().ReducedMotion, nil)
@@ -569,8 +608,8 @@ func (p *PinWindow) setAnnotating(on bool) {
 			p.win.SetIMEEnabled(false)
 		}
 		p.closeAnnotBar()
-		if p.syncAnnotRecord() && p.mgr != nil && p.mgr.store != nil {
-			_ = p.mgr.store.SavePin(p.rec)
+		if p.syncAnnotRecord() {
+			p.persistPin("end_annotating")
 		}
 	}
 	p.syncWindowChrome()
@@ -881,8 +920,7 @@ func (p *PinWindow) handleAnnotBarEvent(ab *host.Window, ev host.Event) {
 				p.bmpDirty = true
 				p.win.Invalidate()
 			case "copy":
-				p.copyPinContent(false, false)
-				p.showHUD("已复制贴图")
+				p.copyPinContent(false, false, "已复制贴图")
 			case "save":
 				if p.mgr.opts.OnOpenSave != nil {
 					if im := p.ExportImage(true); im != nil {
@@ -1064,7 +1102,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 		}
 		p.repositionCompanionBars()
 		p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+		p.persistPin("resize")
 		return
 
 	case host.EventMouseLeave:
@@ -1169,8 +1207,9 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				idx := int((ev.Y - 104) / 22)
 				if idx >= 0 && idx < len(rows) {
 					val := rows[idx].val
-					winclip.SetTextAsync(val, winclip.WriteOptions{}, nil)
-					p.showHUD("已复制 " + val)
+					winclip.SetTextAsync(val, winclip.WriteOptions{}, func(err error) {
+						p.reportCopyResult("已复制 "+val, err)
+					})
 					return
 				}
 			}
@@ -1280,7 +1319,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				p.dragging = false
 				p.win.ReleaseCapture()
 				p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+				p.persistPin("drag_move")
 			} else if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && ev.Y > 22 {
 				_ = p.htmlSess.Pointer(native.PointerUp, int32(ev.X), int32(ev.Y-22), 0, 0)
 				p.htmlDirty = true
@@ -2072,7 +2111,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		p.rec.Shadow = !p.rec.Shadow
 		p.syncWindowChrome()
 		p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+		p.persistPin("toggle_shadow")
 		p.win.Invalidate()
 	case 'W':
 		if ev.Mods.Ctrl {
@@ -2082,7 +2121,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		p.rec.Shadow = !p.rec.Shadow
 		p.syncWindowChrome()
 		p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+		p.persistPin("toggle_shadow_w")
 		p.win.Invalidate()
 	case 'D':
 		if ev.Mods.Ctrl {
@@ -2100,7 +2139,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		p.rec.TopMost = !p.rec.TopMost
 		p.win.SetTopMost(p.rec.TopMost)
 		p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+		p.persistPin("toggle_topmost")
 		if p.rec.TopMost {
 			p.showHUD("已置顶")
 		} else {
@@ -2110,7 +2149,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		p.rec.Locked = !p.rec.Locked
 		p.syncWindowChrome()
 		p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+		p.persistPin("toggle_locked")
 		if p.rec.Locked {
 			p.showHUD("已锁定 (右键解锁)")
 		} else {
@@ -2120,7 +2159,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		if p.rec.Kind == KindImage {
 			p.rec.AlphaMode = AlphaMode((int(p.rec.AlphaMode) + 1) % 3)
 			p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+			p.persistPin("toggle_alpha_mode")
 			p.win.Invalidate()
 		}
 	case 'B':
@@ -2148,7 +2187,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		if p.rec.Kind == KindText {
 			p.rec.IgnoreFmt = !p.rec.IgnoreFmt
 			p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+			p.persistPin("toggle_ignore_fmt")
 			p.win.Invalidate()
 		}
 	case 'P':
@@ -2161,8 +2200,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		}
 	case 'C':
 		if ev.Mods.Ctrl {
-			p.copyPinContent(ev.Mods.Shift, ev.Mods.Alt)
-			p.showHUD("已复制")
+			p.copyPinContent(ev.Mods.Shift, ev.Mods.Alt, "已复制")
 		} else if ev.Mods.Shift && p.mgr.opts.OnOCR != nil {
 			if im := p.ExportImage(true); im != nil {
 				go p.mgr.opts.OnOCR(im)
@@ -2307,7 +2345,7 @@ func (p *PinWindow) adjustZoomAround(delta float64, xDIP, yDIP float32) {
 	p.repositionCompanionBars()
 	p.showHUD(fmt.Sprintf("缩放: %d%%", int(math.Round(z*100))))
 	p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+	p.persistPin("zoom")
 }
 
 func (p *PinWindow) setZoom(z float64) {
@@ -2326,7 +2364,7 @@ func (p *PinWindow) setZoom(z float64) {
 	}
 	p.repositionCompanionBars()
 	p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+	p.persistPin("set_zoom")
 }
 
 func (p *PinWindow) adjustOpacity(delta float64) {
@@ -2334,36 +2372,41 @@ func (p *PinWindow) adjustOpacity(delta float64) {
 	p.applyOpacity()
 	p.showHUD(fmt.Sprintf("不透明度: %d%%", int(math.Round(p.rec.Opacity*100))))
 	p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+	p.persistPin("adjust_opacity")
 }
 
-func (p *PinWindow) copyPinContent(plainOnly, htmlOnly bool) {
+func (p *PinWindow) copyPinContent(plainOnly, htmlOnly bool, okMsg string) {
+	onDone := func(err error) { p.reportCopyResult(okMsg, err) }
 	switch p.rec.Kind {
 	case KindImage, KindWindow:
 		if im := p.ExportImage(true); im != nil {
-			winclip.SetImageAsync(im, true, nil)
+			winclip.SetImageAsync(im, true, onDone)
+		} else {
+			p.reportCopyResult(okMsg, fmt.Errorf("无法导出贴图图像"))
 		}
 	case KindDynamic:
 		if im := p.ExportImage(true); im != nil {
-			winclip.SetImageAndFileAsync(im, p.rec.BlobPath, nil)
+			winclip.SetImageAndFileAsync(im, p.rec.BlobPath, onDone)
+		} else {
+			p.reportCopyResult(okMsg, fmt.Errorf("无法导出动图帧"))
 		}
 	case KindColor, KindFormula:
-		winclip.SetTextAsync(p.rec.TextBody, winclip.WriteOptions{}, nil)
+		winclip.SetTextAsync(p.rec.TextBody, winclip.WriteOptions{}, onDone)
 	case KindFile:
 		filesCopy := append([]string(nil), p.rec.Files...)
-		winclip.SetFilesAsync(filesCopy, nil)
+		winclip.SetFilesAsync(filesCopy, onDone)
 	case KindText:
 		if !plainOnly && !htmlOnly && p.htmlSess != nil {
 			if sel, err := p.htmlSess.SelectedText(); err == nil && sel != "" {
-				winclip.SetTextAsync(sel, winclip.WriteOptions{}, nil)
+				winclip.SetTextAsync(sel, winclip.WriteOptions{}, onDone)
 				return
 			}
 		}
 		if htmlOnly && p.rec.HTMLBody != "" {
-			winclip.SetTextAsync(p.rec.HTMLBody, winclip.WriteOptions{}, nil)
+			winclip.SetTextAsync(p.rec.HTMLBody, winclip.WriteOptions{}, onDone)
 			return
 		}
-		winclip.SetTextAsync(p.rec.TextBody, winclip.WriteOptions{}, nil)
+		winclip.SetTextAsync(p.rec.TextBody, winclip.WriteOptions{}, onDone)
 	}
 }
 
@@ -2414,33 +2457,53 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 		for _, e := range colorpick.ColorPinCopyEntries(p.parsedColor) {
 			val := e.Value
 			add("复制 "+e.Label+"  ("+val+")", "", icons.Copy, func() {
-				winclip.SetTextAsync(val, winclip.WriteOptions{}, nil)
-				p.showHUD("已复制 " + val)
+				winclip.SetTextAsync(val, winclip.WriteOptions{}, func(err error) {
+					p.reportCopyResult("已复制 "+val, err)
+				})
 			})
 		}
 		sep()
 	case KindFormula:
 		texBody := p.rec.TextBody
-		add("复制为 LaTeX 代码", "Ctrl+C", icons.Copy, func() { winclip.SetTextAsync(texBody, winclip.WriteOptions{}, nil) })
+		add("复制为 LaTeX 代码", "Ctrl+C", icons.Copy, func() {
+			winclip.SetTextAsync(texBody, winclip.WriteOptions{}, func(err error) {
+				p.reportCopyResult("已复制 LaTeX", err)
+			})
+		})
 		add("复制为 MathML 公式", "", icons.Formula, func() {
 			go func() {
-				if mml, err := native.ConvertMath(texBody, native.MathML, true); err == nil {
-					winclip.SetTextAsync(mml, winclip.WriteOptions{}, nil)
+				mml, err := native.ConvertMath(texBody, native.MathML, true)
+				if err != nil {
+					p.reportCopyResult("", err)
+					return
 				}
+				winclip.SetTextAsync(mml, winclip.WriteOptions{}, func(err error) {
+					p.reportCopyResult("已复制 MathML", err)
+				})
 			}()
 		})
 		add("复制为 Typst", "", icons.Text, func() {
 			go func() {
-				if ty, err := native.ConvertMath(texBody, native.MathTypst, true); err == nil {
-					winclip.SetTextAsync(ty, winclip.WriteOptions{}, nil)
+				ty, err := native.ConvertMath(texBody, native.MathTypst, true)
+				if err != nil {
+					p.reportCopyResult("", err)
+					return
 				}
+				winclip.SetTextAsync(ty, winclip.WriteOptions{}, func(err error) {
+					p.reportCopyResult("已复制 Typst", err)
+				})
 			}()
 		})
 		add("复制为 AsciiMath", "", icons.Text, func() {
 			go func() {
-				if am, err := native.ConvertMath(texBody, native.AsciiMath, true); err == nil {
-					winclip.SetTextAsync(am, winclip.WriteOptions{}, nil)
+				am, err := native.ConvertMath(texBody, native.AsciiMath, true)
+				if err != nil {
+					p.reportCopyResult("", err)
+					return
 				}
+				winclip.SetTextAsync(am, winclip.WriteOptions{}, func(err error) {
+					p.reportCopyResult("已复制 AsciiMath", err)
+				})
 			}()
 		})
 		add("在 Word 中打开 (OMML)", "", icons.Document, func() {
@@ -2456,9 +2519,17 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 			}
 		})
 		add("另存为 SVG", "", icons.Save, func() {
-			if svg, err := native.MathToSVG(p.rec.TextBody, true, 36, 0x111111FF); err == nil {
-				if path, ok, _ := save.ShowClassicSaveDialog("", "formula.svg"); ok {
-					_ = os.WriteFile(path, []byte(svg), 0o644)
+			svg, err := native.MathToSVG(p.rec.TextBody, true, 36, 0x111111FF)
+			if err != nil {
+				p.showHUD("生成 SVG 失败：" + err.Error())
+				return
+			}
+			if path, ok, _ := save.ShowClassicSaveDialog("", "formula.svg"); ok {
+				if err := os.WriteFile(path, []byte(svg), 0o644); err != nil {
+					slog.Error("save formula svg failed", "path", path, "err", err)
+					p.showHUD("保存 SVG 失败：" + err.Error())
+				} else {
+					p.showHUD("已保存 SVG")
 				}
 			}
 		})
@@ -2468,8 +2539,16 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 			first := p.rec.Files[0]
 			add("打开文件", "双击", icons.File, func() { _ = exec.Command("cmd", "/c", "start", "", first).Start() })
 			filesCopy := append([]string(nil), p.rec.Files...)
-			add("复制所有文件", "Ctrl+C", icons.Copy, func() { winclip.SetFilesAsync(filesCopy, nil) })
-			add("复制所有文件路径", "", icons.Clipboard, func() { winclip.SetTextAsync(strings.Join(filesCopy, "\n"), winclip.WriteOptions{}, nil) })
+			add("复制所有文件", "Ctrl+C", icons.Copy, func() {
+				winclip.SetFilesAsync(filesCopy, func(err error) {
+					p.reportCopyResult("已复制文件", err)
+				})
+			})
+			add("复制所有文件路径", "", icons.Clipboard, func() {
+				winclip.SetTextAsync(strings.Join(filesCopy, "\n"), winclip.WriteOptions{}, func(err error) {
+					p.reportCopyResult("已复制文件路径", err)
+				})
+			})
 			add("在资源管理器中显示", "", icons.Folder, func() { save.RevealInExplorer(first) })
 			sep()
 		}
@@ -2481,13 +2560,13 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 			ic = icons.Play
 		}
 		add("播放 / 暂停", "Space", ic, func() { p.playing = !p.playing; p.win.Invalidate() })
-		add("复制动图与当前帧", "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false) })
+		add("复制动图与当前帧", "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false, "已复制动图与当前帧") })
 		sep()
 	case KindWindow:
 		add("冻结转为静态图像贴图", "P", icons.Image, func() { p.freezeLiveWindowToImage() })
 		sep()
 	default:
-		add("复制内容", "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false); p.showHUD("已复制") })
+		add("复制内容", "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false, "已复制") })
 		if p.rec.Kind == KindImage {
 			add("保存图像...", "Ctrl+S", icons.Save, func() {
 				if p.mgr.opts.OnOpenSave != nil {
@@ -2500,7 +2579,11 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 					Title:  "标注贴图 · SnipGlyph",
 					Base:   p.baseImg,
 					Doc:    p.doc,
-					OnCopy: func(img *image.NRGBA) { winclip.SetImageAsync(img, true, nil) },
+					OnCopy: func(img *image.NRGBA) {
+						winclip.SetImageAsync(img, true, func(err error) {
+							p.reportCopyResult("已复制标注图像", err)
+						})
+					},
 					OnSave: func(img *image.NRGBA) {
 						if p.mgr.opts.OnOpenSave != nil {
 							p.mgr.opts.OnOpenSave(img)
@@ -2939,10 +3022,11 @@ func (p *PinWindow) freezeLiveWindowToImage() {
 		p.rec.Zoom = float64(wb.Dx()) / float64(p.rec.Width)
 	}
 	p.rec.Title = ""
-	if p.mgr != nil && p.mgr.store != nil {
-		p.syncAnnotRecord()
-	_ = p.mgr.store.SavePin(p.rec)
+	if p.rec.ID < 0 {
+		p.rec.ID = 0 // Promote transient live-window pin to persistent SQLite record
 	}
+	p.syncAnnotRecord()
+	p.persistPin("freeze_live_window")
 	th := theme.Current()
 	p.win.SetTheme(th.Dark, host.BackdropMica, th.Palette.WindowBg)
 	p.bmpDirty = true

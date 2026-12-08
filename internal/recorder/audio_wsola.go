@@ -3,6 +3,8 @@ package recorder
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -73,6 +75,7 @@ type AudioStreamMixer struct {
 	prevTail      []float32 // wsolaHopFrames * 2 stereo samples awaiting overlap-add
 	fifo          []int16   // ready-to-emit interleaved stereo samples
 	fifoRead      int
+	readErr       error
 }
 
 // OpenAudioStreamMixer opens disk-backed system/mic PCM files for bounded-memory streaming export.
@@ -82,9 +85,26 @@ func OpenAudioStreamMixer(sysPath, micPath string, trimStartMs, trimEndMs int64,
 	var sysSize, micSize int64
 	var closers []io.Closer
 
+	closeAll := func() {
+		for _, c := range closers {
+			_ = c.Close()
+		}
+	}
 	if !edit.SystemMuted && edit.SystemGain > 0 && sysPath != "" {
-		if f, err := os.Open(sysPath); err == nil {
-			if fi, stErr := f.Stat(); stErr == nil && fi.Size() >= 4 {
+		f, err := os.Open(sysPath)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				closeAll()
+				return nil, fmt.Errorf("打开系统音轨失败: %w", err)
+			}
+		} else {
+			fi, stErr := f.Stat()
+			if stErr != nil {
+				_ = f.Close()
+				closeAll()
+				return nil, fmt.Errorf("读取系统音轨信息失败: %w", stErr)
+			}
+			if fi.Size() >= 4 {
 				sysF = f
 				sysSize = fi.Size()
 				closers = append(closers, f)
@@ -94,8 +114,20 @@ func OpenAudioStreamMixer(sysPath, micPath string, trimStartMs, trimEndMs int64,
 		}
 	}
 	if !edit.MicMuted && edit.MicGain > 0 && micPath != "" {
-		if f, err := os.Open(micPath); err == nil {
-			if fi, stErr := f.Stat(); stErr == nil && fi.Size() >= 4 {
+		f, err := os.Open(micPath)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				closeAll()
+				return nil, fmt.Errorf("打开麦克风音轨失败: %w", err)
+			}
+		} else {
+			fi, stErr := f.Stat()
+			if stErr != nil {
+				_ = f.Close()
+				closeAll()
+				return nil, fmt.Errorf("读取麦克风音轨信息失败: %w", stErr)
+			}
+			if fi.Size() >= 4 {
 				micF = f
 				micSize = fi.Size()
 				closers = append(closers, f)
@@ -216,6 +248,14 @@ func (m *AudioStreamMixer) Close() error {
 	return firstErr
 }
 
+// Err returns the first I/O error encountered while streaming PCM samples from disk.
+func (m *AudioStreamMixer) Err() error {
+	if m == nil {
+		return nil
+	}
+	return m.readErr
+}
+
 // HasAudio reports whether the mixer has non-empty output audio to produce.
 func (m *AudioStreamMixer) HasAudio() bool {
 	return m != nil && m.outFrames > 0
@@ -296,7 +336,10 @@ func (m *AudioStreamMixer) ensureCache(relStart, needFrames int) {
 				m.rawSysScratch = make([]byte, avail)
 			}
 			buf := m.rawSysScratch[:avail]
-			n, _ := m.sysR.ReadAt(buf, byteOff)
+			n, err := m.sysR.ReadAt(buf, byteOff)
+			if err != nil && !errors.Is(err, io.EOF) && m.readErr == nil {
+				m.readErr = fmt.Errorf("读取系统音轨数据失败: %w", err)
+			}
 			n &^= 3
 			g := float32(m.sysGain)
 			for i := 0; i < n/4; i++ {
@@ -315,7 +358,10 @@ func (m *AudioStreamMixer) ensureCache(relStart, needFrames int) {
 				m.rawMicScratch = make([]byte, avail)
 			}
 			buf := m.rawMicScratch[:avail]
-			n, _ := m.micR.ReadAt(buf, byteOff)
+			n, err := m.micR.ReadAt(buf, byteOff)
+			if err != nil && !errors.Is(err, io.EOF) && m.readErr == nil {
+				m.readErr = fmt.Errorf("读取麦克风音轨数据失败: %w", err)
+			}
 			n &^= 3
 			g := float32(m.micGain)
 			for i := 0; i < n/4; i++ {

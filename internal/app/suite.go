@@ -147,7 +147,13 @@ func (a *App) initSuite() {
 		done := make(chan struct{})
 		ui.Post(func() {
 			defer close(done)
-			if req.FilePath != "" {
+			if len(req.PinFiles) > 0 {
+				if a.pinMgr == nil {
+					err = fmt.Errorf("pin manager unavailable")
+				} else {
+					err = a.pinMgr.PinPathsAuto(req.PinFiles)
+				}
+			} else if req.FilePath != "" {
 				out, err = a.scriptEng.ExecFile(req.FilePath)
 			} else if req.InlineCode != "" {
 				out, err = a.scriptEng.ExecInline(req.InlineCode)
@@ -208,6 +214,19 @@ func (a *App) onStartupReady() {
 				},
 				OnToast: func(msg string) { toast.Show(msg, image.Rectangle{}) },
 			})
+		}
+	}
+	// Silently migrate any legacy Explorer context menu command to the safe --pin-file form.
+	if a.opts.Exe != "" {
+		if err := hook.UpgradeExplorerContextMenuIfPresent(a.opts.Exe); err != nil {
+			slog.Warn("upgrade explorer context menu command", "err", err)
+		}
+	}
+	// Pin files requested on cold-start via --pin-file (never routed through JS eval).
+	if len(a.opts.StartupPinFiles) > 0 && a.pinMgr != nil {
+		if err := a.pinMgr.PinPathsAuto(a.opts.StartupPinFiles); err != nil {
+			slog.Warn("startup pin files failed", "err", err)
+			toast.Show("贴图失败："+err.Error(), image.Rectangle{})
 		}
 	}
 	// Run cold-start CLI `-r` / `-f` script if supplied.

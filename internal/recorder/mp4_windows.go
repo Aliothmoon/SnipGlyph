@@ -304,16 +304,24 @@ func NewMP4Writer(outPath string, width, height, fps int, bitrate uint32, withAu
 			_ = mfSetUINT32(inAud, &mfMTAudioAvgBytesPerSecond, AudioSampleRate*AudioChannels*(AudioBits/8))
 
 			hrAdd, _, _ := syscall.SyscallN(vtblMethod(w.writerPtr, 3), uintptr(w.writerPtr), uintptr(outAud), uintptr(unsafe.Pointer(&w.audioStream)))
-			if int32(hrAdd) >= 0 {
-				hrSet, _, _ := syscall.SyscallN(vtblMethod(w.writerPtr, 4), uintptr(w.writerPtr), uintptr(w.audioStream), uintptr(inAud), 0)
-				if int32(hrSet) < 0 {
-					w.hasAudio = false
-				}
-			} else {
-				w.hasAudio = false
+			if int32(hrAdd) < 0 {
+				comRelease(outAud)
+				comRelease(inAud)
+				w.Abort()
+				return nil, fmt.Errorf("IMFSinkWriter::AddStream(AAC) failed: 0x%08x", uint32(hrAdd))
+			}
+			hrSet, _, _ := syscall.SyscallN(vtblMethod(w.writerPtr, 4), uintptr(w.writerPtr), uintptr(w.audioStream), uintptr(inAud), 0)
+			if int32(hrSet) < 0 {
+				comRelease(outAud)
+				comRelease(inAud)
+				w.Abort()
+				return nil, fmt.Errorf("IMFSinkWriter::SetInputMediaType(PCM) failed: 0x%08x", uint32(hrSet))
 			}
 		} else {
-			w.hasAudio = false
+			comRelease(outAud)
+			comRelease(inAud)
+			w.Abort()
+			return nil, fmt.Errorf("MFCreateMediaType(audio) failed: out=0x%08x in=0x%08x", uint32(hr1), uint32(hr2))
 		}
 		comRelease(outAud)
 		comRelease(inAud)
@@ -641,7 +649,10 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 
-		audioMix, _ := OpenAudioStreamMixer(archive.SystemAudioPath(), archive.MicAudioPath(), trimStart, trimEnd, edit)
+		audioMix, err := OpenAudioStreamMixer(archive.SystemAudioPath(), archive.MicAudioPath(), trimStart, trimEnd, edit)
+		if err != nil {
+			return fmt.Errorf("打开音轨混音器失败: %w", err)
+		}
 		if audioMix != nil {
 			defer audioMix.Close()
 		}
@@ -762,6 +773,10 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 					return err
 				}
 			}
+		}
+		if err := audioMix.Err(); err != nil {
+			w.Abort()
+			return err
 		}
 		if onProgress != nil {
 			onProgress(1.0)

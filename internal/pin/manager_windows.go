@@ -498,6 +498,15 @@ func (m *Manager) PinSelectedExplorerFiles() error {
 	if len(paths) == 0 {
 		return fmt.Errorf("未检测到资源管理器选中的文件")
 	}
+	return m.PinPathsAuto(paths)
+}
+
+// PinPathsAuto pins one or more local file paths, promoting a single static image
+// to an Image Pin or a single GIF/WebP/APNG to a Dynamic Pin before falling back to File Pin.
+func (m *Manager) PinPathsAuto(paths []string) error {
+	if len(paths) == 0 {
+		return fmt.Errorf("empty file list")
+	}
 	if len(paths) == 1 {
 		kind := AutoClassifyClipboard("", "", nil, paths)
 		if kind == KindImage {

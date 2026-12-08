@@ -5,6 +5,7 @@ package recorder
 import (
 	"fmt"
 	"image"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -253,13 +254,23 @@ func (s *LiveSession) recordLoop() {
 
 	if cfg0.Mode == ModeNormal && arch0 != nil {
 		if cfg0.RecordSystemAudio {
-			sysTrack = StartWASAPITrack(arch0.SystemAudioPath(), true)
+			sysTrack = StartWASAPITrackWithError(arch0.SystemAudioPath(), true, func(err error) {
+				slog.Warn("system audio capture failed", "err", err)
+				if s.cb.OnToast != nil {
+					s.cb.OnToast("系统音频录制异常（将继续录制画面）：" + err.Error())
+				}
+			})
 			arch0.mu.Lock()
 			arch0.Manifest.HasSysAudio = true
 			arch0.mu.Unlock()
 		}
 		if cfg0.RecordMic {
-			micTrack = StartWASAPITrack(arch0.MicAudioPath(), false)
+			micTrack = StartWASAPITrackWithError(arch0.MicAudioPath(), false, func(err error) {
+				slog.Warn("microphone audio capture failed", "err", err)
+				if s.cb.OnToast != nil {
+					s.cb.OnToast("麦克风录制异常（请检查设备）：" + err.Error())
+				}
+			})
 			arch0.mu.Lock()
 			arch0.Manifest.HasMicAudio = true
 			arch0.mu.Unlock()
@@ -451,10 +462,14 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 	}
 
 	if sysA != nil {
-		_ = sysA.Stop()
+		if err := sysA.Stop(); err != nil {
+			slog.Warn("system audio track finished with error", "err", err)
+		}
 	}
 	if micA != nil {
-		_ = micA.Stop()
+		if err := micA.Stop(); err != nil {
+			slog.Warn("microphone audio track finished with error", "err", err)
+		}
 	}
 	if inpR != nil && arch != nil {
 		evs := inpR.Stop()
@@ -615,13 +630,23 @@ func (s *LiveSession) restartRecording() {
 	)
 	if cfg.Mode == ModeNormal {
 		if cfg.RecordSystemAudio {
-			newSys = StartWASAPITrack(next.SystemAudioPath(), true)
+			newSys = StartWASAPITrackWithError(next.SystemAudioPath(), true, func(err error) {
+				slog.Warn("system audio capture failed", "err", err)
+				if s.cb.OnToast != nil {
+					s.cb.OnToast("系统音频录制异常（将继续录制画面）：" + err.Error())
+				}
+			})
 			next.mu.Lock()
 			next.Manifest.HasSysAudio = true
 			next.mu.Unlock()
 		}
 		if cfg.RecordMic {
-			newMic = StartWASAPITrack(next.MicAudioPath(), false)
+			newMic = StartWASAPITrackWithError(next.MicAudioPath(), false, func(err error) {
+				slog.Warn("microphone audio capture failed", "err", err)
+				if s.cb.OnToast != nil {
+					s.cb.OnToast("麦克风录制异常（请检查设备）：" + err.Error())
+				}
+			})
 			next.mu.Lock()
 			next.Manifest.HasMicAudio = true
 			next.mu.Unlock()

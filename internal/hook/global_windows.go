@@ -5,6 +5,7 @@ package hook
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -609,6 +610,42 @@ func SetExplorerContextMenu(enable bool, exePath string) error {
 		return err
 	}
 	defer ck.Close()
-	cmd := fmt.Sprintf(`"%s" -r "snipglyph.pinFromFiles(['%%1'])"`, absExe)
+	cmd, err := BuildExplorerContextMenuCommand(absExe)
+	if err != nil {
+		return err
+	}
 	return ck.SetStringValue("", cmd)
+}
+
+// BuildExplorerContextMenuCommand returns the safe Windows Explorer shell command
+// passing the selected file path as structured data via --pin-file (never interpolating into JS).
+func BuildExplorerContextMenuCommand(exePath string) (string, error) {
+	absExe, err := filepath.Abs(exePath)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`"%s" --pin-file "%%1"`, absExe), nil
+}
+
+// UpgradeExplorerContextMenuIfPresent rewrites legacy vulnerable -r JS shell commands
+// in HKCU if the user previously enabled the Explorer context menu.
+func UpgradeExplorerContextMenuIfPresent(exePath string) error {
+	const cmdKey = `Software\Classes\*\shell\SnipGlyphPin\command`
+	k, err := registry.OpenKey(registry.CURRENT_USER, cmdKey, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return nil // Not installed; nothing to upgrade.
+	}
+	defer k.Close()
+	cur, _, err := k.GetStringValue("")
+	if err != nil {
+		return nil
+	}
+	if strings.Contains(cur, "--pin-file") {
+		return nil
+	}
+	cmd, err := BuildExplorerContextMenuCommand(exePath)
+	if err != nil {
+		return err
+	}
+	return k.SetStringValue("", cmd)
 }

@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	_ "image/gif"
+	"log/slog"
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
@@ -2010,19 +2011,72 @@ func (v *WorkbenchView) exportSave() {
 		return
 	}
 	if path, ok, _ := save.ShowClassicSaveDialog("", fmt.Sprintf("workbench_%dx%d.png", caps.Width, caps.Height)); ok {
-		fmtKind := save.FormatFromExt(path)
-		if fmtKind == save.FormatJPG && !caps.CanJPG {
-			fmtKind = save.FormatPNG
+		finalPath, downgraded, err := writeExportFile(img, path, caps)
+		if err != nil {
+			slog.Error("stitch workbench export save failed", "path", path, "err", err)
+			if v.opts.OnToast != nil {
+				v.opts.OnToast("保存失败：" + err.Error())
+			}
+			return
 		}
-		if data, err := save.Encode(img, fmtKind, save.EncodeOptions{Quality: 92}); err == nil {
-			_ = os.WriteFile(path, data, 0o644)
-			v.doc.Dirty = false
-			if v.doc.CloseAfterExport && v.opts.OnRequestClose != nil {
-				ClearRecoveryState(v.opts.RecoveryDir)
-				v.opts.OnRequestClose()
+		v.doc.Dirty = false
+		if v.opts.OnToast != nil {
+			if downgraded {
+				v.opts.OnToast("尺寸超出 JPG 限制，已自动保存为 PNG：" + filepath.Base(finalPath))
+			} else {
+				v.opts.OnToast("已保存：" + filepath.Base(finalPath))
 			}
 		}
+		if v.doc.CloseAfterExport && v.opts.OnRequestClose != nil {
+			ClearRecoveryState(v.opts.RecoveryDir)
+			v.opts.OnRequestClose()
+		}
 	}
+}
+
+// writeExportFile encodes and atomically writes img to path. When the target format is JPG
+// but caps.CanJPG is false, it downgrades to PNG and updates the filename extension to .png
+// so the extension always matches the encoded file contents.
+func writeExportFile(img *image.NRGBA, path string, caps ExportCapabilities) (finalPath string, downgraded bool, err error) {
+	if img == nil {
+		return "", false, fmt.Errorf("导出图像为空")
+	}
+	fmtKind := save.FormatFromExt(path)
+	finalPath = path
+	if fmtKind == save.FormatJPG && !caps.CanJPG {
+		fmtKind = save.FormatPNG
+		ext := filepath.Ext(finalPath)
+		if ext != "" {
+			finalPath = strings.TrimSuffix(finalPath, ext) + ".png"
+		} else {
+			finalPath += ".png"
+		}
+		downgraded = true
+	}
+	data, err := save.Encode(img, fmtKind, save.EncodeOptions{Quality: 92})
+	if err != nil {
+		return finalPath, downgraded, fmt.Errorf("图像编码失败: %w", err)
+	}
+	dir := filepath.Dir(finalPath)
+	tmp, err := os.CreateTemp(dir, ".snipglyph_stitch_*.tmp")
+	if err != nil {
+		return finalPath, downgraded, fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return finalPath, downgraded, fmt.Errorf("写入文件失败: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return finalPath, downgraded, fmt.Errorf("刷新文件失败: %w", err)
+	}
+	if err := os.Rename(tmpName, finalPath); err != nil {
+		_ = os.Remove(tmpName)
+		return finalPath, downgraded, fmt.Errorf("保存文件失败: %w", err)
+	}
+	return finalPath, downgraded, nil
 }
 
 // Render draws the 3-pane Image Workbench (Left Layer List | Center Modification Toolbar + Live Canvas | Right Inspector).
