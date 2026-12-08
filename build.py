@@ -202,14 +202,14 @@ def ensure_zig_shims(
 
     # Content-addressed stamp ensures updated shim templates automatically overwrite stale
     # binaries both on local developer machines (F:\Environment\zig\zcc.exe) and on CI cache hits.
-    # On CI (--export-github-env), ZIG_EXE is exported in the environment and read dynamically
-    # by the shim via GetEnvironmentVariableW(L"ZIG_EXE"), so omit zig_exe path from the stamp.
+    # Keep stamp_payload identical between `--setup-only --export-github-env` and subsequent
+    # `build.py` invocations (zig_exe is pinned to a fixed path both locally and on CI).
     stamp_payload = json.dumps(
         {
             "win32": WIN32_SHIM_C_TEMPLATE,
             "posix_cc": POSIX_CC_SHIM_TEMPLATE,
             "posix_tool": POSIX_TOOL_SHIM_TEMPLATE,
-            "zig_exe": "" if export_github_env else str(zig_exe),
+            "zig_exe": str(zig_exe),
             "specs": specs,
         },
         sort_keys=True,

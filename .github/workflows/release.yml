@@ -41,9 +41,37 @@ jobs:
         shell: bash
         run: python build.py --parse-tag "${{ github.event.inputs.tag || github.ref_name }}"
 
-      # Layer 1 & 2: Unified deterministic Zig compiler + CGO shims + precompiled MinGW-w64 CRT cache.
-      # Keeping zig.exe & zig/lib at a fixed physical path (instead of mlugg/setup-zig's per-run random
-      # UUID directory) preserves 100% of Zig's global-cache CRT manifests across CI & Release runs.
+      # Layer 1: Setup Go & restore warm GOCACHE BEFORE exporting CC=zcc.exe so actions/setup-go's
+      # diagnostic `go env` finishes in ~2s instead of probing linker flags against an empty GOCACHE (~84s).
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Resolve Go cache directories
+        id: go-dirs
+        shell: bash
+        run: |
+          python -c '
+          import os, subprocess
+          mod = subprocess.check_output(["go", "env", "GOMODCACHE"], text=True).strip()
+          bld = subprocess.check_output(["go", "env", "GOCACHE"], text=True).strip()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"gomodcache={mod}\ngocache={bld}\n")
+          '
+
+      - name: Restore Go module & CGO build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.go-dirs.outputs.gomodcache }}
+            ${{ steps.go-dirs.outputs.gocache }}
+          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
+
+      # Layer 2: Unified deterministic Zig compiler + CGO shims + precompiled MinGW-w64 CRT cache (shared with CI).
       - name: Restore Zig toolchain, CGO shims & MinGW CRT cache
         id: zig-toolchain-cache
         uses: actions/cache@v4
@@ -106,35 +134,6 @@ jobs:
         if: steps.native-lib-cache.outputs.cache-hit != 'true'
         shell: bash
         run: python build.py --rebuild-native --native-only
-
-      # Layer 5: Go SDK + shared GOMODCACHE & GOCACHE (reuses warm CI cache)
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Resolve Go cache directories
-        id: go-dirs
-        shell: bash
-        run: |
-          python -c '
-          import os, subprocess
-          mod = subprocess.check_output(["go", "env", "GOMODCACHE"], text=True).strip()
-          bld = subprocess.check_output(["go", "env", "GOCACHE"], text=True).strip()
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              f.write(f"gomodcache={mod}\ngocache={bld}\n")
-          '
-
-      - name: Restore Go module & CGO build cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ${{ steps.go-dirs.outputs.gomodcache }}
-            ${{ steps.go-dirs.outputs.gocache }}
-          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}
-          restore-keys: |
-            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
 
       - name: Run quality gate (go vet & unit tests)
         shell: bash

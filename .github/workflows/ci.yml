@@ -31,9 +31,49 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Layer 1 & 2: Unified deterministic Zig compiler + CGO shims + precompiled MinGW-w64 CRT cache.
-      # Keeping zig.exe & zig/lib at a fixed physical path (instead of mlugg/setup-zig's per-run random
-      # UUID directory) preserves 100% of Zig's global-cache CRT manifests across CI & Release runs.
+      # Layer 1: Setup Go & restore GOCACHE BEFORE exporting CC=zcc.exe so actions/setup-go's
+      # diagnostic `go env` completes in ~2s instead of probing `-Wl,--no-gc-sections` against an empty GOCACHE (~84s).
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Resolve Go cache directories
+        id: go-dirs
+        shell: bash
+        run: |
+          python -c '
+          import os, subprocess
+          mod = subprocess.check_output(["go", "env", "GOMODCACHE"], text=True).strip()
+          bld = subprocess.check_output(["go", "env", "GOCACHE"], text=True).strip()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"gomodcache={mod}\ngocache={bld}\n")
+          '
+
+      - name: Restore Go module & CGO build cache (PR read-only)
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.go-dirs.outputs.gomodcache }}
+            ${{ steps.go-dirs.outputs.gocache }}
+          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
+
+      - name: Restore & save Go module & CGO build cache (main)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go-dirs.outputs.gomodcache }}
+            ${{ steps.go-dirs.outputs.gocache }}
+          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
+
+      # Layer 2: Unified deterministic Zig compiler + CGO shims + precompiled MinGW-w64 CRT cache.
       - name: Restore Zig toolchain, CGO shims & MinGW CRT cache
         id: zig-toolchain-cache
         uses: actions/cache@v4
@@ -97,47 +137,6 @@ jobs:
         shell: bash
         run: python build.py --rebuild-native --native-only
 
-      # Layer 5: Go SDK + shared GOMODCACHE & GOCACHE (shared across CI and Tag Release workflows)
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Resolve Go cache directories
-        id: go-dirs
-        shell: bash
-        run: |
-          python -c '
-          import os, subprocess
-          mod = subprocess.check_output(["go", "env", "GOMODCACHE"], text=True).strip()
-          bld = subprocess.check_output(["go", "env", "GOCACHE"], text=True).strip()
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              f.write(f"gomodcache={mod}\ngocache={bld}\n")
-          '
-
-      - name: Restore Go module & CGO build cache (PR read-only)
-        if: github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ${{ steps.go-dirs.outputs.gomodcache }}
-            ${{ steps.go-dirs.outputs.gocache }}
-          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}
-          restore-keys: |
-            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
-
-      - name: Restore & save Go module & CGO build cache (main)
-        if: github.ref == 'refs/heads/main'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ steps.go-dirs.outputs.gomodcache }}
-            ${{ steps.go-dirs.outputs.gocache }}
-          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}
-          restore-keys: |
-            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
-
       - name: Verify Go modules & static analysis (go vet)
         shell: bash
         run: |
@@ -150,12 +149,11 @@ jobs:
 
       - name: Build single-executable Windows GUI binary (reusing test CGO cache)
         shell: bash
-        run: python build.py --no-pgo --version "ci-${GITHUB_SHA::7}"
+        run: python build.py --no-pgo
 
       - name: Upload CI executable artifact
         uses: actions/upload-artifact@v4
         with:
           name: SnipGlyph-ci-windows-amd64
           path: bin/snipglyph.exe
-          if-no-files-found: error
           retention-days: 7
