@@ -5,6 +5,7 @@ package ui
 import (
 	"context"
 	"image"
+	"strings"
 	"time"
 
 	"SnipGlyph/internal/cliphist"
@@ -30,6 +31,7 @@ const (
 	PageHistory
 	PageTranslate
 	PageStitch
+	PageFormula
 	PageSettings
 )
 
@@ -62,6 +64,9 @@ type WorkspaceOptions struct {
 	TranslateText              func(ctx context.Context, text string, engine int) (direction, translated string, err error)
 	TriggerScreenshotOCR       func()
 	TriggerScreenshotTranslate func()
+	TriggerScreenshotFormula   func()
+	RecognizeFormulaImage      func(ctx context.Context, img *image.NRGBA) ([]string, error)
+	OnPinFormula               func(latex string)
 
 	// Settings
 	CurrentConfig   func() config.Config
@@ -108,8 +113,9 @@ type Workspace struct {
 	clipP   *clipPage
 	histP   *historyPage
 	transP  *translatePage
-	stitchP *stitchPage
-	setP    *settingsPage
+	stitchP  *stitchPage
+	formulaP *formulaPage
+	setP     *settingsPage
 
 	// Shell motion & mode state
 	navWidthAnim motion.FloatTween
@@ -192,6 +198,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		{Icon: icons.History, Label: tr.NavHistory},
 		{Icon: icons.Translate, Label: tr.NavTranslate},
 		{Icon: icons.Image, Label: tr.NavWorkbench},
+		{Icon: icons.Formula, Label: tr.NavFormula},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	})
 	ws.nav.OnSelect = func(i int) { ws.SelectPage(Page(i)) }
@@ -234,6 +241,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	ws.histP = newHistoryPage(ws)
 	ws.transP = newTranslatePage(ws)
 	ws.stitchP = newStitchPage(ws)
+	ws.formulaP = newFormulaPage(ws)
 	ws.setP = newSettingsPage(ws)
 
 	ws.unsub = theme.Subscribe(func(t *theme.Theme) {
@@ -326,6 +334,9 @@ func (ws *Workspace) SelectPage(p Page) {
 		ws.transP.source.Focus(ws.win, true, th.ReducedMotion)
 	case PageStitch:
 		ws.search.Focus(ws.win, false, true)
+	case PageFormula:
+		ws.search.Focus(ws.win, false, true)
+		ws.formulaP.latexEd.Focus(ws.win, true, th.ReducedMotion)
 	case PageSettings:
 		ws.search.Focus(ws.win, false, true)
 		ws.setP.reloadFromConfig()
@@ -448,6 +459,28 @@ func (ws *Workspace) OpenStitchImages(imgs...*image.NRGBA) {
 	ws.OpenPage(PageStitch)
 }
 
+// OpenInFormula opens the Workspace on the Formula Workbench prefilled with optional LaTeX.
+func (ws *Workspace) OpenInFormula(latex string) {
+	if ws.disposed {
+		return
+	}
+	ws.OpenPage(PageFormula)
+	if strings.TrimSpace(latex) != "" && ws.formulaP != nil {
+		ws.formulaP.LoadFormulas([]string{latex})
+	}
+}
+
+// OpenFormulaImage opens the Workspace on the Formula Workbench and starts recognizing img.
+func (ws *Workspace) OpenFormulaImage(img *image.NRGBA, sourceLabel string) {
+	if ws.disposed {
+		return
+	}
+	ws.OpenPage(PageFormula)
+	if img != nil && ws.formulaP != nil {
+		ws.formulaP.RecognizeImage(img, sourceLabel)
+	}
+}
+
 // OpenImageViewer launches SnipGlyph's built-in Image Viewer wired to Pin, Annotate, Save, Workbench, and BBox callbacks.
 func (ws *Workspace) OpenImageViewer(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int) {
 	if ws.disposed {
@@ -514,6 +547,7 @@ func (ws *Workspace) hideMode(immediate bool) {
 	ws.clipP.previewEd.Focus(ws.win, false, true)
 	ws.clipP.trResultEd.Focus(ws.win, false, true)
 	ws.transP.source.Focus(ws.win, false, true)
+	ws.formulaP.latexEd.Focus(ws.win, false, true)
 	ws.quickMode = false
 	if immediate {
 		ws.win.Hide()
@@ -577,6 +611,7 @@ func (ws *Workspace) ReloadLabels() {
 		{Icon: icons.History, Label: tr.NavHistory},
 		{Icon: icons.Translate, Label: tr.NavTranslate},
 		{Icon: icons.Image, Label: tr.NavWorkbench},
+		{Icon: icons.Formula, Label: tr.NavFormula},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	}
 	ws.clipP.reloadLabels()
@@ -600,6 +635,7 @@ func (ws *Workspace) Dispose() {
 	ws.histP.close()
 	ws.transP.close()
 	ws.stitchP.close()
+	ws.formulaP.close()
 	ws.setP.close()
 	if ws.win != nil {
 		ws.win.Close()
@@ -678,6 +714,8 @@ func (ws *Workspace) layout(w, h float32) {
 		ws.transP.layout(ws.pageR)
 	case PageStitch:
 		ws.stitchP.layout(ws.pageR)
+	case PageFormula:
+		ws.formulaP.layout(ws.pageR)
 	case PageSettings:
 		ws.setP.layout(ws.pageR)
 	}
@@ -754,6 +792,9 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 				ws.SelectPage(PageStitch)
 				return
 			case '5':
+				ws.SelectPage(PageFormula)
+				return
+			case '6':
 				ws.SelectPage(PageSettings)
 				return
 			case 'F':
@@ -829,6 +870,8 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		pc, pd = ws.transP.handleEvent(ev, th)
 	case PageStitch:
 		pc, pd = ws.stitchP.handleEvent(ev, th)
+	case PageFormula:
+		pc, pd = ws.formulaP.handleEvent(ev, th)
 	case PageSettings:
 		pc, pd = ws.setP.handleEvent(ev, th)
 	}
@@ -898,6 +941,10 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		if ws.stitchP.draw(c, th, now) {
 			keep = true
 		}
+	case PageFormula:
+		if ws.formulaP.draw(c, th, now) {
+			keep = true
+		}
 	case PageSettings:
 		if ws.setP.draw(c, th, now) {
 			keep = true
@@ -919,6 +966,8 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		hint, count, isErr = ws.transP.statusSummary()
 	case PageStitch:
 		hint, count, isErr = ws.stitchP.statusSummary()
+	case PageFormula:
+		hint, count, isErr = ws.formulaP.statusSummary()
 	case PageSettings:
 		hint, count, isErr = ws.setP.statusSummary()
 	}

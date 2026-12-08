@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -769,13 +770,75 @@ func (a *App) recogCallbacks() recog.CommonCallbacks {
 			ui.Do(func() {
 				if kind == "translate" || kind == "ocr" {
 					a.openWorkspaceTranslate(payload, "")
+				} else if kind == "formula" {
+					a.openWorkspaceFormula(payload)
 				} else if img != nil {
 					a.openStitchImages(img)
 				}
 			})
 		},
+		OnPinFormula: func(latex string) {
+			if a.pinMgr != nil && latex != "" {
+				ui.Do(func() { _ = a.pinMgr.PinFormula(latex) })
+			}
+		},
 		OnToast: func(msg string) { toast.Show(msg, image.Rectangle{}) },
 	}
+}
+
+func (a *App) openWorkspaceFormula(latex string) {
+	if err := a.ensureWorkspace(); err != nil || a.workspace == nil {
+		return
+	}
+	a.workspace.OpenInFormula(latex)
+}
+
+func (a *App) recognizeFormulaStrings(ctx context.Context, img *image.NRGBA) ([]string, error) {
+	client := a.buildAIClient()
+	if client == nil {
+		return nil, fmt.Errorf("请先在 设置 → AI 服务 中配置多模态模型")
+	}
+	items, err := client.RecognizeFormulas(ctx, img)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if s := strings.TrimSpace(it.LaTeX); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func (a *App) screenshotFormulaToWorkspace() {
+	if !a.busy.CompareAndSwap(false, true) {
+		return
+	}
+	defer a.busy.Store(false)
+
+	if a.floatBall != nil {
+		a.floatBall.SetCaptureActive(true)
+		defer a.floatBall.SetCaptureActive(false)
+	}
+	a.prepareDesktopForCapture()
+
+	shot, err := capture.Select(ui.Context())
+	if err != nil {
+		ui.Do(func() {
+			if a.workspace != nil {
+				a.workspace.OpenPage(ui.PageFormula)
+			}
+		})
+		return
+	}
+	b := shot.Bounds
+	im := capture.BGRAToNRGBA(shot.Pix, b.Dx(), b.Dy(), false)
+	ui.Do(func() {
+		if a.ensureWorkspace() == nil && a.workspace != nil {
+			a.workspace.OpenFormulaImage(im, fmt.Sprintf("截图 %d×%d", b.Dx(), b.Dy()))
+		}
+	})
 }
 
 // ---------- script.Host Implementation (All ~36 snipglyph.* JS APIs) ----------

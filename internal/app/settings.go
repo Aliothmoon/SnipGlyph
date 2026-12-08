@@ -69,6 +69,13 @@ func (a *App) ensureWorkspace() error {
 		TranslateText:              a.translateWorkspace,
 		TriggerScreenshotOCR:       func() { a.trigger(ScreenshotOCR) },
 		TriggerScreenshotTranslate: func() { a.trigger(ScreenshotTranslate) },
+		TriggerScreenshotFormula:   func() { go a.screenshotFormulaToWorkspace() },
+		RecognizeFormulaImage:      a.recognizeFormulaStrings,
+		OnPinFormula: func(latex string) {
+			if a.pinMgr != nil {
+				ui.Do(func() { _ = a.pinMgr.PinFormula(latex) })
+			}
+		},
 
 		CurrentConfig: func() config.Config { return a.cfg },
 		AutostartStatus: func() bool {

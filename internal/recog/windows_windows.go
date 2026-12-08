@@ -33,6 +33,7 @@ import (
 // CommonCallbacks wires all recognition windows to SnipGlyph's unified Workspace & Toast system.
 type CommonCallbacks struct {
 	OnHandoffToWorkspace func(kind string, payload string, img *image.NRGBA)
+	OnPinFormula         func(latex string)
 	OnToast              func(msg string)
 }
 
@@ -1316,30 +1317,82 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*host.Window, error) {
 	th := theme.Current()
 	var (
-		mu         sync.Mutex
-		win        *host.Window
-		topMost    = false
-		tb         = newRecogTitleBar("SnipGlyph 公式识别", icons.Formula, &win, &topMost)
-		formulas   []ai.FormulaItem
-		activeIdx  = 0
-		delim      = DelimDollar
-		loading    = true
-		status     = "正在识别数学公式..."
-		previewBmp *com.ID2D1Bitmap1
-		dirty      bool
-		scrollY    float32
-		maxScroll  float32
-		hits       []hitBtn
-		hot        string
+		mu          sync.Mutex
+		win         *host.Window
+		topMost     = false
+		tb          = newRecogTitleBar("SnipGlyph 公式识别与编辑", icons.Formula, &win, &topMost)
+		formulas    []ai.FormulaItem
+		activeIdx   = 0
+		delim       = DelimDollar
+		displayMode = true
+		loading     = true
+		status      = "正在识别数学公式..."
+		parseHint   string
+		previewBmp  *com.ID2D1Bitmap1
+		lastDark    = th.Dark
+		dirty       bool
+		syncingEd   bool
+		scrollY     float32
+		maxScroll   float32
+		hits        []hitBtn
+		hot         string
 	)
-	wDIP, hDIP := rememberedSize("formula", 900, 540)
+
+	latexEd := text.New(text.Config{
+		Placeholder: "在此编辑或输入 LaTeX 公式代码，上方实时预览渲染…",
+		Multiline:   true,
+		Monospace:   true,
+		FontSize:    13,
+		OnChange: func(val string) {
+			if syncingEd {
+				return
+			}
+			mu.Lock()
+			if len(formulas) == 0 {
+				formulas = []ai.FormulaItem{{LaTeX: val, Display: displayMode}}
+				activeIdx = 0
+			} else if activeIdx >= 0 && activeIdx < len(formulas) {
+				formulas[activeIdx].LaTeX = val
+			}
+			dirty = true
+			mu.Unlock()
+			if win != nil && !win.Closed() {
+				win.Invalidate()
+			}
+		},
+	})
+
+	syncEditorToActive := func() {
+		mu.Lock()
+		var cur string
+		if activeIdx >= 0 && activeIdx < len(formulas) {
+			cur = formulas[activeIdx].LaTeX
+		}
+		mu.Unlock()
+		syncingEd = true
+		latexEd.SetText(cur)
+		syncingEd = false
+	}
+
+	setStatusAsync := func(msg string) {
+		host.Post(func() {
+			mu.Lock()
+			status = msg
+			mu.Unlock()
+			if win != nil && !win.Closed() {
+				win.Invalidate()
+			}
+		})
+	}
+
+	wDIP, hDIP := rememberedSize("formula", 940, 560)
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:        "SnipGlyph 公式识别",
+		Title:        "SnipGlyph 公式识别与编辑",
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
 		MinWidthDIP:  780,
-		MinHeightDIP: 380,
+		MinHeightDIP: 400,
 		Resizable:    true,
 		Maximizable:  true,
 		Frameless:    true,
@@ -1358,19 +1411,28 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 			anim := tb.Draw(c, th, now)
 
 			mu.Lock()
+			if th.Dark != lastDark {
+				lastDark = th.Dark
+				dirty = true
+			}
 			busy := loading
 			st := status
+			pHint := parseHint
 			list := append([]ai.FormulaItem(nil), formulas...)
 			idx := activeIdx
 			dl := delim
+			disp := displayMode
 			needRender := dirty
 			dirty = false
 			mu.Unlock()
 
 			var curLatex string
 			if idx >= 0 && idx < len(list) {
-				curLatex = list[idx].LaTeX
+				curLatex = strings.TrimSpace(list[idx].LaTeX)
+			} else {
+				curLatex = strings.TrimSpace(latexEd.Text())
 			}
+
 			barY := tb.Height + 6
 			hits = hits[:0]
 			addBtn := func(id string, i int, r gfx.Rect, lbl string, active, primary bool) {
@@ -1378,31 +1440,60 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 				widget.DrawPillButton(c, th, r, lbl, icons.None, hot == fmt.Sprintf("%s:%d", id, i), active, primary, false, false)
 			}
 
-			addBtn("delim", 0, gfx.Rect{X: 12, Y: barY, W: 118, H: 28}, "定界: "+DelimiterLabels[dl%7], true, false)
-			addBtn("cp_latex", 0, gfx.Rect{X: 136, Y: barY, W: 64, H: 28}, "LaTeX", false, true)
-			addBtn("cp_plain", 0, gfx.Rect{X: 206, Y: barY, W: 58, H: 28}, "纯文本", false, false)
-			addBtn("cp_img", 0, gfx.Rect{X: 270, Y: barY, W: 52, H: 28}, "图像", false, false)
-			addBtn("cp_mml", 0, gfx.Rect{X: 328, Y: barY, W: 64, H: 28}, "MathML", false, false)
-			addBtn("cp_am", 0, gfx.Rect{X: 398, Y: barY, W: 76, H: 28}, "AsciiMath", false, false)
-			addBtn("cp_typst", 0, gfx.Rect{X: 480, Y: barY, W: 56, H: 28}, "Typst", false, false)
-			addBtn("cp_omml", 0, gfx.Rect{X: 542, Y: barY, W: 76, H: 28}, "Word OMML", false, false)
-			addBtn("exp_docx", 0, gfx.Rect{X: w - 166, Y: barY, W: 76, H: 28}, "存 DOCX", false, false)
-			addBtn("exp_svg", 0, gfx.Rect{X: w - 84, Y: barY, W: 72, H: 28}, "存 SVG", false, false)
+			bx := float32(12)
+			place := func(id string, bw float32, lbl string, active, primary bool) {
+				addBtn(id, 0, gfx.Rect{X: bx, Y: barY, W: bw, H: 28}, lbl, active, primary)
+				bx += bw + 5
+			}
+			modeLbl := "行间"
+			if !disp {
+				modeLbl = "行内"
+			}
+			place("mode", 48, modeLbl, disp, false)
+			place("delim", 108, "定界: "+DelimiterLabels[dl%7], true, false)
+			place("cp_latex", 62, "LaTeX", false, true)
+			place("cp_img", 50, "图像", false, false)
+			place("cp_mml", 62, "MathML", false, false)
+			place("cp_omml", 74, "Word OMML", false, false)
+			place("cp_typst", 54, "Typst", false, false)
+			place("cp_am", 72, "AsciiMath", false, false)
+			place("cp_plain", 54, "纯文本", false, false)
 
-			paneY := barY + 38
-			paneH := max(140, h-paneY-28)
-			listR := gfx.Rect{X: 12, Y: paneY, W: 180, H: paneH}
-			prevR := gfx.Rect{X: 202, Y: paneY, W: w - 214, H: (paneH - 10) * 0.56}
-			srcR := gfx.Rect{X: 202, Y: prevR.Bottom() + 10, W: w - 214, H: paneH - prevR.H - 10}
+			rx := w - 12
+			placeRight := func(id string, bw float32, lbl string) {
+				if rx-bw < bx+4 {
+					return
+				}
+				rx -= bw
+				addBtn(id, 0, gfx.Rect{X: rx, Y: barY, W: bw, H: 28}, lbl, false, false)
+				rx -= 5
+			}
+			placeRight("exp_svg", 64, "存 SVG")
+			placeRight("exp_docx", 70, "存 DOCX")
+			if cb.OnPinFormula != nil {
+				placeRight("pin_fml", 52, "贴图")
+			}
+			if cb.OnHandoffToWorkspace != nil {
+				placeRight("to_ws", 68, "转工作台")
+			}
+
+			paneY := barY + 36
+			paneH := max(150, h-paneY-28)
+			listR := gfx.Rect{X: 12, Y: paneY, W: 164, H: paneH}
+			prevR := gfx.Rect{X: 186, Y: paneY, W: w - 198, H: (paneH - 10) * 0.48}
+			srcR := gfx.Rect{X: 186, Y: prevR.Bottom() + 10, W: w - 198, H: paneH - prevR.H - 10}
 
 			c.FillRoundedRect(listR, 8, pal.Layer)
 			c.StrokeRoundedRect(listR, 8, pal.Stroke, 1)
-			maxScroll = max(0, float32(len(list))*32-(listR.H-16))
+			addBtn("add_fml", 0, gfx.Rect{X: listR.X + 8, Y: listR.Y + 8, W: listR.W - 16, H: 26}, "+ 新建公式", false, false)
+
+			listClip := gfx.Rect{X: listR.X + 2, Y: listR.Y + 40, W: listR.W - 4, H: max(24, listR.H-46)}
+			maxScroll = max(0, float32(len(list))*32-listClip.H)
 			scrollY = clampScroll(scrollY, 0, maxScroll)
-			c.PushClip(gfx.Rect{X: listR.X + 2, Y: listR.Y + 4, W: listR.W - 4, H: listR.H - 8})
+			c.PushClip(listClip)
 			for i := range list {
-				ry := listR.Y + 8 + float32(i)*32 - scrollY
-				if ry+28 < listR.Y || ry > listR.Bottom() {
+				ry := listClip.Y + float32(i)*32 - scrollY
+				if ry+28 < listClip.Y || ry > listClip.Bottom() {
 					continue
 				}
 				rr := gfx.Rect{X: listR.X + 8, Y: ry, W: listR.W - 16, H: 28}
@@ -1414,18 +1505,31 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 			c.StrokeRoundedRect(prevR, 8, pal.Stroke, 1)
 			if busy {
 				c.DrawText(st, prevR, gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
-			} else if curLatex != "" && native.Available() {
+			} else if curLatex == "" {
+				com.Release(&previewBmp)
+				c.DrawText("在下方输入框编辑或粘贴 LaTeX 公式，实时渲染预览", prevR.Inset(16, 16),
+					gfx.TextStyle{Family: th.FontSans, Size: 12.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink3)
+			} else if native.Available() {
 				if needRender || previewBmp == nil {
 					col := uint32(0x111827FF)
 					if th.Dark {
 						col = 0xF8FAFCFF
 					}
 					dpiSc := max(float32(1.0), float32(win.DPI())/96.0)
-					if bgra, err := native.MathToBGRA(curLatex, true, 36, 1.5*dpiSc, col); err == nil {
+					if bgra, rErr := native.MathToBGRA(curLatex, disp, 36, 1.5*dpiSc, col); rErr == nil && bgra.Width > 0 && bgra.Height > 0 {
 						com.Release(&previewBmp)
-						if bmp, err := win.Surface().NewBitmapFromPremulBGRA(bgra.Width, bgra.Height, bgra.Pix); err == nil {
+						if bmp, bErr := win.Surface().NewBitmapFromPremulBGRA(bgra.Width, bgra.Height, bgra.Pix); bErr == nil {
 							previewBmp = bmp
 						}
+						mu.Lock()
+						parseHint = ""
+						pHint = ""
+						mu.Unlock()
+					} else if rErr != nil {
+						mu.Lock()
+						parseHint = "语法未闭合，暂保留上次有效预览"
+						pHint = parseHint
+						mu.Unlock()
 					}
 				}
 				if previewBmp != nil {
@@ -1441,13 +1545,23 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 				}
 			}
 
+			// Editable LaTeX code card
 			c.FillRoundedRect(srcR, 8, pal.Layer)
 			c.StrokeRoundedRect(srcR, 8, pal.Stroke, 1)
-			c.DrawText(WrapFormula(curLatex, dl), gfx.Rect{X: srcR.X + 12, Y: srcR.Y + 10, W: srcR.W - 24, H: srcR.H - 20},
-				gfx.TextStyle{Family: th.FontMono, Size: 12.5, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear, Wrap: true}, pal.Ink)
+			hdrTxt := fmt.Sprintf("LaTeX 源码编辑  (复制包裹预览: %s)", DelimiterLabels[dl%7])
+			c.DrawText(hdrTxt, gfx.Rect{X: srcR.X + 12, Y: srcR.Y + 4, W: srcR.W - 24, H: 20},
+				gfx.TextStyle{Family: th.FontSans, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink3)
+			latexEd.SetBounds(gfx.Rect{X: srcR.X + 8, Y: srcR.Y + 26, W: max(80, srcR.W-16), H: max(48, srcR.H-34)})
+			if latexEd.Draw(c, th, now) {
+				anim = true
+			}
 
-			c.DrawText(st, gfx.Rect{X: 16, Y: h - 22, W: w - 32, H: 18},
-				gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
+			footMsg := st
+			if pHint != "" {
+				footMsg = st + "  ·  " + pHint
+			}
+			c.DrawText(footMsg, gfx.Rect{X: 16, Y: h - 24, W: w - 32, H: 20},
+				gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
 			return anim
 		},
 		OnEvent: func(ev host.Event) {
@@ -1460,9 +1574,21 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 					return
 				}
 			}
+			if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && !latexEd.Bounds().Contains(ev.X, ev.Y) {
+				latexEd.Focus(win, false, curTh.ReducedMotion)
+			}
+			if c, d := latexEd.HandleEvent(win, ev, curTh); c || d {
+				if d {
+					win.Invalidate()
+				}
+				if c {
+					return
+				}
+			}
+
 			switch ev.Kind {
 			case host.EventMouseWheel:
-				if maxScroll > 0 {
+				if maxScroll > 0 && ev.X < 180 {
 					old := scrollY
 					scrollY = clampScroll(scrollY, wheelStepDIP(ev.WheelDelta), maxScroll)
 					if scrollY != old {
@@ -1480,7 +1606,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 				}
 				if hot != "" {
 					win.SetCursor(host.CursorHand)
-				} else {
+				} else if !latexEd.Bounds().Contains(ev.X, ev.Y) {
 					win.SetCursor(host.CursorArrow)
 				}
 				if hot != old {
@@ -1489,83 +1615,147 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 			case host.EventMouseDown:
 				if ev.Button == host.ButtonLeft {
 					for _, b := range hits {
-						if b.rect.Contains(ev.X, ev.Y) {
-							mu.Lock()
-							var cur string
-							if activeIdx >= 0 && activeIdx < len(formulas) {
-								cur = formulas[activeIdx].LaTeX
-							}
-							dl := delim
-							switch b.id {
-							case "sel":
-								activeIdx = b.idx
-								dirty = true
-							case "delim":
-								delim = (delim + 1) % 7
-							case "cp_latex":
-								_ = winclip.SetText(context.Background(), WrapFormula(cur, dl), winclip.WriteOptions{})
-								status = "已复制 LaTeX"
-							case "cp_plain":
-								_ = winclip.SetText(context.Background(), LaTeXToPlainText(cur), winclip.WriteOptions{})
-								status = "已复制纯文本公式"
-							case "cp_img":
-								if bgra, err := native.MathToBGRA(cur, true, 48, 2.0, 0x111111FF); err == nil {
-									im := capture.BGRAToNRGBA(bgra.Pix, bgra.Width, bgra.Height, false)
-									_ = winclip.SetImage(context.Background(), im, true)
-									status = "已复制公式图像"
-								}
-							case "cp_mml":
-								if s, err := native.ConvertMath(cur, native.MathML, true); err == nil {
-									_ = winclip.SetText(context.Background(), s, winclip.WriteOptions{})
-									status = "已复制 MathML"
-								}
-							case "cp_am":
-								if s, err := native.ConvertMath(cur, native.AsciiMath, true); err == nil {
-									_ = winclip.SetText(context.Background(), s, winclip.WriteOptions{})
-									status = "已复制 AsciiMath"
-								}
-							case "cp_typst":
-								if s, err := native.ConvertMath(cur, native.MathTypst, true); err == nil {
-									_ = winclip.SetText(context.Background(), s, winclip.WriteOptions{})
-									status = "已复制 Typst"
-								}
-							case "cp_omml":
-								if s, err := native.ConvertMath(cur, native.MathOMML, true); err == nil {
-									_ = winclip.SetText(context.Background(), s, winclip.WriteOptions{})
-									status = "已复制 Word OMML"
-								}
-							case "exp_docx":
-								mu.Unlock()
-								if omml, err := native.ConvertMath(cur, native.MathOMML, true); err == nil {
-									if docx, err := pin.BuildDOCXWithOMML(omml); err == nil {
-										if p, ok, _ := save.ShowClassicSaveDialog("", "formula.docx"); ok {
-											_ = os.WriteFile(p, docx, 0o644)
-										}
-									}
-								}
-								return
-							case "exp_svg":
-								mu.Unlock()
-								if svg, err := native.MathToSVG(cur, true, 36, 0x111111FF); err == nil {
-									if p, ok, _ := save.ShowClassicSaveDialog("", "formula.svg"); ok {
-										_ = os.WriteFile(p, []byte(svg), 0o644)
-									}
-								}
-								return
-							}
+						if !b.rect.Contains(ev.X, ev.Y) {
+							continue
+						}
+						mu.Lock()
+						cur := strings.TrimSpace(latexEd.Text())
+						if cur == "" && activeIdx >= 0 && activeIdx < len(formulas) {
+							cur = strings.TrimSpace(formulas[activeIdx].LaTeX)
+						}
+						dl := delim
+						disp := displayMode
+						switch b.id {
+						case "add_fml":
+							formulas = append(formulas, ai.FormulaItem{LaTeX: "", Display: disp})
+							activeIdx = len(formulas) - 1
+							dirty = true
+							status = fmt.Sprintf("新建公式 #%d", activeIdx+1)
 							mu.Unlock()
+							syncEditorToActive()
+							latexEd.Focus(win, true, curTh.ReducedMotion)
 							win.Invalidate()
 							return
+						case "sel":
+							activeIdx = b.idx
+							dirty = true
+							parseHint = ""
+							mu.Unlock()
+							syncEditorToActive()
+							win.Invalidate()
+							return
+						case "mode":
+							displayMode = !displayMode
+							dirty = true
+						case "delim":
+							delim = (delim + 1) % 7
+						case "cp_latex":
+							wrapped := WrapFormula(cur, dl)
+							go func() {
+								if winclip.SetText(context.Background(), wrapped, winclip.WriteOptions{}) == nil {
+									setStatusAsync("已复制 LaTeX")
+								}
+							}()
+						case "cp_plain":
+							plain := LaTeXToPlainText(cur)
+							go func() {
+								if winclip.SetText(context.Background(), plain, winclip.WriteOptions{}) == nil {
+									setStatusAsync("已复制纯文本公式")
+								}
+							}()
+						case "cp_img":
+							go func() {
+								if bgra, err := native.MathToBGRA(cur, disp, 48, 2.0, 0x111111FF); err == nil && bgra.Width > 0 && bgra.Height > 0 {
+									pad := 16
+									out := image.NewNRGBA(image.Rect(0, 0, bgra.Width+pad*2, bgra.Height+pad*2))
+									for i := range out.Pix {
+										out.Pix[i] = 255
+									}
+									blitBGRAOver(out, bgra.Pix, bgra.Width, bgra.Height, pad, pad)
+									if winclip.SetImage(context.Background(), out, true) == nil {
+										setStatusAsync("已复制高清白底公式图片")
+									}
+								}
+							}()
+						case "cp_mml":
+							go func() {
+								if s, err := native.ConvertMath(cur, native.MathML, disp); err == nil {
+									if winclip.SetText(context.Background(), s, winclip.WriteOptions{}) == nil {
+										setStatusAsync("已复制 MathML")
+									}
+								}
+							}()
+						case "cp_am":
+							go func() {
+								if s, err := native.ConvertMath(cur, native.AsciiMath, disp); err == nil {
+									if winclip.SetText(context.Background(), s, winclip.WriteOptions{}) == nil {
+										setStatusAsync("已复制 AsciiMath")
+									}
+								}
+							}()
+						case "cp_typst":
+							go func() {
+								if s, err := native.ConvertMath(cur, native.MathTypst, disp); err == nil {
+									if winclip.SetText(context.Background(), s, winclip.WriteOptions{}) == nil {
+										setStatusAsync("已复制 Typst")
+									}
+								}
+							}()
+						case "cp_omml":
+							go func() {
+								if s, err := native.ConvertMath(cur, native.MathOMML, disp); err == nil {
+									if winclip.SetText(context.Background(), s, winclip.WriteOptions{}) == nil {
+										setStatusAsync("已复制 Word OMML")
+									}
+								}
+							}()
+						case "pin_fml":
+							mu.Unlock()
+							if cur != "" && cb.OnPinFormula != nil {
+								cb.OnPinFormula(cur)
+								setStatusAsync("已将公式贴到屏幕")
+							}
+							return
+						case "to_ws":
+							mu.Unlock()
+							if cb.OnHandoffToWorkspace != nil {
+								cb.OnHandoffToWorkspace("formula", cur, img)
+							}
+							return
+						case "exp_docx":
+							mu.Unlock()
+							if omml, err := native.ConvertMath(cur, native.MathOMML, disp); err == nil {
+								if docx, err := pin.BuildDOCXWithOMML(omml); err == nil {
+									if p, ok, _ := save.ShowClassicSaveDialog("", "formula.docx"); ok {
+										_ = os.WriteFile(p, docx, 0o644)
+										setStatusAsync("已导出 Word (.docx)")
+									}
+								}
+							}
+							return
+						case "exp_svg":
+							mu.Unlock()
+							if svg, err := native.MathToSVG(cur, disp, 36, 0x111111FF); err == nil {
+								if p, ok, _ := save.ShowClassicSaveDialog("", "formula.svg"); ok {
+									_ = os.WriteFile(p, []byte(svg), 0o644)
+									setStatusAsync("已导出矢量 SVG")
+								}
+							}
+							return
 						}
+						mu.Unlock()
+						win.Invalidate()
+						return
 					}
 				}
 			case host.EventKeyDown:
-				if ev.VK == 0x1B {
+				if ev.VK == 0x1B && !latexEd.Focused() {
 					win.FadeClose(curTh.ReducedMotion, nil)
 				}
 			}
 		},
 		OnDestroy: func() {
+			latexEd.Close()
 			saveWindowSize("formula", win)
 			com.Release(&previewBmp)
 		},
@@ -1576,13 +1766,29 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 	win.FadeShow(true, th.ReducedMotion)
 
 	go func() {
-		if client == nil {
+		if img == nil {
 			mu.Lock()
 			loading = false
-			status = "请先在设置 → AI 服务中配置多模态模型"
+			formulas = []ai.FormulaItem{{LaTeX: "", Display: true}}
+			status = "可直接输入或粘贴 LaTeX 公式实时编辑"
 			mu.Unlock()
 			host.Post(func() {
 				if win != nil && !win.Closed() {
+					latexEd.Focus(win, true, theme.Current().ReducedMotion)
+					win.Invalidate()
+				}
+			})
+			return
+		}
+		if client == nil {
+			mu.Lock()
+			loading = false
+			formulas = []ai.FormulaItem{{LaTeX: "", Display: true}}
+			status = "未配置多模态 AI 服务，可直接在下方手动输入编辑 LaTeX 公式"
+			mu.Unlock()
+			host.Post(func() {
+				if win != nil && !win.Closed() {
+					latexEd.Focus(win, true, theme.Current().ReducedMotion)
 					win.Invalidate()
 				}
 			})
@@ -1594,16 +1800,22 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 		mu.Lock()
 		loading = false
 		if err != nil {
-			status = "识别失败: " + err.Error()
+			formulas = []ai.FormulaItem{{LaTeX: "", Display: true}}
+			status = "识别失败 (" + err.Error() + ")，可在下方手动输入编辑 LaTeX"
 		} else {
+			if len(list) == 0 {
+				list = []ai.FormulaItem{{LaTeX: "", Display: true}}
+			}
 			formulas = list
 			activeIdx = 0
 			dirty = true
-			status = fmt.Sprintf("识别到 %d 个公式", len(list))
+			status = fmt.Sprintf("识别到 %d 个公式 · 可直接在下方修改 LaTeX 实时重绘", len(list))
 		}
 		mu.Unlock()
 		host.Post(func() {
 			if win != nil && !win.Closed() {
+				syncEditorToActive()
+				latexEd.Focus(win, true, theme.Current().ReducedMotion)
 				win.Invalidate()
 			}
 		})

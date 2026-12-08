@@ -53,6 +53,7 @@ type undoSnap struct {
 // Config configures a GPU Text Editor.
 type Config struct {
 	Multiline    bool
+	Monospace    bool
 	ReadOnly     bool
 	Password     bool
 	Borderless   bool // inside a card that already draws its own border
@@ -121,6 +122,13 @@ func New(cfg Config) *Editor {
 
 func (e *Editor) Close() {
 	com.Release(&e.layout)
+}
+
+func (e *Editor) fontFamily(th *theme.Theme) string {
+	if e.cfg.Monospace {
+		return th.FontMono
+	}
+	return th.FontSans
 }
 
 func (e *Editor) Bounds() gfx.Rect          { return e.bounds }
@@ -292,14 +300,14 @@ func (e *Editor) ensureLayout(dev *gfx.Device, th *theme.Theme) *com.IDWriteText
 		e.layoutKey == key &&
 		math.Abs(float64(e.layoutW-maxW)) < 0.5 &&
 		e.layoutSize == e.cfg.FontSize &&
-		e.layoutFam == th.FontSans &&
+		e.layoutFam == e.fontFamily(th) &&
 		e.layoutEpoch == dev.Epoch() {
 		return e.layout
 	}
 	com.Release(&e.layout)
 
 	style := gfx.TextStyle{
-		Family:      th.FontSans,
+		Family:      e.fontFamily(th),
 		Size:        e.cfg.FontSize,
 		Weight:      com.DWRITE_FONT_WEIGHT_REGULAR,
 		Wrap:        e.cfg.Multiline,
@@ -327,7 +335,7 @@ func (e *Editor) ensureLayout(dev *gfx.Device, th *theme.Theme) *com.IDWriteText
 	e.layoutKey = key
 	e.layoutW = maxW
 	e.layoutSize = e.cfg.FontSize
-	e.layoutFam = th.FontSans
+	e.layoutFam = e.fontFamily(th)
 	e.layoutEpoch = dev.Epoch()
 	if e.cfg.Multiline {
 		e.scroller.SetBounds(e.contentH, vp.H)
