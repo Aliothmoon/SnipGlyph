@@ -77,8 +77,15 @@ type MenuItem struct {
 	OnClick  func()
 }
 
+type pendingBalloon struct {
+	title string
+	msg   string
+	flags uint32
+}
+
 // Tray is the pure-Go notification-area icon backed by Shell_NotifyIconW and
-// a Fluent GPU Acrylic/Mica popup menu. Automatically recovers on Explorer restart.
+// a Fluent GPU Acrylic/Mica popup menu. Automatically recovers on Explorer restart
+// and retries during early Windows sign-in when the taskbar isn't ready yet.
 type Tray struct {
 	mu                 sync.Mutex
 	hwnd               uintptr
@@ -93,6 +100,9 @@ type Tray struct {
 	lastMenuAt         time.Time
 	suppressNextMenuUp bool
 	taskbarMsg         uint32
+	iconAdded          bool
+	retryStop          chan struct{}
+	pendingBalloon     *pendingBalloon
 	disposed           bool
 }
 
@@ -113,6 +123,8 @@ func (t *Tray) SetOnTaskbarCreated(fn func()) {
 }
 
 // NewTray creates and displays the system tray icon. Must be called on the UI thread after ui.Init().
+// During early Windows sign-in or Explorer restarts, the notification area may not yet be ready;
+// in that case NewTray keeps SnipGlyph running and retries in the background and on TaskbarCreated.
 func NewTray(tooltip string, items []MenuItem) (*Tray, error) {
 	hwnd := host.MsgHWND()
 	if hwnd == 0 {
@@ -125,10 +137,8 @@ func NewTray(tooltip string, items []MenuItem) (*Tray, error) {
 		items:   items,
 	}
 
-	if err := t.addIcon(); err != nil {
-		return nil, err
-	}
-
+	// Register tray callback and TaskbarCreated hooks BEFORE the first NIM_ADD so
+	// an early-boot taskbar creation broadcast can never be missed.
 	host.RegisterMsgHook(wmTrayCallback, t.onTrayMsg)
 
 	// Recover tray icon automatically if explorer.exe restarts (like Argus's shell/tray.rs).
@@ -136,24 +146,34 @@ func NewTray(tooltip string, items []MenuItem) (*Tray, error) {
 	if r1, _, _ := procRegisterWindowMessage.Call(uintptr(unsafe.Pointer(tbName))); r1 != 0 {
 		t.taskbarMsg = uint32(r1)
 		host.RegisterMsgHook(t.taskbarMsg, func(_, _, _ uintptr) uintptr {
-			if !t.disposed {
-				if err := t.addIcon(); err != nil {
-					slog.Warn("restore tray icon after explorer restart", "err", err)
-				}
-				t.mu.Lock()
-				cb := t.onTaskbarCreated
+			t.mu.Lock()
+			if t.disposed {
 				t.mu.Unlock()
-				if cb != nil {
-					cb()
-				}
+				return 0
 			}
+			t.iconAdded = false
+			t.mu.Unlock()
+
+			if err := t.addIcon(1, 0); err != nil {
+				slog.Warn("restore tray icon after explorer restart; retrying in background", "err", err)
+				t.ensureRetryLoop()
+				return 0
+			}
+			t.onIconAdded(true)
 			return 0
 		})
 	}
+
+	if err := t.addIcon(2, 100*time.Millisecond); err != nil {
+		slog.Warn("initial tray icon add failed; will retry until taskbar is ready", "err", err)
+		t.ensureRetryLoop()
+		return t, nil
+	}
+	t.onIconAdded(false)
 	return t, nil
 }
 
-func (t *Tray) addIcon() error {
+func (t *Tray) addIcon(attempts int, delay time.Duration) error {
 	var nid notifyIconDataW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
 	nid.HWnd = t.hwnd
@@ -163,17 +183,20 @@ func (t *Tray) addIcon() error {
 	nid.HIcon = t.icon
 	copyUTF16(nid.SzTip[:], t.tooltip)
 
+	if attempts < 1 {
+		attempts = 1
+	}
 	var lastErr error
 	added := false
-	for attempt := range 4 {
+	for attempt := range attempts {
 		r1, _, err := winapi.Shell_NotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 		if r1 != 0 {
 			added = true
 			break
 		}
 		lastErr = err
-		if attempt < 3 {
-			time.Sleep(150 * time.Millisecond)
+		if attempt < attempts-1 && delay > 0 {
+			time.Sleep(delay)
 		}
 	}
 	if !added {
@@ -183,6 +206,78 @@ func (t *Tray) addIcon() error {
 	winapi.Shell_NotifyIconW.
 		Call(nimSetVersion, uintptr(unsafe.Pointer(&nid)))
 	return nil
+}
+
+// onIconAdded updates state after NIM_ADD succeeds (must run on the UI thread).
+func (t *Tray) onIconAdded(notifyTaskbarCreated bool) {
+	t.mu.Lock()
+	if t.disposed {
+		t.mu.Unlock()
+		return
+	}
+	t.iconAdded = true
+	t.stopRetryLocked()
+	pending := t.pendingBalloon
+	t.pendingBalloon = nil
+	cb := t.onTaskbarCreated
+	t.mu.Unlock()
+
+	if pending != nil {
+		t.showBalloonNow(pending.title, pending.msg, pending.flags)
+	}
+	if notifyTaskbarCreated && cb != nil {
+		cb()
+	}
+}
+
+func (t *Tray) stopRetryLocked() {
+	if t.retryStop != nil {
+		close(t.retryStop)
+		t.retryStop = nil
+	}
+}
+
+// ensureRetryLoop starts a bounded background retry ticker when the taskbar
+// notification area isn't ready yet (for example during early Windows sign-in).
+func (t *Tray) ensureRetryLoop() {
+	t.mu.Lock()
+	if t.disposed || t.iconAdded || t.retryStop != nil {
+		t.mu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	t.retryStop = stop
+	t.mu.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(1500 * time.Millisecond)
+		defer ticker.Stop()
+		for attempt := range 80 {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				Post(func() {
+					t.mu.Lock()
+					if t.disposed || t.iconAdded {
+						t.mu.Unlock()
+						return
+					}
+					t.mu.Unlock()
+
+					if err := t.addIcon(1, 0); err == nil {
+						slog.Info("tray icon added on background retry", "attempt", attempt+1)
+						t.onIconAdded(true)
+					}
+				})
+			}
+		}
+		t.mu.Lock()
+		if t.retryStop == stop {
+			t.retryStop = nil
+		}
+		t.mu.Unlock()
+	}()
 }
 
 func (t *Tray) onTrayMsg(_, _, lp uintptr) uintptr {
@@ -334,32 +429,52 @@ func (t *Tray) Warn(title, msg string) { t.balloon(title, msg, niifWarning) }
 
 func (t *Tray) balloon(title, msg string, flags uint32) {
 	Post(func() {
+		t.mu.Lock()
 		if t.disposed {
+			t.mu.Unlock()
 			return
 		}
-		var nid notifyIconDataW
-		nid.CbSize = uint32(unsafe.Sizeof(nid))
-		nid.HWnd = t.hwnd
-		nid.UID = 1
-		nid.UFlags = nifInfo
-		nid.DwInfoFlags = flags
-		copyUTF16(nid.SzInfoTitle[:], title)
-		copyUTF16(nid.SzInfo[:], msg)
-		winapi.Shell_NotifyIconW.
-			Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+		if !t.iconAdded {
+			t.pendingBalloon = &pendingBalloon{title: title, msg: msg, flags: flags}
+			t.mu.Unlock()
+			return
+		}
+		t.mu.Unlock()
+		t.showBalloonNow(title, msg, flags)
 	})
+}
+
+func (t *Tray) showBalloonNow(title, msg string, flags uint32) {
+	var nid notifyIconDataW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.HWnd = t.hwnd
+	nid.UID = 1
+	nid.UFlags = nifInfo
+	nid.DwInfoFlags = flags
+	copyUTF16(nid.SzInfoTitle[:], title)
+	copyUTF16(nid.SzInfo[:], msg)
+	winapi.Shell_NotifyIconW.
+		Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
 // Dispose removes the icon from the notification area. Tolerates failure on shutdown.
 func (t *Tray) Dispose() {
+	t.mu.Lock()
 	if t.disposed {
+		t.mu.Unlock()
 		return
 	}
 	t.disposed = true
+	t.iconAdded = false
+	t.pendingBalloon = nil
+	t.stopRetryLocked()
+	taskbarMsg := t.taskbarMsg
+	t.mu.Unlock()
+
 	widget.DisposeMenuCache()
 	host.RegisterMsgHook(wmTrayCallback, nil)
-	if t.taskbarMsg != 0 {
-		host.RegisterMsgHook(t.taskbarMsg, nil)
+	if taskbarMsg != 0 {
+		host.RegisterMsgHook(taskbarMsg, nil)
 	}
 	var nid notifyIconDataW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))

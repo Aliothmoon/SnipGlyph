@@ -319,30 +319,46 @@ func (a *App) pauseHotkeys(pause bool) {
 	}
 }
 
-// syncExistingAutostart updates an already-enabled Run entry if its flags changed
-// (for example adding --background so sign-in starts quietly in the tray).
+// syncExistingAutostart migrates legacy Run entries to Startup folder shortcuts
+// and repairs missing StartupApproved records or changed exe/flags while
+// respecting a user's Task Manager switch-off.
 func (a *App) syncExistingAutostart() {
-	enabled, cmd, err := autostart.Status(runName)
-	if err != nil || !enabled {
+	enabled, _, err := autostart.Status(runName)
+	if err != nil {
+		slog.Warn("read autostart during sync", "err", err)
 		return
 	}
-	if !autostart.Points(cmd, a.opts.Exe, a.opts.AutostartArgs...) {
-		if err := autostart.Enable(runName, a.opts.Exe, a.opts.AutostartArgs...); err != nil {
-			slog.Warn("sync autostart args", "err", err)
+	if !enabled {
+		return
+	}
+	exe := autostart.NormalizeExePath(a.opts.Exe)
+	if autostart.NeedsSync(runName, exe, a.opts.AutostartArgs...) {
+		if err := autostart.Enable(runName, exe, a.opts.AutostartArgs...); err != nil {
+			slog.Warn("sync autostart", "err", err)
+		} else {
+			slog.Info("autostart synced", "exe", exe, "args", a.opts.AutostartArgs)
 		}
 	}
 }
 
-// setAutostart points the Run entry at this executable, or removes it.
+// setAutostart points the Startup folder shortcut at this executable, or removes it.
 func (a *App) setAutostart(on bool) error {
 	enabled, cmd, err := autostart.Status(runName)
 	if err != nil {
-		return err
+		slog.Warn("read autostart before update; repairing", "err", err)
+		if on {
+			exe := autostart.NormalizeExePath(a.opts.Exe)
+			slog.Info("autostart enabled", "exe", exe, "args", a.opts.AutostartArgs)
+			return autostart.Enable(runName, exe, a.opts.AutostartArgs...)
+		}
+		slog.Info("autostart disabled")
+		return autostart.Disable(runName)
 	}
+	exe := autostart.NormalizeExePath(a.opts.Exe)
 	switch {
-	case on && (!enabled || !autostart.Points(cmd, a.opts.Exe, a.opts.AutostartArgs...)):
-		slog.Info("autostart enabled", "exe", a.opts.Exe, "args", a.opts.AutostartArgs)
-		return autostart.Enable(runName, a.opts.Exe, a.opts.AutostartArgs...)
+	case on && (!enabled || autostart.NeedsSync(runName, exe, a.opts.AutostartArgs...)):
+		slog.Info("autostart enabled", "exe", exe, "args", a.opts.AutostartArgs)
+		return autostart.Enable(runName, exe, a.opts.AutostartArgs...)
 	case !on && cmd != "":
 		slog.Info("autostart disabled")
 		return autostart.Disable(runName)
