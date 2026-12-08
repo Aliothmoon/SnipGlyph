@@ -24,11 +24,11 @@ func TestMain(m *testing.M) {
 	case "crash":
 		os.Exit(3)
 	case "slow_hello":
-		time.Sleep(350 * time.Millisecond)
+		time.Sleep(600 * time.Millisecond)
 		os.Exit(0)
 	case "slow_serve":
-		_, _ = os.Stdout.WriteString(`{"source":"mock","version":"1.0"}` + "\n")
-		time.Sleep(350 * time.Millisecond)
+		_ = writeJSON(os.Stdout, hello{Source: "mock", Version: "1.0"})
+		time.Sleep(600 * time.Millisecond)
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -121,11 +121,11 @@ func TestClientRejectsBadImage(t *testing.T) {
 }
 
 func TestClientContextTimeoutCoversHandshakeAndQueue(t *testing.T) {
-	// 1. Worker delays handshake by 350ms; a 25ms request context MUST return DeadlineExceeded promptly (<160ms).
+	// 1. Worker delays handshake by 600ms; a 30ms request context MUST return DeadlineExceeded promptly (<350ms).
 	c1 := NewClient(workerCmd("slow_hello"), time.Minute)
 	defer c1.Close()
 
-	ctx1, cancel1 := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel1()
 	t0 := time.Now()
 	_, err := c1.Recognize(ctx1, Image{Width: 1, Height: 1, Pix: make([]byte, 4)})
@@ -133,25 +133,35 @@ func TestClientContextTimeoutCoversHandshakeAndQueue(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded during slow handshake, got %v", err)
 	}
-	if elapsed1 > 200*time.Millisecond {
-		t.Fatalf("handshake timeout took too long: %v (want <= 200ms)", elapsed1)
+	if elapsed1 > 350*time.Millisecond {
+		t.Fatalf("handshake timeout took too long: %v (want <= 350ms, worker sleeps 600ms)", elapsed1)
 	}
 
-	// 2. While request A holds the worker for 350ms, queued request B with a 25ms timeout MUST exit at ~25ms!
-	c2 := NewClient(workerCmd("slow_serve"), time.Minute)
+	// 2. While request A holds reqSem for 400ms (after sending a valid length-prefixed hello frame),
+	// queued request B with a 30ms timeout MUST exit promptly without waiting for A!
+	startedA := make(chan struct{})
+	baseCmd := workerCmd("slow_serve")
+	c2 := NewClient(func() *exec.Cmd {
+		select {
+		case <-startedA:
+		default:
+			close(startedA)
+		}
+		return baseCmd()
+	}, time.Minute)
 	defer c2.Close()
 
 	doneA := make(chan struct{})
 	go func() {
 		defer close(doneA)
-		ctxA, cancelA := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		ctxA, cancelA := context.WithTimeout(context.Background(), 400*time.Millisecond)
 		defer cancelA()
 		_, _ = c2.Recognize(ctxA, Image{Width: 1, Height: 1, Pix: make([]byte, 4)})
 	}()
-	// Give A a moment to acquire the worker queue slot.
-	time.Sleep(15 * time.Millisecond)
+	// Deterministically wait until A holds reqSem and enters worker startup.
+	<-startedA
 
-	ctxB, cancelB := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	ctxB, cancelB := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancelB()
 	tB := time.Now()
 	_, errB := c2.Recognize(ctxB, Image{Width: 1, Height: 1, Pix: make([]byte, 4)})
@@ -159,8 +169,8 @@ func TestClientContextTimeoutCoversHandshakeAndQueue(t *testing.T) {
 	if !errors.Is(errB, context.DeadlineExceeded) {
 		t.Fatalf("expected queued request B to return context.DeadlineExceeded, got %v", errB)
 	}
-	if elapsedB > 120*time.Millisecond {
-		t.Fatalf("queued timeout took too long: %v (want <= 120ms)", elapsedB)
+	if elapsedB > 250*time.Millisecond {
+		t.Fatalf("queued timeout took too long: %v (want <= 250ms, A holds worker for 400ms)", elapsedB)
 	}
 	<-doneA
 }

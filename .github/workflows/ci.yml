@@ -40,6 +40,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/zig-toolchain-${{ env.ZIG_VERSION }}
           key: zig-toolchain-${{ runner.os }}-${{ env.ZIG_VERSION }}-v2
+          save-always: true
 
       - name: Download Zig (${{ env.ZIG_VERSION }}) (on cache miss)
         if: steps.zig-toolchain-cache.outputs.cache-hit != 'true'
