@@ -1440,8 +1440,15 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 				widget.DrawPillButton(c, th, r, lbl, icons.None, hot == fmt.Sprintf("%s:%d", id, i), active, primary, false, false)
 			}
 
+			pillW := func(lbl string, minW float32) float32 {
+				tw, _ := c.Device().MeasureText(lbl, gfx.TextStyle{
+					Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD,
+				}, 2048, 28)
+				return max(minW, float32(math.Ceil(float64(tw)))+18)
+			}
 			bx := float32(12)
-			place := func(id string, bw float32, lbl string, active, primary bool) {
+			place := func(id string, minW float32, lbl string, active, primary bool) {
+				bw := pillW(lbl, minW)
 				addBtn(id, 0, gfx.Rect{X: bx, Y: barY, W: bw, H: 28}, lbl, active, primary)
 				bx += bw + 5
 			}
@@ -1450,17 +1457,18 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 				modeLbl = "行内"
 			}
 			place("mode", 48, modeLbl, disp, false)
-			place("delim", 108, "定界: "+DelimiterLabels[dl%7], true, false)
+			place("delim", 104, "定界: "+DelimiterLabels[dl%7], true, false)
 			place("cp_latex", 62, "LaTeX", false, true)
 			place("cp_img", 50, "图像", false, false)
 			place("cp_mml", 62, "MathML", false, false)
-			place("cp_omml", 74, "Word OMML", false, false)
+			place("cp_omml", 78, "Word OMML", false, false)
 			place("cp_typst", 54, "Typst", false, false)
-			place("cp_am", 72, "AsciiMath", false, false)
-			place("cp_plain", 54, "纯文本", false, false)
+			place("cp_am", 74, "AsciiMath", false, false)
+			place("cp_plain", 56, "纯文本", false, false)
 
 			rx := w - 12
-			placeRight := func(id string, bw float32, lbl string) {
+			placeRight := func(id string, minW float32, lbl string) {
+				bw := pillW(lbl, minW)
 				if rx-bw < bx+4 {
 					return
 				}
