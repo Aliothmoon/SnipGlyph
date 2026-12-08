@@ -1,6 +1,7 @@
 package winclip
 
 import (
+	"os"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -115,4 +116,30 @@ func TestDropRoundTrip(t *testing.T) {
 	if _, err := DecodeDrop([]byte{1, 2, 3}); err == nil {
 		t.Error("short data accepted")
 	}
+}
+
+func TestTempClipPNGPruningAndCleanup(t *testing.T) {
+	CleanupTempFiles()
+	t.Cleanup(CleanupTempFiles)
+
+	var paths []string
+	for i := 0; i < 6; i++ {
+		p, err := writeTempClipPNG([]byte{0x89, 'P', 'N', 'G', byte(i)})
+		if err != nil {
+			t.Fatalf("writeTempClipPNG #%d: %v", i, err)
+		}
+		paths = append(paths, p)
+	}
+	entries, err := os.ReadDir(tempClipDir())
+	if err != nil {
+		t.Fatalf("ReadDir(tempClipDir): %v", err)
+	}
+	if len(entries) > 3 {
+		t.Fatalf("expected temp clip PNG dir pruned to <= 3 files, got %d", len(entries))
+	}
+	CleanupTempFiles()
+	if _, err := os.Stat(tempClipDir()); !os.IsNotExist(err) {
+		t.Fatalf("expected CleanupTempFiles to remove %s, err=%v", tempClipDir(), err)
+	}
+	_ = paths
 }

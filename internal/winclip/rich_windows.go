@@ -5,10 +5,15 @@ package winclip
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 // RichContent holds decoded multi-format clipboard content for auto-routing.
@@ -20,8 +25,10 @@ type RichContent struct {
 }
 
 var (
-	cfHTMLFormat uint32
-	cfPNGFormat  uint32
+	cfHTMLFormat   uint32
+	cfPNGFormat    uint32
+	fastPNGEncoder = png.Encoder{CompressionLevel: png.BestSpeed}
+	tempClipMu     sync.Mutex
 )
 
 func ensureRichFormats() {
@@ -31,6 +38,87 @@ func ensureRichFormats() {
 	if cfPNGFormat == 0 {
 		cfPNGFormat = RegisterFormat("PNG")
 	}
+}
+
+func tempClipDir() string {
+	return filepath.Join(os.TempDir(), "SnipGlyph", "clip")
+}
+
+// CleanupTempFiles removes temporary transparent PNG files created for CF_HDROP clipboard pastes.
+func CleanupTempFiles() {
+	tempClipMu.Lock()
+	defer tempClipMu.Unlock()
+	_ = os.RemoveAll(tempClipDir())
+}
+
+func writeTempClipPNG(pngBytes []byte) (string, error) {
+	tempClipMu.Lock()
+	defer tempClipMu.Unlock()
+
+	dir := tempClipDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	// Prune older temporary clipboard PNGs, keeping at most the 2 newest recent files
+	// so pasting the previous transparent screenshot still works while preventing temp leaks.
+	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 2 {
+		type fileAge struct {
+			path string
+			mod  time.Time
+		}
+		files := make([]fileAge, 0, len(entries))
+		cutoff := time.Now().Add(-15 * time.Minute)
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			full := filepath.Join(dir, e.Name())
+			fi, err := e.Info()
+			if err != nil || fi.ModTime().Before(cutoff) {
+				_ = os.Remove(full)
+				continue
+			}
+			files = append(files, fileAge{path: full, mod: fi.ModTime()})
+		}
+		slices.SortFunc(files, func(a, b fileAge) int {
+			return b.mod.Compare(a.mod)
+		})
+		for i := 2; i < len(files); i++ {
+			_ = os.Remove(files[i].path)
+		}
+	}
+
+	name := fmt.Sprintf("clip-%d.png", time.Now().UnixNano())
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, pngBytes, 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// encodeImagePair encodes CFDIB and BestSpeed PNG concurrently for large images.
+func encodeImagePair(img *image.NRGBA) (dib []byte, pngBytes []byte) {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w*h >= 256*256 {
+		var wg sync.WaitGroup
+		var pngBuf bytes.Buffer
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			dib = EncodeDIB(img)
+		}()
+		go func() {
+			defer wg.Done()
+			_ = fastPNGEncoder.Encode(&pngBuf, img)
+		}()
+		wg.Wait()
+		pngBytes = pngBuf.Bytes()
+		return dib, pngBytes
+	}
+	var pngBuf bytes.Buffer
+	_ = fastPNGEncoder.Encode(&pngBuf, img)
+	return EncodeDIB(img), pngBuf.Bytes()
 }
 
 // ReadRich inspects the current Windows clipboard and extracts files, image, HTML fragment, and plain text.
@@ -80,21 +168,16 @@ func SetImage(ctx context.Context, img *image.NRGBA, attachFileIfTransparent boo
 		return nil
 	}
 	ensureRichFormats()
-	var pngBuf bytes.Buffer
-	_ = png.Encode(&pngBuf, img)
-	dib := EncodeDIB(img)
+	dib, pngBytes := encodeImagePair(img)
 
 	items := []Item{
 		{Format: CFDIB, Data: dib},
 	}
-	if cfPNGFormat != 0 && pngBuf.Len() > 0 {
-		items = append(items, Item{Format: cfPNGFormat, Data: pngBuf.Bytes()})
+	if cfPNGFormat != 0 && len(pngBytes) > 0 {
+		items = append(items, Item{Format: cfPNGFormat, Data: pngBytes})
 	}
-	if attachFileIfTransparent && !isOpaque(img) && pngBuf.Len() > 0 {
-		if tmp, err := os.CreateTemp("", "snipglyph-clip-*.png"); err == nil {
-			_, _ = tmp.Write(pngBuf.Bytes())
-			path := tmp.Name()
-			_ = tmp.Close()
+	if attachFileIfTransparent && !isOpaque(img) && len(pngBytes) > 0 {
+		if path, err := writeTempClipPNG(pngBytes); err == nil {
 			if drop := EncodeDrop([]string{path}); len(drop) > 0 {
 				items = append(items, Item{Format: CFHDrop, Data: drop})
 			}
@@ -103,16 +186,15 @@ func SetImage(ctx context.Context, img *image.NRGBA, attachFileIfTransparent boo
 	return Write(ctx, items, WriteOptions{})
 }
 
-// SetImageAndFile writes BOTH raster bitmap (DIB/PNG) AND file path (HDROP) to the clipboard simultaneously
-//.
+// SetImageAndFile writes BOTH raster bitmap (DIB/PNG) AND file path (HDROP) to the clipboard simultaneously.
 func SetImageAndFile(ctx context.Context, img *image.NRGBA, filePath string) error {
 	ensureRichFormats()
 	var items []Item
 	if img != nil {
-		items = append(items, Item{Format: CFDIB, Data: EncodeDIB(img)})
-		var pngBuf bytes.Buffer
-		if png.Encode(&pngBuf, img) == nil && cfPNGFormat != 0 {
-			items = append(items, Item{Format: cfPNGFormat, Data: pngBuf.Bytes()})
+		dib, pngBytes := encodeImagePair(img)
+		items = append(items, Item{Format: CFDIB, Data: dib})
+		if len(pngBytes) > 0 && cfPNGFormat != 0 {
+			items = append(items, Item{Format: cfPNGFormat, Data: pngBytes})
 		}
 	}
 	if filePath != "" {

@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"log/slog"
 	"strings"
 	"time"
 	"unsafe"
@@ -141,17 +140,11 @@ func shortTime(t, now time.Time) string {
 }
 
 func copyTextAsync(text string, onDone func(err error)) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		err := winclip.SetText(ctx, text, winclip.WriteOptions{})
-		cancel()
-		if err != nil {
-			slog.Warn("copy to clipboard", "err", err)
-		}
+	winclip.SetTextAsync(text, winclip.WriteOptions{}, func(err error) {
 		if onDone != nil {
 			Post(func() { onDone(err) })
 		}
-	}()
+	})
 }
 
 var (

@@ -89,3 +89,20 @@ func TestSparseConfigExportImportAndNonDefaultPaths(t *testing.T) {
 		t.Fatalf("NonDefaultPaths missing expected modified keys: %+v", nd)
 	}
 }
+
+func TestNonDefaultPathsExcludesSecrets(t *testing.T) {
+	cfg := Default()
+	cfg.Translate.Baidu.Key = "super-secret-baidu-key"
+	cfg.Suite.AI.APIKey = "sk-secret-openai-key"
+	cfg.Suite.AI.AppSecret = "secret-app-key"
+
+	if diff := NonDefaultPaths(cfg); len(diff) != 0 {
+		t.Fatalf("expected secret-only changes to produce 0 exported non-default paths, got %v", diff)
+	}
+
+	cfg.Suite.Capture.ElementMarginPx = 12
+	diff2 := NonDefaultPaths(cfg)
+	if len(diff2) != 1 {
+		t.Fatalf("expected 1 non-default path after changing ElementMarginPx, got %v", diff2)
+	}
+}

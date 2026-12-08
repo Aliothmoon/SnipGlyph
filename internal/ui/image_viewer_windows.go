@@ -448,12 +448,11 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 			return
 		}
 		im := curImg
-		go func() {
-			err := winclip.SetImage(context.Background(), im, true)
+		winclip.SetImageAsync(im, true, func(err error) {
 			if err == nil && opts.OnToast != nil {
 				Post(func() { opts.OnToast("图片已复制到剪贴板") })
 			}
-		}()
+		})
 	}
 	btnSave.OnClick = func() {
 		if curImg == nil {

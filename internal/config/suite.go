@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 
 	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/hook"
@@ -456,10 +457,24 @@ func ImportSparseConfig(base Config, data []byte) (Config, error) {
 
 // NonDefaultPaths returns dot-separated JSON paths whose value differs from Default()
 // (drives SnipGlyph's bold non-default indicator in Settings UI!).
+var cachedDefaultConfigMap = sync.OnceValue(func() map[string]any {
+	def := Default()
+	def.Translate.Baidu.Key = ""
+	def.Suite.AI.APIKey = ""
+	def.Suite.AI.AppSecret = ""
+	m, _ := structToMap(def)
+	return m
+})
+
+// NonDefaultPaths returns dot-separated JSON paths whose non-secret value differs from Default()
+// (drives SnipGlyph's modified-settings counter in Settings UI without invoking Windows DPAPI).
 func NonDefaultPaths(cfg Config) map[string]bool {
-	curMap, _ := structToMap(cfg)
-	defMap, _ := structToMap(Default())
-	diff := sparseDiffMap(curMap, defMap)
+	cleanCfg := cfg
+	cleanCfg.Translate.Baidu.Key = ""
+	cleanCfg.Suite.AI.APIKey = ""
+	cleanCfg.Suite.AI.AppSecret = ""
+	curMap, _ := structToMap(cleanCfg)
+	diff := sparseDiffMap(curMap, cachedDefaultConfigMap())
 	out := map[string]bool{}
 	collectLeafPaths("", diff, out)
 	return out

@@ -91,11 +91,13 @@ type Controller struct {
 	cfg         Config
 	cb          Callbacks
 	win         *host.Window
-	expanded    bool
-	hovered     bool
-	idleFaded   bool
-	tucked      bool
-	autoHidden  bool
+	shown          bool
+	monitorRunning bool
+	expanded       bool
+	hovered        bool
+	idleFaded      bool
+	tucked         bool
+	autoHidden     bool
 	tuckEdge    int // -1 left, 0 none, +1 right
 	capturing   bool
 	dragging    bool
@@ -191,10 +193,13 @@ func (c *Controller) showOnUI() error {
 			nx = b.Max.X - wPx
 		}
 		c.mu.Lock()
+		c.shown = true
 		c.expanded = exp
 		c.tucked = false
 		c.idleFaded = false
 		c.autoHidden = false
+		c.lastLeaveAt = time.Now()
+		c.ensureMonitorLocked()
 		c.mu.Unlock()
 		procSetLayerAttr.Call(existing.HWND(), 0, 255, lwaAlpha)
 		existing.SetBoundsPx(nx, b.Min.Y, wPx, hPx)
@@ -253,25 +258,33 @@ func (c *Controller) showOnUI() error {
 
 	c.mu.Lock()
 	c.win = win
+	c.shown = true
 	c.tuckEdge = edge
 	c.expanded = cfg.Mode == ModeToolbar
 	c.tucked = false
+	c.idleFaded = false
+	c.autoHidden = false
 	c.lastLeaveAt = time.Now()
+	c.ensureMonitorLocked()
 	c.mu.Unlock()
 
 	win.SetBoundsPx(x, y, wPx, hPx)
 	win.FadeShow(false, th.ReducedMotion)
-	go c.idleMonitorLoop()
 	return nil
 }
 
 func (c *Controller) Hide() {
 	widget.HidePopupTooltip()
+	c.mu.Lock()
+	c.shown = false
+	c.autoHidden = false
+	c.mu.Unlock()
 	host.Post(func() {
 		c.mu.Lock()
 		w := c.win
+		stillHidden := !c.shown
 		c.mu.Unlock()
-		if w != nil && !w.Closed() {
+		if stillHidden && w != nil && !w.Closed() {
 			w.FadeHide(theme.Current().ReducedMotion)
 		}
 	})
@@ -279,6 +292,10 @@ func (c *Controller) Hide() {
 
 func (c *Controller) Close() {
 	widget.HidePopupTooltip()
+	c.mu.Lock()
+	c.shown = false
+	c.autoHidden = false
+	c.mu.Unlock()
 	select {
 	case <-c.stopCh:
 	default:
@@ -295,9 +312,27 @@ func (c *Controller) Close() {
 	})
 }
 
+func (c *Controller) ensureMonitorLocked() {
+	if c.monitorRunning {
+		return
+	}
+	select {
+	case <-c.stopCh:
+		return
+	default:
+	}
+	c.monitorRunning = true
+	go c.idleMonitorLoop()
+}
+
 func (c *Controller) idleMonitorLoop() {
-	ticker := time.NewTicker(400 * time.Millisecond)
-	defer ticker.Stop()
+	ticker := time.NewTicker(600 * time.Millisecond)
+	defer func() {
+		ticker.Stop()
+		c.mu.Lock()
+		c.monitorRunning = false
+		c.mu.Unlock()
+	}()
 	for {
 		select {
 		case <-c.stopCh:
@@ -305,7 +340,10 @@ func (c *Controller) idleMonitorLoop() {
 		case <-ticker.C:
 			c.mu.Lock()
 			w := c.win
-			if w == nil || w.Closed() {
+			shown := c.shown
+			autoHid := c.autoHidden
+			if w == nil || (!shown && !autoHid) {
+				c.monitorRunning = false
 				c.mu.Unlock()
 				return
 			}
@@ -313,7 +351,6 @@ func (c *Controller) idleMonitorLoop() {
 			hov := c.hovered
 			dragging := c.dragging
 			capturing := c.capturing
-			autoHid := c.autoHidden
 			lastLeave := c.lastLeaveAt
 			faded := c.idleFaded
 			edge := c.tuckEdge
@@ -321,9 +358,6 @@ func (c *Controller) idleMonitorLoop() {
 
 			if !cfg.Enabled || dragging || capturing {
 				continue
-			}
-			if !autoHid && !w.Visible() {
-				return
 			}
 
 			// Fullscreen auto-hide WITH automatic recovery when fullscreen ends!
@@ -333,8 +367,12 @@ func (c *Controller) idleMonitorLoop() {
 				c.autoHidden = true
 				c.mu.Unlock()
 				host.Post(func() {
-					if !w.Closed() {
-						w.Hide()
+					c.mu.Lock()
+					curW := c.win
+					stillAuto := c.autoHidden
+					c.mu.Unlock()
+					if stillAuto && curW != nil && !curW.Closed() {
+						curW.Hide()
 					}
 				})
 				continue
@@ -342,12 +380,16 @@ func (c *Controller) idleMonitorLoop() {
 			if !fsActive && autoHid {
 				c.mu.Lock()
 				c.autoHidden = false
-				shouldShow := cfg.ShouldShowToday(time.Now()) && !c.capturing
+				shouldShow := c.shown && cfg.ShouldShowToday(time.Now()) && !c.capturing
 				c.mu.Unlock()
 				if shouldShow {
 					host.Post(func() {
-						if !w.Closed() {
-							w.Show(false)
+						c.mu.Lock()
+						curW := c.win
+						okShow := c.shown && !c.autoHidden && !c.capturing
+						c.mu.Unlock()
+						if okShow && curW != nil && !curW.Closed() {
+							curW.Show(false)
 						}
 					})
 				}
@@ -358,11 +400,12 @@ func (c *Controller) idleMonitorLoop() {
 			if !hov && !faded && time.Since(lastLeave) >= delay {
 				op := max(0.25, min(1.0, cfg.IdleOpacity))
 				host.Post(func() {
-					if w.Closed() {
+					c.mu.Lock()
+					curW := c.win
+					if curW == nil || curW.Closed() || !c.shown || c.hovered || c.dragging || c.idleFaded {
+						c.mu.Unlock()
 						return
 					}
-					procSetLayerAttr.Call(w.HWND(), 0, uintptr(byte(op*255)), lwaAlpha)
-					c.mu.Lock()
 					c.idleFaded = true
 					collapse := cfg.Mode == ModeBall && c.expanded
 					if collapse {
@@ -372,9 +415,10 @@ func (c *Controller) idleMonitorLoop() {
 					c.tucked = doTuck
 					c.mu.Unlock()
 
-					b := w.BoundsPx()
-					dpi := w.DPI()
-					wa, _ := host.WorkAreaForWindow(w.HWND())
+					procSetLayerAttr.Call(curW.HWND(), 0, uintptr(byte(op*255)), lwaAlpha)
+					b := curW.BoundsPx()
+					dpi := curW.DPI()
+					wa, _ := host.WorkAreaForWindow(curW.HWND())
 					if doTuck {
 						tabW := scalePx(12, dpi)
 						szH := scalePx(44, dpi)
@@ -384,17 +428,16 @@ func (c *Controller) idleMonitorLoop() {
 						} else if edge == -1 {
 							nx = wa.Min.X
 						}
-						w.SetBoundsPx(nx, b.Min.Y, tabW, szH)
+						curW.SetBoundsPx(nx, b.Min.Y, tabW, szH)
 					} else if collapse {
 						sz := scalePx(44, dpi)
 						nx := b.Min.X
-						// Fix right-edge collapse: anchor right edge so ball NEVER walks leftward!
 						if edge == 1 {
 							nx = b.Max.X - sz
 						}
-						w.SetBoundsPx(nx, b.Min.Y, sz, sz)
+						curW.SetBoundsPx(nx, b.Min.Y, sz, sz)
 					}
-					w.Invalidate()
+					curW.Invalidate()
 				})
 			}
 		}

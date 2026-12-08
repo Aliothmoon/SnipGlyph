@@ -1185,11 +1185,7 @@ func utf16IndexToRune(rs []rune, uTarget uint32) int {
 }
 
 func writeClipboardAsync(s string) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		_ = winclip.SetText(ctx, s, winclip.WriteOptions{})
-	}()
+	winclip.SetTextAsync(s, winclip.WriteOptions{}, nil)
 }
 
 func readClipboardSync() string {

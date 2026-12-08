@@ -3,7 +3,6 @@
 package longshot
 
 import (
-	"context"
 	"fmt"
 	"image"
 	"sync"
@@ -473,7 +472,7 @@ func (s *Session) finish(action OutputAction) {
 					if s.cb.OnCopy != nil {
 						s.cb.OnCopy(res.Image)
 					} else {
-						_ = winclip.SetImage(context.Background(), res.Image, true)
+						winclip.SetImageAsync(res.Image, true, nil)
 					}
 				}
 			case ActionPin:

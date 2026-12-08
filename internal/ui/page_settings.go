@@ -106,9 +106,11 @@ type settingsPage struct {
 	resetBt    widget.Button
 	statusText string
 	statusErr  bool
-	statusOK   bool
-	dirty      bool
-	previewed  bool
+	statusOK          bool
+	dirty             bool
+	previewed         bool
+	nonDefaultCount   int
+	shortcutConflicts []config.ShortcutConflict
 
 	// Layout rects (DIP)
 	bounds      gfx.Rect
@@ -382,6 +384,11 @@ func (p *settingsPage) currentConfig() config.Config {
 	return config.Default()
 }
 
+func (p *settingsPage) refreshCachedStats(cfg config.Config) {
+	p.nonDefaultCount = len(config.NonDefaultPaths(cfg))
+	p.shortcutConflicts = config.DetectShortcutConflicts(cfg.Suite.BuiltInShortcuts)
+}
+
 func (p *settingsPage) reloadFromConfig() {
 	cfg := p.currentConfig()
 	autoOn := false
@@ -394,6 +401,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.statusText = ""
 	p.statusErr = false
 	p.statusOK = false
+	p.refreshCachedStats(cfg)
 
 	p.langDD.Selected = max(0, slices.Index(p.langCodes, i18n.Parse(cfg.Language)))
 	instant := &theme.Theme{ReducedMotion: true}
@@ -587,6 +595,7 @@ func (p *settingsPage) save() {
 		p.dirty = false
 		p.previewed = false
 		p.origAppear = cfg.Appearance
+		p.refreshCachedStats(cfg)
 		if len(problems) > 0 {
 			p.statusText = fmt.Sprintf(i18n.Current().SettingsSavedWithProblems, strings.Join(problems, "; "))
 			p.statusErr = true
@@ -1137,7 +1146,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		if p.hwTestBt.Draw(c, th, now) {
 			keep = true
 		}
-		conflicts := config.DetectShortcutConflicts(p.currentConfig().Suite.BuiltInShortcuts)
+		conflicts := p.shortcutConflicts
 		summary := p.hwTestMsg
 		if len(conflicts) > 0 {
 			cMsg := fmt.Sprintf("检测到 %d 项快捷键冲突", len(conflicts))
@@ -1181,7 +1190,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		if p.impConfBt.Draw(c, th, now) {
 			keep = true
 		}
-		nd := len(config.NonDefaultPaths(p.currentConfig()))
+		nd := p.nonDefaultCount
 		c.DrawText(fmt.Sprintf("已修改 %d 项设置（导出不包含密钥）", nd),
 			gfx.Rect{X: p.impConfBt.Bounds.Right() + 12, Y: y + 12, W: max(80, w-316), H: 32},
 			gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)

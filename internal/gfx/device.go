@@ -266,21 +266,6 @@ func (d *Device) cachedTextLayout(text string, style TextStyle, maxW, maxH float
 	if d == nil || d.DWrite == nil || text == "" {
 		return nil, 0, 0
 	}
-	if len(text) > 1024 {
-		tl, err := d.CreateTextLayout(text, style, maxW, maxH)
-		if err != nil || tl == nil {
-			return nil, 0, 0
-		}
-		var mw, mh float32
-		if needMetrics {
-			if m, err := tl.GetMetrics(); err == nil {
-				mw, mh = m.WidthIncludingTrailingWhitespace, m.Height
-			}
-		}
-		key := layoutCacheKey{style: style, text: text, wHalf: quantHalfDIP(maxW), hHalf: quantHalfDIP(maxH)}
-		d.storeCachedLayout(key, cachedTextLayout{tl: tl, w: mw, h: mh})
-		return tl, mw, mh
-	}
 
 	key := layoutCacheKey{
 		style: style,
@@ -333,6 +318,19 @@ func (d *Device) cachedTextLayout(text string, style TextStyle, maxW, maxH float
 }
 
 func (d *Device) storeCachedLayout(key layoutCacheKey, ent cachedTextLayout) {
+	if prev, ok := d.curLayouts[key]; ok {
+		if prev.tl != ent.tl {
+			com.Release(&prev.tl)
+		}
+		d.curLayouts[key] = ent
+		return
+	}
+	if prev, ok := d.oldLayouts[key]; ok {
+		if prev.tl != ent.tl {
+			com.Release(&prev.tl)
+		}
+		delete(d.oldLayouts, key)
+	}
 	const maxGenSize = 512
 	if len(d.curLayouts) >= maxGenSize {
 		for k, old := range d.oldLayouts {

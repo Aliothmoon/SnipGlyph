@@ -340,10 +340,11 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 					if selected >= 0 && selected < len(spans) {
 						txt = spans[selected].Text
 					}
-					_ = winclip.SetText(context.Background(), txt, winclip.WriteOptions{})
-					if cb.OnToast != nil {
-						cb.OnToast("已复制文字")
-					}
+					winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
+						if err == nil && cb.OnToast != nil {
+							cb.OnToast("已复制文字")
+						}
+					})
 				} else if ev.VK == 0x1B {
 					win.FadeClose(curTh.ReducedMotion, nil)
 				}
@@ -372,16 +373,20 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 						case "tts":
 							SpeakAsync(formatted)
 						case "copy":
-							_ = winclip.SetText(context.Background(), formatted, winclip.WriteOptions{})
-							if cb.OnToast != nil {
-								cb.OnToast("已复制全部识别文字")
-							}
+							txt := formatted
+							winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
+								if err == nil && cb.OnToast != nil {
+									cb.OnToast("已复制全部识别文字")
+								}
+							})
 						case "copy_bc":
 							if len(barcodes) > 0 {
-								_ = winclip.SetText(context.Background(), barcodes[0].Text, winclip.WriteOptions{})
-								if cb.OnToast != nil {
-									cb.OnToast("已复制条码内容")
-								}
+								bc := barcodes[0].Text
+								winclip.SetTextAsync(bc, winclip.WriteOptions{}, func(err error) {
+									if err == nil && cb.OnToast != nil {
+										cb.OnToast("已复制条码内容")
+									}
+								})
 							}
 						case "handoff":
 							if cb.OnHandoffToWorkspace != nil {
@@ -557,10 +562,12 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 					for _, b := range btns {
 						if b.rect.Contains(ev.X, ev.Y) {
 							if b.id == "copy" {
-								_ = winclip.SetText(context.Background(), hitsList[b.idx].Text, winclip.WriteOptions{})
-								if cb.OnToast != nil {
-									cb.OnToast("已复制条码内容")
-								}
+								txt := hitsList[b.idx].Text
+								winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
+									if err == nil && cb.OnToast != nil {
+										cb.OnToast("已复制条码内容")
+									}
+								})
 							} else if b.id == "open" {
 								_ = exec.Command("cmd", "/c", "start", "", hitsList[b.idx].Text).Start()
 							}
@@ -907,13 +914,15 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 								ti := translatedImg
 								vm := viewMode
 								mu.Unlock()
-								if vm == ViewImageOnly && ti != nil {
-									_ = winclip.SetImage(context.Background(), ti, true)
-								} else {
-									_ = winclip.SetText(context.Background(), t, winclip.WriteOptions{})
+								onCopied := func(err error) {
+									if err == nil && cb.OnToast != nil {
+										cb.OnToast("已复制译文")
+									}
 								}
-								if cb.OnToast != nil {
-									cb.OnToast("已复制译文")
+								if vm == ViewImageOnly && ti != nil {
+									winclip.SetImageAsync(ti, true, onCopied)
+								} else {
+									winclip.SetTextAsync(t, winclip.WriteOptions{}, onCopied)
 								}
 							case "handoff":
 								mu.Lock()
@@ -1659,18 +1668,18 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 							delim = (delim + 1) % 7
 						case "cp_latex":
 							wrapped := WrapFormula(cur, dl)
-							go func() {
-								if winclip.SetText(context.Background(), wrapped, winclip.WriteOptions{}) == nil {
+							winclip.SetTextAsync(wrapped, winclip.WriteOptions{}, func(err error) {
+								if err == nil {
 									setStatusAsync("已复制 LaTeX")
 								}
-							}()
+							})
 						case "cp_plain":
 							plain := LaTeXToPlainText(cur)
-							go func() {
-								if winclip.SetText(context.Background(), plain, winclip.WriteOptions{}) == nil {
+							winclip.SetTextAsync(plain, winclip.WriteOptions{}, func(err error) {
+								if err == nil {
 									setStatusAsync("已复制纯文本公式")
 								}
-							}()
+							})
 						case "cp_img":
 							go func() {
 								if bgra, err := native.MathToBGRA(cur, disp, 48, 2.0, 0x111111FF); err == nil && bgra.Width > 0 && bgra.Height > 0 {
@@ -1680,41 +1689,51 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 										out.Pix[i] = 255
 									}
 									blitBGRAOver(out, bgra.Pix, bgra.Width, bgra.Height, pad, pad)
-									if winclip.SetImage(context.Background(), out, true) == nil {
-										setStatusAsync("已复制高清白底公式图片")
-									}
+									winclip.SetImageAsync(out, true, func(err error) {
+										if err == nil {
+											setStatusAsync("已复制高清白底公式图片")
+										}
+									})
 								}
 							}()
 						case "cp_mml":
 							go func() {
 								if s, err := native.ConvertMath(cur, native.MathML, disp); err == nil {
-									if winclip.SetText(context.Background(), s, winclip.WriteOptions{}) == nil {
-										setStatusAsync("已复制 MathML")
-									}
+									winclip.SetTextAsync(s, winclip.WriteOptions{}, func(err error) {
+										if err == nil {
+											setStatusAsync("已复制 MathML")
+										}
+									})
 								}
 							}()
 						case "cp_am":
 							go func() {
 								if s, err := native.ConvertMath(cur, native.AsciiMath, disp); err == nil {
-									if winclip.SetText(context.Background(), s, winclip.WriteOptions{}) == nil {
-										setStatusAsync("已复制 AsciiMath")
-									}
+									winclip.SetTextAsync(s, winclip.WriteOptions{}, func(err error) {
+										if err == nil {
+											setStatusAsync("已复制 AsciiMath")
+										}
+									})
 								}
 							}()
 						case "cp_typst":
 							go func() {
 								if s, err := native.ConvertMath(cur, native.MathTypst, disp); err == nil {
-									if winclip.SetText(context.Background(), s, winclip.WriteOptions{}) == nil {
-										setStatusAsync("已复制 Typst")
-									}
+									winclip.SetTextAsync(s, winclip.WriteOptions{}, func(err error) {
+										if err == nil {
+											setStatusAsync("已复制 Typst")
+										}
+									})
 								}
 							}()
 						case "cp_omml":
 							go func() {
 								if s, err := native.ConvertMath(cur, native.MathOMML, disp); err == nil {
-									if winclip.SetText(context.Background(), s, winclip.WriteOptions{}) == nil {
-										setStatusAsync("已复制 Word OMML")
-									}
+									winclip.SetTextAsync(s, winclip.WriteOptions{}, func(err error) {
+										if err == nil {
+											setStatusAsync("已复制 Word OMML")
+										}
+									})
 								}
 							}()
 						case "pin_fml":
@@ -2010,7 +2029,7 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 								stripSpaces = !stripSpaces
 								dirty = true
 							case "copy_md":
-								_ = winclip.SetText(context.Background(), md, winclip.WriteOptions{})
+								winclip.SetTextAsync(md, winclip.WriteOptions{}, nil)
 								status = "已复制 Markdown"
 							case "exp_md":
 								mu.Unlock()

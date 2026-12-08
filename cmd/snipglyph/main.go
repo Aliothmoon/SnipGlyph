@@ -25,6 +25,7 @@ import (
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/script"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/winclip"
 )
 
 var version = "dev" // set with -ldflags "-X main.version=..."
@@ -111,6 +112,7 @@ func run(forcePortable, background bool, scriptInline, scriptFile string) int {
 		return fatal(tr.FatalSingleInstance, err)
 	}
 	defer release()
+	defer winclip.CleanupTempFiles()
 
 	exe, err := os.Executable()
 	if err != nil {

@@ -1947,7 +1947,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			}
 		case 'C':
 			if ctrl && s.textEdit.String() != "" {
-				_ = winclip.SetText(context.Background(), s.textEdit.String(), winclip.WriteOptions{})
+				winclip.SetTextAsync(s.textEdit.String(), winclip.WriteOptions{}, nil)
 				return true
 			}
 		}

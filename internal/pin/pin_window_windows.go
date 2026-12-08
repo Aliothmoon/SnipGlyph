@@ -1151,8 +1151,9 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				}
 				idx := int((ev.Y - 104) / 22)
 				if idx >= 0 && idx < len(rows) {
-					_ = winclip.SetText(context.Background(), rows[idx].val, winclip.WriteOptions{})
-					p.showHUD("已复制 " + rows[idx].val)
+					val := rows[idx].val
+					winclip.SetTextAsync(val, winclip.WriteOptions{}, nil)
+					p.showHUD("已复制 " + val)
 					return
 				}
 			}
@@ -2310,33 +2311,32 @@ func (p *PinWindow) adjustOpacity(delta float64) {
 }
 
 func (p *PinWindow) copyPinContent(plainOnly, htmlOnly bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
 	switch p.rec.Kind {
 	case KindImage, KindWindow:
 		if im := p.ExportImage(true); im != nil {
-			_ = winclip.SetImage(ctx, im, true)
+			winclip.SetImageAsync(im, true, nil)
 		}
 	case KindDynamic:
 		if im := p.ExportImage(true); im != nil {
-			_ = winclip.SetImageAndFile(ctx, im, p.rec.BlobPath)
+			winclip.SetImageAndFileAsync(im, p.rec.BlobPath, nil)
 		}
 	case KindColor, KindFormula:
-		_ = winclip.SetText(ctx, p.rec.TextBody, winclip.WriteOptions{})
+		winclip.SetTextAsync(p.rec.TextBody, winclip.WriteOptions{}, nil)
 	case KindFile:
-		_ = winclip.SetFiles(ctx, p.rec.Files)
+		filesCopy := append([]string(nil), p.rec.Files...)
+		winclip.SetFilesAsync(filesCopy, nil)
 	case KindText:
 		if !plainOnly && !htmlOnly && p.htmlSess != nil {
 			if sel, err := p.htmlSess.SelectedText(); err == nil && sel != "" {
-				_ = winclip.SetText(ctx, sel, winclip.WriteOptions{})
+				winclip.SetTextAsync(sel, winclip.WriteOptions{}, nil)
 				return
 			}
 		}
 		if htmlOnly && p.rec.HTMLBody != "" {
-			_ = winclip.SetText(ctx, p.rec.HTMLBody, winclip.WriteOptions{})
+			winclip.SetTextAsync(p.rec.HTMLBody, winclip.WriteOptions{}, nil)
 			return
 		}
-		_ = winclip.SetText(ctx, p.rec.TextBody, winclip.WriteOptions{})
+		winclip.SetTextAsync(p.rec.TextBody, winclip.WriteOptions{}, nil)
 	}
 }
 
@@ -2345,13 +2345,18 @@ func (p *PinWindow) decodeQRAndCopy() {
 	if im == nil || !native.Available() {
 		return
 	}
-	bgra := capture.NRGBAToBGRA(im)
-	if hits, err := native.DecodeBarcodesBGRA(bgra, im.Bounds().Dx(), im.Bounds().Dy(), false); err == nil && len(hits) > 0 {
-		_ = winclip.SetText(context.Background(), hits[0].Text, winclip.WriteOptions{})
-		if p.mgr.opts.OnToast != nil {
-			p.mgr.opts.OnToast("已复制条码/二维码: " + hits[0].Text)
+	onToast := p.mgr.opts.OnToast
+	go func() {
+		bgra := capture.NRGBAToBGRA(im)
+		if hits, err := native.DecodeBarcodesBGRA(bgra, im.Bounds().Dx(), im.Bounds().Dy(), false); err == nil && len(hits) > 0 {
+			txt := hits[0].Text
+			winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
+				if err == nil && onToast != nil {
+					onToast("已复制条码/二维码: " + txt)
+				}
+			})
 		}
-	}
+	}()
 }
 
 func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
@@ -2382,27 +2387,34 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 		for _, e := range colorpick.ColorPinCopyEntries(p.parsedColor) {
 			val := e.Value
 			add("复制 "+e.Label+"  ("+val+")", "", icons.Copy, func() {
-				_ = winclip.SetText(context.Background(), val, winclip.WriteOptions{})
+				winclip.SetTextAsync(val, winclip.WriteOptions{}, nil)
 				p.showHUD("已复制 " + val)
 			})
 		}
 		sep()
 	case KindFormula:
-		add("复制为 LaTeX 代码", "Ctrl+C", icons.Copy, func() { _ = winclip.SetText(context.Background(), p.rec.TextBody, winclip.WriteOptions{}) })
+		texBody := p.rec.TextBody
+		add("复制为 LaTeX 代码", "Ctrl+C", icons.Copy, func() { winclip.SetTextAsync(texBody, winclip.WriteOptions{}, nil) })
 		add("复制为 MathML 公式", "", icons.Formula, func() {
-			if mml, err := native.ConvertMath(p.rec.TextBody, native.MathML, true); err == nil {
-				_ = winclip.SetText(context.Background(), mml, winclip.WriteOptions{})
-			}
+			go func() {
+				if mml, err := native.ConvertMath(texBody, native.MathML, true); err == nil {
+					winclip.SetTextAsync(mml, winclip.WriteOptions{}, nil)
+				}
+			}()
 		})
 		add("复制为 Typst", "", icons.Text, func() {
-			if ty, err := native.ConvertMath(p.rec.TextBody, native.MathTypst, true); err == nil {
-				_ = winclip.SetText(context.Background(), ty, winclip.WriteOptions{})
-			}
+			go func() {
+				if ty, err := native.ConvertMath(texBody, native.MathTypst, true); err == nil {
+					winclip.SetTextAsync(ty, winclip.WriteOptions{}, nil)
+				}
+			}()
 		})
 		add("复制为 AsciiMath", "", icons.Text, func() {
-			if am, err := native.ConvertMath(p.rec.TextBody, native.AsciiMath, true); err == nil {
-				_ = winclip.SetText(context.Background(), am, winclip.WriteOptions{})
-			}
+			go func() {
+				if am, err := native.ConvertMath(texBody, native.AsciiMath, true); err == nil {
+					winclip.SetTextAsync(am, winclip.WriteOptions{}, nil)
+				}
+			}()
 		})
 		add("在 Word 中打开 (OMML)", "", icons.Document, func() {
 			if omml, err := native.ConvertMath(p.rec.TextBody, native.MathOMML, true); err == nil {
@@ -2428,8 +2440,9 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 		if len(p.rec.Files) > 0 {
 			first := p.rec.Files[0]
 			add("打开文件", "双击", icons.File, func() { _ = exec.Command("cmd", "/c", "start", "", first).Start() })
-			add("复制所有文件", "Ctrl+C", icons.Copy, func() { _ = winclip.SetFiles(context.Background(), p.rec.Files) })
-			add("复制所有文件路径", "", icons.Clipboard, func() { _ = winclip.SetText(context.Background(), strings.Join(p.rec.Files, "\n"), winclip.WriteOptions{}) })
+			filesCopy := append([]string(nil), p.rec.Files...)
+			add("复制所有文件", "Ctrl+C", icons.Copy, func() { winclip.SetFilesAsync(filesCopy, nil) })
+			add("复制所有文件路径", "", icons.Clipboard, func() { winclip.SetTextAsync(strings.Join(filesCopy, "\n"), winclip.WriteOptions{}, nil) })
 			add("在资源管理器中显示", "", icons.Folder, func() { save.RevealInExplorer(first) })
 			sep()
 		}
@@ -2460,7 +2473,7 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 					Title:  "标注贴图 · SnipGlyph",
 					Base:   p.baseImg,
 					Doc:    p.doc,
-					OnCopy: func(img *image.NRGBA) { _ = winclip.SetImage(context.Background(), img, true) },
+					OnCopy: func(img *image.NRGBA) { winclip.SetImageAsync(img, true, nil) },
 					OnSave: func(img *image.NRGBA) {
 						if p.mgr.opts.OnOpenSave != nil {
 							p.mgr.opts.OnOpenSave(img)

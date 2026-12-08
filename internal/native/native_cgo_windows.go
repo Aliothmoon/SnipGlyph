@@ -3,7 +3,7 @@
 package native
 
 /*
-#cgo LDFLAGS: ${SRCDIR}/../../native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a -lunwind -lbcrypt -ladvapi32 -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp
+#cgo LDFLAGS: ${SRCDIR}/../../native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a -lapi-ms-win-core-synch-l1-2-0 -lunwind -lbcrypt -ladvapi32 -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp
 #include <stdint.h>
 #include <stddef.h>
 

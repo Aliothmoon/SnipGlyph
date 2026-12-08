@@ -1953,11 +1953,11 @@ func (v *WorkbenchView) exportCopy() {
 		return
 	}
 	toastFn := v.opts.OnToast
-	go func() {
-		if err := winclip.SetImage(context.Background(), img, true); err == nil && toastFn != nil {
+	winclip.SetImageAsync(img, true, func(err error) {
+		if err == nil && toastFn != nil {
 			toastFn("图片已复制到剪贴板")
 		}
-	}()
+	})
 	if v.doc.CloseAfterExport && v.opts.OnRequestClose != nil {
 		ClearRecoveryState(v.opts.RecoveryDir)
 		v.opts.OnRequestClose()

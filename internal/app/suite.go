@@ -352,8 +352,12 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 	switch res.Action {
 	case capture.ActionCopy:
 		if res.Image != nil {
-			_ = winclip.SetImage(context.Background(), res.Image, true)
-			toast.Show("已复制截图到剪贴板", image.Rect(res.Bounds.Left, res.Bounds.Top, res.Bounds.Right, res.Bounds.Bottom))
+			anchor := image.Rect(res.Bounds.Left, res.Bounds.Top, res.Bounds.Right, res.Bounds.Bottom)
+			winclip.SetImageAsync(res.Image, true, func(err error) {
+				if err == nil {
+					toast.Show("已复制截图到剪贴板", anchor)
+				}
+			})
 		}
 	case capture.ActionPin:
 		if res.Image != nil && a.pinMgr != nil {
@@ -418,17 +422,25 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 		}
 	case capture.ActionColorCopy:
 		if res.ColorText != "" {
-			_ = winclip.SetText(context.Background(), res.ColorText, winclip.WriteOptions{})
-			toast.Show("已复制颜色: "+res.ColorText, image.Rectangle{})
+			txt := res.ColorText
+			winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
+				if err == nil {
+					toast.Show("已复制颜色: "+txt, image.Rectangle{})
+				}
+			})
 		}
 	case capture.ActionCoordsCopy:
 		if res.CoordsText != "" {
-			_ = winclip.SetText(context.Background(), res.CoordsText, winclip.WriteOptions{})
+			winclip.SetTextAsync(res.CoordsText, winclip.WriteOptions{}, nil)
 		}
 	case capture.ActionQRCopy:
 		if res.QRText != "" {
-			_ = winclip.SetText(context.Background(), res.QRText, winclip.WriteOptions{})
-			toast.Show("已复制二维码: "+res.QRText, image.Rectangle{})
+			txt := res.QRText
+			winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
+				if err == nil {
+					toast.Show("已复制二维码: "+txt, image.Rectangle{})
+				}
+			})
 		} else if res.Image != nil && native.Available() {
 			if hits, err := native.DecodeBarcodesBGRA(capture.NRGBAToBGRA(res.Image), res.Image.Bounds().Dx(), res.Image.Bounds().Dy(), false); err == nil && len(hits) > 0 {
 				ui.Do(func() { _, _ = recog.OpenBarcodeWindow(hits, a.recogCallbacks()) })
@@ -599,7 +611,7 @@ func (a *App) startLongShot(r capture.Rect) {
 	}
 	ui.Do(func() {
 		_, _ = longshot.StartSession(r, cfg, longshot.Callbacks{
-			OnCopy: func(img *image.NRGBA) { _ = winclip.SetImage(context.Background(), img, true) },
+			OnCopy: func(img *image.NRGBA) { winclip.SetImageAsync(img, true, nil) },
 			OnPin: func(img *image.NRGBA, rect capture.Rect) {
 				if a.pinMgr != nil {
 					ui.Do(func() { _ = a.pinMgr.PinImage(img, rect, nil) })
@@ -667,8 +679,11 @@ func (a *App) openOCRForImage(img *image.NRGBA) {
 	}
 	if a.cfg.Suite.Capture.DirectCopyOCR {
 		txt, _ := recog.FormatOCR(res, recog.FormatOptions{ParaMode: recog.ParaSmart, FilterWatermarks: true})
-		_ = winclip.SetText(context.Background(), txt, winclip.WriteOptions{})
-		toast.Show("已直接复制识别文字", image.Rectangle{})
+		winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
+			if err == nil {
+				toast.Show("已直接复制识别文字", image.Rectangle{})
+			}
+		})
 		return
 	}
 	ui.Do(func() { _, _ = recog.OpenOCRWindow(img, res, a.recogCallbacks()) })
@@ -753,7 +768,7 @@ func (a *App) openImageEditor(img *image.NRGBA, doc *annotate.Document) {
 		Title:    "SnipGlyph 图像标注编辑",
 		Base:     img,
 		Doc:      doc,
-		OnCopy:   func(out *image.NRGBA) { _ = winclip.SetImage(context.Background(), out, true) },
+		OnCopy:   func(out *image.NRGBA) { winclip.SetImageAsync(out, true, nil) },
 		OnSave:   func(out *image.NRGBA) { a.openModernSave(out) },
 		OnPin:    func(out *image.NRGBA, d *annotate.Document) { a.pinImageSimple(out) },
 		OnDocOCR: func(out *image.NRGBA) { _, _ = recog.OpenDocumentWindow(out, a.buildAIClient(), a.recogCallbacks()) },

@@ -523,48 +523,50 @@ func (p *formulaPage) copyFormat(kind string) {
 	disp := p.displayMode
 	dl := p.delim
 	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), winclip.DefaultWriteTimeout)
+		defer cancel()
 		var err error
 		var label string
 		switch kind {
 		case "latex":
-			err = winclip.SetText(context.Background(), recog.WrapFormula(tex, dl), winclip.WriteOptions{})
+			err = winclip.SetText(ctx, recog.WrapFormula(tex, dl), winclip.WriteOptions{})
 			label = "LaTeX (" + recog.DelimiterLabels[dl] + ")"
 		case "plain":
-			err = winclip.SetText(context.Background(), recog.LaTeXToPlainText(tex), winclip.WriteOptions{})
+			err = winclip.SetText(ctx, recog.LaTeXToPlainText(tex), winclip.WriteOptions{})
 			label = "纯文本公式"
 		case "img":
 			var im *image.NRGBA
 			im, err = renderFormulaWhiteCard(tex, disp, 48, 2.5)
 			if err == nil {
-				err = winclip.SetImage(context.Background(), im, true)
+				err = winclip.SetImage(ctx, im, true)
 			}
 			label = "高清白底公式图片"
 		case "mml":
 			var s string
 			s, err = native.ConvertMath(tex, native.MathML, disp)
 			if err == nil {
-				err = winclip.SetText(context.Background(), s, winclip.WriteOptions{})
+				err = winclip.SetText(ctx, s, winclip.WriteOptions{})
 			}
 			label = "MathML"
 		case "omml":
 			var s string
 			s, err = native.ConvertMath(tex, native.MathOMML, disp)
 			if err == nil {
-				err = winclip.SetText(context.Background(), s, winclip.WriteOptions{})
+				err = winclip.SetText(ctx, s, winclip.WriteOptions{})
 			}
 			label = "Word OMML"
 		case "typst":
 			var s string
 			s, err = native.ConvertMath(tex, native.MathTypst, disp)
 			if err == nil {
-				err = winclip.SetText(context.Background(), s, winclip.WriteOptions{})
+				err = winclip.SetText(ctx, s, winclip.WriteOptions{})
 			}
 			label = "Typst"
 		case "am":
 			var s string
 			s, err = native.ConvertMath(tex, native.AsciiMath, disp)
 			if err == nil {
-				err = winclip.SetText(context.Background(), s, winclip.WriteOptions{})
+				err = winclip.SetText(ctx, s, winclip.WriteOptions{})
 			}
 			label = "AsciiMath"
 		}
