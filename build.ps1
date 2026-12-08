@@ -74,8 +74,16 @@ $OutExe = Join-Path $BinDir 'snipglyph.exe'
 $env:CGO_ENABLED = '1'
 $PgoFlag = if ($NoPGO) { '-pgo=off' } else { '-pgo=auto' }
 
-Write-Host "==> Linking single-executable $OutExe ($PgoFlag)..." -ForegroundColor Cyan
-go build $PgoFlag -trimpath -ldflags="-H=windowsgui -s -w" -o $OutExe ./cmd/snipglyph
+Write-Host "==> Linking single-executable $OutExe ($PgoFlag, WINDOWS_GUI)..." -ForegroundColor Cyan
+go build $PgoFlag -trimpath -ldflags="-H=windowsgui -s -w -extldflags=-Wl,--subsystem,windows" -o $OutExe ./cmd/snipglyph
+
+# Verify PE OptionalHeader.Subsystem == 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI) so no console window ever spawns
+$Bytes = [System.IO.File]::ReadAllBytes($OutExe)
+$PeOff = [BitConverter]::ToInt32($Bytes, 0x3C)
+$Subsys = [BitConverter]::ToUInt16($Bytes, $PeOff + 4 + 20 + 68)
+if ($Subsys -ne 2) {
+    throw "Expected PE Subsystem 2 (WINDOWS_GUI), got $Subsys"
+}
 
 $Item = Get-Item $OutExe
 Write-Host ("==> Built {0} ({1:N2} MB, zero external DLLs)" -f $Item.FullName, ($Item.Length / 1MB)) -ForegroundColor Green
