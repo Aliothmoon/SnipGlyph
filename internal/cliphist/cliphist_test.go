@@ -441,8 +441,8 @@ func TestListSkipsLargePNGOverflowPages(t *testing.T) {
 	s := openStore(t, 0)
 	ctx := context.Background()
 
-	// Insert multi-megabyte blob payloads plus an animated GIF and verify List() stays sub-50ms
-	// and searchable by "GIF" without scanning overflow pages.
+	// Insert multi-megabyte blob payloads plus an animated GIF and verify List() touches ONLY
+	// the slim items metadata table via items_order index without scanning item_blobs.
 	hugeBlob := bytes.Repeat([]byte{0x89, 0x50, 0x4E, 0x47, 0xAA, 0x55, 0xCC, 0x33}, 512*1024) // 4 MiB each
 	for i := range 12 {
 		_, err := s.Record(ctx, Item{
@@ -469,8 +469,8 @@ func TestListSkipsLargePNGOverflowPages(t *testing.T) {
 	if err != nil || len(items) != 13 {
 		t.Fatalf("List err=%v len=%d", err, len(items))
 	}
-	if elapsed > 250*time.Millisecond {
-		t.Fatalf("List took %v on large blobs (overflow pages leaked into SELECT?)", elapsed)
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("List took %v on split blob schema", elapsed)
 	}
 	if !items[0].Animated || items[0].ID != gifID {
 		t.Fatalf("expected newest GIF item Animated=true, got %+v", items[0])
@@ -480,26 +480,183 @@ func TestListSkipsLargePNGOverflowPages(t *testing.T) {
 			t.Fatalf("expected static huge image Animated=false, got %+v", sm)
 		}
 	}
-	// GIF items must also be discoverable when searching "GIF".
 	if got := listIDs(t, s, DefaultTab, "GIF"); !slices.Equal(got, []int64{gifID}) {
 		t.Fatalf("search GIF = %v, want [%d]", got, gifID)
 	}
 
-	// Optional read-only timing verification when SNIPGLYPH_BENCH_RO_DB points to a real database.
-	if roPath := os.Getenv("SNIPGLYPH_BENCH_RO_DB"); roPath != "" {
-		if fi, statErr := os.Stat(roPath); statErr == nil && fi.Size() > 0 {
-			roStore, openErr := Open(roPath, 0)
-			if openErr == nil {
-				defer roStore.Close()
-				t0 := time.Now()
-				roItems, listErr := roStore.List(ctx, DefaultTab, "", 5500)
-				roDur := time.Since(t0)
-				t.Logf("real clipboard.db (%d MiB): List returned %d items in %v (err=%v)",
-					fi.Size()>>20, len(roItems), roDur, listErr)
-				if listErr != nil {
-					t.Fatalf("real clipboard.db List failed: %v", listErr)
-				}
-			}
+	// Verify EXPLAIN QUERY PLAN for List() uses items_order index and NEVER touches item_blobs or TEMP B-TREE.
+	rows, err := s.db.QueryContext(ctx, `EXPLAIN QUERY PLAN
+		SELECT id, kind, substr(text, 1, 400), width, height, source, pinned,
+			has_rich <> 0, used, has_thumb <> 0,
+			CASE kind WHEN 'files' THEN length(text) - length(replace(text, char(10), '')) + 1 ELSE 0 END,
+			is_gif <> 0
+		FROM items WHERE tab = ? ORDER BY pinned DESC, used DESC, id DESC LIMIT ?`, DefaultTab, 5500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plans []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
 		}
+		plans = append(plans, detail)
+	}
+	planText := strings.Join(plans, " | ")
+	t.Logf("List() QUERY PLAN: %s", planText)
+	if !strings.Contains(planText, "items_order") || strings.Contains(planText, "item_blobs") || strings.Contains(planText, "TEMP B-TREE") {
+		t.Fatalf("unexpected List() query plan: %s", planText)
+	}
+}
+
+func TestMigrateV1ToV2SplitsBlobsAndCascades(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v1.db")
+	ctx := context.Background()
+
+	// 1. Build a genuine v1 database containing monolithic items with inline + overflow blobs.
+	rawDB, err := openRawSQLiteForTest(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const v1Schema = `
+CREATE TABLE tabs (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	name     TEXT NOT NULL UNIQUE,
+	position INTEGER NOT NULL
+);
+INSERT INTO tabs (id, name, position) VALUES (1, '剪贴板', 0);
+INSERT INTO tabs (id, name, position) VALUES (2, '工作', 1);
+CREATE TABLE items (
+	id      INTEGER PRIMARY KEY AUTOINCREMENT,
+	tab     INTEGER NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
+	kind    TEXT NOT NULL,
+	width   INTEGER NOT NULL DEFAULT 0,
+	height  INTEGER NOT NULL DEFAULT 0,
+	source  TEXT NOT NULL DEFAULT '',
+	hash    BLOB NOT NULL,
+	pinned  INTEGER NOT NULL DEFAULT 0,
+	created INTEGER NOT NULL,
+	used    INTEGER NOT NULL,
+	text    TEXT NOT NULL DEFAULT '',
+	html    BLOB,
+	rtf     BLOB,
+	thumb   BLOB,
+	png     BLOB
+);
+CREATE INDEX items_order ON items(tab, pinned DESC, used DESC);
+CREATE INDEX items_hash ON items(tab, hash);
+CREATE VIRTUAL TABLE items_fts USING fts5(
+	text, content='items', content_rowid='id', tokenize='trigram'
+);
+CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+	INSERT INTO items_fts(rowid, text) VALUES (new.id, new.text);
+END;
+PRAGMA user_version = 1;
+`
+	if _, err := rawDB.ExecContext(ctx, v1Schema); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	picBytes := pngOf(picture(40, 24))
+	thumbBytes := pngOf(picture(20, 12))
+	gifBytes := sampleAnimatedGIF(t)
+	if _, err := rawDB.ExecContext(ctx,
+		`INSERT INTO items (id, tab, kind, width, height, source, hash, pinned, created, used, text, html, rtf, thumb, png)
+		 VALUES (10, 1, 'text', 0, 0, 'code.exe', X'01', 0, 1000, 1000, 'plain note', NULL, NULL, NULL, NULL),
+		        (11, 1, 'text', 0, 0, 'chrome.exe', X'02', 1, 2000, 2000, 'rich hello world', ?, ?, NULL, NULL),
+		        (12, 1, 'image', 40, 24, 'snip.exe', X'03', 0, 3000, 3000, '', NULL, NULL, ?, ?),
+		        (13, 2, 'image', 24, 18, 'QQ.exe', X'04', 0, 4000, 4000, 'GIF', NULL, NULL, ?, ?)`,
+		[]byte("<b>rich</b>"), []byte(`{\rtf1 rich}`),
+		thumbBytes, picBytes,
+		thumbBytes, gifBytes,
+	); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	// 2. Open with Store (triggers migrateV1ToV2).
+	s, err := Open(dbPath, 10)
+	if err != nil {
+		t.Fatalf("Open(v1 db): %v", err)
+	}
+	defer s.Close()
+
+	var ver int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&ver); err != nil || ver != 2 {
+		t.Fatalf("expected user_version=2, got %d (err=%v)", ver, err)
+	}
+
+	// Verify foreign_key_check is 100% clean and plain-text row did not allocate an item_blobs row.
+	fkRows, err := s.db.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fkRows.Next() {
+		fkRows.Close()
+		t.Fatal("PRAGMA foreign_key_check reported violations after v1->v2 migration")
+	}
+	fkRows.Close()
+
+	var blobCount int
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM item_blobs").Scan(&blobCount); err != nil || blobCount != 3 {
+		t.Fatalf("expected 3 item_blobs rows (skipping plain text), got %d (err=%v)", blobCount, err)
+	}
+
+	// Verify metadata, FTS5 search, Thumb(), Get(), CopyTo(), SetText(), Delete(), and DeleteTab() cascade!
+	list1, err := s.List(ctx, DefaultTab, "", 10)
+	if err != nil || len(list1) != 3 {
+		t.Fatalf("List tab 1: %+v (%v)", list1, err)
+	}
+	if !list1[0].Pinned || !list1[0].Rich || list1[1].Kind != Image || !list1[1].HasThumb {
+		t.Fatalf("unexpected migrated metadata: %+v", list1)
+	}
+	list2, err := s.List(ctx, 2, "", 10)
+	if err != nil || len(list2) != 1 || !list2[0].Animated {
+		t.Fatalf("List tab 2 GIF metadata: %+v (%v)", list2, err)
+	}
+	if got := listIDs(t, s, DefaultTab, "hello"); !slices.Equal(got, []int64{11}) {
+		t.Fatalf("FTS search after v1->v2 rebuild = %v, want [11]", got)
+	}
+	gotThumb, err := s.Thumb(ctx, 12)
+	if err != nil || !bytes.Equal(gotThumb, thumbBytes) {
+		t.Fatalf("Thumb(12) mismatch: err=%v", err)
+	}
+	gotImg, err := s.Get(ctx, 12)
+	if err != nil || !bytes.Equal(gotImg.PNG, picBytes) || !bytes.Equal(gotImg.Thumb, thumbBytes) {
+		t.Fatalf("Get(12) mismatch: err=%v", err)
+	}
+
+	// CopyTo must duplicate both items and item_blobs.
+	copiedID, err := s.CopyTo(ctx, 13, DefaultTab)
+	if err != nil {
+		t.Fatalf("CopyTo(13): %v", err)
+	}
+	copiedIt, err := s.Get(ctx, copiedID)
+	if err != nil || !bytes.Equal(copiedIt.PNG, gifBytes) {
+		t.Fatalf("Get(copied %d) lost GIF blob: err=%v", copiedID, err)
+	}
+
+	// SetText on rich item 11 must drop its item_blobs row.
+	if err := s.SetText(ctx, 11, "now plain"); err != nil {
+		t.Fatal(err)
+	}
+	edited11, err := s.Get(ctx, 11)
+	if err != nil || edited11.HTML != nil || edited11.RTF != nil {
+		t.Fatalf("SetText did not clear blobs: %+v (%v)", edited11, err)
+	}
+
+	// Delete(12) and DeleteTab(2) must cascade-delete from item_blobs!
+	if err := s.Delete(ctx, 12); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteTab(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	// Only copiedID in DefaultTab should still have a row in item_blobs!
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM item_blobs").Scan(&blobCount); err != nil || blobCount != 1 {
+		t.Fatalf("expected ON DELETE CASCADE to leave exactly 1 item_blobs row, got %d (err=%v)", blobCount, err)
 	}
 }

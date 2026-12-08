@@ -5,13 +5,17 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
+
+	"SnipGlyph/internal/winclip"
 )
 
 // FileName is the database inside the local app directory.
@@ -59,36 +63,50 @@ type Store struct {
 	limit int
 }
 
-// The big values go last in items: SQLite reaches a column only by walking
-// the overflow pages of every large value stored before it, so a PNG ahead
-// of width or used made listing read the whole database.
-const schema = `
+// Vertical partitioning (v2):
+//   - `items` holds ONLY compact fixed/inline metadata + plain search text (~80-160 bytes/row)
+//     and composite secondary indexes (`items_order`, `items_used`, `items_hash`, `items_kind`),
+//     so `List()`, `Touch()`, `SetPinned()`, and `MoveTo()` never touch multi-megabyte BLOB pages.
+//   - `item_blobs` holds variable-size heavy payloads (`thumb`, `html`, `rtf`, `png`) keyed 1:1
+//     by `item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE`, with `thumb` placed
+//     ahead of `html`/`rtf`/`png` so thumbnail lookups never walk full-image overflow chains.
+const schemaV2 = `
 CREATE TABLE tabs (
 	id       INTEGER PRIMARY KEY AUTOINCREMENT,
 	name     TEXT NOT NULL UNIQUE,
 	position INTEGER NOT NULL
 );
 INSERT INTO tabs (id, name, position) VALUES (1, '剪贴板', 0);
+
 CREATE TABLE items (
-	id      INTEGER PRIMARY KEY AUTOINCREMENT,
-	tab     INTEGER NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
-	kind    TEXT NOT NULL,
-	width   INTEGER NOT NULL DEFAULT 0,
-	height  INTEGER NOT NULL DEFAULT 0,
-	source  TEXT NOT NULL DEFAULT '',
-	hash    BLOB NOT NULL,
-	pinned  INTEGER NOT NULL DEFAULT 0,
-	created INTEGER NOT NULL, -- Unix milliseconds
-	used    INTEGER NOT NULL, -- last copied: the list order
-	text    TEXT NOT NULL DEFAULT '',
+	id        INTEGER PRIMARY KEY AUTOINCREMENT,
+	tab       INTEGER NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
+	kind      TEXT NOT NULL,
+	width     INTEGER NOT NULL DEFAULT 0,
+	height    INTEGER NOT NULL DEFAULT 0,
+	source    TEXT NOT NULL DEFAULT '',
+	hash      BLOB NOT NULL,
+	pinned    INTEGER NOT NULL DEFAULT 0,
+	has_rich  INTEGER NOT NULL DEFAULT 0,
+	has_thumb INTEGER NOT NULL DEFAULT 0,
+	is_gif    INTEGER NOT NULL DEFAULT 0,
+	created   INTEGER NOT NULL, -- Unix milliseconds
+	used      INTEGER NOT NULL, -- last copied: the list order
+	text      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX items_order ON items(tab, pinned DESC, used DESC, id DESC);
+CREATE INDEX items_used  ON items(used DESC);
+CREATE INDEX items_hash  ON items(tab, hash);
+CREATE INDEX items_kind  ON items(tab, kind, is_gif);
+
+CREATE TABLE item_blobs (
+	item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+	thumb   BLOB,
 	html    BLOB,
 	rtf     BLOB,
-	thumb   BLOB,
 	png     BLOB
 );
-CREATE INDEX items_order ON items(tab, pinned DESC, used DESC);
-CREATE INDEX items_used ON items(used DESC);
-CREATE INDEX items_hash ON items(tab, hash);
+
 CREATE VIRTUAL TABLE items_fts USING fts5(
 	text, content='items', content_rowid='id', tokenize='trigram'
 );
@@ -102,8 +120,28 @@ CREATE TRIGGER items_au AFTER UPDATE OF text ON items BEGIN
 	INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.id, old.text);
 	INSERT INTO items_fts(rowid, text) VALUES (new.id, new.text);
 END;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 `
+
+func sqliteDSN(path string) string {
+	q := url.Values{}
+	for _, p := range []string{
+		"busy_timeout(5000)",
+		"journal_mode(WAL)",
+		"synchronous(NORMAL)",
+		"foreign_keys(1)",
+		"temp_store(MEMORY)",
+		"mmap_size(134217728)",
+		"cache_size(-16000)",
+	} {
+		q.Add("_pragma", p)
+	}
+	return path + "?" + q.Encode()
+}
+
+func openRawSQLiteForTest(path string) (*sql.DB, error) {
+	return sql.Open("sqlite", sqliteDSN(path))
+}
 
 // Open opens or creates the database at path; the default tab keeps at
 // most limit unpinned items (DefaultLimit when limit <= 0).
@@ -111,11 +149,7 @@ func Open(path string, limit int) (*Store, error) {
 	if limit <= 0 {
 		limit = DefaultLimit
 	}
-	q := url.Values{}
-	for _, p := range []string{"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "temp_store(MEMORY)", "mmap_size(134217728)", "cache_size(-16000)"} {
-		q.Add("_pragma", p)
-	}
-	db, err := sql.Open("sqlite", path+"?"+q.Encode())
+	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, err
 	}
@@ -140,15 +174,137 @@ func (s *Store) migrate() error {
 			return err
 		}
 		defer tx.Rollback()
-		if _, err := tx.Exec(schema); err != nil {
+		if _, err := tx.Exec(schemaV2); err != nil {
 			return err
 		}
 		return tx.Commit()
 	case 1:
-		_, _ = s.db.Exec("CREATE INDEX IF NOT EXISTS items_used ON items(used DESC)")
+		return s.migrateV1ToV2()
+	case 2:
 		return nil
 	}
 	return fmt.Errorf("database version %d is newer than this program", version)
+}
+
+// migrateV1ToV2 splits heavy BLOB columns (thumb, html, rtf, png) out of the monolithic v1
+// `items` table into `item_blobs` on a single pinned SQLite connection following SQLite's
+// official foreign-key-safe table rebuild sequence.
+func (s *Store) migrateV1ToV2() error {
+	t0 := time.Now()
+	slog.Info("migrating clipboard database to split blob table (v1 -> v2)")
+
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	// Must disable foreign_keys outside the transaction before dropping/renaming `items`.
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = conn.ExecContext(ctx, "PRAGMA foreign_keys = ON")
+	}()
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var prevSeq sql.NullInt64
+	_ = tx.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name = 'items'`).Scan(&prevSeq)
+
+	const splitSQL = `
+CREATE TABLE items_v2 (
+	id        INTEGER PRIMARY KEY AUTOINCREMENT,
+	tab       INTEGER NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
+	kind      TEXT NOT NULL,
+	width     INTEGER NOT NULL DEFAULT 0,
+	height    INTEGER NOT NULL DEFAULT 0,
+	source    TEXT NOT NULL DEFAULT '',
+	hash      BLOB NOT NULL,
+	pinned    INTEGER NOT NULL DEFAULT 0,
+	has_rich  INTEGER NOT NULL DEFAULT 0,
+	has_thumb INTEGER NOT NULL DEFAULT 0,
+	is_gif    INTEGER NOT NULL DEFAULT 0,
+	created   INTEGER NOT NULL,
+	used      INTEGER NOT NULL,
+	text      TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE item_blobs (
+	item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+	thumb   BLOB,
+	html    BLOB,
+	rtf     BLOB,
+	png     BLOB
+);
+
+INSERT INTO items_v2 (id, tab, kind, width, height, source, hash, pinned, has_rich, has_thumb, is_gif, created, used, text)
+SELECT id, tab, kind, width, height, source, hash, pinned,
+	CASE WHEN typeof(html) <> 'null' OR typeof(rtf) <> 'null' THEN 1 ELSE 0 END,
+	CASE WHEN typeof(thumb) <> 'null' THEN 1 ELSE 0 END,
+	CASE
+		WHEN kind = 'image' AND text = 'GIF' THEN 1
+		WHEN kind = 'files' AND instr(text, char(10)) = 0 AND lower(substr(trim(text), -4)) = '.gif' THEN 1
+		ELSE 0
+	END,
+	created, used, text
+FROM items;
+
+INSERT INTO item_blobs (item_id, thumb, html, rtf, png)
+SELECT id, thumb, html, rtf, png
+FROM items
+WHERE typeof(thumb) <> 'null' OR typeof(html) <> 'null' OR typeof(rtf) <> 'null' OR typeof(png) <> 'null';
+
+DROP TRIGGER IF EXISTS items_ai;
+DROP TRIGGER IF EXISTS items_ad;
+DROP TRIGGER IF EXISTS items_au;
+DROP TABLE IF EXISTS items_fts;
+DROP TABLE items;
+ALTER TABLE items_v2 RENAME TO items;
+
+CREATE INDEX items_order ON items(tab, pinned DESC, used DESC, id DESC);
+CREATE INDEX items_used  ON items(used DESC);
+CREATE INDEX items_hash  ON items(tab, hash);
+CREATE INDEX items_kind  ON items(tab, kind, is_gif);
+
+CREATE VIRTUAL TABLE items_fts USING fts5(
+	text, content='items', content_rowid='id', tokenize='trigram'
+);
+INSERT INTO items_fts(items_fts) VALUES('rebuild');
+
+CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+	INSERT INTO items_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
+	INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+CREATE TRIGGER items_au AFTER UPDATE OF text ON items BEGIN
+	INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.id, old.text);
+	INSERT INTO items_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+PRAGMA user_version = 2;
+`
+	if _, err := tx.ExecContext(ctx, splitSQL); err != nil {
+		return err
+	}
+	if prevSeq.Valid {
+		_, _ = tx.ExecContext(ctx, `UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'items'`, prevSeq.Int64)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+		return err
+	}
+	_, _ = conn.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	slog.Info("clipboard database migrated to v2", "took", time.Since(t0).Round(time.Millisecond))
+	return nil
 }
 
 // Close closes the database.
@@ -168,6 +324,22 @@ func nextUsed(ctx context.Context, q querier) int64 {
 	return max(t, newest.Int64+1)
 }
 
+func itemMetaFlags(it Item) (hasRich, hasThumb, isGIF, hasBlobs bool) {
+	hasRich = len(it.HTML) > 0 || len(it.RTF) > 0
+	hasThumb = len(it.Thumb) > 0
+	switch it.Kind {
+	case Image:
+		isGIF = it.Text == "GIF" || winclip.IsGIFBytes(it.PNG)
+	case Files:
+		paths := it.Paths()
+		if len(paths) == 1 {
+			isGIF = strings.EqualFold(filepath.Ext(paths[0]), ".gif") || winclip.IsGIFFile(paths[0])
+		}
+	}
+	hasBlobs = hasThumb || hasRich || len(it.PNG) > 0
+	return
+}
+
 // Record files a new copy in the default tab. When the tab already holds
 // the same content, that item moves to the top and takes the new formats
 // instead. Unpinned items beyond the limit are dropped.
@@ -177,16 +349,36 @@ func (s *Store) Record(ctx context.Context, it Item) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+
+	hasRich, hasThumb, isGIF, hasBlobs := itemMetaFlags(it)
+	if it.Kind == Image && isGIF && it.Text == "" {
+		it.Text = "GIF"
+	}
+
 	var id int64
 	inserted := false
 	err = tx.QueryRowContext(ctx, `SELECT id FROM items WHERE tab = ? AND hash = ? LIMIT 1`, DefaultTab, it.Hash).Scan(&id)
 	switch {
 	case err == nil:
 		_, err = tx.ExecContext(ctx,
-			`UPDATE items SET text = ?, html = ?, rtf = ?, png = ?, thumb = ?, width = ?, height = ?, source = ?, used = ? WHERE id = ?`,
-			it.Text, it.HTML, it.RTF, it.PNG, it.Thumb, it.Width, it.Height, it.Source, nextUsed(ctx, tx), id)
+			`UPDATE items SET text = ?, width = ?, height = ?, source = ?, has_rich = ?, has_thumb = ?, is_gif = ?, used = ? WHERE id = ?`,
+			it.Text, it.Width, it.Height, it.Source, hasRich, hasThumb, isGIF, nextUsed(ctx, tx), id)
+		if err == nil {
+			if hasBlobs {
+				_, err = tx.ExecContext(ctx, `INSERT INTO item_blobs (item_id, thumb, html, rtf, png)
+					VALUES (?, ?, ?, ?, ?)
+					ON CONFLICT(item_id) DO UPDATE SET
+						thumb = excluded.thumb,
+						html  = excluded.html,
+						rtf   = excluded.rtf,
+						png   = excluded.png`,
+					id, it.Thumb, it.HTML, it.RTF, it.PNG)
+			} else {
+				_, err = tx.ExecContext(ctx, `DELETE FROM item_blobs WHERE item_id = ?`, id)
+			}
+		}
 	case errors.Is(err, sql.ErrNoRows):
-		id, err = insert(ctx, tx, DefaultTab, it)
+		id, err = insert(ctx, tx, DefaultTab, it, hasRich, hasThumb, isGIF, hasBlobs)
 		inserted = true
 	}
 	if err != nil {
@@ -208,27 +400,38 @@ func (s *Store) currentLimit() int {
 	return s.limit
 }
 
-func insert(ctx context.Context, tx *sql.Tx, tab int64, it Item) (int64, error) {
+func insert(ctx context.Context, tx *sql.Tx, tab int64, it Item, hasRich, hasThumb, isGIF, hasBlobs bool) (int64, error) {
 	res, err := tx.ExecContext(ctx, `INSERT INTO items
-		(tab, kind, text, html, rtf, png, thumb, width, height, source, hash, pinned, created, used)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		tab, string(it.Kind), it.Text, it.HTML, it.RTF, it.PNG, it.Thumb, it.Width, it.Height, it.Source, it.Hash, it.Pinned,
-		time.Now().UnixMilli(), nextUsed(ctx, tx))
+		(tab, kind, text, width, height, source, hash, pinned, has_rich, has_thumb, is_gif, created, used)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		tab, string(it.Kind), it.Text, it.Width, it.Height, it.Source, it.Hash, it.Pinned,
+		hasRich, hasThumb, isGIF, time.Now().UnixMilli(), nextUsed(ctx, tx))
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if hasBlobs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO item_blobs (item_id, thumb, html, rtf, png)
+			VALUES (?, ?, ?, ?, ?)`,
+			id, it.Thumb, it.HTML, it.RTF, it.PNG); err != nil {
+			return 0, err
+		}
+	}
+	return id, nil
 }
 
 // List returns up to limit items of a tab, pinned first, then the most
 // recently copied, keeping those whose text contains every term of query.
+// It queries ONLY the compact `items` metadata table (never `item_blobs`).
 func (s *Store) List(ctx context.Context, tab int64, query string, limit int) ([]Summary, error) {
 	where, args := searchFilter(query)
-	// typeof, unlike IS NULL, answers without loading the value.
 	q := `SELECT id, kind, substr(text, 1, 400), width, height, source, pinned,
-		typeof(html) <> 'null' OR typeof(rtf) <> 'null', used, typeof(thumb) <> 'null',
+		has_rich <> 0, used, has_thumb <> 0,
 		CASE kind WHEN 'files' THEN length(text) - length(replace(text, char(10), '')) + 1 ELSE 0 END,
-		(kind = 'image' AND text = 'GIF') OR (kind = 'files' AND instr(text, char(10)) = 0 AND lower(substr(trim(text), -4)) = '.gif')
+		is_gif <> 0
 		FROM items WHERE tab = ?`
 	if where != "" {
 		q += " AND " + where
@@ -276,13 +479,16 @@ func searchFilter(query string) (string, []any) {
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-// Get returns an item with all its data.
+// Get returns an item with all its metadata and BLOB payloads via primary-key lookup.
 func (s *Store) Get(ctx context.Context, id int64) (Item, error) {
 	var it Item
 	var kind string
 	var used int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, tab, kind, text, html, rtf, png, thumb, width, height, source, pinned, hash, used
-		FROM items WHERE id = ?`, id).Scan(&it.ID, &it.Tab, &kind, &it.Text, &it.HTML, &it.RTF, &it.PNG, &it.Thumb,
+	err := s.db.QueryRowContext(ctx, `SELECT i.id, i.tab, i.kind, i.text, b.html, b.rtf, b.png, b.thumb,
+		i.width, i.height, i.source, i.pinned, i.hash, i.used
+		FROM items i
+		LEFT JOIN item_blobs b ON b.item_id = i.id
+		WHERE i.id = ?`, id).Scan(&it.ID, &it.Tab, &kind, &it.Text, &it.HTML, &it.RTF, &it.PNG, &it.Thumb,
 		&it.Width, &it.Height, &it.Source, &it.Pinned, &it.Hash, &used)
 	if errors.Is(err, sql.ErrNoRows) {
 		return it, ErrNotFound
@@ -291,12 +497,17 @@ func (s *Store) Get(ctx context.Context, id int64) (Item, error) {
 	return it, err
 }
 
-// Thumb returns an image item's thumbnail PNG.
+// Thumb returns an image item's thumbnail PNG directly from `item_blobs`
+// (where `thumb` is stored ahead of `html`, `rtf`, and `png`).
 func (s *Store) Thumb(ctx context.Context, id int64) ([]byte, error) {
 	var b []byte
-	err := s.db.QueryRowContext(ctx, `SELECT thumb FROM items WHERE id = ?`, id).Scan(&b)
+	err := s.db.QueryRowContext(ctx, `SELECT thumb FROM item_blobs WHERE item_id = ?`, id).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		var exists int
+		if e2 := s.db.QueryRowContext(ctx, `SELECT 1 FROM items WHERE id = ?`, id).Scan(&exists); errors.Is(e2, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, nil
 	}
 	return b, err
 }
@@ -313,24 +524,41 @@ func (s *Store) exec(ctx context.Context, q string, args ...any) error {
 }
 
 // SetPinned pins an item to the top of its tab, where the limit does not
-// reach it, or unpins it.
+// reach it, or unpins it. Updates only the compact `items` row.
 func (s *Store) SetPinned(ctx context.Context, id int64, pinned bool) error {
 	return s.exec(ctx, `UPDATE items SET pinned = ? WHERE id = ?`, pinned, id)
 }
 
 // SetText replaces a text item's text. Its HTML and RTF no longer match
-// and are dropped.
+// and are dropped from `item_blobs`.
 func (s *Store) SetText(ctx context.Context, id int64, text string) error {
-	return s.exec(ctx, `UPDATE items SET text = ?, html = NULL, rtf = NULL, hash = ? WHERE id = ? AND kind = ?`,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE items SET text = ?, has_rich = 0, hash = ? WHERE id = ? AND kind = ?`,
 		text, hash(Text, []byte(text)), id, string(Text))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM item_blobs WHERE item_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// Delete removes an item.
+// Delete removes an item (and cascades to `item_blobs`).
 func (s *Store) Delete(ctx context.Context, id int64) error {
 	return s.exec(ctx, `DELETE FROM items WHERE id = ?`, id)
 }
 
 // Touch moves an item to the top of its tab, as when it is used again.
+// Updates only the compact `items` row without rewriting any BLOBs.
 func (s *Store) Touch(ctx context.Context, id int64) error {
 	return s.exec(ctx, `UPDATE items SET used = ? WHERE id = ?`, nextUsed(ctx, s.db), id)
 }
@@ -351,19 +579,35 @@ func (s *Store) MoveTo(ctx context.Context, id, tab int64) error {
 	return s.exec(ctx, `UPDATE items SET tab = ?, used = ? WHERE id = ?`, tab, nextUsed(ctx, s.db), id)
 }
 
-// CopyTo adds a copy of an item to another tab, at the top.
+// CopyTo adds a copy of an item (and its `item_blobs` row, if any) to another tab, at the top.
 func (s *Store) CopyTo(ctx context.Context, id, tab int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO items
-		(tab, kind, text, html, rtf, png, thumb, width, height, source, hash, pinned, created, used)
-		SELECT ?, kind, text, html, rtf, png, thumb, width, height, source, hash, 0, ?, ? FROM items WHERE id = ?`,
-		tab, time.Now().UnixMilli(), nextUsed(ctx, s.db), id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `INSERT INTO items
+		(tab, kind, text, width, height, source, hash, pinned, has_rich, has_thumb, is_gif, created, used)
+		SELECT ?, kind, text, width, height, source, hash, 0, has_rich, has_thumb, is_gif, ?, ?
+		FROM items WHERE id = ?`,
+		tab, time.Now().UnixMilli(), nextUsed(ctx, tx), id)
 	if err != nil {
 		return 0, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return 0, ErrNotFound
 	}
-	return res.LastInsertId()
+	newID, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO item_blobs (item_id, thumb, html, rtf, png)
+		SELECT ?, thumb, html, rtf, png FROM item_blobs WHERE item_id = ?`,
+		newID, id); err != nil {
+		return 0, err
+	}
+	return newID, tx.Commit()
 }
 
 // Count returns how many items a tab holds.
@@ -430,7 +674,7 @@ func (s *Store) RenameTab(ctx context.Context, id int64, name string) error {
 	return tabErr(s.exec(ctx, `UPDATE tabs SET name = ? WHERE id = ?`, name, id))
 }
 
-// DeleteTab removes a tab and its items. The default tab cannot go.
+// DeleteTab removes a tab and its items (cascading to `item_blobs`). The default tab cannot go.
 func (s *Store) DeleteTab(ctx context.Context, id int64) error {
 	if id == DefaultTab {
 		return errors.New("the default tab cannot be deleted")
