@@ -119,6 +119,34 @@ extern int32_t sg_svg_render_viewport(
 
 extern int32_t sg_svg_close(uint64_t handle);
 
+extern int32_t sg_encode_image_rgba(
+    const uint8_t* rgba_ptr, size_t rgba_len,
+    uint32_t width, uint32_t height,
+    const uint8_t* params_ptr, size_t params_len,
+    const uint8_t* exif_ptr, size_t exif_len,
+    const uint8_t* icc_ptr, size_t icc_len,
+    uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_optimize_png(
+    const uint8_t* png_ptr, size_t png_len,
+    uint8_t effort, uint8_t optimize_alpha,
+    const uint8_t* strip_mode_ptr, size_t strip_mode_len,
+    uint32_t max_threads,
+    uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_resize_rgba(
+    const uint8_t* rgba_ptr, size_t rgba_len,
+    uint32_t src_w, uint32_t src_h,
+    uint32_t dst_w, uint32_t dst_h,
+    uint32_t filter,
+    uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_dominant_palette_rgba(
+    const uint8_t* rgba_ptr, size_t rgba_len,
+    uint32_t width, uint32_t height,
+    uint8_t max_colors,
+    uint8_t** out_ptr, size_t* out_len);
+
 extern int32_t sg_apply_icc_bgra(
     const uint8_t* bgra_ptr, size_t bgra_len,
     const uint8_t* src_icc_ptr, size_t src_icc_len,
@@ -924,4 +952,131 @@ func ApplyICCBGRA(bgra, srcICC, dstICC []byte) ([]byte, error) {
 		return nil, err
 	}
 	return takeBytes(outPtr, outLen), nil
+}
+
+// EncodeImageRGBA encodes straight RGBA8 pixels via SnipGlyph's native Rust + C compression engine
+// (oxipng+libdeflate/zopfli, libwebp VP8L/VP8, quantette/exoquant PNG-8, jpeg-encoder, QOI, TIFF, BMP).
+func EncodeImageRGBA(rgba []byte, width, height int, params ExportParams, exif, icc []byte) ([]byte, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if width <= 0 || height <= 0 || len(rgba) < width*height*4 {
+		return nil, errors.New("invalid RGBA dimensions")
+	}
+	if params.PNGColors == 0 {
+		params.PNGColors = 256
+	}
+	if params.Quality == 0 {
+		params.Quality = 85
+	}
+	if params.MetadataMode == "" {
+		params.MetadataMode = "privacy"
+	}
+	paramsBytes, err := json.Marshal(params)
+	if err != nil {
+		return nil, err
+	}
+	rp, rn := cSlicePtrLen(rgba)
+	pp, pn := cSlicePtrLen(paramsBytes)
+	ep, en := cSlicePtrLen(exif)
+	ip, in := cSlicePtrLen(icc)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	if err := callFFI("encode_image_rgba", func() C.int32_t {
+		r := C.sg_encode_image_rgba(
+			rp, rn,
+			C.uint32_t(width), C.uint32_t(height),
+			pp, pn,
+			ep, en,
+			ip, in,
+			&outPtr, &outLen,
+		)
+		runtime.KeepAlive(rgba)
+		runtime.KeepAlive(paramsBytes)
+		runtime.KeepAlive(exif)
+		runtime.KeepAlive(icc)
+		return r
+	}); err != nil {
+		return nil, err
+	}
+	return takeBytes(outPtr, outLen), nil
+}
+
+// OptimizePNG losslessly re-optimizes existing PNG file bytes via oxipng + libdeflate/zopfli.
+func OptimizePNG(pngBytes []byte, effort uint8, optimizeAlpha bool, stripMode string, maxThreads uint32) ([]byte, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if len(pngBytes) == 0 {
+		return nil, errors.New("empty png data")
+	}
+	if stripMode == "" {
+		stripMode = "privacy"
+	}
+	stripBytes := []byte(stripMode)
+	p, n := cSlicePtrLen(pngBytes)
+	sp, sn := cSlicePtrLen(stripBytes)
+	var alphaFlag C.uint8_t
+	if optimizeAlpha {
+		alphaFlag = 1
+	}
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	if err := callFFI("optimize_png", func() C.int32_t {
+		r := C.sg_optimize_png(p, n, C.uint8_t(effort), alphaFlag, sp, sn, C.uint32_t(maxThreads), &outPtr, &outLen)
+		runtime.KeepAlive(pngBytes)
+		runtime.KeepAlive(stripBytes)
+		return r
+	}); err != nil {
+		return nil, err
+	}
+	return takeBytes(outPtr, outLen), nil
+}
+
+// ResizeRGBA performs premultiplied-alpha-safe SIMD resizing (Lanczos3 / CatmullRom / Bilinear / Nearest).
+func ResizeRGBA(rgba []byte, srcW, srcH, dstW, dstH int, filter ResizeFilter) ([]byte, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 || len(rgba) < srcW*srcH*4 {
+		return nil, errors.New("invalid resize RGBA dimensions")
+	}
+	p, n := cSlicePtrLen(rgba)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	if err := callFFI("resize_rgba", func() C.int32_t {
+		r := C.sg_resize_rgba(p, n, C.uint32_t(srcW), C.uint32_t(srcH), C.uint32_t(dstW), C.uint32_t(dstH), C.uint32_t(filter), &outPtr, &outLen)
+		runtime.KeepAlive(rgba)
+		return r
+	}); err != nil {
+		return nil, err
+	}
+	return takeBytes(outPtr, outLen), nil
+}
+
+// DominantPaletteRGBA extracts up to maxColors dominant RGB swatches from straight RGBA8 pixels.
+func DominantPaletteRGBA(rgba []byte, width, height int, maxColors uint8) ([][3]uint8, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if width <= 0 || height <= 0 || len(rgba) < width*height*4 || maxColors == 0 {
+		return nil, nil
+	}
+	p, n := cSlicePtrLen(rgba)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	if err := callFFI("dominant_palette_rgba", func() C.int32_t {
+		r := C.sg_dominant_palette_rgba(p, n, C.uint32_t(width), C.uint32_t(height), C.uint8_t(maxColors), &outPtr, &outLen)
+		runtime.KeepAlive(rgba)
+		return r
+	}); err != nil {
+		return nil, err
+	}
+	raw := takeBytes(outPtr, outLen)
+	count := len(raw) / 3
+	out := make([][3]uint8, count)
+	for i := 0; i < count; i++ {
+		out[i] = [3]uint8{raw[i*3], raw[i*3+1], raw[i*3+2]}
+	}
+	return out, nil
 }

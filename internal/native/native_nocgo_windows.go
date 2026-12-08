@@ -83,3 +83,19 @@ func (*SVGDocument) RenderViewport(int, int, float32, float32, float32) (BGRAIma
 func (*SVGDocument) Close()                                                                {}
 
 func ApplyICCBGRA([]byte, []byte, []byte) ([]byte, error) { return nil, ErrUnavailable }
+
+func EncodeImageRGBA([]byte, int, int, ExportParams, []byte, []byte) ([]byte, error) {
+	return nil, ErrUnavailable
+}
+
+func OptimizePNG([]byte, uint8, bool, string, uint32) ([]byte, error) {
+	return nil, ErrUnavailable
+}
+
+func ResizeRGBA([]byte, int, int, int, int, ResizeFilter) ([]byte, error) {
+	return nil, ErrUnavailable
+}
+
+func DominantPaletteRGBA([]byte, int, int, uint8) ([][3]uint8, error) {
+	return nil, ErrUnavailable
+}

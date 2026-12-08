@@ -31,6 +31,7 @@ const (
 	FormatBMP  Format = "bmp"
 	FormatTIFF Format = "tiff"
 	FormatWebP Format = "webp"
+	FormatQOI  Format = "qoi"
 	FormatPDF  Format = "pdf"
 )
 
@@ -53,6 +54,8 @@ func FormatFromExt(name string) Format {
 		return FormatTIFF
 	case "webp":
 		return FormatWebP
+	case "qoi":
+		return FormatQOI
 	case "pdf":
 		return FormatPDF
 	default:
@@ -122,6 +125,14 @@ func Encode(img *image.NRGBA, format Format, opts EncodeOptions) ([]byte, error)
 	case FormatWebP:
 		bgra := nrgbaToBGRA(img)
 		return native.EncodeWebPBGRA(bgra, img.Bounds().Dx(), img.Bounds().Dy(), q, exifBytes)
+
+	case FormatQOI:
+		rgba := imgToContiguousRGBA(img)
+		return native.EncodeImageRGBA(rgba, img.Bounds().Dx(), img.Bounds().Dy(), native.ExportParams{
+			Format:       "qoi",
+			Lossless:     true,
+			MetadataMode: "strip",
+		}, nil, nil)
 
 	case FormatPDF:
 		return encodeSingleImagePDF(img)
@@ -274,6 +285,62 @@ func injectJPEGEXIF(jpgBytes, exif []byte) []byte {
 
 // encodeSingleImagePDF builds a clean, self-contained PDF 1.4 wrapping img losslessly (FlateDecode RGB + optional SMask alpha).
 func encodeSingleImagePDF(img *image.NRGBA) ([]byte, error) {
+	return encodeSingleImagePDFOpts(img, false, 90, 96, nil)
+}
+
+func encodeSingleImagePDFOpts(img *image.NRGBA, useJPEG bool, jpegQuality int, dpi float64, preEncodedJPEG []byte) ([]byte, error) {
+	if dpi <= 0 {
+		dpi = 96
+	}
+	if useJPEG {
+		b := img.Bounds()
+		w, h := b.Dx(), b.Dy()
+		jpgData := preEncodedJPEG
+		if len(jpgData) == 0 {
+			var buf bytes.Buffer
+			q := jpegQuality
+			if q <= 0 || q > 100 {
+				q = 90
+			}
+			if err := jpeg.Encode(&buf, flattenOverWhite(img), &jpeg.Options{Quality: q}); err != nil {
+				return nil, err
+			}
+			jpgData = buf.Bytes()
+		}
+		ptW := float64(w) * 72.0 / dpi
+		ptH := float64(h) * 72.0 / dpi
+		var pdf bytes.Buffer
+		pdf.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+		var offsets []int
+		writeObj := func(id int, body string) {
+			offsets = append(offsets, pdf.Len())
+			fmt.Fprintf(&pdf, "%d 0 obj\n%s\nendobj\n", id, body)
+		}
+		writeStreamObj := func(id int, dict string, stream []byte) {
+			offsets = append(offsets, pdf.Len())
+			fmt.Fprintf(&pdf, "%d 0 obj\n<< %s /Length %d >>\nstream\n", id, dict, len(stream))
+			pdf.Write(stream)
+			pdf.WriteString("\nendstream\nendobj\n")
+		}
+		writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+		writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+		writeObj(3, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>", ptW, ptH))
+		imgDict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", w, h)
+		writeStreamObj(4, imgDict, jpgData)
+		content := fmt.Sprintf("q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q", ptW, ptH)
+		writeStreamObj(5, "", []byte(content))
+		xrefPos := pdf.Len()
+		fmt.Fprintf(&pdf, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
+		for _, off := range offsets {
+			fmt.Fprintf(&pdf, "%010d 00000 n \n", off)
+		}
+		fmt.Fprintf(&pdf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefPos)
+		return pdf.Bytes(), nil
+	}
+	return encodeSingleImagePDFLossless(img, dpi)
+}
+
+func encodeSingleImagePDFLossless(img *image.NRGBA, dpi float64) ([]byte, error) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	rgb := make([]byte, w*h*3)
@@ -317,9 +384,11 @@ func encodeSingleImagePDF(img *image.NRGBA) ([]byte, error) {
 		}
 	}
 
-	// Map 96 DPI pixels -> PDF 72 pt/in (0.75 pt per px).
-	ptW := float64(w) * 0.75
-	ptH := float64(h) * 0.75
+	if dpi <= 0 {
+		dpi = 96
+	}
+	ptW := float64(w) * 72.0 / dpi
+	ptH := float64(h) * 72.0 / dpi
 
 	var pdf bytes.Buffer
 	pdf.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")

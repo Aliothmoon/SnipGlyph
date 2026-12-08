@@ -57,6 +57,62 @@ static const wchar_t* skip_argv0(const wchar_t* cmd) {
     return p;
 }
 
+#if __IS_CC__
+static int is_delim_w(wchar_t c) {
+    return c == 0 || c == L' ' || c == L'\t' || c == L'"';
+}
+
+/* Rust's cc crate passes LLVM 4-part triples like --target=x86_64-pc-windows-gnu
+ * which zig cc rejects (UnknownOperatingSystem). Rewrite -pc-windows- -> -windows-
+ * strictly inside target flag values without touching output/source file paths. */
+static void append_sanitized_tail(wchar_t* dst, const wchar_t* src) {
+    const wchar_t* p = src;
+    wchar_t* out = dst;
+    int at_boundary = 1;
+    while (*p) {
+        int matched = 0;
+        if (at_boundary) {
+            size_t flag_len = 0;
+            int has_eq = 0;
+            if (wcsncmp(p, L"--target=", 9) == 0) {
+                flag_len = 9;
+                has_eq = 1;
+            } else if (wcsncmp(p, L"-target=", 8) == 0) {
+                flag_len = 8;
+                has_eq = 1;
+            } else if (wcsncmp(p, L"--target", 8) == 0 && (p[8] == L' ' || p[8] == L'\t')) {
+                flag_len = 8;
+            } else if (wcsncmp(p, L"-target", 7) == 0 && (p[7] == L' ' || p[7] == L'\t')) {
+                flag_len = 7;
+            }
+            if (flag_len > 0) {
+                matched = 1;
+                for (size_t k = 0; k < flag_len; k++) *out++ = *p++;
+                if (!has_eq) {
+                    while (*p == L' ' || *p == L'\t') *out++ = *p++;
+                    if (*p == L'"') *out++ = *p++;
+                }
+                while (*p && !is_delim_w(*p)) {
+                    if (wcsncmp(p, L"-pc-windows-", 12) == 0) {
+                        memcpy(out, L"-windows-", 9 * sizeof(wchar_t));
+                        out += 9;
+                        p += 12;
+                    } else {
+                        *out++ = *p++;
+                    }
+                }
+                at_boundary = is_delim_w(*p);
+            }
+        }
+        if (!matched) {
+            at_boundary = is_delim_w(*p);
+            *out++ = *p++;
+        }
+    }
+    *out = 0;
+}
+#endif
+
 int main(int argc, char** argv) {
     wchar_t zigPath[32768];
     DWORD n = GetEnvironmentVariableW(L"ZIG_EXE", zigPath, 32768);
@@ -83,7 +139,11 @@ int main(int argc, char** argv) {
     wcscat(full, zigPath);
     wcscat(full, L"\" ");
     wcscat(full, prefix);
+#if __IS_CC__
+    append_sanitized_tail(full + wcslen(full), tail);
+#else
     wcscat(full, tail);
+#endif
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -111,6 +171,27 @@ for arg in "$@"; do
   if [ "$arg" = "-###" ]; then
     exec "${ZIG_EXE:-__ZIG_EXE__}" __SUB_ARGS__ --version
   fi
+done
+count=$#
+prev_target=0
+while [ "$count" -gt 0 ]; do
+  arg=$1
+  shift
+  count=$((count - 1))
+  if [ "$prev_target" = "1" ]; then
+    prev_target=0
+    case "$arg" in
+      *-pc-windows-*) arg="${arg%%-pc-windows-*}-windows-${arg#*-pc-windows-}" ;;
+    esac
+  else
+    case "$arg" in
+      --target=*-pc-windows-*|-target=*-pc-windows-*)
+        arg="${arg%%-pc-windows-*}-windows-${arg#*-pc-windows-}" ;;
+      --target|-target)
+        prev_target=1 ;;
+    esac
+  fi
+  set -- "$@" "$arg"
 done
 exec "${ZIG_EXE:-__ZIG_EXE__}" __SUB_ARGS__ "$@"
 """
@@ -434,6 +515,7 @@ def build_native_archive(toolchain: dict[str, str], fast_native: bool = False) -
                             str(objcopy),
                             "--remove-section=.llvmbc",
                             "--remove-section=.llvmcmd",
+                            "--remove-section=.drectve",
                             obj_path,
                         ]
                     )

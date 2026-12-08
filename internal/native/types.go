@@ -91,3 +91,32 @@ type AnimFrame struct {
 	DelayMs int
 	Index   int
 }
+
+// ResizeFilter selects the SIMD resampling kernel used by ResizeRGBA.
+type ResizeFilter uint32
+
+const (
+	ResizeLanczos3   ResizeFilter = 0
+	ResizeCatmullRom ResizeFilter = 1
+	ResizeBilinear   ResizeFilter = 2
+	ResizeNearest    ResizeFilter = 3
+)
+
+// ExportParams mirrors export::ExportParams in snipglyph_native.
+type ExportParams struct {
+	Format        string   `json:"format"`
+	Lossless      bool     `json:"lossless"`
+	Quality       uint8    `json:"quality"`
+	Effort        uint8    `json:"effort"`
+	OptimizeAlpha bool     `json:"optimize_alpha"`
+	PNGQuantize   bool     `json:"png_quantize"`
+	PNGColors     uint16   `json:"png_colors"`
+	PNGDither     bool     `json:"png_dither"`
+	NearLossless  bool     `json:"near_lossless"`
+	Chroma444     bool     `json:"chroma_444"`
+	Progressive   bool     `json:"progressive"`
+	MatteRGB      [3]uint8 `json:"matte_rgb"`
+	MetadataMode  string   `json:"metadata_mode"` // "privacy" | "keep" | "strip"
+	ConvertSRGB   bool     `json:"convert_srgb"`
+	MaxThreads    uint32   `json:"max_threads"` // 0=auto rayon, 1=single-threaded for batch workers
+}

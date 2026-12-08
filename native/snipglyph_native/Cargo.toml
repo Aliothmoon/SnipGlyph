@@ -52,6 +52,15 @@ avif-parse = "2.1.0"
 rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "ico", "tiff", "tga", "qoi", "dds", "hdr", "pnm"] }
 
+# High-compression lossless/lossy export & SIMD resampling (100% permissive MIT/Apache-2.0/BSD)
+oxipng = { version = "10.2.1", default-features = false, features = ["parallel", "zopfli"] }
+libwebp-sys2 = { version = "0.2.0", default-features = false, features = ["std", "1_4", "static", "mux"] }
+quantette = { version = "0.6.0", default-features = false, features = ["kmeans", "threads"] }
+exoquant = "0.2.0"
+jpeg-encoder = { version = "0.7.1", features = ["std", "simd"] }
+fast_image_resize = { version = "6.2.0", default-features = false, features = ["std", "rayon"] }
+rayon = "1"
+
 # Utilities
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -101,4 +110,19 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.moxcms]
+opt-level = 3
+
+[profile.release.package.oxipng]
+opt-level = 3
+
+[profile.release.package.libdeflater]
+opt-level = 3
+
+[profile.release.package.quantette]
+opt-level = 3
+
+[profile.release.package.jpeg-encoder]
+opt-level = 3
+
+[profile.release.package.fast_image_resize]
 opt-level = 3
