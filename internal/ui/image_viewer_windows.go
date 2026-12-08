@@ -33,8 +33,9 @@ import (
 
 // ImageViewerEntry represents one lazy-decoded item inside the built-in Image Viewer gallery.
 type ImageViewerEntry struct {
-	Title string
-	Load  func() (*image.NRGBA, error)
+	Title   string
+	Load    func() (*image.NRGBA, error)
+	LoadRaw func() ([]byte, error)
 }
 
 // ImageViewerOptions configures SnipGlyph's built-in lightweight GPU Image Viewer window.
@@ -44,6 +45,7 @@ type ImageViewerOptions struct {
 	Gallery     []ImageViewerEntry
 	InitialIdx  int
 	OnPin       func(img *image.NRGBA)
+	OnPinGIF    func(gifBytes []byte, title string)
 	OnEdit      func(img *image.NRGBA)
 	OnSave      func(img *image.NRGBA)
 	OnOpenBench func(img *image.NRGBA, name string)
@@ -210,10 +212,23 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 		dragLastY  float32
 		checkerBg  = true
 		hoverOK    bool
-		hoverPxX   int
-		hoverPxY   int
-		tip        widget.Tooltip
+		hoverPxX    int
+		hoverPxY    int
+		tip         widget.Tooltip
+		curGIFBytes []byte
+		animFrames  []*image.NRGBA
+		animDelays  []time.Duration
+		animIdx     int
+		animTick    time.Time
+		animTimer   *time.Timer
 	)
+
+	stopAnim := func() {
+		if animTimer != nil {
+			animTimer.Stop()
+			animTimer = nil
+		}
+	}
 
 	tb := widget.NewTitleBar("看图 · SnipGlyph", icons.Image)
 	tb.ShowMin = true
@@ -295,10 +310,29 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 		}
 	}
 
+	applyLoadedMedia := func(im *image.NRGBA, rawBytes []byte, frames []*image.NRGBA, delays []time.Duration, title string) {
+		stopAnim()
+		if len(frames) > 0 {
+			curGIFBytes = rawBytes
+			animFrames = frames
+			animDelays = delays
+			animIdx = 0
+			animTick = time.Now()
+			im = frames[0]
+		} else {
+			curGIFBytes = nil
+			animFrames = nil
+			animDelays = nil
+			animIdx = 0
+		}
+		applyLoadedImage(im, title)
+	}
+
 	loadGalleryIndex := func(newIdx int) {
 		if len(gallery) == 0 {
 			return
 		}
+		stopAnim()
 		newIdx = (newIdx%len(gallery) + len(gallery)) % len(gallery)
 		idx = newIdx
 		entry := gallery[idx]
@@ -309,14 +343,32 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 			win.Invalidate()
 		}
 		go func() {
-			im, err := entry.Load()
+			var rawBytes []byte
+			var frames []*image.NRGBA
+			var delays []time.Duration
+			if entry.LoadRaw != nil {
+				if raw, rErr := entry.LoadRaw(); rErr == nil && winclip.IsGIFBytes(raw) {
+					if frms, dls, _, _, gErr := winclip.DecodeGIFAnimation(raw, 0); gErr == nil && len(frms) > 0 {
+						rawBytes = raw
+						frames = frms
+						delays = dls
+					}
+				}
+			}
+			var im *image.NRGBA
+			var err error
+			if len(frames) > 0 {
+				im = frames[0]
+			} else if entry.Load != nil {
+				im, err = entry.Load()
+			}
 			Post(func() {
 				if seq != loadSeq || (win != nil && win.Closed()) {
 					return
 				}
 				loading = false
 				if err == nil && im != nil {
-					applyLoadedImage(im, entry.Title)
+					applyLoadedMedia(im, rawBytes, frames, delays, entry.Title)
 				} else if win != nil && !win.Closed() {
 					win.Invalidate()
 				}
@@ -327,17 +379,37 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 	openDiskDialog := func() {
 		if p, ok, _ := save.ShowOpenFileDialog("", "打开图片", "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)", "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif"); ok && p != "" {
 			go func() {
-				im, err := DecodeImageFile(p)
+				var raw []byte
+				var frames []*image.NRGBA
+				var delays []time.Duration
+				if strings.EqualFold(filepath.Ext(p), ".gif") {
+					if data, rErr := os.ReadFile(p); rErr == nil && winclip.IsGIFBytes(data) {
+						if frms, dls, _, _, gErr := winclip.DecodeGIFAnimation(data, 0); gErr == nil && len(frms) > 0 {
+							raw, frames, delays = data, frms, dls
+						}
+					}
+				}
+				var im *image.NRGBA
+				var err error
+				if len(frames) > 0 {
+					im = frames[0]
+				} else {
+					im, err = DecodeImageFile(p)
+				}
 				if err != nil || im == nil {
 					return
 				}
+				rawCopy := raw
 				Post(func() {
 					gallery = append(gallery, ImageViewerEntry{
 						Title: filepath.Base(p),
 						Load:  func() (*image.NRGBA, error) { return im, nil },
+						LoadRaw: func() ([]byte, error) {
+							return rawCopy, nil
+						},
 					})
 					idx = len(gallery) - 1
-					applyLoadedImage(im, filepath.Base(p))
+					applyLoadedMedia(im, rawCopy, frames, delays, filepath.Base(p))
 				})
 			}()
 		}
@@ -409,7 +481,15 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 	}
 	btnRotL.OnClick = func() {
 		if curImg != nil {
-			curImg = rotateNRGBA90CCW(curImg)
+			if len(animFrames) > 1 {
+				for i := range animFrames {
+					animFrames[i] = rotateNRGBA90CCW(animFrames[i])
+				}
+				curImg = animFrames[animIdx]
+				curGIFBytes = nil
+			} else {
+				curImg = rotateNRGBA90CCW(curImg)
+			}
 			bmpDirty = true
 			resetFit()
 			if win != nil {
@@ -419,7 +499,15 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 	}
 	btnRotR.OnClick = func() {
 		if curImg != nil {
-			curImg = rotateNRGBA90CW(curImg)
+			if len(animFrames) > 1 {
+				for i := range animFrames {
+					animFrames[i] = rotateNRGBA90CW(animFrames[i])
+				}
+				curImg = animFrames[animIdx]
+				curGIFBytes = nil
+			} else {
+				curImg = rotateNRGBA90CW(curImg)
+			}
 			bmpDirty = true
 			resetFit()
 			if win != nil {
@@ -429,7 +517,15 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 	}
 	btnFlipH.OnClick = func() {
 		if curImg != nil {
-			curImg = flipNRGBAHorizontal(curImg)
+			if len(animFrames) > 1 {
+				for i := range animFrames {
+					animFrames[i] = flipNRGBAHorizontal(animFrames[i])
+				}
+				curImg = animFrames[animIdx]
+				curGIFBytes = nil
+			} else {
+				curImg = flipNRGBAHorizontal(curImg)
+			}
 			bmpDirty = true
 			if win != nil {
 				win.Invalidate()
@@ -444,6 +540,15 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 		}
 	}
 	btnCopy.OnClick = func() {
+		if len(curGIFBytes) > 0 {
+			raw := curGIFBytes
+			winclip.SetGIFBytesAsync(raw, func(err error) {
+				if err == nil && opts.OnToast != nil {
+					Post(func() { opts.OnToast("GIF 动图已复制到剪贴板") })
+				}
+			})
+			return
+		}
 		if curImg == nil {
 			return
 		}
@@ -456,6 +561,28 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 	}
 	btnSave.OnClick = func() {
 		if curImg == nil {
+			return
+		}
+		if len(curGIFBytes) > 0 {
+			defaultName := fmt.Sprintf("anim_%dx%d.gif", curImg.Bounds().Dx(), curImg.Bounds().Dy())
+			if strings.EqualFold(filepath.Ext(curTitle), ".gif") {
+				defaultName = filepath.Base(curTitle)
+			}
+			if path, ok, _ := save.ShowClassicSaveDialog("", defaultName); ok && path != "" {
+				if strings.EqualFold(filepath.Ext(path), ".gif") {
+					if err := os.WriteFile(path, curGIFBytes, 0o644); err == nil && opts.OnToast != nil {
+						opts.OnToast("已保存 GIF 动图")
+					}
+					return
+				}
+				fmtKind := save.FormatFromExt(path)
+				if data, err := save.Encode(curImg, fmtKind, save.EncodeOptions{Quality: 92}); err == nil {
+					_ = os.WriteFile(path, data, 0o644)
+					if opts.OnToast != nil {
+						opts.OnToast("已保存当前帧图片")
+					}
+				}
+			}
 			return
 		}
 		im := curImg
@@ -474,6 +601,10 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 		}
 	}
 	btnPin.OnClick = func() {
+		if len(curGIFBytes) > 0 && opts.OnPinGIF != nil {
+			opts.OnPinGIF(curGIFBytes, curTitle)
+			return
+		}
 		if curImg != nil && opts.OnPin != nil {
 			opts.OnPin(curImg)
 		}
@@ -538,7 +669,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 		for _, b := range []*widget.Button{&btnFit, &btn100, &btnZoomOut, &btnZoomIn, &btnRotL, &btnRotR, &btnFlipH, &btnCopy, &btnSave} {
 			b.Disabled = !hasImg
 		}
-		btnPin.Disabled = !hasImg || opts.OnPin == nil
+		btnPin.Disabled = !hasImg || (opts.OnPin == nil && (len(curGIFBytes) == 0 || opts.OnPinGIF == nil))
 		btnEdit.Disabled = !hasImg || opts.OnEdit == nil
 		btnBench.Disabled = !hasImg || opts.OnOpenBench == nil
 		btnBBox.Disabled = !hasImg || opts.OnOpenBBox == nil
@@ -582,7 +713,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 		}
 		placeRight(&btnCopy, uiBtnWidth(&btnCopy), true)
 		placeRight(&btnSave, uiBtnWidth(&btnSave), true)
-		placeRight(&btnPin, uiBtnWidth(&btnPin), opts.OnPin != nil)
+		placeRight(&btnPin, uiBtnWidth(&btnPin), opts.OnPin != nil || opts.OnPinGIF != nil)
 		placeRight(&btnEdit, uiBtnWidth(&btnEdit), opts.OnEdit != nil)
 		placeRight(&btnBBox, uiBtnWidth(&btnBBox), opts.OnOpenBBox != nil)
 		placeRight(&btnBench, uiBtnWidth(&btnBench), opts.OnOpenBench != nil)
@@ -612,6 +743,12 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 				entries = append(entries, ImageViewerEntry{
 					Title: filepath.Base(fp),
 					Load:  func() (*image.NRGBA, error) { return DecodeImageFile(fp) },
+					LoadRaw: func() ([]byte, error) {
+						if strings.EqualFold(filepath.Ext(fp), ".gif") {
+							return os.ReadFile(fp)
+						}
+						return nil, nil
+					},
 				})
 			}
 			if len(entries) > 0 {
@@ -620,6 +757,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 			}
 		},
 		OnDestroy: func() {
+			stopAnim()
 			saveNormalSize()
 			com.Release(&bmp)
 		},
@@ -683,6 +821,26 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 							if err != nil {
 								return
 							}
+							if len(rc.GIF) > 0 {
+								if frames, delays, origW, origH, gErr := winclip.DecodeGIFAnimation(rc.GIF, 0); gErr == nil && len(frames) > 0 {
+									rawCopy := rc.GIF
+									first := frames[0]
+									title := fmt.Sprintf("粘贴 GIF %d×%d", origW, origH)
+									if len(rc.Files) == 1 {
+										title = filepath.Base(rc.Files[0])
+									}
+									Post(func() {
+										gallery = append(gallery, ImageViewerEntry{
+											Title:   title,
+											Load:    func() (*image.NRGBA, error) { return first, nil },
+											LoadRaw: func() ([]byte, error) { return rawCopy, nil },
+										})
+										idx = len(gallery) - 1
+										applyLoadedMedia(first, rawCopy, frames, delays, title)
+									})
+									return
+								}
+							}
 							if rc.Image != nil {
 								im := imageToNRGBA(rc.Image)
 								Post(func() {
@@ -691,7 +849,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 										Load:  func() (*image.NRGBA, error) { return im, nil },
 									})
 									idx = len(gallery) - 1
-									applyLoadedImage(im, gallery[idx].Title)
+									applyLoadedMedia(im, nil, nil, nil, gallery[idx].Title)
 								})
 							} else if len(rc.Files) > 0 && IsImageFilePath(rc.Files[0]) {
 								fp := rc.Files[0]
@@ -703,7 +861,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 											Load:  func() (*image.NRGBA, error) { return im, nil },
 										})
 										idx = len(gallery) - 1
-										applyLoadedImage(im, filepath.Base(fp))
+										applyLoadedMedia(im, nil, nil, nil, filepath.Base(fp))
 									})
 								}
 							}
@@ -842,6 +1000,40 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 					Family: curTh.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
 				}, pal.Ink3)
 			} else {
+				if len(animFrames) > 1 && win != nil && !win.Closed() && !win.Minimized() {
+					if animTick.IsZero() {
+						animTick = now
+					}
+					delay := 100 * time.Millisecond
+					if animIdx < len(animDelays) && animDelays[animIdx] > 0 {
+						delay = animDelays[animIdx]
+					}
+					if now.Sub(animTick) >= delay {
+						animIdx = (animIdx + 1) % len(animFrames)
+						curImg = animFrames[animIdx]
+						animTick = now
+						bmpDirty = true
+						if animIdx < len(animDelays) && animDelays[animIdx] > 0 {
+							delay = animDelays[animIdx]
+						}
+					}
+					rem := delay - now.Sub(animTick)
+					if rem < 10*time.Millisecond {
+						rem = 10 * time.Millisecond
+					}
+					stopAnim()
+					seqNow := loadSeq
+					animTimer = time.AfterFunc(rem, func() {
+						Post(func() {
+							if seqNow != loadSeq || len(animFrames) <= 1 || win == nil || win.Closed() || win.Minimized() {
+								return
+							}
+							win.Invalidate()
+						})
+					})
+				} else {
+					stopAnim()
+				}
 				curEpoch := host.Device().Epoch()
 				if (bmpDirty || bmp == nil || bmpEpoch != curEpoch) && win.Surface() != nil {
 					if bmpEpoch != curEpoch {
@@ -910,6 +1102,9 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 				var parts []string
 				if len(gallery) > 1 {
 					parts = append(parts, fmt.Sprintf("%d/%d", idx+1, len(gallery)))
+				}
+				if len(animFrames) > 1 {
+					parts = append(parts, fmt.Sprintf("GIF %d/%d帧", animIdx+1, len(animFrames)))
 				}
 				parts = append(parts,
 					fmt.Sprintf("%d × %d px", curImg.Bounds().Dx(), curImg.Bounds().Dy()),

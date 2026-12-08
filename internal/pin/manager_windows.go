@@ -3,9 +3,11 @@
 package pin
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"image"
+	"image/gif"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -147,6 +149,12 @@ func (m *Manager) PinFromClipboard(ctx context.Context) error {
 	rich, err := winclip.ReadRich(ctx)
 	if err != nil {
 		return err
+	}
+	if len(rich.GIF) > 0 && strings.TrimSpace(rich.Text) == "" {
+		if len(rich.Files) == 1 && strings.EqualFold(filepath.Ext(rich.Files[0]), ".gif") {
+			return m.PinDynamicFile(rich.Files[0])
+		}
+		return m.PinDynamicBytes(".gif", "GIF 动图", rich.GIF)
 	}
 	kind := AutoClassifyClipboard(rich.Text, rich.HTML, rich.Image, rich.Files)
 	if kind == "" {
@@ -319,20 +327,35 @@ func (m *Manager) PinDynamicFile(srcPath string) error {
 	if err != nil {
 		return err
 	}
-	blob, err := m.store.SaveBlob(filepath.Ext(srcPath), data)
+	return m.PinDynamicBytes(filepath.Ext(srcPath), filepath.Base(srcPath), data)
+}
+
+// PinDynamicBytes persists raw animated GIF/WebP/APNG bytes and opens a Dynamic Pin.
+func (m *Manager) PinDynamicBytes(ext, title string, data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("empty dynamic image bytes")
+	}
+	if ext == "" {
+		ext = ".gif"
+	}
+	blob, err := m.store.SaveBlob(ext, data)
 	if err != nil {
 		return err
 	}
-	x, y := m.defaultPos(360, 260, capture.Rect{})
+	w, h := 360, 260
+	if cfg, err := gif.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+		w, h = cfg.Width, cfg.Height
+	}
+	x, y := m.defaultPos(w, h, capture.Rect{})
 	rec := &PinRecord{
 		GroupID:   m.ActiveGroupID(),
 		Kind:      KindDynamic,
 		State:     StateOpen,
-		Title:     filepath.Base(srcPath),
+		Title:     title,
 		X:         x,
 		Y:         y,
-		Width:     360,
-		Height:    260,
+		Width:     w,
+		Height:    h,
 		Zoom:      1.0,
 		Opacity:   m.opts.DefaultOpacity,
 		TopMost:   true,

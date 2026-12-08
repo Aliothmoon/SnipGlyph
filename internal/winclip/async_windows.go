@@ -95,3 +95,17 @@ func SetFilesAsync(paths []string, onDone func(error)) {
 		return SetFiles(ctx, copied)
 	}, onDone)
 }
+
+// SetGIFBytesAsync writes an animated GIF across CF_HDROP, "GIF", "image/gif", and fallback CF_DIB off the UI thread.
+func SetGIFBytesAsync(gifBytes []byte, onDone func(error)) {
+	if len(gifBytes) == 0 {
+		if onDone != nil {
+			onDone(nil)
+		}
+		return
+	}
+	copied := append([]byte(nil), gifBytes...)
+	enqueueAsyncWrite(func(ctx context.Context) error {
+		return SetGIFBytes(ctx, copied)
+	}, onDone)
+}

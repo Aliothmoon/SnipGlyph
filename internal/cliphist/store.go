@@ -42,6 +42,7 @@ type Summary struct {
 	Count    int  // of paths, for Files
 	Used     time.Time
 	HasThumb bool
+	Animated bool // animated/GIF item
 }
 
 var (
@@ -226,7 +227,8 @@ func (s *Store) List(ctx context.Context, tab int64, query string, limit int) ([
 	// typeof, unlike IS NULL, answers without loading the value.
 	q := `SELECT id, kind, substr(text, 1, 400), width, height, source, pinned,
 		typeof(html) <> 'null' OR typeof(rtf) <> 'null', used, typeof(thumb) <> 'null',
-		CASE kind WHEN 'files' THEN length(text) - length(replace(text, char(10), '')) + 1 ELSE 0 END
+		CASE kind WHEN 'files' THEN length(text) - length(replace(text, char(10), '')) + 1 ELSE 0 END,
+		(kind = 'image' AND hex(substr(png, 1, 4)) = '47494638') OR (kind = 'files' AND instr(text, char(10)) = 0 AND lower(substr(trim(text), -4)) = '.gif')
 		FROM items WHERE tab = ?`
 	if where != "" {
 		q += " AND " + where
@@ -243,7 +245,7 @@ func (s *Store) List(ctx context.Context, tab int64, query string, limit int) ([
 		var sm Summary
 		var kind string
 		var used int64
-		if err := rows.Scan(&sm.ID, &kind, &sm.Preview, &sm.Width, &sm.Height, &sm.Source, &sm.Pinned, &sm.Rich, &used, &sm.HasThumb, &sm.Count); err != nil {
+		if err := rows.Scan(&sm.ID, &kind, &sm.Preview, &sm.Width, &sm.Height, &sm.Source, &sm.Pinned, &sm.Rich, &used, &sm.HasThumb, &sm.Count, &sm.Animated); err != nil {
 			return nil, err
 		}
 		sm.Kind, sm.Used = Kind(kind), time.UnixMilli(used)

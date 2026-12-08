@@ -9,7 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/gif"
+	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
@@ -1011,19 +1011,9 @@ func (p *PinWindow) loadDynamicFrames(path string) {
 	if err != nil {
 		return
 	}
-	if g, err := gif.DecodeAll(bytes.NewReader(raw)); err == nil && len(g.Image) > 0 {
-		canvas := image.NewNRGBA(image.Rect(0, 0, g.Config.Width, g.Config.Height))
-		for i, frm := range g.Image {
-			draw.Draw(canvas, frm.Bounds(), frm, frm.Bounds().Min, draw.Over)
-			snap := image.NewNRGBA(canvas.Bounds())
-			copy(snap.Pix, canvas.Pix)
-			p.frames = append(p.frames, snap)
-			d := 100 * time.Millisecond
-			if i < len(g.Delay) && g.Delay[i] > 0 {
-				d = time.Duration(g.Delay[i]) * 10 * time.Millisecond
-			}
-			p.frameDelays = append(p.frameDelays, d)
-		}
+	if frames, delays, _, _, err := winclip.DecodeGIFAnimation(raw, 0); err == nil && len(frames) > 0 {
+		p.frames = frames
+		p.frameDelays = delays
 		return
 	}
 	if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
@@ -2704,6 +2694,9 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		}
 
 	case KindDynamic:
+		if p.rec.AlphaMode == AlphaCheckerboard {
+			drawCheckerboard(c, c.Bounds())
+		}
 		if len(p.frames) > 0 {
 			if p.playing && len(p.frames) > 1 {
 				if p.lastTick.IsZero() {

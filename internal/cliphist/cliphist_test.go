@@ -6,8 +6,11 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/png"
+	"os"
 	"path/filepath"
+	"strings"
 	"slices"
 	"testing"
 
@@ -226,5 +229,166 @@ func TestImageRoundTrip(t *testing.T) {
 	back, err := winclip.DecodeDIB(dib)
 	if err != nil || !bytes.Equal(back.Pix, picture(50, 30).Pix) {
 		t.Errorf("pasted picture differs (%v)", err)
+	}
+}
+
+func sampleAnimatedGIF(t *testing.T) []byte {
+	t.Helper()
+	pal := color.Palette{
+		color.NRGBA{0, 0, 0, 0},
+		color.NRGBA{220, 40, 40, 255},
+		color.NRGBA{40, 180, 90, 255},
+	}
+	f0 := image.NewPaletted(image.Rect(0, 0, 24, 18), pal)
+	for y := 0; y < 18; y++ {
+		for x := 0; x < 12; x++ {
+			f0.SetColorIndex(x, y, 1)
+		}
+	}
+	f1 := image.NewPaletted(image.Rect(0, 0, 24, 18), pal)
+	for y := 0; y < 18; y++ {
+		for x := 12; x < 24; x++ {
+			f1.SetColorIndex(x, y, 2)
+		}
+	}
+	var buf bytes.Buffer
+	err := gif.EncodeAll(&buf, &gif.GIF{
+		Image:    []*image.Paletted{f0, f1},
+		Delay:    []int{1, 8}, // 1cs -> clamped to 100ms; 8cs -> 80ms
+		Disposal: []byte{gif.DisposalBackground, gif.DisposalNone},
+		Config:   image.Config{ColorModel: pal, Width: 24, Height: 18},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestAnimatedGIFCaptureAndRoundTripFormats(t *testing.T) {
+	gifRaw := sampleAnimatedGIF(t)
+
+	// Verify GIF89a disposal + HTML5 delay clamping in DecodeGIFAnimation.
+	frames, delays, origW, origH, err := winclip.DecodeGIFAnimation(gifRaw, 0)
+	if err != nil || len(frames) != 2 || origW != 24 || origH != 18 {
+		t.Fatalf("DecodeGIFAnimation: frames=%d size=%dx%d err=%v", len(frames), origW, origH, err)
+	}
+	if delays[0].Milliseconds() != 100 || delays[1].Milliseconds() != 80 {
+		t.Fatalf("unexpected GIF delays: %v", delays)
+	}
+	// Frame 0 had DisposalBackground: left half of Frame 1 must be cleared to transparent, not smeared red.
+	if got := frames[1].NRGBAAt(2, 2); got.A != 0 {
+		t.Fatalf("DisposalBackground did not clear previous frame rect: got %+v", got)
+	}
+	if got := frames[1].NRGBAAt(16, 2); got.G != 180 || got.A != 255 {
+		t.Fatalf("Frame 1 right half pixel mismatch: got %+v", got)
+	}
+
+	// Case 1: Chat app / Dynamic Pin copies BOTH 1-frame static CF_DIB AND a temp .gif CF_HDROP file.
+	gifPath := filepath.Join(t.TempDir(), "sticker.gif")
+	if err := os.WriteFile(gifPath, gifRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fromChat, err := Snapshot{
+		DIB:    winclip.EncodeDIB(frames[0]),
+		Files:  []string{gifPath},
+		Source: "WeChat.exe",
+	}.Item()
+	if err != nil {
+		t.Fatalf("Snapshot.Item from chat GIF: %v", err)
+	}
+	if fromChat.Kind != Image || !winclip.IsGIFBytes(fromChat.PNG) || !bytes.Equal(fromChat.PNG, gifRaw) {
+		t.Fatalf("expected raw animated GIF bytes preserved, got kind=%s len=%d isGIF=%v",
+			fromChat.Kind, len(fromChat.PNG), winclip.IsGIFBytes(fromChat.PNG))
+	}
+
+	// Case 2: Browser / app provides registered "GIF" / "image/gif" stream alongside static PNG.
+	fromBrowser, err := Snapshot{
+		GIF:    gifRaw,
+		PNG:    pngOf(frames[0]),
+		Source: "chrome.exe",
+	}.Item()
+	if err != nil || !bytes.Equal(fromBrowser.Hash, fromChat.Hash) {
+		t.Fatalf("browser GIF item mismatch: err=%v", err)
+	}
+
+	// Persist in SQLite Store and verify Summary.Animated flag and round-trip Formats().
+	s := openStore(t, 0)
+	ctx := context.Background()
+	id := record(t, s, fromChat)
+
+	// Also record an Explorer-copied .gif Files item and verify Summary.Animated + clean CF_HDROP Formats().
+	explorerItem, err := Snapshot{Files: []string{gifPath}, Source: "explorer.exe"}.Item()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileID := record(t, s, explorerItem)
+
+	listed, err := s.List(ctx, DefaultTab, "", 10)
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("List: %+v, err=%v", listed, err)
+	}
+	for _, sm := range listed {
+		if !sm.Animated {
+			t.Errorf("expected Summary.Animated=true for item %d (kind=%s)", sm.ID, sm.Kind)
+		}
+	}
+
+	storedGIF, err := s.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmts, err := Formats(storedGIF, false)
+	if err != nil {
+		t.Fatalf("Formats(storedGIF): %v", err)
+	}
+	var hasHDrop, hasGIFStream, hasDIB, hasPNG, hasText bool
+	for _, f := range fmts {
+		switch f.Format {
+		case winclip.CFHDrop:
+			paths, decErr := winclip.DecodeDrop(f.Data)
+			if decErr != nil || len(paths) != 1 || !strings.EqualFold(filepath.Ext(paths[0]), ".gif") {
+				t.Fatalf("expected .gif CF_HDROP path, got %v (%v)", paths, decErr)
+			}
+			hasHDrop = true
+		case cfGIF, cfMimeGIF:
+			if bytes.Equal(f.Data, gifRaw) {
+				hasGIFStream = true
+			}
+		case winclip.CFDIB:
+			hasDIB = true
+		case cfPNG:
+			hasPNG = true
+		case winclip.CFUnicodeText:
+			hasText = true
+		}
+	}
+	if !hasHDrop || !hasGIFStream || !hasDIB {
+		t.Fatalf("missing expected GIF clipboard formats: hdrop=%v gif=%v dib=%v", hasHDrop, hasGIFStream, hasDIB)
+	}
+	if hasPNG || hasText {
+		t.Fatalf("animated GIF Formats must not emit static PNG or text path: hasPNG=%v hasText=%v", hasPNG, hasText)
+	}
+	if fmts[0].Format != winclip.CFHDrop {
+		t.Fatalf("CF_HDROP must come first so apps pick animated .gif over static CF_DIB, got format %d first", fmts[0].Format)
+	}
+
+	// Verify Explorer-copied .gif Files item does NOT pollute CF_UNICODETEXT on normal paste,
+	// while plain=true emits CF_UNICODETEXT file path.
+	storedFile, err := s.Get(ctx, fileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileFmts, err := Formats(storedFile, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fileFmts {
+		if f.Format == winclip.CFUnicodeText {
+			t.Fatal("normal Files paste must not emit CF_UNICODETEXT alongside CF_HDROP")
+		}
+	}
+	plainFmts, err := Formats(storedFile, true)
+	if err != nil || len(plainFmts) != 1 || plainFmts[0].Format != winclip.CFUnicodeText {
+		t.Fatalf("plain Files paste should emit CF_UNICODETEXT path, got %+v (%v)", plainFmts, err)
 	}
 }

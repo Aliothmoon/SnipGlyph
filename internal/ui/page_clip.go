@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/winclip"
 )
 
 const (
@@ -106,8 +108,13 @@ type clipPage struct {
 	detailH      int
 	detailOrigW  int
 	detailOrigH  int
-	detailImgR   gfx.Rect
-	detailImgHot bool
+	detailImgR      gfx.Rect
+	detailImgHot    bool
+	detailFrames    []*image.NRGBA
+	detailDelays    []time.Duration
+	detailFrameIdx  int
+	detailLastTick  time.Time
+	detailAnimTimer *time.Timer
 
 	// Sub-modes
 	editing     int64
@@ -248,6 +255,7 @@ func (p *clipPage) close() {
 	if p.copyTrTimer != nil {
 		p.copyTrTimer.Stop()
 	}
+	p.stopDetailAnim()
 	p.dropThumbs()
 	com.Release(&p.detailBmp)
 	p.promptEd.Close()
@@ -320,11 +328,16 @@ func makeClipRowMeta(it cliphist.Summary, tr *i18n.Catalog) clipRowMeta {
 	switch it.Kind {
 	case cliphist.Image:
 		m.imgMeta = fmt.Sprintf(tr.ClipImageMeta, it.Width, it.Height)
+		if it.Animated {
+			m.imgMeta = "GIF · " + m.imgMeta
+		}
 	case cliphist.Files:
 		firstPath, _, _ := strings.Cut(it.Preview, "\n")
 		title := filepath.Base(firstPath)
 		if it.Count > 1 {
 			title = fmt.Sprintf(tr.ClipFilesMore, title, it.Count)
+		} else if it.Animated {
+			title = "GIF · " + title
 		}
 		m.fileTitle = title
 		m.fileDir = filepath.Dir(firstPath)
@@ -445,6 +458,11 @@ func (p *clipPage) loadSelectedDetail() {
 		p.detailSeq++
 		p.detailID = 0
 		p.detailItem = nil
+		p.stopDetailAnim()
+		p.detailFrames = nil
+		p.detailDelays = nil
+		p.detailFrameIdx = 0
+		p.detailLastTick = time.Time{}
 		p.clearInlineTranslate()
 		com.Release(&p.detailBmp)
 		p.previewEd.SetText("")
@@ -466,6 +484,11 @@ func (p *clipPage) loadSelectedDetail() {
 	}
 	p.detailID = sel.ID
 	p.detailItem = nil
+	p.stopDetailAnim()
+	p.detailFrames = nil
+	p.detailDelays = nil
+	p.detailFrameIdx = 0
+	p.detailLastTick = time.Time{}
 	p.copyBt.Text = i18n.Current().PopupCopy
 	p.copyBt.Icon = icons.None
 	com.Release(&p.detailBmp)
@@ -530,7 +553,7 @@ func (p *clipPage) loadSelectedDetail() {
 func (p *clipPage) syncDetailButtons() {
 	sel, ok := p.selected()
 	p.pasteBt.Disabled = !ok
-	p.pastePlainBt.Disabled = !ok || !sel.Rich
+	p.pastePlainBt.Disabled = !ok || (!sel.Rich && sel.Kind != cliphist.Files)
 	p.copyBt.Disabled = !ok
 	p.viewImgBt.Disabled = !ok || !p.isItemPreviewableImage(sel)
 	p.translateBt.Disabled = !ok || sel.Kind != cliphist.Text
@@ -545,14 +568,78 @@ func (p *clipPage) syncDetailButtons() {
 	}
 }
 
-func (p *clipPage) decodeDetailImageAsync(id int64, pngBytes []byte) {
-	if len(pngBytes) == 0 {
+func (p *clipPage) stopDetailAnim() {
+	if p.detailAnimTimer != nil {
+		p.detailAnimTimer.Stop()
+		p.detailAnimTimer = nil
+	}
+}
+
+func (p *clipPage) scheduleDetailAnimWake(d time.Duration) {
+	p.stopDetailAnim()
+	targetID := p.detailID
+	p.detailAnimTimer = time.AfterFunc(d, func() {
+		Post(func() {
+			if p.closed || p.ws == nil || p.ws.disposed || p.detailID != targetID || len(p.detailFrames) <= 1 {
+				return
+			}
+			if p.ws.page != PageClipboard || p.ws.win == nil || !p.ws.win.ActuallyVisible() || p.ws.win.Minimized() {
+				return
+			}
+			p.ws.invalidate()
+		})
+	})
+}
+
+func (p *clipPage) applyDecodedDetailFrames(id int64, frames []*image.NRGBA, delays []time.Duration, origW, origH int) {
+	if len(frames) == 0 {
+		return
+	}
+	Post(func() {
+		if p.closed || p.ws == nil || p.ws.disposed || p.detailID != id || p.ws.win == nil || p.ws.win.Surface() == nil {
+			return
+		}
+		p.stopDetailAnim()
+		com.Release(&p.detailBmp)
+		first := frames[0]
+		dw, dh := first.Bounds().Dx(), first.Bounds().Dy()
+		bmp, _ := p.ws.win.Surface().NewBitmapFromNRGBA(dw, dh, first.Pix)
+		p.detailBmp = bmp
+		p.detailEpoch = host.Device().Epoch()
+		p.detailW, p.detailH = dw, dh
+		p.detailOrigW, p.detailOrigH = origW, origH
+		if len(frames) > 1 {
+			p.detailFrames = frames
+			p.detailDelays = delays
+			p.detailFrameIdx = 0
+			p.detailLastTick = time.Now()
+		} else {
+			p.detailFrames = nil
+			p.detailDelays = nil
+			p.detailFrameIdx = 0
+			p.detailLastTick = time.Time{}
+		}
+		p.ws.invalidate()
+	})
+}
+
+func (p *clipPage) decodeDetailImageAsync(id int64, imgBytes []byte) {
+	if len(imgBytes) == 0 {
 		return
 	}
 	go func() {
-		src, err := png.Decode(bytes.NewReader(pngBytes))
+		if winclip.IsGIFBytes(imgBytes) {
+			if frames, delays, origW, origH, err := winclip.DecodeGIFAnimation(imgBytes, 640); err == nil && len(frames) > 0 {
+				p.applyDecodedDetailFrames(id, frames, delays, origW, origH)
+				return
+			}
+		}
+		src, err := png.Decode(bytes.NewReader(imgBytes))
 		if err != nil {
-			return
+			src, _, err = image.Decode(bytes.NewReader(imgBytes))
+			if err != nil {
+				return
+			}
 		}
 		sb := src.Bounds()
 		w, h := sb.Dx(), sb.Dy()
@@ -561,18 +648,7 @@ func (p *clipPage) decodeDetailImageAsync(id int64, pngBytes []byte) {
 		dw, dh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
 		dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
 		draw.BiLinear.Scale(dst, dst.Rect, src, sb, draw.Src, nil)
-		Post(func() {
-			if p.ws.disposed || p.detailID != id || p.ws.win == nil || p.ws.win.Surface() == nil {
-				return
-			}
-			com.Release(&p.detailBmp)
-			bmp, _ := p.ws.win.Surface().NewBitmapFromNRGBA(dw, dh, dst.Pix)
-			p.detailBmp = bmp
-			p.detailEpoch = host.Device().Epoch()
-			p.detailW, p.detailH = dw, dh
-			p.detailOrigW, p.detailOrigH = w, h
-			p.ws.invalidate()
-		})
+		p.applyDecodedDetailFrames(id, []*image.NRGBA{dst}, nil, w, h)
 	}()
 }
 
@@ -612,6 +688,16 @@ func (p *clipPage) decodeDetailFileImageAsync(id int64, filePath string) {
 		return
 	}
 	go func() {
+		if strings.EqualFold(filepath.Ext(filePath), ".gif") {
+			if fi, err := os.Stat(filePath); err == nil && !fi.IsDir() && fi.Size() > 0 && fi.Size() <= 64<<20 {
+				if raw, err := os.ReadFile(filePath); err == nil && winclip.IsGIFBytes(raw) {
+					if frames, delays, origW, origH, err := winclip.DecodeGIFAnimation(raw, 640); err == nil && len(frames) > 0 {
+						p.applyDecodedDetailFrames(id, frames, delays, origW, origH)
+						return
+					}
+				}
+			}
+		}
 		src, err := DecodeImageFile(filePath)
 		if err != nil || src == nil {
 			return
@@ -622,18 +708,7 @@ func (p *clipPage) decodeDetailFileImageAsync(id int64, filePath string) {
 		dw, dh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
 		dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
 		draw.BiLinear.Scale(dst, dst.Rect, src, sb, draw.Src, nil)
-		Post(func() {
-			if p.ws.disposed || p.detailID != id || p.ws.win == nil || p.ws.win.Surface() == nil {
-				return
-			}
-			com.Release(&p.detailBmp)
-			bmp, _ := p.ws.win.Surface().NewBitmapFromNRGBA(dw, dh, dst.Pix)
-			p.detailBmp = bmp
-			p.detailEpoch = host.Device().Epoch()
-			p.detailW, p.detailH = dw, dh
-			p.detailOrigW, p.detailOrigH = w, h
-			p.ws.invalidate()
-		})
+		p.applyDecodedDetailFrames(id, []*image.NRGBA{dst}, nil, w, h)
 	}()
 }
 
@@ -649,7 +724,11 @@ func (p *clipPage) loadFullClipImage(id int64) (*image.NRGBA, string, error) {
 	}
 	if it.Kind == cliphist.Image && len(it.PNG) > 0 {
 		im, decErr := DecodeImageBytes(it.PNG)
-		title := fmt.Sprintf("剪贴板图片 %d×%d", it.Width, it.Height)
+		kindLabel := "剪贴板图片"
+		if winclip.IsGIFBytes(it.PNG) {
+			kindLabel = "剪贴板 GIF"
+		}
+		title := fmt.Sprintf("%s %d×%d", kindLabel, it.Width, it.Height)
 		if it.Source != "" {
 			title = it.Source + " · " + title
 		}
@@ -663,6 +742,47 @@ func (p *clipPage) loadFullClipImage(id int64) (*image.NRGBA, string, error) {
 		}
 	}
 	return nil, "", fmt.Errorf("not an image item")
+}
+
+func (p *clipPage) loadFullClipRawBytes(id int64) ([]byte, error) {
+	if p.ws == nil || p.ws.opts.ClipStore == nil {
+		return nil, fmt.Errorf("store unavailable")
+	}
+	ctx, cancel := storeCtx()
+	it, err := p.ws.opts.ClipStore.Get(ctx, id)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	if it.Kind == cliphist.Image && winclip.IsGIFBytes(it.PNG) {
+		return it.PNG, nil
+	}
+	if it.Kind == cliphist.Files {
+		paths := it.Paths()
+		if len(paths) == 1 && strings.EqualFold(filepath.Ext(paths[0]), ".gif") {
+			return os.ReadFile(paths[0])
+		}
+	}
+	return nil, nil
+}
+
+func (p *clipPage) pinClipItem(targetID int64) {
+	go func() {
+		if raw, err := p.loadFullClipRawBytes(targetID); err == nil && winclip.IsGIFBytes(raw) {
+			if p.ws != nil && p.ws.opts.OnPinGIF != nil {
+				p.ws.opts.OnPinGIF(raw, "剪贴板 GIF")
+				return
+			}
+		}
+		im, _, err := p.loadFullClipImage(targetID)
+		if err == nil && im != nil && p.ws != nil && p.ws.opts.OnStitchPin != nil {
+			Post(func() {
+				if p.ws != nil && !p.ws.disposed {
+					p.ws.opts.OnStitchPin(im)
+				}
+			})
+		}
+	}()
 }
 
 func (p *clipPage) openSelectedInViewer() {
@@ -685,6 +805,9 @@ func (p *clipPage) openItemInViewer(targetID int64) {
 		label := fmt.Sprintf("图片 #%d", itemID)
 		if s.Kind == cliphist.Image && s.Width > 0 && s.Height > 0 {
 			label = fmt.Sprintf("%d × %d", s.Width, s.Height)
+			if s.Animated {
+				label = "GIF · " + label
+			}
 			if s.Source != "" {
 				label = s.Source + " · " + label
 			}
@@ -700,15 +823,23 @@ func (p *clipPage) openItemInViewer(targetID int64) {
 				im, _, err := p.loadFullClipImage(itemID)
 				return im, err
 			},
+			LoadRaw: func() ([]byte, error) {
+				return p.loadFullClipRawBytes(itemID)
+			},
 		})
 	}
 	if len(gallery) == 0 {
-		im, title, err := p.loadFullClipImage(targetID)
-		if err != nil || im == nil {
-			return
-		}
-		p.ws.OpenImageViewer(im, title, nil, 0)
-		return
+		gallery = []ImageViewerEntry{{
+			Title: fmt.Sprintf("图片 #%d", targetID),
+			Load: func() (*image.NRGBA, error) {
+				im, _, err := p.loadFullClipImage(targetID)
+				return im, err
+			},
+			LoadRaw: func() ([]byte, error) {
+				return p.loadFullClipRawBytes(targetID)
+			},
+		}}
+		initIdx = 0
 	}
 	p.ws.OpenImageViewer(nil, "", gallery, initIdx)
 }
@@ -1302,7 +1433,7 @@ func (p *clipPage) openItemMenu(idx int) {
 
 	var items []widget.MenuItem
 	items = append(items, widget.MenuItem{Text: stripMenuShortcut(tr.ClipMenuPaste), Shortcut: "Enter", Icon: icons.Clipboard, OnClick: func() { p.paste(false) }})
-	if it.Rich {
+	if it.Rich || it.Kind == cliphist.Files {
 		items = append(items, widget.MenuItem{Text: stripMenuShortcut(tr.ClipMenuPastePlain), Shortcut: "Shift+Enter", Icon: icons.Text, OnClick: func() { p.paste(true) }})
 	}
 	items = append(items, widget.MenuItem{Text: stripMenuShortcut(tr.ClipMenuCopy), Shortcut: "Ctrl+C", Icon: icons.Copy, OnClick: p.copySelected})
@@ -1315,6 +1446,7 @@ func (p *clipPage) openItemMenu(idx int) {
 		itemID := it.ID
 		items = append(items,
 			widget.MenuItem{Text: "查看图片", Icon: icons.Eye, OnClick: func() { p.openItemInViewer(itemID) }},
+			widget.MenuItem{Text: "贴到屏幕", Icon: icons.Pin, OnClick: func() { p.pinClipItem(itemID) }},
 			widget.MenuItem{Text: "发送到图片工作台", Icon: icons.Stitch, OnClick: func() { p.sendItemToWorkbench(itemID) }},
 			widget.MenuItem{Text: "发送到 BBox 坐标工具", Icon: icons.Crop, OnClick: func() { p.sendItemToBBox(itemID) }},
 		)
@@ -1898,6 +2030,42 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			}
 
 			if p.isItemPreviewableImage(sel) {
+				if len(p.detailFrames) > 1 && p.ws != nil && !p.ws.disposed && p.ws.page == PageClipboard && p.ws.win != nil && p.ws.win.ActuallyVisible() && !p.ws.win.Minimized() {
+					curEpoch := host.Device().Epoch()
+					if p.detailLastTick.IsZero() {
+						p.detailLastTick = now
+					}
+					delay := 100 * time.Millisecond
+					if p.detailFrameIdx < len(p.detailDelays) && p.detailDelays[p.detailFrameIdx] > 0 {
+						delay = p.detailDelays[p.detailFrameIdx]
+					}
+					needUpload := p.detailBmp == nil || p.detailEpoch != curEpoch
+					if now.Sub(p.detailLastTick) >= delay {
+						p.detailFrameIdx = (p.detailFrameIdx + 1) % len(p.detailFrames)
+						p.detailLastTick = now
+						needUpload = true
+						if p.detailFrameIdx < len(p.detailDelays) && p.detailDelays[p.detailFrameIdx] > 0 {
+							delay = p.detailDelays[p.detailFrameIdx]
+						}
+					}
+					if needUpload && p.ws.win.Surface() != nil {
+						if p.detailEpoch != curEpoch {
+							com.Release(&p.detailBmp)
+						}
+						frm := p.detailFrames[p.detailFrameIdx]
+						_ = p.ws.win.Surface().UpdateBitmapFromNRGBA(&p.detailBmp, frm.Bounds().Dx(), frm.Bounds().Dy(), frm.Stride, frm.Pix)
+						p.detailEpoch = curEpoch
+						p.detailW, p.detailH = frm.Bounds().Dx(), frm.Bounds().Dy()
+					}
+					rem := delay - now.Sub(p.detailLastTick)
+					if rem < 10*time.Millisecond {
+						rem = 10 * time.Millisecond
+					}
+					p.scheduleDetailAnimWake(rem)
+				} else {
+					p.stopDetailAnim()
+				}
+
 				area := gfx.Rect{X: p.prevCard.X + 14, Y: p.prevCard.Y + 40, W: p.prevCard.W - 28, H: max(40, p.prevCard.H-100)}
 				if p.detailBmp != nil && p.detailEpoch == host.Device().Epoch() {
 					sc := min(area.W/float32(max(p.detailW, 1)), area.H/float32(max(p.detailH, 1)), 1)
@@ -1910,15 +2078,21 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 						borderCol = pal.Accent
 					}
 					c.StrokeRoundedRect(dst, 6, borderCol, 1)
-					if dst.W >= 104 && dst.H >= 36 {
-						badge := gfx.Rect{X: dst.Right() - 96, Y: dst.Bottom() - 28, W: 88, H: 22}
+					badgeText := "点击看大图"
+					badgeW := float32(88)
+					if len(p.detailFrames) > 1 {
+						badgeText = fmt.Sprintf("GIF %d帧 · 看图", len(p.detailFrames))
+						badgeW = 114
+					}
+					if dst.W >= badgeW+12 && dst.H >= 36 {
+						badge := gfx.Rect{X: dst.Right() - badgeW - 8, Y: dst.Bottom() - 28, W: badgeW, H: 22}
 						bgAlpha := float32(0.62)
 						if p.detailImgHot {
 							bgAlpha = 0.85
 						}
 						c.FillRoundedRect(badge, 5, gfx.RGBA(18, 20, 24, bgAlpha))
 						icons.Draw(c, icons.Eye, gfx.Rect{X: badge.X + 7, Y: badge.Y + 4, W: 14, H: 14}, gfx.RGBA(255, 255, 255, 0.95))
-						c.DrawText("点击看大图", gfx.Rect{X: badge.X + 24, Y: badge.Y, W: badge.W - 28, H: badge.H}, gfx.TextStyle{
+						c.DrawText(badgeText, gfx.Rect{X: badge.X + 24, Y: badge.Y, W: badge.W - 28, H: badge.H}, gfx.TextStyle{
 							Family: th.FontSans, Size: 10.5, VAlign: gfx.VAlignCenter,
 						}, gfx.RGBA(255, 255, 255, 0.95))
 					}
@@ -1928,6 +2102,7 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 					icons.Draw(c, icons.Image, area.Inset((area.W-28)*0.5, (area.H-28)*0.5), pal.Ink3)
 				}
 			} else {
+				p.stopDetailAnim()
 				p.detailImgR = gfx.Rect{}
 				if p.previewEd.Draw(c, th, now) {
 					keep = true

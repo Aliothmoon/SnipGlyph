@@ -82,6 +82,7 @@ type WorkspaceOptions struct {
 	StitchRecoveryDir string
 	OnStitchEdit      func(img *image.NRGBA)
 	OnStitchPin       func(img *image.NRGBA)
+	OnPinGIF          func(gifBytes []byte, title string)
 	OnStitchSave      func(img *image.NRGBA, caps stitch.ExportCapabilities) string
 	OnOpenBBox        func(img *image.NRGBA, name string)
 	OnTestHWAccel     func() error
@@ -530,6 +531,7 @@ func (ws *Workspace) OpenImageViewer(initial *image.NRGBA, title string, gallery
 		Gallery:    gallery,
 		InitialIdx: initialIdx,
 		OnPin:      ws.opts.OnStitchPin,
+		OnPinGIF:   ws.opts.OnPinGIF,
 		OnEdit:     ws.opts.OnStitchEdit,
 		OnSave:     onSave,
 		OnOpenBench: func(img *image.NRGBA, _ string) {

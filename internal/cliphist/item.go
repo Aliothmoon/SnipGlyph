@@ -1,5 +1,5 @@
 // Package cliphist keeps a history of what was copied to the clipboard:
-// text with its HTML and RTF, images and file lists, organised in tabs.
+// text with its HTML and RTF, images (including animated GIFs) and file lists, organised in tabs.
 package cliphist
 
 import (
@@ -7,7 +7,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"image"
+	"image/gif"
 	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,9 +24,11 @@ type Kind string
 
 const (
 	Text  Kind = "text"  // text, maybe with HTML and RTF
-	Image Kind = "image" // a picture, stored as PNG
+	Image Kind = "image" // a picture, stored as PNG (or raw GIF bytes for animated GIFs)
 	Files Kind = "files" // file paths, pasted back as a file copy
 )
+
+const maxGIFFileBytes = 32 << 20
 
 // Item is one clipboard entry with everything needed to put it back.
 type Item struct {
@@ -33,7 +38,7 @@ type Item struct {
 	Text   string // the text; for Files the paths, one per line
 	HTML   []byte // "HTML Format" as copied
 	RTF    []byte // "Rich Text Format" as copied
-	PNG    []byte
+	PNG    []byte // PNG bytes, or raw GIF87a/GIF89a bytes when animated GIF
 	Thumb  []byte // small PNG for the list
 	Width  int    // of the image
 	Height int
@@ -59,6 +64,7 @@ type Snapshot struct {
 	Text    string
 	HTML    []byte
 	RTF     []byte
+	GIF     []byte // raw animated GIF bytes ("GIF", "image/gif", or chat temp .gif)
 	PNG     []byte // the "PNG" format, if offered
 	DIB     []byte // CF_DIBV5 or CF_DIB, if offered and there is no PNG
 	Files   []string
@@ -79,8 +85,8 @@ const MaxPixels = 64 << 20
 const thumbW, thumbH = 320, 200
 
 // Item turns a snapshot into an item. Text wins over an image (Excel and
-// Word offer a picture of every copy), an image over a file list (chat
-// programs offer the temporary file of a copied picture).
+// Word offer a picture of every copy), an animated GIF wins over a 1-frame
+// static fallback bitmap, and an image wins over a chat app's temp file list.
 func (s Snapshot) Item() (Item, error) {
 	switch {
 	case s.Private:
@@ -88,7 +94,30 @@ func (s Snapshot) Item() (Item, error) {
 	case strings.TrimSpace(s.Text) != "":
 		return Item{Kind: Text, Text: s.Text, HTML: s.HTML, RTF: s.RTF, Source: s.Source,
 			Hash: hash(Text, []byte(s.Text))}, nil
+	case len(s.GIF) > 0:
+		it, err := gifItem(s.GIF)
+		if err != nil {
+			if len(s.PNG) > 0 || len(s.DIB) > 0 {
+				it, err = imageItem(s.PNG, s.DIB)
+				if err != nil {
+					return Item{}, err
+				}
+				it.HTML, it.Source = s.HTML, s.Source
+				return it, nil
+			}
+			return Item{}, err
+		}
+		it.HTML, it.Source = s.HTML, s.Source
+		return it, nil
 	case len(s.PNG) > 0 || len(s.DIB) > 0:
+		if len(s.Files) == 1 && strings.EqualFold(filepath.Ext(s.Files[0]), ".gif") {
+			if raw := readGIFFileLimited(s.Files[0], maxGIFFileBytes); len(raw) > 0 {
+				if it, err := gifItem(raw); err == nil {
+					it.HTML, it.Source = s.HTML, s.Source
+					return it, nil
+				}
+			}
+		}
 		it, err := imageItem(s.PNG, s.DIB)
 		if err != nil {
 			return Item{}, err
@@ -102,7 +131,55 @@ func (s Snapshot) Item() (Item, error) {
 	return Item{}, ErrSkip
 }
 
+func readGIFFileLimited(path string, maxBytes int64) []byte {
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() || fi.Size() <= 0 || fi.Size() > maxBytes {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !winclip.IsGIFBytes(raw) {
+		return nil
+	}
+	return raw
+}
+
+func gifItem(gifData []byte) (Item, error) {
+	if !winclip.IsGIFBytes(gifData) {
+		return Item{}, errors.New("invalid gif header")
+	}
+	cfg, err := gif.DecodeConfig(bytes.NewReader(gifData))
+	if err != nil {
+		return Item{}, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return Item{}, errors.New("invalid gif dimensions")
+	}
+	if cfg.Width*cfg.Height > MaxPixels {
+		return Item{}, ErrTooLarge
+	}
+	firstFrame, err := gif.Decode(bytes.NewReader(gifData))
+	if err != nil {
+		return Item{}, err
+	}
+	nrgba := toNRGBA(firstFrame)
+	thumb, err := encodePNG(thumbnail(nrgba))
+	if err != nil {
+		return Item{}, err
+	}
+	return Item{
+		Kind:   Image,
+		PNG:    gifData,
+		Thumb:  thumb,
+		Width:  cfg.Width,
+		Height: cfg.Height,
+		Hash:   hash(Image, gifData),
+	}, nil
+}
+
 func imageItem(pngData, dib []byte) (Item, error) {
+	if winclip.IsGIFBytes(pngData) {
+		return gifItem(pngData)
+	}
 	var img image.Image
 	var err error
 	if len(pngData) > 0 {

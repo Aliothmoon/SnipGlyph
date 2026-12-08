@@ -93,6 +93,11 @@ func (a *App) ensureWorkspace() error {
 		StitchRecoveryDir: filepath.Join(a.dataDir(), "stitch_recovery"),
 		OnStitchEdit:      func(img *image.NRGBA) { a.openImageEditor(img, nil) },
 		OnStitchPin:       func(img *image.NRGBA) { a.pinImageSimple(img) },
+		OnPinGIF: func(gifBytes []byte, title string) {
+			if a.pinMgr != nil && len(gifBytes) > 0 {
+				go func() { _ = a.pinMgr.PinDynamicBytes(".gif", title, gifBytes) }()
+			}
+		},
 		OnStitchSave:      func(img *image.NRGBA, _ stitch.ExportCapabilities) string { a.openModernSave(img); return "" },
 		OnTestHWAccel:     recorder.TestHardwareAccel,
 		OnPrtScTakeover:   hook.SetPrtScTakeover,
