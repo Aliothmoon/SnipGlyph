@@ -45,7 +45,7 @@ func grab(vs Rect) (*frame, error) {
 		return nil, err
 	}
 	f.pix = f.orig.pix
-	if !win.BitBlt(f.orig.dc, 0, 0, int32(f.w), int32(f.h), screen, int32(vs.Left), int32(vs.Top), win.SRCCOPY|win.CAPTUREBLT) {
+	if !win.BitBlt(f.orig.dc, 0, 0, int32(f.w), int32(f.h), screen, int32(vs.Left), int32(vs.Top), win.SRCCOPY) {
 		f.close()
 		return nil, errors.New("BitBlt(screen) failed")
 	}

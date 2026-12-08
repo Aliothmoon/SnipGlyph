@@ -97,6 +97,19 @@ func (c *Canvas) StrokeRect(r Rect, col Color, width float32) {
 	c.dc.DrawRectangle(&dr, c.setBrush(col), width, nil)
 }
 
+func (c *Canvas) StrokeDashedRect(r Rect, col Color, width float32) {
+	if col.A <= 0 || r.Empty() || width <= 0 {
+		return
+	}
+	half := width * 0.5
+	dr := Rect{X: r.X + half, Y: r.Y + half, W: r.W - width, H: r.H - width}.D2D()
+	var style *com.ID2D1StrokeStyle
+	if c.dev != nil {
+		style = c.dev.DashedStroke
+	}
+	c.dc.DrawRectangle(&dr, c.setBrush(col), width, style)
+}
+
 func (c *Canvas) FillRoundedRect(r Rect, radius float32, col Color) {
 	if col.A <= 0 || r.Empty() {
 		return

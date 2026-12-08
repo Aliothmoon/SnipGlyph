@@ -67,6 +67,7 @@ type WorkspaceOptions struct {
 	CurrentConfig   func() config.Config
 	AutostartStatus func() bool
 	SaveSettings    func(cfg config.Config, autostart bool) ([]string, error)
+	HotkeyWarnings  func() []string
 	ListenKeys      func(on bool)
 	TestBaidu       func(ctx context.Context, b config.Baidu) (string, error)
 
@@ -163,7 +164,13 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 			ws.invalidate()
 		},
 	}
-	ws.minBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Minimize, OnClick: func() { ws.win.Minimize() }}
+	ws.minBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Minimize, OnClick: func() {
+		ws.quickMode = false
+		if !ws.pinned {
+			ws.win.SetTopMost(false)
+		}
+		ws.win.Minimize()
+	}}
 	ws.maxBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Maximize, OnClick: func() { ws.win.ToggleMaximize() }}
 	ws.closeBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Close, Danger: true, OnClick: ws.Hide}
 
@@ -248,6 +255,21 @@ func (ws *Workspace) Visible() bool {
 	return !ws.disposed && ws.win != nil && ws.win.Visible()
 }
 
+func (ws *Workspace) ActuallyVisible() bool {
+	return !ws.disposed && ws.win != nil && ws.win.ActuallyVisible() && !ws.win.Minimized()
+}
+
+func (ws *Workspace) Minimized() bool {
+	return !ws.disposed && ws.win != nil && ws.win.Minimized()
+}
+
+func (ws *Workspace) HWND() uintptr {
+	if ws.disposed || ws.win == nil {
+		return 0
+	}
+	return ws.win.HWND()
+}
+
 func (ws *Workspace) ActivePage() Page { return ws.page }
 
 // RecentlyAutoHidden reports whether Workspace auto-hid from blur within d
@@ -288,6 +310,7 @@ func (ws *Workspace) SelectPage(p Page) {
 	if p != PageClipboard {
 		ws.quickMode = false // browsing other pages keeps the workspace open
 	}
+	ws.win.SetTopMost(ws.pinned)
 	ws.page = p
 	ws.nav.Select(int(p), th)
 	ws.syncSearchForPage()
@@ -346,7 +369,7 @@ func (ws *Workspace) OpenQuickClip() {
 	th := theme.Current()
 	ws.quickMode = true
 	ws.win.SetTheme(th.Dark, th.HostBackdrop, th.Palette.WindowBg)
-	ws.win.SetTopMost(true)
+	ws.win.SetTopMost(ws.pinned)
 
 	ws.clipP.editing = 0
 	ws.clipP.onPrompt = nil
@@ -443,6 +466,10 @@ func (ws *Workspace) OpenInTranslateAndRun(source string) {
 // Hide dismisses the unified workspace smoothly back to the system tray.
 func (ws *Workspace) Hide() { ws.hideMode(false) }
 
+// HideImmediate hides the workspace window synchronously with zero fade delay
+// (used before screen capture so the workspace itself is never captured).
+func (ws *Workspace) HideImmediate() { ws.hideMode(true) }
+
 func (ws *Workspace) hideMode(immediate bool) {
 	if ws.disposed || ws.win == nil || !ws.win.ActuallyVisible() {
 		return
@@ -466,6 +493,24 @@ func (ws *Workspace) hideMode(immediate bool) {
 	// Smooth whole-window hardware alpha fade (Mica + shadow + content dissolve
 	// together over 140ms EaseInQuad and reverse smoothly in-place if reopened mid-flight).
 	ws.win.FadeHide(theme.Current().ReducedMotion)
+}
+
+func (ws *Workspace) onExternalBlur() {
+	if ws.disposed || ws.win == nil || ws.pinned || ws.holdOpen || ws.clipP.menuOpen || ws.confirm.Active() || !ws.Visible() {
+		return
+	}
+	ws.win.SetTopMost(false)
+	if ws.quickMode && ws.page == PageClipboard {
+		ws.lastBlurHideAt = time.Now()
+		ws.Hide()
+		return
+	}
+	// If the user clicked empty desktop wallpaper (Progman/WorkerW) while unpinned,
+	// lower Workspace to the bottom of the normal Z-order so it does not keep
+	// occupying the top visual layer above other non-topmost windows.
+	if host.IsDesktopShellWindow(host.ForegroundWindow()) {
+		host.SendToBottom(ws.win.HWND())
+	}
 }
 
 func (ws *Workspace) RefreshClipboard() {
@@ -637,10 +682,7 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 	ws.layout(ws.win.WidthDIP(), ws.win.HeightDIP())
 
 	if ev.Kind == host.EventDeactivate {
-		if ws.quickMode && ws.page == PageClipboard && !ws.pinned && !ws.holdOpen && !ws.clipP.menuOpen && !ws.confirm.Active() && ws.Visible() {
-			ws.lastBlurHideAt = time.Now()
-			ws.Hide()
-		}
+		ws.onExternalBlur()
 		return
 	}
 	if ev.Kind == host.EventKeyDown || ev.Kind == host.EventMouseDown || ev.Kind == host.EventMouseWheel || ev.Kind == host.EventMouseLeave {

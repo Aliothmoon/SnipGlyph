@@ -72,8 +72,9 @@ type Device struct {
 	DWrite      *com.IDWriteFactory
 	TextParams  *com.IDWriteRenderingParams
 	Tabular     *com.IDWriteTypography
-	RoundStroke *com.ID2D1StrokeStyle
-	IsWARP      bool
+	RoundStroke  *com.ID2D1StrokeStyle
+	DashedStroke *com.ID2D1StrokeStyle
+	IsWARP       bool
 
 	epoch      atomic.Uint64
 	formats    map[TextStyle]*com.IDWriteTextFormat
@@ -156,6 +157,9 @@ func (d *Device) init() error {
 		DashStyle:  com.D2D1_DASH_STYLE_SOLID,
 	}
 	d.RoundStroke, _ = d.D2DFactory.CreateStrokeStyle(&props, nil)
+	dashProps := props
+	dashProps.DashStyle = com.D2D1_DASH_STYLE_CUSTOM
+	d.DashedStroke, _ = d.D2DFactory.CreateStrokeStyle(&dashProps, []float32{4, 3})
 	d.epoch.Add(1)
 	return nil
 }
@@ -358,6 +362,7 @@ func (d *Device) releaseAll() {
 		com.Release(&v)
 		delete(d.formats, k)
 	}
+	com.Release(&d.DashedStroke)
 	com.Release(&d.RoundStroke)
 	com.Release(&d.Tabular)
 	com.Release(&d.TextParams)

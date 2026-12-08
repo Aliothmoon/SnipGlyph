@@ -10,6 +10,8 @@ import (
 
 
 	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/ocr"
@@ -24,11 +26,38 @@ const ocrTimeout = 30 * time.Second
 // mode copies the text straight to the clipboard and confirms with a toast;
 // otherwise a popup centred on the region's screen shows it. Runs on its
 // own goroutine.
+// prepareDesktopForCapture immediately hides any open SnipGlyph Workspace or
+// popup menu and flushes DWM composition so screen captures never include our own UI.
+func (a *App) prepareDesktopForCapture() {
+	hidUI := false
+	ui.Do(func() {
+		if widget.IsMenuOpen() {
+			widget.DismissActiveMenu()
+			hidUI = true
+		}
+		if a.workspace != nil && a.workspace.ActuallyVisible() {
+			a.workspace.HideImmediate()
+			hidUI = true
+		}
+	})
+	if hidUI {
+		host.DwmFlush()
+		time.Sleep(18 * time.Millisecond)
+		host.DwmFlush()
+	}
+}
+
 func (a *App) screenshotOCR(act Action, silent bool) {
 	if !a.busy.CompareAndSwap(false, true) {
 		return // one screenshot at a time; a second hotkey press is ignored
 	}
 	defer a.busy.Store(false)
+
+	if a.floatBall != nil {
+		a.floatBall.SetCaptureActive(true)
+		defer a.floatBall.SetCaptureActive(false)
+	}
+	a.prepareDesktopForCapture()
 
 	// Load the engine while the user is still dragging.
 	a.ocr.Warm()

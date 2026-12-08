@@ -1215,8 +1215,6 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 			s.effectInt = 24
 		}
 	case "info:refresh":
-		s.refreshHolding = true
-		procSetTimer.Call(uintptr(s.hwnd), sessHoldTimerID, 120, 0)
 		s.refreshScreenFrame()
 	case "info:qr":
 		s.outQR = s.getQRText()

@@ -173,14 +173,14 @@ func (t *Tray) onTrayMsg(_, _, lp uintptr) uintptr {
 	ev := uint32(lp & 0xFFFF)
 	now := time.Now()
 	switch ev {
-	case wmLButtonUp, ninSelect:
-		// Deduplicate ONLY twin NOTIFYICON_VERSION_4 notifications (WM_LBUTTONUP + NIN_SELECT)
-		// from a single click (~1-10ms apart) so rapid human toggles are NEVER dropped!
-		if ev != t.lastPrimaryEv && now.Sub(t.lastPrimaryAt) < 80*time.Millisecond {
+	case wmLButtonUp, ninKeySelect:
+		// Trigger ONLY on WM_LBUTTONUP (mouse click) or NIN_KEYSELECT (keyboard Space/Enter),
+		// ignoring twin NIN_SELECT so slow synchronous SW_RESTORE from minimized (>80ms)
+		// can never double-fire toggleWorkspace and hide the newly restored window!
+		if now.Sub(t.lastPrimaryAt) < 80*time.Millisecond {
 			return 0
 		}
 		t.lastPrimaryEv = ev
-		t.lastPrimaryAt = now
 		t.mu.Lock()
 		cb := t.onPrimary
 		t.mu.Unlock()
@@ -190,6 +190,7 @@ func (t *Tray) onTrayMsg(_, _, lp uintptr) uintptr {
 		} else {
 			t.showMenu()
 		}
+		t.lastPrimaryAt = time.Now()
 
 	case wmRButtonDown:
 		// Record at mouse-down (Argus open_at_press pattern) whether the menu was
@@ -203,7 +204,7 @@ func (t *Tray) onTrayMsg(_, _, lp uintptr) uintptr {
 			t.suppressNextMenuUp = false
 		}
 
-	case wmRButtonUp, wmContextMenu, ninKeySelect:
+	case wmRButtonUp, wmContextMenu:
 		// Deduplicate ONLY twin NOTIFYICON_VERSION_4 notifications (WM_RBUTTONUP + WM_CONTEXTMENU)
 		// from a single right-click so rapid human toggles always reverse smoothly!
 		if ev != t.lastMenuEv && now.Sub(t.lastMenuAt) < 80*time.Millisecond {
@@ -263,8 +264,12 @@ func trayIconFor(label string, tr *i18n.Catalog) icons.ID {
 	switch label {
 	case tr.TrayOpenMain:
 		return icons.PanelLeft
-	case tr.ActionScreenshotOCR, tr.ActionSilentOCR:
+	case "交互截图", "区域截图":
 		return icons.Camera
+	case "贴图 (剪贴板)":
+		return icons.Pin
+	case tr.ActionScreenshotOCR, tr.ActionSilentOCR:
+		return icons.OCR
 	case tr.ActionScreenshotTranslate, tr.ActionSelectionTranslate, tr.ActionInputTranslate:
 		return icons.Translate
 	case tr.ActionClipboardHistory:

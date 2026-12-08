@@ -88,8 +88,7 @@ func (w *Window) FadeShowCustom(activate, reducedMotion bool, fullDur time.Durat
 		procShowWindow.Call(w.hwnd, swRestore)
 		w.RenderNow()
 		if activate && !w.cfg.NoActivate {
-			procSetForegroundWindow.Call(w.hwnd)
-			procSetFocus.Call(w.hwnd)
+			ForceForeground(w.hwnd)
 		}
 		if onStep != nil {
 			onStep(1, true)
@@ -107,16 +106,14 @@ func (w *Window) FadeShowCustom(activate, reducedMotion bool, fullDur time.Durat
 	// If already visible and not fading, just bring forward without re-fading.
 	if w.visible && !w.minimized && !w.fade.active {
 		if activate && !w.cfg.NoActivate {
-			procSetForegroundWindow.Call(w.hwnd)
-			procSetFocus.Call(w.hwnd)
+			ForceForeground(w.hwnd)
 		}
 		return true
 	}
 	// If already fading in toward 255, keep the active curve uninterrupted.
 	if w.fade.active && w.fade.goal == fadeShow {
 		if activate && !w.cfg.NoActivate {
-			procSetForegroundWindow.Call(w.hwnd)
-			procSetFocus.Call(w.hwnd)
+			ForceForeground(w.hwnd)
 		}
 		return true
 	}
@@ -148,8 +145,7 @@ func (w *Window) FadeShowCustom(activate, reducedMotion bool, fullDur time.Durat
 		procShowWindow.Call(w.hwnd, swShowNoActivate)
 	}
 	if activate && !w.cfg.NoActivate {
-		procSetForegroundWindow.Call(w.hwnd)
-		procSetFocus.Call(w.hwnd)
+		ForceForeground(w.hwnd)
 	}
 
 	rem := float64(255-from) / 255.0

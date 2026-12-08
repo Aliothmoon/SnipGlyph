@@ -36,7 +36,8 @@ type suiteState struct {
 	globalHook *hook.GlobalManager
 	scriptEng  *script.Engine
 	stopIPC    func()
-	autoSaver  *save.AutoSaver
+	autoSaver      *save.AutoSaver
+	gestureOverlay *gestureDragOverlay
 
 	recMu     sync.Mutex
 	activeRec *recorder.LiveSession
@@ -125,7 +126,13 @@ func (a *App) initSuite() {
 	if len(gmCfg.IgnoreProcesses) == 0 && len(a.cfg.Suite.ProcessIgnoreList) > 0 {
 		gmCfg.IgnoreProcesses = a.cfg.Suite.ProcessIgnoreList
 	}
+	a.gestureOverlay = newGestureDragOverlay()
 	a.globalHook = hook.StartGlobalManager(gmCfg, a.runGlobalMouseAction)
+	a.globalHook.SetDragPreview(func(r capture.Rect, active bool) {
+		if a.gestureOverlay != nil {
+			a.gestureOverlay.Update(r, active)
+		}
+	})
 
 	// 5. Embedded goja JS Script Engine + Named Pipe IPC for `-r` / `-f` CLI!
 	a.scriptEng = script.NewEngine(&appScriptHost{app: a})
@@ -204,6 +211,9 @@ func (a *App) closeSuite() {
 	if a.globalHook != nil {
 		a.globalHook.Stop()
 	}
+	if a.gestureOverlay != nil {
+		a.gestureOverlay.Close()
+	}
 	if a.floatBall != nil {
 		a.floatBall.Close()
 	}
@@ -261,6 +271,7 @@ func (a *App) runInteractiveCapture(opts capture.SessionOptions) {
 		a.floatBall.SetCaptureActive(true)
 		defer a.floatBall.SetCaptureActive(false)
 	}
+	a.prepareDesktopForCapture()
 	a.ocr.Warm()
 
 	res, err := capture.RunInteractive(ui.Context(), opts)
@@ -488,6 +499,7 @@ func (a *App) selectRegionForTool() (capture.Rect, bool) {
 		a.floatBall.SetCaptureActive(true)
 		defer a.floatBall.SetCaptureActive(false)
 	}
+	a.prepareDesktopForCapture()
 	shot, err := capture.Select(ui.Context())
 	if err != nil || shot.Bounds.Empty() {
 		return capture.Rect{}, false

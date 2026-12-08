@@ -71,7 +71,7 @@ func newTranslatePage(ws *Workspace) *translatePage {
 		Disabled: ws.opts.TriggerScreenshotOCR == nil,
 		OnClick: func() {
 			if ws.opts.TriggerScreenshotOCR != nil {
-				ws.Hide()
+				ws.HideImmediate()
 				ws.opts.TriggerScreenshotOCR()
 			}
 		},
@@ -83,7 +83,7 @@ func newTranslatePage(ws *Workspace) *translatePage {
 		Disabled: ws.opts.TriggerScreenshotTranslate == nil,
 		OnClick: func() {
 			if ws.opts.TriggerScreenshotTranslate != nil {
-				ws.Hide()
+				ws.HideImmediate()
 				ws.opts.TriggerScreenshotTranslate()
 			}
 		},

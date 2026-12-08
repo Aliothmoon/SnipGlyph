@@ -248,6 +248,7 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 		if err != nil {
 			return nil, err
 		}
+		host.SetExcludedFromCapture(w.HWND(), true)
 		m.win = w
 		if isRoot {
 			cachedRootMenu = m

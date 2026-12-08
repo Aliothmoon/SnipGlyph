@@ -80,6 +80,7 @@ type settingsPage struct {
 
 	// Sub-tab 4: Capture / Pin / Recorder / FloatBall / GlobalMouse
 	uiaTog       *widget.Toggle
+	incCurTog    *widget.Toggle
 	pinRestTog   *widget.Toggle
 	pinTaskTog   *widget.Toggle
 	lsTrimTog    *widget.Toggle
@@ -288,6 +289,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	// Sub-tab 4: Capture / Pin / Recorder / FloatBall / GlobalMouse
 	p.uiaTog = widget.NewToggle(true)
 	p.uiaTog.OnChange = func(bool) { markDirty() }
+	p.incCurTog = widget.NewToggle(false)
+	p.incCurTog.OnChange = func(bool) { markDirty() }
 	p.pinRestTog = widget.NewToggle(true)
 	p.pinRestTog.OnChange = func(bool) { markDirty() }
 	p.pinTaskTog = widget.NewToggle(true)
@@ -427,6 +430,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.proxyURL.SetReadOnly(proxyIdx != 2)
 
 	p.uiaTog.SetChecked(cfg.Suite.Capture.AutoDetectElements, instant)
+	p.incCurTog.SetChecked(cfg.Suite.Capture.IncludeCursor, instant)
 	p.pinRestTog.SetChecked(cfg.Suite.Pin.RestoreOnStartup, instant)
 	p.pinTaskTog.SetChecked(cfg.Suite.Pin.UnpinnedShowsTaskbar, instant)
 	p.lsTrimTog.SetChecked(cfg.Suite.LongShot.AutoTrim, instant)
@@ -543,6 +547,7 @@ func (p *settingsPage) collect() (config.Config, error) {
 		}
 	}
 	cfg.Suite.Capture.AutoDetectElements = p.uiaTog.Checked
+	cfg.Suite.Capture.IncludeCursor = p.incCurTog.Checked
 	cfg.Suite.Pin.RestoreOnStartup = p.pinRestTog.Checked
 	cfg.Suite.Pin.UnpinnedShowsTaskbar = p.pinTaskTog.Checked
 	cfg.Suite.LongShot.AutoTrim = p.lsTrimTog.Checked
@@ -751,12 +756,18 @@ func (p *settingsPage) layoutControls() {
 		p.scroller.SetBounds(260, r.H)
 
 	case 2: // Hotkeys
+		_, warnCount := p.computeHotkeyWarnings()
 		y += 24
+		extraH := float32(0)
+		if warnCount > 0 {
+			y += 44
+			extraH = 44
+		}
 		for _, hk := range p.hotkeys {
 			hk.box.Bounds = gfx.Rect{X: x + w - 224 - 14, Y: y + 9, W: 224, H: 32}
 			y += 54
 		}
-		p.scroller.SetBounds(float32(len(p.hotkeys)*54+48), r.H)
+		p.scroller.SetBounds(float32(len(p.hotkeys)*54+48)+extraH, r.H)
 
 	case 3: // Translate
 		p.targetDD.Bounds = gfx.Rect{X: x + w - 190 - 16, Y: y + 13, W: 190, H: 32}
@@ -772,7 +783,7 @@ func (p *settingsPage) layoutControls() {
 		p.scroller.SetBounds(320, r.H)
 
 	case 4: // Capture / Pin / FloatBall / GlobalMouse / Recorder
-		togs := []*widget.Toggle{p.uiaTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog}
+		togs := []*widget.Toggle{p.uiaTog, p.incCurTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog}
 		for _, tg := range togs {
 			tg.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 15, W: 44, H: 22}
 			y += 56
@@ -858,7 +869,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		}
 	}
 
-	for _, tog := range []*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.uiaTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog} {
+	for _, tog := range []*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.uiaTog, p.incCurTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog} {
 		if c, d := tog.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -980,12 +991,41 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		}
 
 	case 2: // Hotkeys
+		warns, warnCount := p.computeHotkeyWarnings()
 		c.DrawText(tr.SettingsKeyHint, gfx.Rect{X: x + 2, Y: y - 2, W: w, H: 20}, gfx.TextStyle{
 			Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter,
 		}, pal.Ink2)
 		y += 24
-		for _, hk := range p.hotkeys {
-			drawSettingRow(y, 50, hk.label, "", 248)
+		if warnCount > 0 {
+			banR := gfx.Rect{X: x, Y: y, W: w, H: 36}
+			c.FillRoundedRect(banR, theme.RadiusCard, pal.Danger.WithAlpha(0.12))
+			c.StrokeRoundedRect(banR, theme.RadiusCard, pal.Danger.WithAlpha(0.45), 1)
+			icons.Draw(c, icons.Warning, gfx.Rect{X: banR.X + 12, Y: banR.Y + 10, W: 16, H: 16}, pal.Danger)
+			c.DrawText(fmt.Sprintf("检测到 %d 项快捷键冲突或被其他程序占用，请点击对应项更换", warnCount),
+				gfx.Rect{X: banR.X + 34, Y: banR.Y, W: max(80, banR.W-46), H: banR.H},
+				gfx.TextStyle{Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true},
+				pal.Danger)
+			y += 44
+		}
+		for i, hk := range p.hotkeys {
+			wmsg := ""
+			if i < len(warns) {
+				wmsg = warns[i]
+			}
+			hk.box.Warning = wmsg
+			if wmsg == "" {
+				drawSettingRow(y, 50, hk.label, "", 248)
+			} else {
+				cardR := gfx.Rect{X: x, Y: y, W: w, H: 50}
+				c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Danger.WithAlpha(0.45), pal.Bevel, th.Dark)
+				labelW := max(80, w-248-24)
+				c.DrawText(hk.label, gfx.Rect{X: cardR.X + 16, Y: cardR.Y + 7, W: labelW, H: 19}, gfx.TextStyle{
+					Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
+				}, pal.Ink)
+				c.DrawText("⚠ "+wmsg, gfx.Rect{X: cardR.X + 16, Y: cardR.Y + 26, W: labelW, H: 17}, gfx.TextStyle{
+					Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
+				}, pal.Danger)
+			}
 			if hk.box.Draw(c, th, now) {
 				keep = true
 			}
@@ -1043,7 +1083,8 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			title, desc string
 			tog         *widget.Toggle
 		}{
-			{"截图自动识别 UIA 界面元素", "两阶段交互选区支持 Tab/滚轮逐级穿透窗口与控件", p.uiaTog},
+			{"自动识别窗口与控件", "截图时自动高亮鼠标指向的窗口或控件", p.uiaTog},
+			{"截图默认包含鼠标光标", "开启后在截图结果中保留鼠标指针", p.incCurTog},
 			{"启动时自动恢复未关闭贴图", "基于本地 SQLite 贴图分组与历史队列 (Ctrl+3 恢复)", p.pinRestTog},
 			{"取消置顶的贴图显示任务栏图标", "Windows 贴图模式：按 T 取消置顶后可在任务栏切换", p.pinTaskTog},
 			{"长截图回滚自动裁剪", "反向回滚时自动裁掉多截区域，支持 >29,000px 流式超长模式", p.lsTrimTog},
@@ -1132,6 +1173,51 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		keep = true
 	}
 	return keep
+}
+
+func (p *settingsPage) computeHotkeyWarnings() ([]string, int) {
+	warns := make([]string, len(p.hotkeys))
+	var osWarns []string
+	var savedCfg config.Config
+	hasSaved := false
+	if p.ws != nil && p.ws.opts.HotkeyWarnings != nil {
+		osWarns = p.ws.opts.HotkeyWarnings()
+	}
+	if p.ws != nil && p.ws.opts.CurrentConfig != nil {
+		savedCfg = p.ws.opts.CurrentConfig()
+		hasSaved = true
+	}
+
+	firstIdx := make(map[string]int, len(p.hotkeys))
+	for i, hk := range p.hotkeys {
+		v := strings.TrimSpace(hk.box.Value)
+		if v == "" {
+			continue
+		}
+		key := strings.ToUpper(v)
+		if prev, dup := firstIdx[key]; dup {
+			if warns[prev] == "" {
+				warns[prev] = fmt.Sprintf("与「%s」快捷键冲突", hk.label)
+			}
+			warns[i] = fmt.Sprintf("与「%s」快捷键冲突", p.hotkeys[prev].label)
+			continue
+		}
+		firstIdx[key] = i
+		if i < len(osWarns) && osWarns[i] != "" && hasSaved {
+			savedVal := strings.TrimSpace(*hk.ptr(&savedCfg.Hotkeys))
+			if strings.EqualFold(v, savedVal) {
+				warns[i] = osWarns[i]
+			}
+		}
+	}
+
+	count := 0
+	for _, w := range warns {
+		if w != "" {
+			count++
+		}
+	}
+	return warns, count
 }
 
 func (p *settingsPage) drawOverlay(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {

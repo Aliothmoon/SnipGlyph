@@ -37,6 +37,10 @@ var (
 	procGetCursorPos               = modUser32.NewProc("GetCursorPos")
 	procGetForegroundWindow        = modUser32.NewProc("GetForegroundWindow")
 	procSetForegroundWindow        = modUser32.NewProc("SetForegroundWindow")
+	procGetWindowThreadProcessId   = modUser32.NewProc("GetWindowThreadProcessId")
+	procAttachThreadInput          = modUser32.NewProc("AttachThreadInput")
+	procBringWindowToTop           = modUser32.NewProc("BringWindowToTop")
+	procGetClassNameW              = modUser32.NewProc("GetClassNameW")
 	procSetThreadDpiAwarenessCtx   = modUser32.NewProc("SetThreadDpiAwarenessContext")
 	procSetProcessDpiAwarenessCtx  = modUser32.NewProc("SetProcessDpiAwarenessContext")
 	procAllowSetForegroundWindow   = modUser32.NewProc("AllowSetForegroundWindow")
@@ -373,16 +377,83 @@ func SetForegroundWindow(hwnd uintptr) bool {
 	return r1 != 0
 }
 
-// SetExcludedFromCapture hides or reveals hwnd from screen capture APIs (WDA_EXCLUDEFROMCAPTURE = 0x11).
-func SetExcludedFromCapture(hwnd uintptr, excluded bool) {
+// DwmFlush waits for the Desktop Window Manager to present the current frame.
+func DwmFlush() {
+	procDwmFlush.Call()
+}
+
+// ForceForeground reliably activates and focuses hwnd even when invoked from a
+// background system tray notification or Windows 11 tray overflow flyout.
+func ForceForeground(hwnd uintptr) {
 	if hwnd == 0 {
 		return
+	}
+	fg := ForegroundWindow()
+	if fg == hwnd {
+		procSetFocus.Call(hwnd)
+		return
+	}
+	var fgPID uint32
+	fgTID, _, _ := procGetWindowThreadProcessId.Call(fg, uintptr(unsafe.Pointer(&fgPID)))
+	curTID, _, _ := procGetCurrentThreadId.Call()
+	attached := false
+	if fg != 0 && fgTID != 0 && fgTID != curTID {
+		r1, _, _ := procAttachThreadInput.Call(curTID, fgTID, 1)
+		attached = r1 != 0
+	}
+	procBringWindowToTop.Call(hwnd)
+	procSetForegroundWindow.Call(hwnd)
+	procSetFocus.Call(hwnd)
+	if attached {
+		procAttachThreadInput.Call(curTID, fgTID, 0)
+	}
+	if ForegroundWindow() != hwnd {
+		ex, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+		wasTop := (ex & wsExTopMost) != 0
+		if !wasTop {
+			procSetWindowPos.Call(hwnd, hwndTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize)
+			procSetWindowPos.Call(hwnd, hwndNoTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize)
+		}
+		procSetForegroundWindow.Call(hwnd)
+		procSetFocus.Call(hwnd)
+	}
+}
+
+// IsDesktopShellWindow reports whether hwnd is the Windows Desktop wallpaper
+// shell window (Progman / WorkerW) activated when clicking empty desktop space.
+func IsDesktopShellWindow(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	var buf [64]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return false
+	}
+	cls := windows.UTF16ToString(buf[:n])
+	return cls == "Progman" || cls == "WorkerW"
+}
+
+// SendToBottom lowers hwnd to the bottom of the normal Z-order without hiding or activating.
+func SendToBottom(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	const hwndBottom uintptr = 1
+	procSetWindowPos.Call(hwnd, hwndBottom, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+}
+
+// SetExcludedFromCapture hides or reveals hwnd from screen capture APIs (WDA_EXCLUDEFROMCAPTURE = 0x11).
+func SetExcludedFromCapture(hwnd uintptr, excluded bool) bool {
+	if hwnd == 0 {
+		return false
 	}
 	var aff uintptr
 	if excluded {
 		aff = 0x00000011
 	}
-	procSetWindowDisplayAffinity.Call(hwnd, aff)
+	r1, _, _ := procSetWindowDisplayAffinity.Call(hwnd, aff)
+	return r1 != 0
 }
 
 // SetShadowEnabled enables or disables the DWM non-client drop shadow on a frameless/popup window.

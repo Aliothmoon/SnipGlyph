@@ -950,7 +950,12 @@ func (p *clipPage) openTabMenu(i int) {
 		)
 	}
 	p.menuOpen = true
-	_ = widget.ShowPopupMenu(host.CursorPos(), items, func() { p.menuOpen = false })
+	_ = widget.ShowPopupMenu(host.CursorPos(), items, func() {
+		p.menuOpen = false
+		if p.ws != nil && p.ws.win != nil && host.ForegroundWindow() != p.ws.win.HWND() {
+			p.ws.onExternalBlur()
+		}
+	})
 }
 
 func (p *clipPage) openItemMenu(idx int) {
@@ -1006,7 +1011,12 @@ func (p *clipPage) openItemMenu(idx int) {
 		widget.MenuItem{Text: stripMenuShortcut(tr.ClipMenuDelete), Shortcut: "Del", Icon: icons.Trash, Danger: true, OnClick: func() { p.deleteItem(it.ID) }},
 	)
 	p.menuOpen = true
-	_ = widget.ShowPopupMenu(host.CursorPos(), items, func() { p.menuOpen = false })
+	_ = widget.ShowPopupMenu(host.CursorPos(), items, func() {
+		p.menuOpen = false
+		if p.ws != nil && p.ws.win != nil && host.ForegroundWindow() != p.ws.win.HWND() {
+			p.ws.onExternalBlur()
+		}
+	})
 }
 
 func (p *clipPage) statusSummary() (hint, count string, isErr bool) {

@@ -23,6 +23,7 @@ type HotkeyBox struct {
 	Value       string
 	EmptyLabel  string
 	PromptLabel string
+	Warning     string
 	Bounds      gfx.Rect
 	OnRecord    func(recording bool) // pause global hotkeys while recording
 	OnChange    func(val string)
@@ -193,6 +194,9 @@ func (h *HotkeyBox) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		bg = pal.LayerStrong
 	}
 	stroke := pal.Stroke.Lerp(pal.Accent, fp)
+	if h.Warning != "" && !h.recording {
+		stroke = pal.Danger.WithAlpha(0.85)
+	}
 	c.DrawFluentSurface(h.Bounds, theme.RadiusControl, bg, stroke, pal.Bevel.MulAlpha(1-fp), th.Dark)
 
 	if h.recording {

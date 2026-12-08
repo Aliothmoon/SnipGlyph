@@ -195,7 +195,7 @@ func DirectGrab(screenRect Rect, includeCursor bool) (*image.NRGBA, []byte, erro
 		return nil, nil, err
 	}
 	defer g.Close()
-	if _, err := g.Grab(includeCursor, true); err != nil {
+	if _, err := g.Grab(includeCursor, false); err != nil {
 		return nil, nil, err
 	}
 	img := g.img

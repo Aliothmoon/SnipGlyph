@@ -257,8 +257,9 @@ type interactiveSession struct {
 	typingText        bool
 	caretOn           bool
 	textEdit          annotate.TextEditBuffer
-	toastMsg       string
-	toastUntil     time.Time
+	toastMsg            string
+	toastUntil          time.Time
+	excludedFromCapture bool
 
 	// UI layout hit targets (rebuilt each paint)
 	infoButtons    []hitButton
@@ -428,6 +429,7 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 	if s.hwnd == 0 {
 		return SessionResult{}, fmt.Errorf("CreateWindowEx: %w", windows.GetLastError())
 	}
+	s.excludedFromCapture = host.SetExcludedFromCapture(uintptr(s.hwnd), true)
 	defer func() {
 		s.stopAnimTimer()
 		procKillTimer.Call(uintptr(s.hwnd), sessCaretTimerID)
@@ -1120,7 +1122,6 @@ func (s *interactiveSession) onLButtonUp(x, y int) {
 	if s.refreshHolding {
 		s.refreshHolding = false
 		procKillTimer.Call(uintptr(s.hwnd), sessHoldTimerID)
-		s.refreshScreenFrame()
 		return
 	}
 	if s.drawingAnn {
@@ -2764,17 +2765,34 @@ func (s *interactiveSession) stepShotHistory(delta int) {
 }
 
 func (s *interactiveSession) refreshScreenFrame() {
+	if s.excludedFromCapture {
+		// Zero-flicker in-place desktop capture: WDA_EXCLUDEFROMCAPTURE hides s.hwnd
+		// from GDI BitBlt automatically without tearing down or blinking the overlay!
+		nf, err := grab(s.vs)
+		if err == nil && nf != nil {
+			old := s.f
+			s.f = nf
+			old.close()
+			s.annDirty = true
+			s.triggerAsyncQR()
+			s.invalidateAll()
+			win.UpdateWindow(s.hwnd)
+		}
+		return
+	}
 	win.ShowWindow(s.hwnd, win.SW_HIDE)
+	host.DwmFlush()
 	nf, err := grab(s.vs)
-	win.ShowWindow(s.hwnd, win.SW_SHOW)
-	win.SetForegroundWindow(s.hwnd)
 	if err == nil && nf != nil {
-		s.f.close()
+		old := s.f
 		s.f = nf
+		old.close()
 		s.annDirty = true
 		s.triggerAsyncQR()
-		s.invalidateAll()
 	}
+	win.ShowWindow(s.hwnd, win.SW_SHOW)
+	win.SetForegroundWindow(s.hwnd)
+	s.invalidateAll()
 }
 
 func (s *interactiveSession) triggerAsyncQR() {

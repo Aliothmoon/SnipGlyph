@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -14,6 +15,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 
 	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/input"
 )
 
 var (
@@ -40,8 +42,9 @@ var (
 
 const (
 	whMouseLLHK = 14
-	wmQuitHK    = 0x0012
-	wmLBtnDnHK  = 0x0201
+	wmQuitHK      = 0x0012
+	wmMouseMoveHK = 0x0200
+	wmLBtnDnHK    = 0x0201
 	wmLBtnUpHK  = 0x0202
 	wmRBtnDnHK  = 0x0204
 	wmRBtnUpHK  = 0x0205
@@ -82,8 +85,10 @@ type GlobalManager struct {
 	cfg       Config
 	disabled  bool
 	onGesture func(action GlobalMouseActionID, rect capture.Rect)
+	onDrag    func(rect capture.Rect, active bool)
 
 	dragging     bool
+	dragShown    bool
 	dragAction   GlobalMouseActionID
 	dragButton   MouseButtonKind
 	startX, startY int
@@ -94,8 +99,9 @@ type GlobalManager struct {
 }
 
 var (
-	activeGMu    sync.Mutex
-	activeGM     *GlobalManager
+	activeGMu          sync.Mutex
+	activeGM           *GlobalManager
+	activeDraggingFast atomic.Bool
 	globHookOnce sync.Once
 	globMouseCB  uintptr
 )
@@ -235,11 +241,20 @@ func currentModMask() ModMask {
 	return m
 }
 
+// SetDragPreview registers a callback notified during live global mouse gesture drags
+// so the UI can display a dashed selection frame in real time.
+func (gm *GlobalManager) SetDragPreview(fn func(rect capture.Rect, active bool)) {
+	gm.mu.Lock()
+	gm.onDrag = fn
+	gm.mu.Unlock()
+}
+
 func globalMouseProc(code int32, wParam uintptr, ms *msllHK) uintptr {
 	if code >= 0 && ms != nil &&
 		(wParam == wmLBtnDnHK || wParam == wmLBtnUpHK ||
 			wParam == wmRBtnDnHK || wParam == wmRBtnUpHK ||
-			wParam == wmMBtnDnHK || wParam == wmMBtnUpHK) {
+			wParam == wmMBtnDnHK || wParam == wmMBtnUpHK ||
+			(wParam == wmMouseMoveHK && activeDraggingFast.Load())) {
 		activeGMu.Lock()
 		gm := activeGM
 		activeGMu.Unlock()
@@ -255,7 +270,47 @@ func (gm *GlobalManager) processEvent(msg uint32, ms *msllHK) bool {
 	gm.mu.Lock()
 	defer gm.mu.Unlock()
 	if gm.disabled || !gm.cfg.Enabled {
+		if gm.dragging {
+			gm.dragging = false
+			activeDraggingFast.Store(false)
+			if gm.dragShown && gm.onDrag != nil {
+				gm.dragShown = false
+				go gm.onDrag(capture.Rect{}, false)
+			}
+		}
 		return false
+	}
+
+	if msg == wmMouseMoveHK {
+		if !gm.dragging {
+			activeDraggingFast.Store(false)
+			return false
+		}
+		x0, y0 := gm.startX, gm.startY
+		x1, y1 := int(ms.Pt.X), int(ms.Pt.Y)
+		minD := max(8, gm.cfg.MinDragPx)
+		dx := x1 - x0
+		if dx < 0 {
+			dx = -dx
+		}
+		dy := y1 - y0
+		if dy < 0 {
+			dy = -dy
+		}
+		if gm.dragShown || dx >= minD || dy >= minD {
+			gm.dragShown = true
+			if gm.onDrag != nil {
+				r := capture.Rect{
+					Left:   min(x0, x1),
+					Top:    min(y0, y1),
+					Right:  max(x0, x1),
+					Bottom: max(y0, y1),
+				}
+				fn := gm.onDrag
+				fn(r, true)
+			}
+		}
+		return false // Do not swallow mouse move so OS cursor continues moving!
 	}
 
 	var btn MouseButtonKind
@@ -294,7 +349,14 @@ func (gm *GlobalManager) processEvent(msg uint32, ms *msllHK) bool {
 				return false
 			}
 		}
+		// Inject mask key (VK 0xE8) while Win/Alt is held so releasing Win will
+		// NOT pop open the Windows Start Menu after the swallowed mouse drag!
+		if mods&(ModWin|ModAlt) != 0 {
+			go input.MaskHotkey()
+		}
 		gm.dragging = true
+		gm.dragShown = false
+		activeDraggingFast.Store(true)
 		gm.dragAction = binding.Action
 		gm.dragButton = btn
 		gm.startX = int(ms.Pt.X)
@@ -304,6 +366,12 @@ func (gm *GlobalManager) processEvent(msg uint32, ms *msllHK) bool {
 
 	if isUp && gm.dragging && btn == gm.dragButton {
 		gm.dragging = false
+		wasShown := gm.dragShown
+		gm.dragShown = false
+		activeDraggingFast.Store(false)
+		if wasShown && gm.onDrag != nil {
+			gm.onDrag(capture.Rect{}, false)
+		}
 		x0, y0 := gm.startX, gm.startY
 		x1, y1 := int(ms.Pt.X), int(ms.Pt.Y)
 		minD := max(8, gm.cfg.MinDragPx)

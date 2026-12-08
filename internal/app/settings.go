@@ -79,6 +79,7 @@ func (a *App) ensureWorkspace() error {
 			return on
 		},
 		SaveSettings:      a.saveSettings,
+		HotkeyWarnings:    a.hotkeyWarnings,
 		ListenKeys:        a.pauseHotkeys,
 		TestBaidu:         testBaidu,
 		StitchRecoveryDir: filepath.Join(a.dataDir(), "stitch_recovery"),

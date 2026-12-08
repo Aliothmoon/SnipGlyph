@@ -172,8 +172,9 @@ type App struct {
 	opts   Options
 	cfg    config.Config
 	hk     *hotkey.Manager
-	tray   *ui.Tray
-	bound  map[Action]hotkey.Hotkey
+	tray            *ui.Tray
+	bound           map[Action]hotkey.Hotkey
+	hotkeyConflicts map[Action]string
 	ocr    *ocr.Client
 	ocrDir atomic.Value // string; custom OneOCR dir read off UI thread
 	busy   atomic.Bool  // a screenshot flow is running
@@ -230,7 +231,7 @@ func Run(opts Options) error {
 	}
 	defer a.hk.Close()
 
-	problems = append(problems, a.registerHotkeys()...)
+	_ = a.registerHotkeys()
 	problems = append(problems, a.buildEngines()...)
 	if p := a.openHistory(); p != "" {
 		problems = append(problems, p)
@@ -341,6 +342,7 @@ func (a *App) applyLanguageChange() {
 func (a *App) registerHotkeys() []string {
 	tr := i18n.Current()
 	a.bound = map[Action]hotkey.Hotkey{}
+	a.hotkeyConflicts = map[Action]string{}
 	// Release them all first, so two actions can swap hotkeys.
 	for _, act := range allActions {
 		_ = a.hk.Unregister(int(act))
@@ -353,7 +355,9 @@ func (a *App) registerHotkeys() []string {
 		}
 		hk, err := hotkey.Parse(s)
 		if err != nil {
-			problems = append(problems, fmt.Sprintf(tr.TrayHotkeyBadFormat, act, s))
+			reason := fmt.Sprintf(tr.TrayHotkeyBadFormat, act, s)
+			a.hotkeyConflicts[act] = reason
+			problems = append(problems, reason)
 			slog.Warn("bad hotkey", "action", act.logName(), "hotkey", s, "err", err)
 			continue
 		}
@@ -362,6 +366,7 @@ func (a *App) registerHotkeys() []string {
 			if hotkey.IsTaken(err) {
 				reason = tr.TrayHotkeyTaken
 			}
+			a.hotkeyConflicts[act] = reason
 			problems = append(problems, fmt.Sprintf(tr.TrayHotkeyRegErr, act, hk, reason))
 			slog.Warn("register hotkey", "action", act.logName(), "hotkey", hk, "err", err)
 			continue
@@ -370,6 +375,16 @@ func (a *App) registerHotkeys() []string {
 		slog.Info("hotkey registered", "action", act.logName(), "hotkey", hk)
 	}
 	return problems
+}
+
+func (a *App) hotkeyWarnings() []string {
+	out := make([]string, len(allActions))
+	for i, act := range allActions {
+		if a.hotkeyConflicts != nil {
+			out[i] = a.hotkeyConflicts[act]
+		}
+	}
+	return out
 }
 
 func (a *App) menu() []ui.MenuItem {
@@ -385,25 +400,9 @@ func (a *App) menu() []ui.MenuItem {
 		{Text: tr.TrayOpenMain, Primary: true, OnClick: func() { a.openWorkspacePage(ui.PageClipboard) }},
 		{},
 		item(InteractiveCapture),
-		item(CustomCapture),
-		item(CaptureAndCopy),
 		item(PinClipboard),
-		item(RestoreClosedPin),
-		item(SwitchPinGroup),
-		{},
-		{Text: "滚动长截图...", OnClick: func() { go a.selectAndStartLongShot() }},
-		{Text: "屏幕录制 (GIF/MP4)...", OnClick: func() { go a.selectAndStartRecorder() }},
 		item(ScreenshotOCR),
-		item(SilentOCR),
 		item(ScreenshotTranslate),
-		item(InputTranslate),
-		item(ClipboardHistory),
-		{Text: "拼图工作台", OnClick: func() { a.openWorkspacePage(ui.PageStitch) }},
-		{Text: "显示 / 隐藏桌面悬浮球", OnClick: a.toggleFloatingBall},
-		{},
-		{Text: tr.TrayHistory, OnClick: a.openHistoryWindow},
-		{Text: "清除记录...", OnClick: a.openClearRecords},
-		{Text: tr.TraySettings, OnClick: a.openSettings},
 	}
 	for _, ca := range a.cfg.Suite.CustomActions {
 		if ca.ShowInTray && ca.Script != "" {
@@ -418,10 +417,7 @@ func (a *App) menu() []ui.MenuItem {
 	}
 	items = append(items,
 		ui.MenuItem{},
-		ui.MenuItem{Text: tr.TrayReload, OnClick: a.reload},
-		ui.MenuItem{Text: tr.TrayOpenConfigDir, OnClick: func() { openPath(a.opts.ConfigDir) }},
-		ui.MenuItem{Text: tr.TrayOpenLogDir, OnClick: func() { openPath(a.opts.LogDir) }},
-		ui.MenuItem{},
+		ui.MenuItem{Text: tr.TraySettings, OnClick: a.openSettings},
 		ui.MenuItem{Text: tr.TrayExit, OnClick: func() { ui.Exit(0) }},
 	)
 	return items

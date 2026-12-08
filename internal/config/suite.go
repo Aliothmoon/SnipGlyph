@@ -47,7 +47,7 @@ type CaptureSettings struct {
 	ElementMarginPx         int    `json:"element_margin_px"`
 	DefaultRoundRadius      int    `json:"default_round_radius"`
 	DefaultEffect           string `json:"default_effect"` // "none", "shadow", "border"
-	IncludeCursor           bool   `json:"include_cursor"`
+	IncludeCursor           bool   `json:"capture_include_cursor"`
 	DirectCopyOCR           bool   `json:"direct_copy_ocr"`
 	DirectCopySelectedOCR   bool   `json:"direct_copy_selected_ocr"`
 	RememberAnnotTool       bool   `json:"remember_annot_tool"`
@@ -141,7 +141,7 @@ func DefaultSuiteConfig() SuiteConfig {
 			ElementMarginPx:       0,
 			DefaultRoundRadius:    0,
 			DefaultEffect:         "none",
-			IncludeCursor:         true,
+			IncludeCursor:         false,
 			ClampAnnotToSelection: true,
 		},
 		Pin: PinSettings{

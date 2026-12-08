@@ -551,11 +551,17 @@ func (w *Window) SetTopMost(on bool) {
 		return
 	}
 	w.cfg.TopMost = on
-	after := hwndNoTopMost
-	if on {
-		after = hwndTopMost
+	if !on {
+		// Guard: calling SetWindowPos(HWND_NOTOPMOST) on a window that is NOT
+		// currently WS_EX_TOPMOST promotes it to the top of the normal Z-order!
+		ex, _, _ := procGetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
+		if (ex & wsExTopMost) == 0 {
+			return
+		}
+		procSetWindowPos.Call(w.hwnd, hwndNoTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		return
 	}
-	procSetWindowPos.Call(w.hwnd, after, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	procSetWindowPos.Call(w.hwnd, hwndTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 }
 
 func (w *Window) SetCursor(kind CursorKind) {
@@ -670,8 +676,7 @@ func (w *Window) Show(activate bool) {
 		if !wasMin {
 			procShowWindow.Call(w.hwnd, swShow)
 		}
-		procSetForegroundWindow.Call(w.hwnd)
-		procSetFocus.Call(w.hwnd)
+		ForceForeground(w.hwnd)
 	} else if !wasMin {
 		procShowWindow.Call(w.hwnd, swShowNoActivate)
 	}
@@ -705,6 +710,7 @@ func (w *Window) Minimize() {
 	if w == nil || w.closed || w.cfg.OwnedHidden || w.cfg.ToolWindow || w.cfg.PopupStyle {
 		return
 	}
+	w.minimized = true
 	procShowWindow.Call(w.hwnd, swShowMinimized)
 }
 
