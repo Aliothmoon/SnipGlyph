@@ -3,16 +3,14 @@
 package host
 
 import (
+	"SnipGlyph/internal/winapi"
 	"math"
 	"time"
 	"unsafe"
 )
 
 var (
-	procGetWindowLongPtrW          = modUser32.NewProc("GetWindowLongPtrW")
-	procSetWindowLongPtrW          = modUser32.NewProc("SetWindowLongPtrW")
-	procGetLayeredWindowAttributes = modUser32.NewProc("GetLayeredWindowAttributes")
-	procSetLayeredWindowAttributes = modUser32.NewProc("SetLayeredWindowAttributes")
+	procGetLayeredWindowAttributes = winapi.User32.NewProc("GetLayeredWindowAttributes")
 )
 
 const (
@@ -85,7 +83,8 @@ func (w *Window) FadeShowCustom(activate, reducedMotion bool, fullDur time.Durat
 		w.restoreTransitionsAfterFade()
 		w.visible = true
 		w.minimized = false
-		procShowWindow.Call(w.hwnd, swRestore)
+		winapi.ShowWindow.
+			Call(w.hwnd, swRestore)
 		w.RenderNow()
 		if activate && !w.cfg.NoActivate {
 			ForceForeground(w.hwnd)
@@ -140,9 +139,11 @@ func (w *Window) FadeShowCustom(activate, reducedMotion bool, fullDur time.Durat
 		w.visible = true
 		w.minimized = false
 		w.RenderNow()
-		// Reveal at alpha=0 (completely invisible) BEFORE activating so there is
-		// zero blank-box flash while DWM prepares the Mica backdrop.
-		procShowWindow.Call(w.hwnd, swShowNoActivate)
+		winapi.
+			// Reveal at alpha=0 (completely invisible) BEFORE activating so there is
+			// zero blank-box flash while DWM prepares the Mica backdrop.
+			ShowWindow.
+			Call(w.hwnd, swShowNoActivate)
 	}
 	if activate && !w.cfg.NoActivate {
 		ForceForeground(w.hwnd)
@@ -331,9 +332,11 @@ func (w *Window) finishFade(goal fadeGoal, onDone func()) {
 		w.fade.curAlpha = 0
 		w.visible = false
 		w.animating = false
-		// Hide while DWM transitions are still suppressed so Windows does not
-		// play a competing close animation on the already-transparent window.
-		procShowWindow.Call(w.hwnd, swHide)
+		winapi.
+			// Hide while DWM transitions are still suppressed so Windows does not
+			// play a competing close animation on the already-transparent window.
+			ShowWindow.
+			Call(w.hwnd, swHide)
 		w.endLayered()
 		w.restoreTransitionsAfterFade()
 	case fadeClose:
@@ -391,9 +394,10 @@ func (w *Window) beginLayered(initialAlpha uint8) bool {
 		return false
 	}
 	if !w.fade.ownsLayered {
-		ex, _, _ := procGetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
+		ex, _, _ := winapi.GetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
 		if ex&wsExLayered == 0 {
-			procSetWindowLongPtrW.Call(w.hwnd, gwlExStyle, ex|wsExLayered)
+			winapi.SetWindowLongPtrW.
+				Call(w.hwnd, gwlExStyle, ex|wsExLayered)
 			w.fade.ownsLayered = true
 		} else {
 			// Respect external owner if WS_EX_LAYERED was already present.
@@ -417,7 +421,7 @@ func (w *Window) applyLayeredAlpha(alpha uint8) bool {
 	if w.hwnd == 0 {
 		return false
 	}
-	r1, _, _ := procSetLayeredWindowAttributes.Call(w.hwnd, 0, uintptr(alpha), lwaAlpha)
+	r1, _, _ := winapi.SetLayeredWindowAttributes.Call(w.hwnd, 0, uintptr(alpha), lwaAlpha)
 	return r1 != 0
 }
 
@@ -426,10 +430,12 @@ func (w *Window) endLayered() {
 		w.fade.ownsLayered = false
 		return
 	}
-	procSetLayeredWindowAttributes.Call(w.hwnd, 0, 255, lwaAlpha)
-	ex, _, _ := procGetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
+	winapi.SetLayeredWindowAttributes.
+		Call(w.hwnd, 0, 255, lwaAlpha)
+	ex, _, _ := winapi.GetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
 	if ex&wsExLayered != 0 {
-		procSetWindowLongPtrW.Call(w.hwnd, gwlExStyle, ex&^wsExLayered)
+		winapi.SetWindowLongPtrW.
+			Call(w.hwnd, gwlExStyle, ex&^wsExLayered)
 	}
 	w.fade.ownsLayered = false
 }

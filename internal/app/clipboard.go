@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/tailscale/win"
-	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/cliphist"
 	"SnipGlyph/internal/i18n"
@@ -23,6 +22,7 @@ import (
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/winapi"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -270,16 +270,12 @@ func (a *App) toggleClipPanel() {
 
 // pasteClip pastes an item into the window that was in front of the panel.
 // UI thread.
-var (
-	user32ClipWin      = windows.NewLazySystemDLL("user32.dll")
-	procIsWindowClip   = user32ClipWin.NewProc("IsWindow")
-)
 
 func isValidWindow(hwnd win.HWND) bool {
 	if hwnd == 0 {
 		return false
 	}
-	r, _, _ := procIsWindowClip.Call(uintptr(hwnd))
+	r, _, _ := winapi.IsWindow.Call(uintptr(hwnd))
 	return r != 0
 }
 

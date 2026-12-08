@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
 
@@ -20,11 +21,10 @@ const (
 )
 
 var (
-	kernel32                     = windows.NewLazySystemDLL("kernel32.dll")
-	procGetPackagesByFamily      = kernel32.NewProc("GetPackagesByPackageFamily")
-	procGetPackagePathByFullName = kernel32.NewProc("GetPackagePathByFullName")
-	procWideCharToMultiByte      = kernel32.NewProc("WideCharToMultiByte")
-	procGetShortPathNameW        = kernel32.NewProc("GetShortPathNameW")
+	procGetPackagesByFamily      = winapi.Kernel32.NewProc("GetPackagesByPackageFamily")
+	procGetPackagePathByFullName = winapi.Kernel32.NewProc("GetPackagePathByFullName")
+	procWideCharToMultiByte      = winapi.Kernel32.NewProc("WideCharToMultiByte")
+	procGetShortPathNameW        = winapi.Kernel32.NewProc("GetShortPathNameW")
 )
 
 // Files OneOCR needs.

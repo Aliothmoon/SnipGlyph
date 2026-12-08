@@ -3,6 +3,7 @@
 package recorder
 
 import (
+	"SnipGlyph/internal/winapi"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -12,8 +13,6 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 // Pure-Go Windows COM WASAPI capture (CGO_ENABLED=0) supporting both:
@@ -23,11 +22,7 @@ import (
 // independently mixed, muted, and speed-adjusted in playback and Media Foundation AAC export.
 
 var (
-	ole32Audio          = windows.NewLazySystemDLL("ole32.dll")
-	procCoInitExAudio   = ole32Audio.NewProc("CoInitializeEx")
-	procCoUninitAudio   = ole32Audio.NewProc("CoUninitialize")
-	procCoCreateInstAud = ole32Audio.NewProc("CoCreateInstance")
-	procCoTaskMemFreeA  = ole32Audio.NewProc("CoTaskMemFree")
+	procCoTaskMemFreeA = winapi.Ole32.NewProc("CoTaskMemFree")
 )
 
 const (
@@ -76,8 +71,6 @@ type waveFormatExtensibleStruct struct {
 	ChannelMask uint32
 	SubFormat   guid
 }
-
-
 
 func vtblMethod(obj unsafe.Pointer, idx uintptr) uintptr {
 	vtbl := *(**uintptr)(obj)
@@ -186,17 +179,17 @@ func (t *WASAPITrack) run() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	if err := ole32Audio.Load(); err != nil {
+	if err := winapi.Ole32.Load(); err != nil {
 		t.setErr(fmt.Errorf("load ole32.dll: %w", err))
 		return
 	}
-	hr, _, _ := procCoInitExAudio.Call(0, coinitMultithreaded)
+	hr, _, _ := winapi.CoInitializeEx.Call(0, coinitMultithreaded)
 	if hr == 0 || hr == 1 {
-		defer procCoUninitAudio.Call()
+		defer winapi.CoUninitialize.Call()
 	}
 
 	var enumPtr unsafe.Pointer
-	hr, _, _ = procCoCreateInstAud.Call(
+	hr, _, _ = winapi.CoCreateInstance.Call(
 		uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)),
 		0,
 		clsctxAll,

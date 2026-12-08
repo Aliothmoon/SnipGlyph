@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
 
@@ -34,11 +35,10 @@ type IPCResponse struct {
 }
 
 var (
-	kernel32IPC        = syscall.NewLazyDLL("kernel32.dll")
-	procCreateNamedPip = kernel32IPC.NewProc("CreateNamedPipeW")
-	procConnectNamedP  = kernel32IPC.NewProc("ConnectNamedPipe")
-	procDisconnectNP   = kernel32IPC.NewProc("DisconnectNamedPipe")
-	procWaitNamedPipe  = kernel32IPC.NewProc("WaitNamedPipeW")
+	procCreateNamedPip = winapi.Kernel32.NewProc("CreateNamedPipeW")
+	procConnectNamedP  = winapi.Kernel32.NewProc("ConnectNamedPipe")
+	procDisconnectNP   = winapi.Kernel32.NewProc("DisconnectNamedPipe")
+	procWaitNamedPipe  = winapi.Kernel32.NewProc("WaitNamedPipeW")
 )
 
 const (

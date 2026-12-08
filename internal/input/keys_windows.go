@@ -2,20 +2,13 @@
 package input
 
 import (
+	"SnipGlyph/internal/winapi"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
-)
-
-var (
-	user32               = windows.NewLazySystemDLL("user32.dll")
-	procSendInput        = user32.NewProc("SendInput")
-	procGetAsyncKeyState = user32.NewProc("GetAsyncKeyState")
 )
 
 // ErrKeysHeld means modifier keys stayed down, so a shortcut could not be
@@ -54,7 +47,7 @@ func sendKeys(keys ...keyInput) error {
 	for i := range keys {
 		keys[i].Type = inputKeyboard
 	}
-	n, _, err := procSendInput.Call(uintptr(len(keys)), uintptr(unsafe.Pointer(&keys[0])), unsafe.Sizeof(keys[0]))
+	n, _, err := winapi.SendInput.Call(uintptr(len(keys)), uintptr(unsafe.Pointer(&keys[0])), unsafe.Sizeof(keys[0]))
 	if int(n) != len(keys) {
 		return fmt.Errorf("SendInput: %w", err)
 	}
@@ -82,7 +75,7 @@ func MaskHotkey() {
 // If physical Ctrl is already held (e.g. Win+Ctrl+Drag), it falls back to vkMask so the
 // user's physical Ctrl state is never prematurely released.
 func MaskWinKey() {
-	st, _, _ := procGetAsyncKeyState.Call(vkControl)
+	st, _, _ := winapi.GetAsyncKeyState.Call(vkControl)
 	if st&0x8000 != 0 {
 		MaskHotkey()
 		return
@@ -114,7 +107,7 @@ func WaitReleased(ctx context.Context, timeout time.Duration) error {
 	for {
 		held := false
 		for _, vk := range []uintptr{0x5B, 0x5C, 0x12, 0x11, 0x10} { // LWin RWin Alt Ctrl Shift
-			if s, _, _ := procGetAsyncKeyState.Call(vk); s&0x8000 != 0 {
+			if s, _, _ := winapi.GetAsyncKeyState.Call(vk); s&0x8000 != 0 {
 				held = true
 				break
 			}

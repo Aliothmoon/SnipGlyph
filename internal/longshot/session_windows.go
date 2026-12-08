@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"image"
 	"sync"
-	"syscall"
+
 	"time"
 	"unsafe"
 
@@ -18,14 +18,8 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/winapi"
 	"SnipGlyph/internal/winclip"
-)
-
-var (
-	user32LS           = syscall.NewLazyDLL("user32.dll")
-	procSetWinDispAff  = user32LS.NewProc("SetWindowDisplayAffinity")
-	procSendInputLS    = user32LS.NewProc("SendInput")
-	procGetCursorPosLS = user32LS.NewProc("GetCursorPos")
 )
 
 const (
@@ -67,7 +61,7 @@ func SetWindowExcludedFromCapture(hwnd uintptr, exclude bool) bool {
 	if exclude {
 		flag = wdaExcludeFromCapture
 	}
-	r, _, _ := procSetWinDispAff.Call(hwnd, flag)
+	r, _, _ := winapi.SetWindowDisplayAffinity.Call(hwnd, flag)
 	return r != 0
 }
 
@@ -89,12 +83,12 @@ func SendMouseWheel(notches int32, horizontal bool) {
 			dwFlags:   flag,
 		},
 	}
-	_, _, _ = procSendInputLS.Call(1, uintptr(unsafe.Pointer(&inp)), unsafe.Sizeof(inp))
+	_, _, _ = winapi.SendInput.Call(1, uintptr(unsafe.Pointer(&inp)), unsafe.Sizeof(inp))
 }
 
 func cursorPosPx() image.Point {
 	var pt winPoint
-	_, _, _ = procGetCursorPosLS.Call(uintptr(unsafe.Pointer(&pt)))
+	_, _, _ = winapi.GetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	return image.Pt(int(pt.X), int(pt.Y))
 }
 

@@ -9,34 +9,18 @@ import (
 	"unsafe"
 
 	"github.com/tailscale/win"
-	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/capture"
-)
-
-var (
-	dwmapi                         = windows.NewLazySystemDLL("dwmapi.dll")
-	procDwmRegisterThumbnail       = dwmapi.NewProc("DwmRegisterThumbnail")
-	procDwmUnregisterThumbnail     = dwmapi.NewProc("DwmUnregisterThumbnail")
-	procDwmUpdateThumbnailProps    = dwmapi.NewProc("DwmUpdateThumbnailProperties")
-	procDwmQueryThumbnailSrcSize   = dwmapi.NewProc("DwmQueryThumbnailSourceSize")
-
-	pinUser32            = windows.NewLazySystemDLL("user32.dll")
-	procPrintWindow      = pinUser32.NewProc("PrintWindow")
-	procIsWindow         = pinUser32.NewProc("IsWindow")
-	procGetWindowTextW   = pinUser32.NewProc("GetWindowTextW")
-	procGetWindowLongPtr = pinUser32.NewProc("GetWindowLongPtrW")
-	procSetWindowLongPtr = pinUser32.NewProc("SetWindowLongPtrW")
-	procSetLayeredAttr   = pinUser32.NewProc("SetLayeredWindowAttributes")
+	"SnipGlyph/internal/winapi"
 )
 
 const (
-	dwmTnpRectDestination       = 0x00000001
-	dwmTnpRectSource            = 0x00000002
-	dwmTnpOpacity               = 0x00000004
-	dwmTnpVisible               = 0x00000008
-	dwmTnpSourceClientAreaOnly  = 0x00000010
-	pwRenderFullContent         = 0x00000002
+	dwmTnpRectDestination      = 0x00000001
+	dwmTnpRectSource           = 0x00000002
+	dwmTnpOpacity              = 0x00000004
+	dwmTnpVisible              = 0x00000008
+	dwmTnpSourceClientAreaOnly = 0x00000010
+	pwRenderFullContent        = 0x00000002
 )
 
 type dwmThumbnailProperties struct {
@@ -95,7 +79,7 @@ func newLiveWindowMirror(dstHWND, srcHWND win.HWND, screenCrop capture.Rect, hid
 	}
 
 	var th uintptr
-	hr, _, _ := procDwmRegisterThumbnail.Call(uintptr(dstHWND), uintptr(srcHWND), uintptr(unsafe.Pointer(&th)))
+	hr, _, _ := winapi.DwmRegisterThumbnail.Call(uintptr(dstHWND), uintptr(srcHWND), uintptr(unsafe.Pointer(&th)))
 	if int32(hr) >= 0 && th != 0 {
 		m.thumb = th
 	}
@@ -124,7 +108,8 @@ func (m *liveWindowMirror) update(dstW, dstH, insetPx int, opacity byte, visible
 		opacity:       opacity,
 		fVisible:      vis,
 	}
-	procDwmUpdateThumbnailProps.Call(m.thumb, uintptr(unsafe.Pointer(&props)))
+	winapi.DwmUpdateThumbnailProperties.
+		Call(m.thumb, uintptr(unsafe.Pointer(&props)))
 }
 
 func (m *liveWindowMirror) state() (alive, minimized bool) {
@@ -230,7 +215,7 @@ func (m *liveWindowMirror) tryPrintWindow(ww, wh, offX, offY int) *image.NRGBA {
 	old := win.SelectObject(memDC, win.HGDIOBJ(bmp))
 	defer win.SelectObject(memDC, old)
 
-	pwOK, _, _ := procPrintWindow.Call(uintptr(m.srcHWND), uintptr(memDC), pwRenderFullContent)
+	pwOK, _, _ := winapi.PrintWindow.Call(uintptr(m.srcHWND), uintptr(memDC), pwRenderFullContent)
 	if pwOK == 0 {
 		return nil
 	}
@@ -271,7 +256,8 @@ func (m *liveWindowMirror) close() {
 		return
 	}
 	if m.thumb != 0 {
-		procDwmUnregisterThumbnail.Call(m.thumb)
+		winapi.DwmUnregisterThumbnail.
+			Call(m.thumb)
 		m.thumb = 0
 	}
 	if m.hiddenSrc && isWindowAlive(m.srcHWND) {
@@ -281,13 +267,13 @@ func (m *liveWindowMirror) close() {
 }
 
 func isWindowAlive(hwnd win.HWND) bool {
-	r, _, _ := procIsWindow.Call(uintptr(hwnd))
+	r, _, _ := winapi.IsWindow.Call(uintptr(hwnd))
 	return r != 0
 }
 
 func windowTitle(hwnd win.HWND) string {
 	buf := make([]uint16, 256)
-	n, _, _ := procGetWindowTextW.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	n, _, _ := winapi.GetWindowTextW.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if n == 0 {
 		return "窗口"
 	}

@@ -7,18 +7,13 @@ import (
 	"sync"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
 
 var (
-	procAddClipboardFormatListener    = user32.NewProc("AddClipboardFormatListener")
-	procRemoveClipboardFormatListener = user32.NewProc("RemoveClipboardFormatListener")
-	procRegisterClassEx               = user32.NewProc("RegisterClassExW")
-	procDefWindowProc                 = user32.NewProc("DefWindowProcW")
-	procGetMessage                    = user32.NewProc("GetMessageW")
-	procDispatchMessage               = user32.NewProc("DispatchMessageW")
-	procPostMessage                   = user32.NewProc("PostMessageW")
-	procPostQuitMessage               = user32.NewProc("PostQuitMessage")
+	procAddClipboardFormatListener    = winapi.User32.NewProc("AddClipboardFormatListener")
+	procRemoveClipboardFormatListener = winapi.User32.NewProc("RemoveClipboardFormatListener")
 )
 
 const (
@@ -48,7 +43,7 @@ var registerWatchClass = sync.OnceValue(func() error {
 	if err := windows.GetModuleHandleEx(0, nil, &wc.instance); err != nil {
 		return err
 	}
-	if r, _, err := procRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
+	if r, _, err := winapi.RegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
 		return fmt.Errorf("RegisterClassEx: %w", err)
 	}
 	return nil
@@ -66,13 +61,15 @@ func watchProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case wmClose:
 		procRemoveClipboardFormatListener.Call(hwnd)
-		procDestroyWindow.Call(hwnd)
+		winapi.DestroyWindow.
+			Call(hwnd)
 		return 0
 	case wmDestroy:
-		procPostQuitMessage.Call(0)
+		winapi.PostQuitMessage.
+			Call(0)
 		return 0
 	}
-	r, _, _ := procDefWindowProc.Call(hwnd, msg, wp, lp)
+	r, _, _ := winapi.DefWindowProcW.Call(hwnd, msg, wp, lp)
 	return r
 }
 
@@ -92,7 +89,7 @@ func Watch(ctx context.Context, changed func()) error {
 		defer runtime.UnlockOSThread()
 		cls, _ := windows.UTF16PtrFromString(watchClass)
 		const hwndMessage = ^uintptr(2) // HWND_MESSAGE (-3)
-		h, _, err := procCreateWindowEx.Call(0, uintptr(unsafe.Pointer(cls)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+		h, _, err := winapi.CreateWindowExW.Call(0, uintptr(unsafe.Pointer(cls)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
 		if h == 0 {
 			ready <- fmt.Errorf("create clipboard watch window: %w", err)
 			return
@@ -100,7 +97,8 @@ func Watch(ctx context.Context, changed func()) error {
 		watchers.Store(h, notify)
 		defer watchers.Delete(h)
 		if r, _, err := procAddClipboardFormatListener.Call(h); r == 0 {
-			procDestroyWindow.Call(h)
+			winapi.DestroyWindow.
+				Call(h)
 			ready <- fmt.Errorf("AddClipboardFormatListener: %w", err)
 			return
 		}
@@ -108,11 +106,12 @@ func Watch(ctx context.Context, changed func()) error {
 		ready <- nil
 		var msg [48]byte
 		for {
-			r, _, _ := procGetMessage.Call(uintptr(unsafe.Pointer(&msg[0])), 0, 0, 0)
+			r, _, _ := winapi.GetMessageW.Call(uintptr(unsafe.Pointer(&msg[0])), 0, 0, 0)
 			if int32(r) <= 0 {
 				break
 			}
-			procDispatchMessage.Call(uintptr(unsafe.Pointer(&msg[0])))
+			winapi.DispatchMessageW.
+				Call(uintptr(unsafe.Pointer(&msg[0])))
 		}
 	}()
 	if err := <-ready; err != nil {
@@ -122,7 +121,8 @@ func Watch(ctx context.Context, changed func()) error {
 		for {
 			select {
 			case <-ctx.Done():
-				procPostMessage.Call(hwnd, wmClose, 0, 0)
+				winapi.PostMessageW.
+					Call(hwnd, wmClose, 0, 0)
 				return
 			case <-notify:
 				changed()

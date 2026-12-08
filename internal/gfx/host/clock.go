@@ -9,6 +9,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/winapi"
 )
 
 // FrameClock is a demand-driven VSync pacer. It consumes 0% CPU when idle, and
@@ -80,7 +81,7 @@ func (c *FrameClock) run() {
 			// Wait up to 33ms for the next DWM compositor clock vblank (or wake event).
 			com.WaitForCompositorClock(handles, 33)
 		} else {
-			r1, _, _ := procDwmFlush.Call()
+			r1, _, _ := winapi.DwmFlush.Call()
 			if int32(r1) < 0 {
 				time.Sleep(16 * time.Millisecond)
 			}

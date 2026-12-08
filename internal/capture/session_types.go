@@ -13,6 +13,7 @@ import (
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/colorpick"
+	"SnipGlyph/internal/winapi"
 )
 
 // CaptureMode selects 4 screenshot modes (`Ctrl+Tab` switcher).
@@ -67,15 +68,15 @@ const (
 
 // SessionOptions configures a two-phase interactive capture session.
 type SessionOptions struct {
-	SelectOnly        bool // Immediate region-pick mode used by capture.Select (OCR / Translate / LongShot / Record)
-	Mode              CaptureMode
-	DetectMode        DetectMode
-	ElementMargin     int // -50..999 px
-	PolyCornerRadius  int // 0..10 (default 5)
-	BorderWidth       int // 0..20 (default 2)
-	ShowCursor        bool
-	ShowShortcutHints bool
-	ShowRuleOfThirds  bool
+	SelectOnly             bool // Immediate region-pick mode used by capture.Select (OCR / Translate / LongShot / Record)
+	Mode                   CaptureMode
+	DetectMode             DetectMode
+	ElementMargin          int // -50..999 px
+	PolyCornerRadius       int // 0..10 (default 5)
+	BorderWidth            int // 0..20 (default 2)
+	ShowCursor             bool
+	ShowShortcutHints      bool
+	ShowRuleOfThirds       bool
 	AutoExpandOutside      bool
 	DisableWheelToolResize bool
 	ColorFormatIndex       int
@@ -84,17 +85,17 @@ type SessionOptions struct {
 	QuickAnnotPaddingPx    int
 	Shortcuts              *bind.KeyTable
 	QRAutoDetect           bool
-	LoupeMode         string // "alt" (default), "always", "never"
-	MagZoom           int    // 1..100 (default 11)
-	ColorFormats      []colorpick.FormatSpec
-	Effects           EffectOptions
-	DoubleClickAction PostAction
-	MiddleClickAction PostAction
-	InitialRect       Rect    // Optional pre-populated screen rectangle (Custom Screenshot / Last Region)
-	DelaySec          float64 // Optional countdown before grabbing screen
-	AutoWatermark         *annotate.WatermarkSpec
-	WatermarkText         string
-	OnWatermarkTextChange func(text string)
+	LoupeMode              string // "alt" (default), "always", "never"
+	MagZoom                int    // 1..100 (default 11)
+	ColorFormats           []colorpick.FormatSpec
+	Effects                EffectOptions
+	DoubleClickAction      PostAction
+	MiddleClickAction      PostAction
+	InitialRect            Rect    // Optional pre-populated screen rectangle (Custom Screenshot / Last Region)
+	DelaySec               float64 // Optional countdown before grabbing screen
+	AutoWatermark          *annotate.WatermarkSpec
+	WatermarkText          string
+	OnWatermarkTextChange  func(text string)
 	// Optional OCR provider callback for Auto-Mosaic PII scanning inside the capture overlay.
 	AutoMosaicOCR func(bounds Rect, bgra []byte) []annotate.TextBox
 }
@@ -286,9 +287,9 @@ func WindowUnderCursorRect() Rect {
 }
 
 var (
-	procGetCursorInfo = user32.NewProc("GetCursorInfo")
-	procGetIconInfo   = user32.NewProc("GetIconInfo")
-	procDrawIconEx    = user32.NewProc("DrawIconEx")
+	procGetCursorInfo = winapi.User32.NewProc("GetCursorInfo")
+
+	procDrawIconEx = winapi.User32.NewProc("DrawIconEx")
 )
 
 type cursorInfo struct {
@@ -327,7 +328,7 @@ func captureFrozenCursor() *FrozenCursor {
 		return nil
 	}
 	var ii iconInfo
-	r2, _, _ := procGetIconInfo.Call(uintptr(ci.hCursor), uintptr(unsafe.Pointer(&ii)))
+	r2, _, _ := winapi.GetIconInfo.Call(uintptr(ci.hCursor), uintptr(unsafe.Pointer(&ii)))
 	if r2 != 0 {
 		if ii.hbmMask != 0 {
 			win.DeleteObject(win.HGDIOBJ(ii.hbmMask))

@@ -19,6 +19,7 @@ import (
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/simd"
+	"SnipGlyph/internal/winapi"
 )
 
 // Pure-Go Windows Media Foundation H.264 + AAC MP4 Encoder (CGO_ENABLED=0, zero FFmpeg binary!).
@@ -66,7 +67,7 @@ func probeMediaFoundationDLLs(check func(dllName, procName string) error) error 
 }
 
 func checkMediaFoundationAvailable() error {
-	if err := ole32Audio.Load(); err != nil {
+	if err := winapi.Ole32.Load(); err != nil {
 		return fmt.Errorf("%w (ole32.dll: %v)", ErrMediaFoundationUnavailable, err)
 	}
 	return probeMediaFoundationDLLs(func(dllName, procName string) error {
@@ -198,7 +199,7 @@ func NewMP4Writer(outPath string, width, height, fps int, bitrate uint32, withAu
 		hasAudio: withAudio,
 	}
 
-	hr, _, _ := procCoInitExAudio.Call(0, coinitMultithreaded)
+	hr, _, _ := winapi.CoInitializeEx.Call(0, coinitMultithreaded)
 	if hr == 0 || hr == 1 {
 		w.comInit = true
 	}
@@ -375,7 +376,7 @@ func (w *MP4Writer) writeVideoSample(tsHns, durHns int64, fill func(dst []byte))
 	}
 	dst := unsafe.Slice(dstRaw, int(bufLen))
 	fill(dst)
-	syscall.SyscallN(vtblMethod(bufPtr, 4), uintptr(bufPtr))                 // Unlock
+	syscall.SyscallN(vtblMethod(bufPtr, 4), uintptr(bufPtr))                  // Unlock
 	syscall.SyscallN(vtblMethod(bufPtr, 6), uintptr(bufPtr), uintptr(bufLen)) // SetCurrentLength
 
 	var samplePtr unsafe.Pointer
@@ -447,7 +448,6 @@ func (w *MP4Writer) WriteAudioChunk(samples []int16) error {
 
 // WriteAudioPCM writes 48kHz stereo S16LE PCM samples in 100ms chunks to the AAC stream.
 
-
 // Finalize flushes and closes the MP4 container cleanly.
 func (w *MP4Writer) Finalize() error {
 	var err error
@@ -473,7 +473,8 @@ func (w *MP4Writer) Abort() {
 		w.mfInit = false
 	}
 	if w.comInit {
-		procCoUninitAudio.Call()
+		winapi.CoUninitialize.
+			Call()
 		w.comInit = false
 	}
 }
@@ -500,10 +501,10 @@ func probeHardwareH264Encoders() (int, error) {
 	if err := procMFTEnumEx.Find(); err != nil {
 		return 0, fmt.Errorf("recorder: MFTEnumEx unavailable: %w", err)
 	}
-	hr, _, _ := procCoInitExAudio.Call(0, coinitMultithreaded)
+	hr, _, _ := winapi.CoInitializeEx.Call(0, coinitMultithreaded)
 	comInit := int32(hr) >= 0
 	if comInit {
-		defer procCoUninitAudio.Call()
+		defer winapi.CoUninitialize.Call()
 	}
 	hr, _, _ = procMFStartup.Call(mfVersion, mfStartupNoSocket)
 	if int32(hr) < 0 {

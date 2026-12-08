@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/winapi"
 )
 
 // HitResult mirrors Win32 WM_NCHITTEST return codes for custom frameless chrome.
@@ -58,7 +59,7 @@ type Modifiers struct {
 
 func currentModifiers() Modifiers {
 	down := func(vk uintptr) bool {
-		r1, _, _ := procGetKeyState.Call(vk)
+		r1, _, _ := winapi.GetKeyState.Call(vk)
 		return (int16(r1) & -32768) != 0
 	}
 	return Modifiers{
@@ -124,15 +125,15 @@ type Event struct {
 
 // WindowConfig configures a DirectComposition GPU window.
 type WindowConfig struct {
-	Title        string
-	BoundsPx     image.Rectangle // optional initial physical screen bounds; if empty and !PopupStyle, centered on cursor monitor
-	WidthDIP     int
-	HeightDIP    int
-	MinWidthDIP  int
-	MinHeightDIP int
-	Resizable    bool
-	Maximizable  bool
-	Frameless    bool
+	Title              string
+	BoundsPx           image.Rectangle // optional initial physical screen bounds; if empty and !PopupStyle, centered on cursor monitor
+	WidthDIP           int
+	HeightDIP          int
+	MinWidthDIP        int
+	MinHeightDIP       int
+	Resizable          bool
+	Maximizable        bool
+	Frameless          bool
 	ToolWindow         bool
 	OwnedHidden        bool // owned by hidden host window: off taskbar while keeping Win11 DWM transitions
 	DisableTransitions bool // set DWMWA_TRANSITIONS_FORCEDISABLED (for snappy popup menus)
@@ -140,15 +141,15 @@ type WindowConfig struct {
 	NoActivate         bool
 	ClickThrough       bool // WS_EX_LAYERED | WS_EX_TRANSPARENT mouse/wheel passthrough overlay
 	PopupStyle         bool // WS_POPUP without WS_CAPTION (for floating flyouts/menus/toasts)
-	Backdrop     BackdropMode
-	Dark         bool
-	Round        RoundMode
-	OpaqueBg     gfx.Color
+	Backdrop           BackdropMode
+	Dark               bool
+	Round              RoundMode
+	OpaqueBg           gfx.Color
 
 	OnHitTest      func(xDIP, yDIP float32) HitResult
 	OnRender       func(c *gfx.Canvas, now time.Time) (keepAnimating bool)
 	OnEvent        func(ev Event)
-	ResizeEdgeDIP  float32     // optional override for Resizable border thickness (default 6 DIP)
+	ResizeEdgeDIP  float32 // optional override for Resizable border thickness (default 6 DIP)
 	OnDropFiles    func(paths []string)
 	OnCloseRequest func() bool // return true to allow closing, false to veto (e.g. hide instead)
 	OnDestroy      func()
@@ -336,7 +337,7 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 	if cfg.OwnedHidden && rt.msgHwnd != 0 {
 		owner = rt.msgHwnd
 	}
-	hwnd, _, err := procCreateWindowExW.Call(
+	hwnd, _, err := winapi.CreateWindowExW.Call(
 		exStyle,
 		uintptr(unsafe.Pointer(clsPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
@@ -351,7 +352,7 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 	rt.windows[hwnd] = w
 
 	if cfg.OnDropFiles != nil {
-		if r, _, _ := procIsUserAnAdmin.Call(); r == 0 {
+		if r, _, _ := winapi.IsUserAnAdmin.Call(); r == 0 {
 			procDragAcceptFiles.Call(hwnd, 1)
 		}
 	}
@@ -365,20 +366,25 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 		if !cfg.PopupStyle && !wa.Empty() {
 			initX = wa.Min.X + max(0, (wa.Dx()-w.widthPx)/2)
 			initY = wa.Min.Y + max(0, (wa.Dy()-w.heightPx)/2)
-			procSetWindowPos.Call(hwnd, 0, uintptr(initX), uintptr(initY), uintptr(w.widthPx), uintptr(w.heightPx), swpNoZOrder|swpNoActivate)
+			winapi.SetWindowPos.
+				Call(hwnd, 0, uintptr(initX), uintptr(initY), uintptr(w.widthPx), uintptr(w.heightPx), swpNoZOrder|swpNoActivate)
 		} else {
-			procSetWindowPos.Call(hwnd, 0, 0, 0, uintptr(w.widthPx), uintptr(w.heightPx), swpNoMove|swpNoZOrder|swpNoActivate)
+			winapi.SetWindowPos.
+				Call(hwnd, 0, 0, 0, uintptr(w.widthPx), uintptr(w.heightPx), swpNoMove|swpNoZOrder|swpNoActivate)
 		}
 	} else {
-		procSetWindowPos.Call(hwnd, 0, uintptr(initX), uintptr(initY), uintptr(w.widthPx), uintptr(w.heightPx), swpNoZOrder|swpNoActivate)
+		winapi.SetWindowPos.
+			Call(hwnd, 0, uintptr(initX), uintptr(initY), uintptr(w.widthPx), uintptr(w.heightPx), swpNoZOrder|swpNoActivate)
 	}
 
 	if cfg.DisableTransitions {
 		SetTransitionsDisabled(hwnd, true)
 	}
 	w.transparent = ApplyChrome(hwnd, cfg.Dark, cfg.Backdrop, cfg.Round, false)
-	// Force WM_NCCALCSIZE to apply frameless client dimensions before Surface creation.
-	procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpFrameChanged|swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate)
+	winapi.
+		// Force WM_NCCALCSIZE to apply frameless client dimensions before Surface creation.
+		SetWindowPos.
+		Call(hwnd, 0, 0, 0, 0, 0, swpFrameChanged|swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate)
 
 	var cr rectW
 	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr)))
@@ -390,7 +396,8 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 	surf, err := gfx.NewSurface(rt.dev, hwnd, w.widthPx, w.heightPx, w.dpi)
 	if err != nil {
 		delete(rt.windows, hwnd)
-		procDestroyWindow.Call(hwnd)
+		winapi.DestroyWindow.
+			Call(hwnd)
 		return nil, fmt.Errorf("create gpu surface: %w", err)
 	}
 	w.surf = surf
@@ -402,13 +409,13 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 	return w, nil
 }
 
-func (w *Window) HWND() uintptr        { return w.hwnd }
+func (w *Window) HWND() uintptr         { return w.hwnd }
 func (w *Window) Surface() *gfx.Surface { return w.surf }
-func (w *Window) DPI() int             { return w.dpi }
-func (w *Window) WidthPx() int         { return w.widthPx }
-func (w *Window) HeightPx() int        { return w.heightPx }
-func (w *Window) WidthDIP() float32    { return float32(w.widthPx) * 96.0 / float32(w.dpi) }
-func (w *Window) HeightDIP() float32   { return float32(w.heightPx) * 96.0 / float32(w.dpi) }
+func (w *Window) DPI() int              { return w.dpi }
+func (w *Window) WidthPx() int          { return w.widthPx }
+func (w *Window) HeightPx() int         { return w.heightPx }
+func (w *Window) WidthDIP() float32     { return float32(w.widthPx) * 96.0 / float32(w.dpi) }
+func (w *Window) HeightDIP() float32    { return float32(w.heightPx) * 96.0 / float32(w.dpi) }
 func (w *Window) Visible() bool {
 	return w != nil && w.visible && !w.Minimized() && !w.closed && w.fade.goal != fadeHide && w.fade.goal != fadeClose
 }
@@ -421,16 +428,16 @@ func (w *Window) Minimized() bool {
 	if w.minimized {
 		return true
 	}
-	iconic, _, _ := procIsIconic.Call(w.hwnd)
+	iconic, _, _ := winapi.IsIconic.Call(w.hwnd)
 	return iconic != 0
 }
 
 // ActuallyVisible reports whether the underlying HWND is currently shown on screen
 // (including while actively fading out).
 func (w *Window) ActuallyVisible() bool { return w != nil && w.visible && !w.closed }
-func (w *Window) Maximized() bool      { return w.maximized }
-func (w *Window) Transparent() bool    { return w.transparent }
-func (w *Window) Closed() bool         { return w.closed }
+func (w *Window) Maximized() bool       { return w.maximized }
+func (w *Window) Transparent() bool     { return w.transparent }
+func (w *Window) Closed() bool          { return w.closed }
 
 // SetTheme updates DWM dark mode, backdrop material, and opaque fallback color live.
 func (w *Window) SetTheme(dark bool, backdrop BackdropMode, opaqueBg gfx.Color) {
@@ -519,7 +526,8 @@ func (w *Window) SetPosition(xPx, yPx int) {
 	if w == nil || w.closed {
 		return
 	}
-	procSetWindowPos.Call(w.hwnd, 0, uintptr(xPx), uintptr(yPx), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+	winapi.SetWindowPos.
+		Call(w.hwnd, 0, uintptr(xPx), uintptr(yPx), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
 }
 
 func (w *Window) SetBoundsPx(x, y, width, height int) {
@@ -532,7 +540,8 @@ func (w *Window) SetBoundsPx(x, y, width, height int) {
 	if height < 1 {
 		height = 1
 	}
-	procSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), swpNoZOrder|swpNoActivate)
+	winapi.SetWindowPos.
+		Call(w.hwnd, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), swpNoZOrder|swpNoActivate)
 }
 
 func (w *Window) ResizeDIP(widthDIP, heightDIP int) {
@@ -541,12 +550,14 @@ func (w *Window) ResizeDIP(widthDIP, heightDIP int) {
 	}
 	wPx := max(1, widthDIP*w.dpi/96)
 	hPx := max(1, heightDIP*w.dpi/96)
-	procSetWindowPos.Call(w.hwnd, 0, 0, 0, uintptr(wPx), uintptr(hPx), swpNoMove|swpNoZOrder|swpNoActivate)
+	winapi.SetWindowPos.
+		Call(w.hwnd, 0, 0, 0, uintptr(wPx), uintptr(hPx), swpNoMove|swpNoZOrder|swpNoActivate)
 }
 
 func (w *Window) BoundsPx() image.Rectangle {
 	var r rectW
-	procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
+	winapi.GetWindowRect.
+		Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
 	return image.Rect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
 }
 
@@ -558,14 +569,16 @@ func (w *Window) SetTopMost(on bool) {
 	if !on {
 		// Guard: calling SetWindowPos(HWND_NOTOPMOST) on a window that is NOT
 		// currently WS_EX_TOPMOST promotes it to the top of the normal Z-order!
-		ex, _, _ := procGetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
+		ex, _, _ := winapi.GetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
 		if (ex & wsExTopMost) == 0 {
 			return
 		}
-		procSetWindowPos.Call(w.hwnd, hwndNoTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		winapi.SetWindowPos.
+			Call(w.hwnd, hwndNoTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 		return
 	}
-	procSetWindowPos.Call(w.hwnd, hwndTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	winapi.SetWindowPos.
+		Call(w.hwnd, hwndTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 }
 
 func (w *Window) SetCursor(kind CursorKind) {
@@ -596,8 +609,9 @@ func (w *Window) applyCursor() {
 	case CursorCross:
 		id = 32515 // IDC_CROSS
 	}
-	h, _, _ := procLoadCursorW.Call(0, id)
-	procSetCursor.Call(h)
+	h, _, _ := winapi.LoadCursorW.Call(0, id)
+	winapi.SetCursor.
+		Call(h)
 }
 
 // SetResizable dynamically enables or disables interactive edge resizing and adjust edge hit thickness.
@@ -619,22 +633,27 @@ func (w *Window) SetClickThrough(on bool) {
 	}
 	w.cfg.ClickThrough = on
 	const wsExTransparent = 0x00000020
-	ex, _, _ := procGetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
+	ex, _, _ := winapi.GetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
 	if on {
 		ex |= wsExLayered | wsExTransparent | wsExNoActivate
-		procSetWindowLongPtrW.Call(w.hwnd, gwlExStyle, ex)
-		procSetLayeredWindowAttributes.Call(w.hwnd, 0, 255, lwaAlpha)
+		winapi.SetWindowLongPtrW.
+			Call(w.hwnd, gwlExStyle, ex)
+		winapi.SetLayeredWindowAttributes.
+			Call(w.hwnd, 0, 255, lwaAlpha)
 	} else {
 		ex &^= wsExTransparent
 		if !w.fade.ownsLayered {
 			ex &^= wsExLayered
 		}
-		procSetWindowLongPtrW.Call(w.hwnd, gwlExStyle, ex)
+		winapi.SetWindowLongPtrW.
+			Call(w.hwnd, gwlExStyle, ex)
 	}
 }
 
-func (w *Window) SetCapture()     { procSetCapture.Call(w.hwnd) }
-func (w *Window) ReleaseCapture() { procReleaseCapture.Call() }
+func (w *Window) SetCapture() { procSetCapture.Call(w.hwnd) }
+func (w *Window) ReleaseCapture() {
+	winapi.ReleaseCapture.Call()
+}
 
 func (w *Window) SetIMEEnabled(enabled bool) {
 	if w != nil && !w.closed {
@@ -668,21 +687,26 @@ func (w *Window) Show(activate bool) {
 	w.visible = true
 	w.minimized = false
 	if wasMin {
-		procShowWindow.Call(w.hwnd, swRestore)
+		winapi.ShowWindow.
+			Call(w.hwnd, swRestore)
 	}
 	w.RenderNow()
 	if !wasVisible && !wasMin {
-		// Wait for DWM to latch the freshly committed DirectComposition frame
-		// before ShowWindow starts the Windows 11 transition (zero blank-frame flash).
-		procDwmFlush.Call()
+		winapi.
+			// Wait for DWM to latch the freshly committed DirectComposition frame
+			// before ShowWindow starts the Windows 11 transition (zero blank-frame flash).
+			DwmFlush.
+			Call()
 	}
 	if activate && !w.cfg.NoActivate {
 		if !wasMin {
-			procShowWindow.Call(w.hwnd, swShow)
+			winapi.ShowWindow.
+				Call(w.hwnd, swShow)
 		}
 		ForceForeground(w.hwnd)
 	} else if !wasMin {
-		procShowWindow.Call(w.hwnd, swShowNoActivate)
+		winapi.ShowWindow.
+			Call(w.hwnd, swShowNoActivate)
 	}
 	if w.animating || w.dirty {
 		requestAnyFrame()
@@ -696,7 +720,8 @@ func (w *Window) Hide() {
 	w.cancelFadeForHide()
 	w.visible = false
 	w.animating = false
-	procShowWindow.Call(w.hwnd, swHide)
+	winapi.ShowWindow.
+		Call(w.hwnd, swHide)
 }
 
 func (w *Window) Activate() {
@@ -704,7 +729,8 @@ func (w *Window) Activate() {
 		return
 	}
 	if w.minimized {
-		procShowWindow.Call(w.hwnd, swRestore)
+		winapi.ShowWindow.
+			Call(w.hwnd, swRestore)
 		w.minimized = false
 	}
 	w.Show(true)
@@ -715,7 +741,8 @@ func (w *Window) Minimize() {
 		return
 	}
 	w.minimized = true
-	procShowWindow.Call(w.hwnd, swShowMinimized)
+	winapi.ShowWindow.
+		Call(w.hwnd, swShowMinimized)
 }
 
 func (w *Window) ToggleMaximize() {
@@ -723,14 +750,15 @@ func (w *Window) ToggleMaximize() {
 		return
 	}
 	if w.maximized {
-		procShowWindow.Call(w.hwnd, swRestore)
+		winapi.ShowWindow.
+			Call(w.hwnd, swRestore)
 	} else {
-		procShowWindow.Call(w.hwnd, swShowMaximized)
+		winapi.ShowWindow.
+			Call(w.hwnd, swShowMaximized)
 	}
 }
 
 // BeginDrag initiates a native Windows title-bar drag (supporting Aero Snap).
-
 
 func (w *Window) runDestroyOnce() {
 	if w == nil || w.destroyRan {
@@ -756,7 +784,8 @@ func (w *Window) Close() {
 	// Keep rt.windows[hwnd] mapped during DestroyWindow so WM_DESTROY runs OnDestroy
 	// while w.surf is still valid, then clean up deterministically.
 	if hwnd != 0 {
-		procDestroyWindow.Call(hwnd)
+		winapi.DestroyWindow.
+			Call(hwnd)
 	}
 	w.runDestroyOnce()
 	delete(rt.windows, hwnd)
@@ -785,7 +814,7 @@ func (w *Window) emit(ev Event) {
 func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	w := rt.windows[hwnd]
 	if w == nil {
-		r1, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
+		r1, _, _ := winapi.DefWindowProcW.Call(hwnd, msg, wp, lp)
 		return r1
 	}
 
@@ -796,14 +825,14 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case wmNCActivate:
 		if w.cfg.Frameless && !w.cfg.PopupStyle {
 			// Pass -1 in lParam to prevent Win32 from flashing a classic titlebar frame.
-			r1, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, ^uintptr(0))
+			r1, _, _ := winapi.DefWindowProcW.Call(hwnd, msg, wp, ^uintptr(0))
 			return r1
 		}
 
 	case wmNCCalcSize:
 		if wp != 0 && w.cfg.Frameless && !w.cfg.PopupStyle {
 			p := ptrFromLP[nccalcsizeParams](lp)
-			zoomed, _, _ := procIsZoomed.Call(hwnd)
+			zoomed, _, _ := winapi.IsZoomed.Call(hwnd)
 			if zoomed != 0 {
 				// Inset maximized window by the hidden thick frame so edges align with work area.
 				fx, _, _ := procGetSystemMetricsForDpi.Call(smCxFrame, uintptr(w.dpi))
@@ -819,7 +848,7 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			// Windows commits the new window rectangle, eliminating resize flash!
 			newW := int(p.Rgrc[0].Right - p.Rgrc[0].Left)
 			newH := int(p.Rgrc[0].Bottom - p.Rgrc[0].Top)
-			iconic, _, _ := procIsIconic.Call(hwnd)
+			iconic, _, _ := winapi.IsIconic.Call(hwnd)
 			if w.visible && iconic == 0 && w.surf != nil && newW > 0 && newH > 0 && (newW != w.widthPx || newH != w.heightPx) {
 				w.widthPx = newW
 				w.heightPx = newH
@@ -832,7 +861,8 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case wmNCHitTest:
 		if w.cfg.Frameless {
 			pt := pointW{X: signedLoWord(lp), Y: signedHiWord(lp)}
-			procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
+			winapi.ScreenToClient.
+				Call(hwnd, uintptr(unsafe.Pointer(&pt)))
 			xDIP, yDIP := w.toDIP(pt.X), w.toDIP(pt.Y)
 			// Resize border hit-test when resizable and not maximized.
 			if w.cfg.Resizable && !w.maximized {
@@ -904,11 +934,12 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		if newDPI >= 72 {
 			w.dpi = newDPI
 			suggested := ptrFromLP[rectW](lp)
-			procSetWindowPos.Call(hwnd, 0,
-				uintptr(suggested.Left), uintptr(suggested.Top),
-				uintptr(suggested.Right-suggested.Left), uintptr(suggested.Bottom-suggested.Top),
-				swpNoZOrder|swpNoActivate,
-			)
+			winapi.SetWindowPos.
+				Call(hwnd, 0,
+					uintptr(suggested.Left), uintptr(suggested.Top),
+					uintptr(suggested.Right-suggested.Left), uintptr(suggested.Bottom-suggested.Top),
+					swpNoZOrder|swpNoActivate,
+				)
 			w.emit(Event{Kind: EventDPIChange, DPI: w.dpi, WidthDIP: w.WidthDIP(), HeightDIP: w.HeightDIP()})
 			w.Invalidate()
 		}
@@ -916,8 +947,10 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 
 	case wmPaint:
 		var ps paintStruct
-		procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		winapi.BeginPaint.
+			Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		winapi.EndPaint.
+			Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		// Hidden windows acknowledge WM_PAINT without waking GPU.
 		if w.visible && !w.minimized {
 			w.Invalidate()
@@ -977,7 +1010,8 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 
 	case wmMouseWheel, wmMouseHWheel:
 		pt := pointW{X: signedLoWord(lp), Y: signedHiWord(lp)}
-		procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
+		winapi.ScreenToClient.
+			Call(hwnd, uintptr(unsafe.Pointer(&pt)))
 		delta := int(int16((wp >> 16) & 0xFFFF))
 		w.emit(Event{
 			Kind:       EventMouseWheel,
@@ -1026,7 +1060,7 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		// Hide the legacy floating GDI composition box (we paint inline pre-edit text
 		// with DirectWrite), while keeping the modern Win11 candidate list active.
 		lp &^= iscShowUICompositionWindow
-		r1, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
+		r1, _, _ := winapi.DefWindowProcW.Call(hwnd, msg, wp, lp)
 		return r1
 
 	case wmIMEStartComposition:
@@ -1104,6 +1138,6 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	}
 
-	r1, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
+	r1, _, _ := winapi.DefWindowProcW.Call(hwnd, msg, wp, lp)
 	return r1
 }

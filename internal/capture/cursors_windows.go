@@ -16,30 +16,29 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/winapi"
 )
 
 var (
-	procLoadCursorCap         = user32.NewProc("LoadCursorW")
-	procSetCursorCap          = user32.NewProc("SetCursor")
-	procCreateIconIndirectCap = user32.NewProc("CreateIconIndirect")
+	procCreateIconIndirectCap = winapi.User32.NewProc("CreateIconIndirect")
 	procCreateBitmapCap       = windows.NewLazySystemDLL("gdi32.dll").NewProc("CreateBitmap")
 
-	cursorOnce      sync.Once
-	curArrow        win.HCURSOR
-	curHand         win.HCURSOR
-	curIBeam        win.HCURSOR
-	curSizeAll      win.HCURSOR
-	curSizeNWSE     win.HCURSOR
-	curSizeNESW     win.HCURSOR
-	curSizeWE       win.HCURSOR
-	curSizeNS       win.HCURSOR
-	curHiCrosshair  win.HCURSOR
+	cursorOnce     sync.Once
+	curArrow       win.HCURSOR
+	curHand        win.HCURSOR
+	curIBeam       win.HCURSOR
+	curSizeAll     win.HCURSOR
+	curSizeNWSE    win.HCURSOR
+	curSizeNESW    win.HCURSOR
+	curSizeWE      win.HCURSOR
+	curSizeNS      win.HCURSOR
+	curHiCrosshair win.HCURSOR
 )
 
 func initCaptureCursors() {
 	cursorOnce.Do(func() {
 		load := func(id uintptr) win.HCURSOR {
-			h, _, _ := procLoadCursorCap.Call(0, id)
+			h, _, _ := winapi.LoadCursorW.Call(0, id)
 			return win.HCURSOR(h)
 		}
 		curArrow = load(32512)    // IDC_ARROW
@@ -240,7 +239,8 @@ func (s *interactiveSession) desiredCursor(x, y int) win.HCURSOR {
 func (s *interactiveSession) applyLiveCursor() {
 	h := s.desiredCursor(s.mouseX, s.mouseY)
 	if h != 0 {
-		procSetCursorCap.Call(uintptr(h))
+		winapi.SetCursor.
+			Call(uintptr(h))
 	}
 }
 

@@ -5,7 +5,7 @@ package floatball
 import (
 	"image"
 	"sync"
-	"syscall"
+
 	"time"
 	"unsafe"
 
@@ -15,16 +15,7 @@ import (
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
-)
-
-var (
-	shell32FB        = syscall.NewLazyDLL("shell32.dll")
-	user32FB         = syscall.NewLazyDLL("user32.dll")
-	procIsUserAdmin  = shell32FB.NewProc("IsUserAnAdmin")
-	procSetLayerAttr = user32FB.NewProc("SetLayeredWindowAttributes")
-	procGetWinLongFB = user32FB.NewProc("GetWindowLongPtrW")
-	procSetWinLongFB = user32FB.NewProc("SetWindowLongPtrW")
-	procQueryNotifFB = shell32FB.NewProc("SHQueryUserNotificationState")
+	"SnipGlyph/internal/winapi"
 )
 
 const (
@@ -37,14 +28,14 @@ const (
 
 // IsElevatedAdmin reports whether SnipGlyph is running elevated (Windows UIPI blocks drag-drop from non-admin Explorer).
 func IsElevatedAdmin() bool {
-	r, _, _ := procIsUserAdmin.Call()
+	r, _, _ := winapi.IsUserAnAdmin.Call()
 	return r != 0
 }
 
 // IsFullscreenAppActive reports whether a fullscreen D3D game or presentation app is active.
 func IsFullscreenAppActive() bool {
 	var state uint32
-	hr, _, _ := procQueryNotifFB.Call(uintptr(unsafe.Pointer(&state)))
+	hr, _, _ := winapi.SHQueryUserNotificationState.Call(uintptr(unsafe.Pointer(&state)))
 	return int32(hr) >= 0 && (state == qunsBusy || state == qunsD3DFull)
 }
 
@@ -87,10 +78,10 @@ func actionIconAndTip(id, fallbackLbl string) (icons.ID, string) {
 
 // Controller manages the live desktop Floating Ball / Toolbar GPU window.
 type Controller struct {
-	mu          sync.Mutex
-	cfg         Config
-	cb          Callbacks
-	win         *host.Window
+	mu             sync.Mutex
+	cfg            Config
+	cb             Callbacks
+	win            *host.Window
 	shown          bool
 	monitorRunning bool
 	expanded       bool
@@ -98,19 +89,19 @@ type Controller struct {
 	idleFaded      bool
 	tucked         bool
 	autoHidden     bool
-	tuckEdge    int // -1 left, 0 none, +1 right
-	capturing   bool
-	dragging    bool
-	dragMoved   bool
-	pressedID   string
-	dragStartX  int
-	dragStartY  int
-	winStartX   int
-	winStartY   int
-	lastLeaveAt time.Time
-	hits        []fbHit
-	hot         string
-	stopCh      chan struct{}
+	tuckEdge       int // -1 left, 0 none, +1 right
+	capturing      bool
+	dragging       bool
+	dragMoved      bool
+	pressedID      string
+	dragStartX     int
+	dragStartY     int
+	winStartX      int
+	winStartY      int
+	lastLeaveAt    time.Time
+	hits           []fbHit
+	hot            string
+	stopCh         chan struct{}
 }
 
 // NewController constructs a Floating Ball controller (call Show/ApplyConfig to start).
@@ -201,7 +192,8 @@ func (c *Controller) showOnUI() error {
 		c.lastLeaveAt = time.Now()
 		c.ensureMonitorLocked()
 		c.mu.Unlock()
-		procSetLayerAttr.Call(existing.HWND(), 0, 255, lwaAlpha)
+		winapi.SetLayeredWindowAttributes.
+			Call(existing.HWND(), 0, 255, lwaAlpha)
 		existing.SetBoundsPx(nx, b.Min.Y, wPx, hPx)
 		existing.FadeShow(false, theme.Current().ReducedMotion)
 		existing.Invalidate()
@@ -252,9 +244,11 @@ func (c *Controller) showOnUI() error {
 	hwnd := win.HWND()
 	host.SetExcludedFromCapture(hwnd, true)
 	idx := gwlExStyleFB
-	ex, _, _ := procGetWinLongFB.Call(hwnd, uintptr(idx))
-	procSetWinLongFB.Call(hwnd, uintptr(idx), ex|wsExLayered)
-	procSetLayerAttr.Call(hwnd, 0, 255, lwaAlpha)
+	ex, _, _ := winapi.GetWindowLongPtrW.Call(hwnd, uintptr(idx))
+	winapi.SetWindowLongPtrW.
+		Call(hwnd, uintptr(idx), ex|wsExLayered)
+	winapi.SetLayeredWindowAttributes.
+		Call(hwnd, 0, 255, lwaAlpha)
 
 	c.mu.Lock()
 	c.win = win
@@ -414,8 +408,8 @@ func (c *Controller) idleMonitorLoop() {
 					doTuck := cfg.EdgeTuck && edge != 0
 					c.tucked = doTuck
 					c.mu.Unlock()
-
-					procSetLayerAttr.Call(curW.HWND(), 0, uintptr(byte(op*255)), lwaAlpha)
+					winapi.SetLayeredWindowAttributes.
+						Call(curW.HWND(), 0, uintptr(byte(op*255)), lwaAlpha)
 					b := curW.BoundsPx()
 					dpi := curW.DPI()
 					wa, _ := host.WorkAreaForWindow(curW.HWND())
@@ -490,7 +484,8 @@ func (c *Controller) handleEvent(ev host.Event) {
 		c.mu.Unlock()
 
 		if (!wasHov || wasTucked) && w != nil {
-			procSetLayerAttr.Call(w.HWND(), 0, 255, lwaAlpha)
+			winapi.SetLayeredWindowAttributes.
+				Call(w.HWND(), 0, 255, lwaAlpha)
 			if expandNow {
 				nwDIP, nhDIP := c.desiredSize(cfg, true)
 				dpi := w.DPI()

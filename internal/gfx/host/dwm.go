@@ -10,54 +10,39 @@ import (
 	"sync"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 var (
-	modUser32   = windows.NewLazySystemDLL("user32.dll")
-	modDwmAPI   = windows.NewLazySystemDLL("dwmapi.dll")
-	modShcore   = windows.NewLazySystemDLL("shcore.dll")
-	modNtdll    = windows.NewLazySystemDLL("ntdll.dll")
-	modKernel32 = windows.NewLazySystemDLL("kernel32.dll")
-	modGdi32    = windows.NewLazySystemDLL("gdi32.dll")
+	modNtdll = windows.NewLazySystemDLL("ntdll.dll")
 
-	procDwmSetWindowAttribute      = modDwmAPI.NewProc("DwmSetWindowAttribute")
-	procDwmExtendFrameIntoClient   = modDwmAPI.NewProc("DwmExtendFrameIntoClientArea")
-	procDwmFlush                   = modDwmAPI.NewProc("DwmFlush")
-	procRtlGetVersion              = modNtdll.NewProc("RtlGetVersion")
-	procGetDpiForWindow            = modUser32.NewProc("GetDpiForWindow")
-	procGetDpiForMonitor           = modShcore.NewProc("GetDpiForMonitor")
-	procGetSystemMetricsForDpi     = modUser32.NewProc("GetSystemMetricsForDpi")
-	procSystemParametersInfoW      = modUser32.NewProc("SystemParametersInfoW")
-	procMonitorFromPoint           = modUser32.NewProc("MonitorFromPoint")
-	procMonitorFromRect            = modUser32.NewProc("MonitorFromRect")
-	procMonitorFromWindow          = modUser32.NewProc("MonitorFromWindow")
-	procGetMonitorInfoW            = modUser32.NewProc("GetMonitorInfoW")
-	procGetCursorPos               = modUser32.NewProc("GetCursorPos")
-	procGetForegroundWindow        = modUser32.NewProc("GetForegroundWindow")
-	procSetForegroundWindow        = modUser32.NewProc("SetForegroundWindow")
-	procGetWindowThreadProcessId   = modUser32.NewProc("GetWindowThreadProcessId")
-	procAttachThreadInput          = modUser32.NewProc("AttachThreadInput")
-	procBringWindowToTop           = modUser32.NewProc("BringWindowToTop")
-	procGetClassNameW              = modUser32.NewProc("GetClassNameW")
-	procSetThreadDpiAwarenessCtx   = modUser32.NewProc("SetThreadDpiAwarenessContext")
-	procSetProcessDpiAwarenessCtx  = modUser32.NewProc("SetProcessDpiAwarenessContext")
-	procAllowSetForegroundWindow   = modUser32.NewProc("AllowSetForegroundWindow")
-	procSetWindowDisplayAffinity   = modUser32.NewProc("SetWindowDisplayAffinity")
-	modShell32                     = windows.NewLazySystemDLL("shell32.dll")
-	procDragAcceptFiles            = modShell32.NewProc("DragAcceptFiles")
-	procDragQueryFileW             = modShell32.NewProc("DragQueryFileW")
-	procDragFinish                 = modShell32.NewProc("DragFinish")
-	procIsUserAnAdmin              = modShell32.NewProc("IsUserAnAdmin")
+	procDwmExtendFrameIntoClient = winapi.Dwmapi.NewProc("DwmExtendFrameIntoClientArea")
+
+	procRtlGetVersion          = modNtdll.NewProc("RtlGetVersion")
+	procGetDpiForWindow        = winapi.User32.NewProc("GetDpiForWindow")
+	procGetDpiForMonitor       = winapi.Shcore.NewProc("GetDpiForMonitor")
+	procGetSystemMetricsForDpi = winapi.User32.NewProc("GetSystemMetricsForDpi")
+	procSystemParametersInfoW  = winapi.User32.NewProc("SystemParametersInfoW")
+
+	procMonitorFromWindow = winapi.User32.NewProc("MonitorFromWindow")
+
+	procBringWindowToTop = winapi.User32.NewProc("BringWindowToTop")
+
+	procSetProcessDpiAwarenessCtx = winapi.User32.NewProc("SetProcessDpiAwarenessContext")
+
+	procDragAcceptFiles = winapi.Shell32.NewProc("DragAcceptFiles")
+	procDragQueryFileW  = winapi.Shell32.NewProc("DragQueryFileW")
+	procDragFinish      = winapi.Shell32.NewProc("DragFinish")
 )
 
 const (
 	dwmwaTransitionsForceDisabled = 3
 	dwmwaUseImmersiveDarkMode     = 20
-	dwmwaWindowCornerPreference = 33
-	dwmwaBorderColor            = 34
-	dwmwaSystemBackdropType     = 38
+	dwmwaWindowCornerPreference   = 33
+	dwmwaBorderColor              = 34
+	dwmwaSystemBackdropType       = 38
 
 	dwmwcpDefault    uint32 = 0
 	dwmwcpDoNotRound uint32 = 1
@@ -223,7 +208,8 @@ func SetTransitionsDisabled(hwnd uintptr, disabled bool) {
 	if disabled {
 		v = 1
 	}
-	procDwmSetWindowAttribute.Call(hwnd, dwmwaTransitionsForceDisabled, uintptr(unsafe.Pointer(&v)), 4)
+	winapi.DwmSetWindowAttribute.
+		Call(hwnd, dwmwaTransitionsForceDisabled, uintptr(unsafe.Pointer(&v)), 4)
 }
 
 // ApplyChrome configures DWM dark mode, rounded corners, and Mica/Acrylic
@@ -234,18 +220,23 @@ func ApplyChrome(hwnd uintptr, dark bool, backdrop BackdropMode, round RoundMode
 	if dark {
 		darkVal = 1
 	}
-	procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkVal)), 4)
+	winapi.DwmSetWindowAttribute.
+		Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkVal)), 4)
 
 	if backdrop == BackdropTransparent {
 		if SupportsMica() {
 			var bt uint32 = dwmsbtNone
-			procDwmSetWindowAttribute.Call(hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&bt)), 4)
+			winapi.DwmSetWindowAttribute.
+				Call(hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&bt)), 4)
 		}
 		if SupportsWin11Corners() {
 			corner := dwmwcpDoNotRound
-			procDwmSetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&corner)), 4)
-			var borderNone uint32 = 0xFFFFFFFE // DWMWA_COLOR_NONE
-			procDwmSetWindowAttribute.Call(hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&borderNone)), 4)
+			winapi.DwmSetWindowAttribute.
+				Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&corner)), 4)
+			var borderNone uint32 = 0xFFFFFFFE
+			winapi. // DWMWA_COLOR_NONE
+				DwmSetWindowAttribute.
+				Call(hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&borderNone)), 4)
 		}
 		SetShadowEnabled(hwnd, false)
 		m := margins{Left: -1, Right: -1, Top: -1, Bottom: -1}
@@ -261,7 +252,8 @@ func ApplyChrome(hwnd uintptr, dark bool, backdrop BackdropMode, round RoundMode
 		case round == RoundSmall:
 			corner = dwmwcpRoundSmall
 		}
-		procDwmSetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&corner)), 4)
+		winapi.DwmSetWindowAttribute.
+			Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&corner)), 4)
 	}
 
 	effectiveTransparent := false
@@ -278,7 +270,8 @@ func ApplyChrome(hwnd uintptr, dark bool, backdrop BackdropMode, round RoundMode
 			}
 			effectiveTransparent = true
 		}
-		procDwmSetWindowAttribute.Call(hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&bt)), 4)
+		winapi.DwmSetWindowAttribute.
+			Call(hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&bt)), 4)
 	}
 
 	var m margins
@@ -299,8 +292,9 @@ func EnablePerMonitorDPIv2() {
 	if procSetProcessDpiAwarenessCtx.Find() == nil {
 		procSetProcessDpiAwarenessCtx.Call(dpiAwarenessContextPerMonitorAwareV2)
 	}
-	if procSetThreadDpiAwarenessCtx.Find() == nil {
-		procSetThreadDpiAwarenessCtx.Call(dpiAwarenessContextPerMonitorAwareV2)
+	if winapi.SetThreadDpiAwarenessContext.Find() == nil {
+		winapi.SetThreadDpiAwarenessContext.
+			Call(dpiAwarenessContextPerMonitorAwareV2)
 	}
 }
 
@@ -332,7 +326,7 @@ func monitorInfoAndDPI(hmon uintptr) (work image.Rectangle, dpi int) {
 	dpi = 96
 	var mi monitorInfoW
 	mi.Size = uint32(unsafe.Sizeof(mi))
-	if r1, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&mi))); r1 != 0 {
+	if r1, _, _ := winapi.GetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&mi))); r1 != 0 {
 		work = image.Rect(int(mi.Work.Left), int(mi.Work.Top), int(mi.Work.Right), int(mi.Work.Bottom))
 	}
 	if procGetDpiForMonitor.Find() == nil {
@@ -346,19 +340,20 @@ func monitorInfoAndDPI(hmon uintptr) (work image.Rectangle, dpi int) {
 
 func CursorPos() image.Point {
 	var pt pointW
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	winapi.GetCursorPos.
+		Call(uintptr(unsafe.Pointer(&pt)))
 	return image.Pt(int(pt.X), int(pt.Y))
 }
 
 func WorkAreaForPoint(pt image.Point) (image.Rectangle, int) {
 	packed := uintptr(uint32(int32(pt.X))) | (uintptr(uint32(int32(pt.Y))) << 32)
-	hmon, _, _ := procMonitorFromPoint.Call(packed, monitorDefaultToNearest)
+	hmon, _, _ := winapi.MonitorFromPoint.Call(packed, monitorDefaultToNearest)
 	return monitorInfoAndDPI(hmon)
 }
 
 func WorkAreaForRect(r image.Rectangle) (image.Rectangle, int) {
 	wr := rectW{Left: int32(r.Min.X), Top: int32(r.Min.Y), Right: int32(r.Max.X), Bottom: int32(r.Max.Y)}
-	hmon, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&wr)), monitorDefaultToNearest)
+	hmon, _, _ := winapi.MonitorFromRect.Call(uintptr(unsafe.Pointer(&wr)), monitorDefaultToNearest)
 	return monitorInfoAndDPI(hmon)
 }
 
@@ -368,18 +363,19 @@ func WorkAreaForWindow(hwnd uintptr) (image.Rectangle, int) {
 }
 
 func ForegroundWindow() uintptr {
-	h, _, _ := procGetForegroundWindow.Call()
+	h, _, _ := winapi.GetForegroundWindow.Call()
 	return h
 }
 
 func SetForegroundWindow(hwnd uintptr) bool {
-	r1, _, _ := procSetForegroundWindow.Call(hwnd)
+	r1, _, _ := winapi.SetForegroundWindow.Call(hwnd)
 	return r1 != 0
 }
 
 // DwmFlush waits for the Desktop Window Manager to present the current frame.
 func DwmFlush() {
-	procDwmFlush.Call()
+	winapi.DwmFlush.
+		Call()
 }
 
 // ForceForeground reliably activates and focuses hwnd even when invoked from a
@@ -394,27 +390,32 @@ func ForceForeground(hwnd uintptr) {
 		return
 	}
 	var fgPID uint32
-	fgTID, _, _ := procGetWindowThreadProcessId.Call(fg, uintptr(unsafe.Pointer(&fgPID)))
-	curTID, _, _ := procGetCurrentThreadId.Call()
+	fgTID, _, _ := winapi.GetWindowThreadProcessId.Call(fg, uintptr(unsafe.Pointer(&fgPID)))
+	curTID, _, _ := winapi.GetCurrentThreadId.Call()
 	attached := false
 	if fg != 0 && fgTID != 0 && fgTID != curTID {
-		r1, _, _ := procAttachThreadInput.Call(curTID, fgTID, 1)
+		r1, _, _ := winapi.AttachThreadInput.Call(curTID, fgTID, 1)
 		attached = r1 != 0
 	}
 	procBringWindowToTop.Call(hwnd)
-	procSetForegroundWindow.Call(hwnd)
+	winapi.SetForegroundWindow.
+		Call(hwnd)
 	procSetFocus.Call(hwnd)
 	if attached {
-		procAttachThreadInput.Call(curTID, fgTID, 0)
+		winapi.AttachThreadInput.
+			Call(curTID, fgTID, 0)
 	}
 	if ForegroundWindow() != hwnd {
-		ex, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+		ex, _, _ := winapi.GetWindowLongPtrW.Call(hwnd, gwlExStyle)
 		wasTop := (ex & wsExTopMost) != 0
 		if !wasTop {
-			procSetWindowPos.Call(hwnd, hwndTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize)
-			procSetWindowPos.Call(hwnd, hwndNoTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize)
+			winapi.SetWindowPos.
+				Call(hwnd, hwndTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize)
+			winapi.SetWindowPos.
+				Call(hwnd, hwndNoTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize)
 		}
-		procSetForegroundWindow.Call(hwnd)
+		winapi.SetForegroundWindow.
+			Call(hwnd)
 		procSetFocus.Call(hwnd)
 	}
 }
@@ -426,7 +427,7 @@ func IsDesktopShellWindow(hwnd uintptr) bool {
 		return false
 	}
 	var buf [64]uint16
-	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	n, _, _ := winapi.GetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if n == 0 {
 		return false
 	}
@@ -440,7 +441,8 @@ func IsCurrentProcessWindow(hwnd uintptr) bool {
 		return false
 	}
 	var pid uint32
-	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	winapi.GetWindowThreadProcessId.
+		Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 	return pid != 0 && pid == windows.GetCurrentProcessId()
 }
 
@@ -450,7 +452,8 @@ func SendToBottom(hwnd uintptr) {
 		return
 	}
 	const hwndBottom uintptr = 1
-	procSetWindowPos.Call(hwnd, hwndBottom, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	winapi.SetWindowPos.
+		Call(hwnd, hwndBottom, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 }
 
 // SetExcludedFromCapture hides or reveals hwnd from screen capture APIs (WDA_EXCLUDEFROMCAPTURE = 0x11).
@@ -462,7 +465,7 @@ func SetExcludedFromCapture(hwnd uintptr, excluded bool) bool {
 	if excluded {
 		aff = 0x00000011
 	}
-	r1, _, _ := procSetWindowDisplayAffinity.Call(hwnd, aff)
+	r1, _, _ := winapi.SetWindowDisplayAffinity.Call(hwnd, aff)
 	return r1 != 0
 }
 
@@ -482,6 +485,7 @@ func SetShadowEnabled(hwnd uintptr, enabled bool) {
 		// so disabling drop shadow never reverts DWM to an opaque/tinted frame sheet.
 		m = margins{-1, -1, -1, -1}
 	}
-	procDwmSetWindowAttribute.Call(hwnd, dwmwaNCRenderingPolicy, uintptr(unsafe.Pointer(&policy)), 4)
+	winapi.DwmSetWindowAttribute.
+		Call(hwnd, dwmwaNCRenderingPolicy, uintptr(unsafe.Pointer(&policy)), 4)
 	procDwmExtendFrameIntoClient.Call(hwnd, uintptr(unsafe.Pointer(&m)))
 }

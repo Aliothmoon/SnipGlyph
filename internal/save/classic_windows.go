@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
 
@@ -20,8 +21,6 @@ var (
 	comdlg32            = windows.NewLazySystemDLL("comdlg32.dll")
 	procGetSaveFileName = comdlg32.NewProc("GetSaveFileNameW")
 	procGetOpenFileName = comdlg32.NewProc("GetOpenFileNameW")
-	shell32             = windows.NewLazySystemDLL("shell32.dll")
-	procShellExecuteW   = shell32.NewProc("ShellExecuteW")
 )
 
 type openFileNameW struct {
@@ -203,11 +202,12 @@ func PrintImage(img *image.NRGBA) error {
 
 	verb, _ := windows.UTF16PtrFromString("print")
 	file, _ := windows.UTF16PtrFromString(tmpPath)
-	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, 1)
+	r, _, _ := winapi.ShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, 1)
 	if r <= 32 {
 		// Fallback: open with default Photos/viewer app.
 		openVerb, _ := windows.UTF16PtrFromString("open")
-		procShellExecuteW.Call(0, uintptr(unsafe.Pointer(openVerb)), uintptr(unsafe.Pointer(file)), 0, 0, 1)
+		winapi.ShellExecuteW.
+			Call(0, uintptr(unsafe.Pointer(openVerb)), uintptr(unsafe.Pointer(file)), 0, 0, 1)
 	}
 	return nil
 }

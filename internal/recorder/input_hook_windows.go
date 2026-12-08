@@ -12,19 +12,7 @@ import (
 	"unsafe"
 
 	"SnipGlyph/internal/capture"
-)
-
-var (
-	user32HookRec          = syscall.NewLazyDLL("user32.dll")
-	kernel32HookRec        = syscall.NewLazyDLL("kernel32.dll")
-	procSetWinHookExRec    = user32HookRec.NewProc("SetWindowsHookExW")
-	procUnhookWinHookExRec = user32HookRec.NewProc("UnhookWindowsHookEx")
-	procCallNextHookExRec  = user32HookRec.NewProc("CallNextHookEx")
-	procGetMessageRec      = user32HookRec.NewProc("GetMessageW")
-	procPeekMessageRec     = user32HookRec.NewProc("PeekMessageW")
-	procPostThreadMsgRec   = user32HookRec.NewProc("PostThreadMessageW")
-	procGetAsyncKeyStateR  = user32HookRec.NewProc("GetAsyncKeyState")
-	procGetCurThreadIDRec  = kernel32HookRec.NewProc("GetCurrentThreadId")
+	"SnipGlyph/internal/winapi"
 )
 
 const (
@@ -85,11 +73,11 @@ type InputRecorder struct {
 }
 
 var (
-	activeRecMu  sync.Mutex
-	activeRec    *InputRecorder
-	recHookOnce  sync.Once
-	recMouseCB   uintptr
-	recKbdCB     uintptr
+	activeRecMu sync.Mutex
+	activeRec   *InputRecorder
+	recHookOnce sync.Once
+	recMouseCB  uintptr
+	recKbdCB    uintptr
 )
 
 // StartInputRecorder installs low-level mouse & keyboard hooks on a dedicated Win32 message-pump thread.
@@ -155,7 +143,8 @@ func (r *InputRecorder) Stop() []InputEvent {
 	tid := r.threadID
 	r.mu.Unlock()
 	if tid != 0 {
-		procPostThreadMsgRec.Call(uintptr(tid), wmQuit, 0, 0)
+		winapi.PostThreadMessageW.
+			Call(uintptr(tid), wmQuit, 0, 0)
 	}
 	<-r.doneCh
 	activeRecMu.Lock()
@@ -184,9 +173,10 @@ func (r *InputRecorder) runLoop() {
 	// Ensure Win32 message queue exists before closing readyCh so Stop() -> PostThreadMessageW(WM_QUIT)
 	// can never race ahead of queue creation.
 	var msg winMsgRec
-	procPeekMessageRec.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 0)
+	winapi.PeekMessageW.
+		Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 0)
 
-	tid, _, _ := procGetCurThreadIDRec.Call()
+	tid, _, _ := winapi.GetCurrentThreadId.Call()
 	r.mu.Lock()
 	r.threadID = uint32(tid)
 	r.mu.Unlock()
@@ -196,21 +186,23 @@ func (r *InputRecorder) runLoop() {
 		recKbdCB = syscall.NewCallback(recKbdProc)
 	})
 
-	hm, _, _ := procSetWinHookExRec.Call(whMouseLL, recMouseCB, 0, 0)
-	hk, _, _ := procSetWinHookExRec.Call(whKeyboardLL, recKbdCB, 0, 0)
+	hm, _, _ := winapi.SetWindowsHookExW.Call(whMouseLL, recMouseCB, 0, 0)
+	hk, _, _ := winapi.SetWindowsHookExW.Call(whKeyboardLL, recKbdCB, 0, 0)
 	close(r.readyCh)
 
 	defer func() {
 		if hm != 0 {
-			procUnhookWinHookExRec.Call(hm)
+			winapi.UnhookWindowsHookEx.
+				Call(hm)
 		}
 		if hk != 0 {
-			procUnhookWinHookExRec.Call(hk)
+			winapi.UnhookWindowsHookEx.
+				Call(hk)
 		}
 	}()
 
 	for {
-		ret, _, _ := procGetMessageRec.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+		ret, _, _ := winapi.GetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
 		if int32(ret) <= 0 {
 			break
 		}
@@ -226,7 +218,7 @@ func recMouseProc(code int32, wParam uintptr, ms *msllHookStruct) uintptr {
 			r.handleMouse(uint32(wParam), ms)
 		}
 	}
-	ret, _, _ := procCallNextHookExRec.Call(0, uintptr(code), wParam, uintptr(unsafe.Pointer(ms)))
+	ret, _, _ := winapi.CallNextHookEx.Call(0, uintptr(code), wParam, uintptr(unsafe.Pointer(ms)))
 	return ret
 }
 
@@ -239,7 +231,7 @@ func recKbdProc(code int32, wParam uintptr, kb *kbdllHookStruct) uintptr {
 			r.handleKey(kb.VkCode)
 		}
 	}
-	ret, _, _ := procCallNextHookExRec.Call(0, uintptr(code), wParam, uintptr(unsafe.Pointer(kb)))
+	ret, _, _ := winapi.CallNextHookEx.Call(0, uintptr(code), wParam, uintptr(unsafe.Pointer(kb)))
 	return ret
 }
 
@@ -280,7 +272,7 @@ func (r *InputRecorder) handleMouse(msg uint32, ms *msllHookStruct) {
 }
 
 func isVKDown(vk uint32) bool {
-	st, _, _ := procGetAsyncKeyStateR.Call(uintptr(vk))
+	st, _, _ := winapi.GetAsyncKeyState.Call(uintptr(vk))
 	return st&0x8000 != 0
 }
 

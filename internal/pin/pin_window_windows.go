@@ -37,6 +37,7 @@ import (
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/winapi"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -273,8 +274,8 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 			p.CloseToHistory()
 			return false
 		},
-		OnEvent:     p.handleEvent,
-		OnRender:    p.render,
+		OnEvent:  p.handleEvent,
+		OnRender: p.render,
 		OnDestroy: func() {
 			p.stopDynamicTimer()
 			com.Release(&p.bmp)
@@ -379,7 +380,7 @@ func (p *PinWindow) applyOpacity() {
 	const gwlExStyle = ^uintptr(19) // -20
 	const wsExLayered = 0x00080000
 	const wsExTransparent = 0x00000020
-	ex, _, _ := procGetWindowLongPtr.Call(hwnd, gwlExStyle)
+	ex, _, _ := winapi.GetWindowLongPtrW.Call(hwnd, gwlExStyle)
 	if op < 0.999 || p.clickThrough {
 		ex |= wsExLayered
 	} else {
@@ -390,9 +391,11 @@ func (p *PinWindow) applyOpacity() {
 	} else {
 		ex &^= wsExTransparent
 	}
-	procSetWindowLongPtr.Call(hwnd, gwlExStyle, ex)
+	winapi.SetWindowLongPtrW.
+		Call(hwnd, gwlExStyle, ex)
 	if ex&wsExLayered != 0 {
-		procSetLayeredAttr.Call(hwnd, 0, uintptr(byte(math.Round(op*255))), 2)
+		winapi.SetLayeredWindowAttributes.
+			Call(hwnd, 0, uintptr(byte(math.Round(op*255))), 2)
 	}
 	if p.liveMirror != nil {
 		p.liveMirror.update(p.win.WidthPx(), p.win.HeightPx(), p.liveBorderInsetPx(), byte(math.Round(op*255)), true)
@@ -2679,9 +2682,9 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 			addCheck(p.annotating, "贴图标注工具栏", "Space", icons.Pencil, func() { p.setAnnotating(!p.annotating) })
 			add("打开独立标注编辑器...", "", icons.ImageEditor, func() {
 				_, _ = annotate.OpenImageEditor(annotate.EditorOptions{
-					Title:  "标注贴图 · SnipGlyph",
-					Base:   p.baseImg,
-					Doc:    p.doc,
+					Title: "标注贴图 · SnipGlyph",
+					Base:  p.baseImg,
+					Doc:   p.doc,
 					OnCopy: func(img *image.NRGBA) {
 						winclip.SetImageAsync(img, true, func(err error) {
 							p.reportCopyResult("已复制标注图像", err)

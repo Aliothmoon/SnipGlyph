@@ -8,15 +8,14 @@ import (
 	"syscall"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
 
 var (
-	ole32                = windows.NewLazySystemDLL("ole32.dll")
-	procCoCreateInstance = ole32.NewProc("CoCreateInstance")
-	oleaut32             = windows.NewLazySystemDLL("oleaut32.dll")
-	procSysStringLen     = oleaut32.NewProc("SysStringLen")
-	procSysFreeString    = oleaut32.NewProc("SysFreeString")
+	oleaut32          = windows.NewLazySystemDLL("oleaut32.dll")
+	procSysStringLen  = oleaut32.NewProc("SysStringLen")
+	procSysFreeString = oleaut32.NewProc("SysFreeString")
 
 	clsidCUIAutomation          = mustGUID("{ff48dba4-60ef-4201-aa87-54103eef594e}")
 	iidIUIAutomation            = mustGUID("{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}")
@@ -82,7 +81,7 @@ func withAutomation(f func(uia *comObject) (string, error)) (string, error) {
 		}
 		defer windows.CoUninitialize()
 		var uia *comObject
-		hr, _, _ := procCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidCUIAutomation)), 0,
+		hr, _, _ := winapi.CoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidCUIAutomation)), 0,
 			windows.CLSCTX_INPROC_SERVER, uintptr(unsafe.Pointer(&iidIUIAutomation)), uintptr(unsafe.Pointer(&uia)))
 		if failed(hr) || uia == nil {
 			ch <- result{err: fmt.Errorf("create UI Automation: %#x", uint32(hr))}

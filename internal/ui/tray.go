@@ -15,12 +15,11 @@ import (
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/winapi"
 )
 
 var (
-	procShellNotifyIconW      = modShell32.NewProc("Shell_NotifyIconW")
-	modUser32                 = windows.NewLazySystemDLL("user32.dll")
-	procRegisterWindowMessage = modUser32.NewProc("RegisterWindowMessageW")
+	procRegisterWindowMessage = winapi.User32.NewProc("RegisterWindowMessageW")
 )
 
 const (
@@ -41,13 +40,13 @@ const (
 
 	notifyIconVersion4 = 4
 
-	wmLButtonDown    = 0x0201
-	wmLButtonUp      = 0x0202
-	wmRButtonDown    = 0x0204
-	wmRButtonUp      = 0x0205
-	wmContextMenu    = 0x007B
-	ninSelect        = 0x0400
-	ninKeySelect     = 0x0401
+	wmLButtonDown = 0x0201
+	wmLButtonUp   = 0x0202
+	wmRButtonDown = 0x0204
+	wmRButtonUp   = 0x0205
+	wmContextMenu = 0x007B
+	ninSelect     = 0x0400
+	ninKeySelect  = 0x0401
 )
 
 type notifyIconDataW struct {
@@ -81,11 +80,11 @@ type MenuItem struct {
 // Tray is the pure-Go notification-area icon backed by Shell_NotifyIconW and
 // a Fluent GPU Acrylic/Mica popup menu. Automatically recovers on Explorer restart.
 type Tray struct {
-	mu            sync.Mutex
-	hwnd          uintptr
-	icon          uintptr
-	tooltip       string
-	items         []MenuItem
+	mu                 sync.Mutex
+	hwnd               uintptr
+	icon               uintptr
+	tooltip            string
+	items              []MenuItem
 	onPrimary          func()
 	onTaskbarCreated   func()
 	lastPrimaryEv      uint32
@@ -94,7 +93,7 @@ type Tray struct {
 	lastMenuAt         time.Time
 	suppressNextMenuUp bool
 	taskbarMsg         uint32
-	disposed      bool
+	disposed           bool
 }
 
 // SetPrimaryAction sets the callback for left-clicking the tray icon (opening
@@ -167,7 +166,7 @@ func (t *Tray) addIcon() error {
 	var lastErr error
 	added := false
 	for attempt := range 4 {
-		r1, _, err := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
+		r1, _, err := winapi.Shell_NotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 		if r1 != 0 {
 			added = true
 			break
@@ -181,7 +180,8 @@ func (t *Tray) addIcon() error {
 		return fmt.Errorf("Shell_NotifyIconW(NIM_ADD): %w", lastErr)
 	}
 	nid.UVersion = notifyIconVersion4
-	procShellNotifyIconW.Call(nimSetVersion, uintptr(unsafe.Pointer(&nid)))
+	winapi.Shell_NotifyIconW.
+		Call(nimSetVersion, uintptr(unsafe.Pointer(&nid)))
 	return nil
 }
 
@@ -345,7 +345,8 @@ func (t *Tray) balloon(title, msg string, flags uint32) {
 		nid.DwInfoFlags = flags
 		copyUTF16(nid.SzInfoTitle[:], title)
 		copyUTF16(nid.SzInfo[:], msg)
-		procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+		winapi.Shell_NotifyIconW.
+			Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 	})
 }
 
@@ -364,7 +365,8 @@ func (t *Tray) Dispose() {
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
 	nid.HWnd = t.hwnd
 	nid.UID = 1
-	procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+	winapi.Shell_NotifyIconW.
+		Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
 }
 
 func copyUTF16(dst []uint16, s string) {

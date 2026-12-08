@@ -5,8 +5,8 @@ package hook
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -17,28 +17,7 @@ import (
 
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/input"
-)
-
-var (
-	user32HK          = syscall.NewLazyDLL("user32.dll")
-	kernel32HK        = syscall.NewLazyDLL("kernel32.dll")
-	shell32HK         = syscall.NewLazyDLL("shell32.dll")
-	procSetWinHookHK  = user32HK.NewProc("SetWindowsHookExW")
-	procUnhookWinHK   = user32HK.NewProc("UnhookWindowsHookEx")
-	procCallNextHK    = user32HK.NewProc("CallNextHookEx")
-	procGetMsgHK      = user32HK.NewProc("GetMessageW")
-	procPeekMsgHK     = user32HK.NewProc("PeekMessageW")
-	procPostThreadHK  = user32HK.NewProc("PostThreadMessageW")
-	procGetAsyncKeyHK = user32HK.NewProc("GetAsyncKeyState")
-	procWinFromPtHK   = user32HK.NewProc("WindowFromPoint")
-	procGetAncestorHK = user32HK.NewProc("GetAncestor")
-	procGetWinPIDHK   = user32HK.NewProc("GetWindowThreadProcessId")
-	procGetWinLongHK  = user32HK.NewProc("GetWindowLongPtrW")
-	procSetWinPosHK   = user32HK.NewProc("SetWindowPos")
-	procGetCursorPtHK = user32HK.NewProc("GetCursorPos")
-	procSetCursorPtHK = user32HK.NewProc("SetCursorPos")
-	procCurThreadIDHK = kernel32HK.NewProc("GetCurrentThreadId")
-	procQueryNotifHK  = shell32HK.NewProc("SHQueryUserNotificationState")
+	"SnipGlyph/internal/winapi"
 )
 
 const (
@@ -160,7 +139,8 @@ func (gm *GlobalManager) stopHook() {
 	gm.threadID = 0
 	gm.mu.Unlock()
 	if tid != 0 {
-		procPostThreadHK.Call(uintptr(tid), wmQuitHK, 0, 0)
+		winapi.PostThreadMessageW.
+			Call(uintptr(tid), wmQuitHK, 0, 0)
 		if done != nil {
 			<-done
 		}
@@ -236,9 +216,10 @@ func (gm *GlobalManager) loop() {
 	// Ensure this OS thread's Win32 message queue exists BEFORE readyCh closes
 	// so Stop() -> PostThreadMessageW(WM_QUIT) can never be lost on fast teardown.
 	var m msgHK
-	procPeekMsgHK.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, 0)
+	winapi.PeekMessageW.
+		Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, 0)
 
-	tid, _, _ := procCurThreadIDHK.Call()
+	tid, _, _ := winapi.GetCurrentThreadId.Call()
 	gm.mu.Lock()
 	gm.threadID = uint32(tid)
 	gm.mu.Unlock()
@@ -247,22 +228,24 @@ func (gm *GlobalManager) loop() {
 		globMouseCB = syscall.NewCallback(globalMouseProc)
 		globKbdCB = syscall.NewCallback(globalKeyboardProc)
 	})
-	hMouse, _, _ := procSetWinHookHK.Call(whMouseLLHK, globMouseCB, 0, 0)
-	hKbd, _, _ := procSetWinHookHK.Call(whKeyboardLLHK, globKbdCB, 0, 0)
+	hMouse, _, _ := winapi.SetWindowsHookExW.Call(whMouseLLHK, globMouseCB, 0, 0)
+	hKbd, _, _ := winapi.SetWindowsHookExW.Call(whKeyboardLLHK, globKbdCB, 0, 0)
 	close(gm.readyCh)
 	defer func() {
 		if hMouse != 0 {
-			procUnhookWinHK.Call(hMouse)
+			winapi.UnhookWindowsHookEx.
+				Call(hMouse)
 		}
 		if hKbd != 0 {
-			procUnhookWinHK.Call(hKbd)
+			winapi.UnhookWindowsHookEx.
+				Call(hKbd)
 		}
 		winDownFast.Store(false)
 		winMenuSuppressed.Store(false)
 	}()
 
 	for {
-		ret, _, _ := procGetMsgHK.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		ret, _, _ := winapi.GetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(ret) <= 0 {
 			break
 		}
@@ -272,7 +255,7 @@ func (gm *GlobalManager) loop() {
 func currentModMask() ModMask {
 	var m ModMask
 	down := func(vk uintptr) bool {
-		st, _, _ := procGetAsyncKeyHK.Call(vk)
+		st, _, _ := winapi.GetAsyncKeyState.Call(vk)
 		return st&0x8000 != 0
 	}
 	if down(0x11) {
@@ -311,7 +294,7 @@ func globalMouseProc(code int32, wParam uintptr, ms *msllHK) uintptr {
 			return 1 // Suppress underlying app click when gesture captured!
 		}
 	}
-	ret, _, _ := procCallNextHK.Call(0, uintptr(code), wParam, uintptr(unsafe.Pointer(ms)))
+	ret, _, _ := winapi.CallNextHookEx.Call(0, uintptr(code), wParam, uintptr(unsafe.Pointer(ms)))
 	return ret
 }
 
@@ -352,7 +335,7 @@ func globalKeyboardProc(code int32, wParam uintptr, kb *kbdllHK) uintptr {
 			return 1
 		}
 	}
-	ret, _, _ := procCallNextHK.Call(0, uintptr(code), wParam, uintptr(unsafe.Pointer(kb)))
+	ret, _, _ := winapi.CallNextHookEx.Call(0, uintptr(code), wParam, uintptr(unsafe.Pointer(kb)))
 	return ret
 }
 
@@ -505,7 +488,7 @@ func (gm *GlobalManager) processEvent(msg uint32, ms *msllHK) bool {
 // any regular browser or desktop app is maximized/F11-fullscreen.
 func IsFullscreenGameRunning() bool {
 	var state uint32
-	hr, _, _ := procQueryNotifHK.Call(uintptr(unsafe.Pointer(&state)))
+	hr, _, _ := winapi.SHQueryUserNotificationState.Call(uintptr(unsafe.Pointer(&state)))
 	return int32(hr) >= 0 && state == 3
 }
 
@@ -513,15 +496,16 @@ func IsFullscreenGameRunning() bool {
 func ProcessPathUnderPoint(x, y int) string {
 	// On Win64, POINT is passed packed into a single 64-bit value: low 32 = x, high 32 = y.
 	packed := uintptr(uint64(uint32(int32(x))) | (uint64(uint32(int32(y))) << 32))
-	hwnd, _, _ := procWinFromPtHK.Call(packed)
+	hwnd, _, _ := winapi.WindowFromPoint.Call(packed)
 	if hwnd == 0 {
 		return ""
 	}
-	if root, _, _ := procGetAncestorHK.Call(hwnd, gaRootHK); root != 0 {
+	if root, _, _ := winapi.GetAncestor.Call(hwnd, gaRootHK); root != 0 {
 		hwnd = root
 	}
 	var pid uint32
-	procGetWinPIDHK.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	winapi.GetWindowThreadProcessId.
+		Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 	if pid == 0 {
 		return ""
 	}
@@ -542,31 +526,35 @@ func ProcessPathUnderPoint(x, y int) string {
 // (used by JS API `snipglyph.toggleWindowTopmostUnderMouse`).
 func ToggleWindowTopmostUnderMouse() bool {
 	var pt pt32
-	procGetCursorPtHK.Call(uintptr(unsafe.Pointer(&pt)))
+	winapi.GetCursorPos.
+		Call(uintptr(unsafe.Pointer(&pt)))
 	packed := uintptr(uint64(uint32(pt.X)) | (uint64(uint32(pt.Y)) << 32))
-	hwnd, _, _ := procWinFromPtHK.Call(packed)
+	hwnd, _, _ := winapi.WindowFromPoint.Call(packed)
 	if hwnd == 0 {
 		return false
 	}
-	if root, _, _ := procGetAncestorHK.Call(hwnd, gaRootHK); root != 0 {
+	if root, _, _ := winapi.GetAncestor.Call(hwnd, gaRootHK); root != 0 {
 		hwnd = root
 	}
 	idx := gwlExStyleHK
-	ex, _, _ := procGetWinLongHK.Call(hwnd, uintptr(idx))
+	ex, _, _ := winapi.GetWindowLongPtrW.Call(hwnd, uintptr(idx))
 	isTop := ex&wsExTopmostHK != 0
 	insertAfter := hwndTopmostHK
 	if isTop {
 		insertAfter = hwndNoTopmostHK
 	}
-	procSetWinPosHK.Call(hwnd, insertAfter, 0, 0, 0, 0, swpNoSizeNoMove)
+	winapi.SetWindowPos.
+		Call(hwnd, insertAfter, 0, 0, 0, 0, swpNoSizeNoMove)
 	return !isTop
 }
 
 // MoveCursorBy offsets the mouse cursor by (dx, dy) physical pixels (`snipglyph.moveCursorBy`).
 func MoveCursorBy(dx, dy int) {
 	var pt pt32
-	procGetCursorPtHK.Call(uintptr(unsafe.Pointer(&pt)))
-	procSetCursorPtHK.Call(uintptr(int32(pt.X)+int32(dx)), uintptr(int32(pt.Y)+int32(dy)))
+	winapi.GetCursorPos.
+		Call(uintptr(unsafe.Pointer(&pt)))
+	winapi.SetCursorPos.
+		Call(uintptr(int32(pt.X)+int32(dx)), uintptr(int32(pt.Y)+int32(dy)))
 }
 
 // SetPrtScTakeover enables/disables Windows' built-in Snipping Tool PrintScreen hijack

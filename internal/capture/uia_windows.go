@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"github.com/tailscale/win"
 	"golang.org/x/sys/windows"
 )
@@ -23,9 +24,6 @@ const (
 )
 
 var (
-	uiaOle32                = windows.NewLazySystemDLL("ole32.dll")
-	uiaProcCoCreateInstance = uiaOle32.NewProc("CoCreateInstance")
-
 	clsidCUIAutomation = mustUIAGUID("{ff48dba4-60ef-4201-aa87-54103eef594e}")
 	iidIUIAutomation   = mustUIAGUID("{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}")
 )
@@ -48,7 +46,7 @@ const (
 
 type uiaObj struct{ vtbl *[96]uintptr }
 
-func (o *uiaObj) call(slot int, args...uintptr) uintptr {
+func (o *uiaObj) call(slot int, args ...uintptr) uintptr {
 	all := make([]uintptr, 1+len(args))
 	all[0] = uintptr(unsafe.Pointer(o))
 	copy(all[1:], args)
@@ -161,7 +159,7 @@ func (p *uiaProbe) loop() {
 	defer windows.CoUninitialize()
 
 	var uia *uiaObj
-	hr, _, _ := uiaProcCoCreateInstance.Call(
+	hr, _, _ := winapi.CoCreateInstance.Call(
 		uintptr(unsafe.Pointer(&clsidCUIAutomation)), 0,
 		windows.CLSCTX_INPROC_SERVER,
 		uintptr(unsafe.Pointer(&iidIUIAutomation)),

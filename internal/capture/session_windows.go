@@ -29,6 +29,7 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/native"
+	"SnipGlyph/internal/winapi"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -77,24 +78,17 @@ var (
 	sessWndProcCB = syscall.NewCallback(sessWndProc)
 	activeSess    *interactiveSession
 
-	procSetCursorPos     = user32.NewProc("SetCursorPos")
-	procGetKeyState      = user32.NewProc("GetKeyState")
-	procGetMonitorInfoW  = user32.NewProc("GetMonitorInfoW")
-	procMonitorFromPoint = user32.NewProc("MonitorFromPoint")
 	procGetDpiForMonitor = windows.NewLazySystemDLL("shcore.dll").NewProc("GetDpiForMonitor")
-	procScreenToClient   = user32.NewProc("ScreenToClient")
-	procWindowFromPoint  = user32.NewProc("WindowFromPoint")
-	procGetAncestor      = user32.NewProc("GetAncestor")
 )
 
 const (
-	sessAnimTimerID    = 11
-	sessHoldTimerID    = 12
-	sessCaretTimerID   = 13
-	wmUIAReady         = 0x8000 + 42 // WM_APP + 42: async UIA probe result ready
-	wmAutoMosaicReady  = 0x8000 + 43 // WM_APP + 43: async Auto-Mosaic OCR targets ready
-	wmSetCursorMsg     = 0x0020
-	csDblClks          = 0x0008
+	sessAnimTimerID   = 11
+	sessHoldTimerID   = 12
+	sessCaretTimerID  = 13
+	wmUIAReady        = 0x8000 + 42 // WM_APP + 42: async UIA probe result ready
+	wmAutoMosaicReady = 0x8000 + 43 // WM_APP + 43: async Auto-Mosaic OCR targets ready
+	wmSetCursorMsg    = 0x0020
+	csDblClks         = 0x0008
 )
 
 type interactiveSession struct {
@@ -135,16 +129,16 @@ type interactiveSession struct {
 	annWorkImg    *image.NRGBA
 
 	// State machine
-	stage      sessStage
-	mode       CaptureMode
-	detectMode DetectMode
-	showHUD    bool
-	showHints  bool
-	showCursor bool
-	useDP      bool
-	lockAspect bool
-	aspectVal  float64
-	relCoords  bool
+	stage           sessStage
+	mode            CaptureMode
+	detectMode      DetectMode
+	showHUD         bool
+	showHints       bool
+	showCursor      bool
+	useDP           bool
+	lockAspect      bool
+	aspectVal       float64
+	relCoords       bool
 	showGrid        bool
 	quickPadApplied bool
 	qrEnabled       bool
@@ -213,58 +207,58 @@ type interactiveSession struct {
 	autoMosPending  []annotate.AutoMosaicTarget
 
 	// Annotation state
-	doc            *annotate.Document
-	activeTool     annotate.ToolKind
-	toolColor      annotate.Color
-	hlColor        annotate.Color
-	strokeWidth    float32
-	wheelUndoAt    time.Time
-	textFontSize   float32
-	textBold       bool
-	textOutline    bool
-	textBgCard     bool
-	linePolyMode   bool // false = straight 2-pt line, true = multi-vertex polyline
-	mosaicMode     annotate.MosaicMode
-	mosaicBrush    bool
-	mosaicStrength int
-	geoShape       annotate.GeometryShape
-	spotShape      annotate.GeometryShape
-	geoFilled      bool
-	arrowShape     annotate.ArrowShape
-	hlMode         annotate.HighlighterMode
-	hlBlend        annotate.BlendMode
-	serialFmt      annotate.SerialFormat
-	serialStyle    annotate.SerialStyle
-	serialNext     int
-	eraserBrush    bool
-	magShape       annotate.GeometryShape
-	magZoom        float32
-	drawingAnn        bool
-	draftItem         *annotate.Item
-	movingAnnItem     bool
-	moveAnnLastX      float32
-	moveAnnLastY      float32
-	resizingAnnCorner annotate.GizmoPart
-	resizeAnnOrigItem *annotate.Item
-	resizeAnnOrigBox  annotate.RectF
-	hotGizmoPart      annotate.GizmoPart
-	annPressX         float32
-	annPressY         float32
-	annWasSelected    bool
-	textPressInBox    bool
-	textDraggingBox   bool
-	textDragLastX     float32
-	textDragLastY     float32
-	autoBoxDrag       bool
-	autoBoxStart      annotate.Pt
-	autoBoxCur        annotate.Pt
-	typingText         bool
-	typingWatermark    bool
-	wmPresetIdx        int
-	colorPickMode      bool
-	historyOverrideImg *image.NRGBA
-	caretOn            bool
-	textEdit           annotate.TextEditBuffer
+	doc                 *annotate.Document
+	activeTool          annotate.ToolKind
+	toolColor           annotate.Color
+	hlColor             annotate.Color
+	strokeWidth         float32
+	wheelUndoAt         time.Time
+	textFontSize        float32
+	textBold            bool
+	textOutline         bool
+	textBgCard          bool
+	linePolyMode        bool // false = straight 2-pt line, true = multi-vertex polyline
+	mosaicMode          annotate.MosaicMode
+	mosaicBrush         bool
+	mosaicStrength      int
+	geoShape            annotate.GeometryShape
+	spotShape           annotate.GeometryShape
+	geoFilled           bool
+	arrowShape          annotate.ArrowShape
+	hlMode              annotate.HighlighterMode
+	hlBlend             annotate.BlendMode
+	serialFmt           annotate.SerialFormat
+	serialStyle         annotate.SerialStyle
+	serialNext          int
+	eraserBrush         bool
+	magShape            annotate.GeometryShape
+	magZoom             float32
+	drawingAnn          bool
+	draftItem           *annotate.Item
+	movingAnnItem       bool
+	moveAnnLastX        float32
+	moveAnnLastY        float32
+	resizingAnnCorner   annotate.GizmoPart
+	resizeAnnOrigItem   *annotate.Item
+	resizeAnnOrigBox    annotate.RectF
+	hotGizmoPart        annotate.GizmoPart
+	annPressX           float32
+	annPressY           float32
+	annWasSelected      bool
+	textPressInBox      bool
+	textDraggingBox     bool
+	textDragLastX       float32
+	textDragLastY       float32
+	autoBoxDrag         bool
+	autoBoxStart        annotate.Pt
+	autoBoxCur          annotate.Pt
+	typingText          bool
+	typingWatermark     bool
+	wmPresetIdx         int
+	colorPickMode       bool
+	historyOverrideImg  *image.NRGBA
+	caretOn             bool
+	textEdit            annotate.TextEditBuffer
 	toastMsg            string
 	toastUntil          time.Time
 	excludedFromCapture bool
@@ -321,7 +315,8 @@ func RunInteractive(ctx context.Context, opts SessionOptions) (SessionResult, er
 }
 
 func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResult, error) {
-	procSetThreadDpiAwarenessContext.Call(dpiAwarenessPerMonitorV2)
+	winapi.SetThreadDpiAwarenessContext.
+		Call(dpiAwarenessPerMonitorV2)
 	initCaptureCursors()
 
 	// Snapshot the live OS cursor BEFORE grabbing or opening our overlay window!
@@ -379,29 +374,29 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		initQR = false
 	}
 	s := &interactiveSession{
-		opts:           opts,
-		f:              f,
-		frozenCur:      frozenCur,
-		lay:            lay,
-		uia:            uia,
-		vs:             vs,
-		th:             theme.Current(),
-		mode:           initMode,
-		detectMode:     det,
-		showHUD:        true,
-		showHints:      false,
-		showCursor:     opts.ShowCursor,
-		showGrid:       opts.ShowRuleOfThirds,
-		qrEnabled:      initQR,
-		cornerRadius:   opts.Effects.CornerRadius,
-		effect:         opts.Effects.Effect,
-		effectInt:      opts.Effects.EffectIntensity,
-		effectColor:    opts.Effects.EffectColor,
-		colorFmts:      fmts,
-		colorIdx:       firstColorIdx,
-		rectHistIdx:    -1,
-		shotHistIdx:    -1,
-		openSlotMenu:   -1,
+		opts:         opts,
+		f:            f,
+		frozenCur:    frozenCur,
+		lay:          lay,
+		uia:          uia,
+		vs:           vs,
+		th:           theme.Current(),
+		mode:         initMode,
+		detectMode:   det,
+		showHUD:      true,
+		showHints:    false,
+		showCursor:   opts.ShowCursor,
+		showGrid:     opts.ShowRuleOfThirds,
+		qrEnabled:    initQR,
+		cornerRadius: opts.Effects.CornerRadius,
+		effect:       opts.Effects.Effect,
+		effectInt:    opts.Effects.EffectIntensity,
+		effectColor:  opts.Effects.EffectColor,
+		colorFmts:    fmts,
+		colorIdx:     firstColorIdx,
+		rectHistIdx:  -1,
+		shotHistIdx:  -1,
+		openSlotMenu: -1,
 		slotTools: [7]annotate.ToolKind{
 			annotate.ToolGeometry,
 			annotate.ToolPencil,
@@ -517,7 +512,8 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		if r == 0 || r == -1 {
 			break
 		}
-		procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+		winapi.TranslateMessage.
+			Call(uintptr(unsafe.Pointer(&msg)))
 		win.DispatchMessage(&msg)
 	}
 
@@ -765,7 +761,7 @@ func (s *interactiveSession) ensureScratch(ref win.HDC, w, h int) bool {
 }
 
 func keyDown(vk int) bool {
-	r, _, _ := procGetKeyState.Call(uintptr(vk))
+	r, _, _ := winapi.GetKeyState.Call(uintptr(vk))
 	return int16(r) < 0
 }
 
@@ -1794,31 +1790,29 @@ func (s *interactiveSession) onUIAResultReady() {
 }
 
 var (
-	procGetForegroundWindowCap = user32.NewProc("GetForegroundWindow")
-	procGetWindowThreadPIDCap  = user32.NewProc("GetWindowThreadProcessId")
-	procAttachThreadInputCap   = user32.NewProc("AttachThreadInput")
-	procGetCurrentThreadIDCap  = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCurrentThreadId")
+	procGetCurrentThreadIDCap = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCurrentThreadId")
 )
 
 func forceForeground(hwnd win.HWND) {
 	if hwnd == 0 {
 		return
 	}
-	fg, _, _ := procGetForegroundWindowCap.Call()
+	fg, _, _ := winapi.GetForegroundWindow.Call()
 	curTID, _, _ := procGetCurrentThreadIDCap.Call()
 	var fgTID uintptr
 	if fg != 0 {
-		fgTID, _, _ = procGetWindowThreadPIDCap.Call(fg, 0)
+		fgTID, _, _ = winapi.GetWindowThreadProcessId.Call(fg, 0)
 	}
 	attached := false
 	if fgTID != 0 && fgTID != curTID {
-		r, _, _ := procAttachThreadInputCap.Call(fgTID, curTID, 1)
+		r, _, _ := winapi.AttachThreadInput.Call(fgTID, curTID, 1)
 		attached = r != 0
 	}
 	win.SetForegroundWindow(hwnd)
 	win.SetFocus(hwnd)
 	if attached {
-		procAttachThreadInputCap.Call(fgTID, curTID, 0)
+		winapi.AttachThreadInput.
+			Call(fgTID, curTID, 0)
 	}
 }
 
@@ -3108,7 +3102,8 @@ func (s *interactiveSession) nudgeSelection(vk uint32, ctrl, shift bool) {
 func (s *interactiveSession) nudgeCursor(dx, dy int) {
 	var pt win.POINT
 	if win.GetCursorPos(&pt) {
-		procSetCursorPos.Call(uintptr(int(pt.X)+dx), uintptr(int(pt.Y)+dy))
+		winapi.SetCursorPos.
+			Call(uintptr(int(pt.X)+dx), uintptr(int(pt.Y)+dy))
 	}
 }
 
@@ -3990,15 +3985,13 @@ func copySign(mag, sign float32) float32 {
 
 func windowUnderScreenPoint(sx, sy int, ignore win.HWND) win.HWND {
 	ptPacked := uintptr(uint32(int32(sx))) | (uintptr(uint32(int32(sy))) << 32)
-	hw, _, _ := procWindowFromPoint.Call(ptPacked)
+	hw, _, _ := winapi.WindowFromPoint.Call(ptPacked)
 	if hw == 0 || win.HWND(hw) == ignore {
 		return 0
 	}
-	root, _, _ := procGetAncestor.Call(hw, 2)
+	root, _, _ := winapi.GetAncestor.Call(hw, 2)
 	if root != 0 {
 		return win.HWND(root)
 	}
 	return win.HWND(hw)
 }
-
-

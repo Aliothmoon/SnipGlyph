@@ -18,6 +18,7 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/winapi"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -147,13 +148,9 @@ func copyTextAsync(text string, onDone func(err error)) {
 	})
 }
 
-var (
-	modShell32        = windows.NewLazySystemDLL("shell32.dll")
-	procShellExecuteW = modShell32.NewProc("ShellExecuteW")
-)
-
 func openURL(u string) {
 	verb, _ := windows.UTF16PtrFromString("open")
 	target, _ := windows.UTF16PtrFromString(u)
-	procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(target)), 0, 0, 1)
+	winapi.ShellExecuteW.
+		Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(target)), 0, 0, 1)
 }

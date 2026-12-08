@@ -8,11 +8,12 @@ import (
 	"time"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"github.com/tailscale/win"
 	"golang.org/x/sys/windows"
 )
 
-var procFindWindowEx = user32.NewProc("FindWindowExW")
+var procFindWindowEx = winapi.User32.NewProc("FindWindowExW")
 
 // toastWindows lists the visible toast windows.
 func toastWindows() []win.HWND {
@@ -36,7 +37,7 @@ func TestShowOnScreen(t *testing.T) {
 	if os.Getenv("SNIPGLYPH_UI_TESTS") == "" {
 		t.Skip("set SNIPGLYPH_UI_TESTS=1 to show toasts on screen")
 	}
-	procSetProcessDpiAwarenessContext := user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDpiAwarenessContext := winapi.User32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDpiAwarenessContext.Call(^uintptr(3))
 	anchor := image.Rect(100, 100, 200, 200) // somewhere on the primary monitor
 

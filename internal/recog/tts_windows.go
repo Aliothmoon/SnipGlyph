@@ -3,6 +3,7 @@
 package recog
 
 import (
+	"SnipGlyph/internal/winapi"
 	"runtime"
 	"sync"
 	"syscall"
@@ -11,13 +12,6 @@ import (
 
 // Pure-Go Windows SAPI 5 COM TTS (`ISpVoice::Speak`) for instant zero-dependency read-aloud
 // in Translation and OCR windows.
-
-var (
-	ole32TTS       = syscall.NewLazyDLL("ole32.dll")
-	procCoInitTTS  = ole32TTS.NewProc("CoInitializeEx")
-	procCoUninitT  = ole32TTS.NewProc("CoUninitialize")
-	procCoCreateT  = ole32TTS.NewProc("CoCreateInstance")
-)
 
 type ttsGUID struct {
 	Data1 uint32
@@ -61,12 +55,12 @@ func SpeakAsync(text string) {
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		hr, _, _ := procCoInitTTS.Call(0, 0)
+		hr, _, _ := winapi.CoInitializeEx.Call(0, 0)
 		if hr == 0 || hr == 1 {
-			defer procCoUninitT.Call()
+			defer winapi.CoUninitialize.Call()
 		}
 		var voice unsafe.Pointer
-		hr, _, _ = procCoCreateT.Call(
+		hr, _, _ = winapi.CoCreateInstance.Call(
 			uintptr(unsafe.Pointer(&clsidSpVoice)),
 			0,
 			0x17, // CLSCTX_ALL

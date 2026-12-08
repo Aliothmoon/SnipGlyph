@@ -8,6 +8,7 @@ import (
 	"time"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"github.com/tailscale/win"
 	"golang.org/x/sys/windows"
 )
@@ -26,7 +27,8 @@ var procFindWindow = windows.NewLazySystemDLL("user32.dll").NewProc("FindWindowW
 // The app's manifest makes it per-monitor DPI aware; the test binary has no
 // manifest, and Windows would rescale the coordinates we post.
 func TestMain(m *testing.M) {
-	user32.NewProc("SetProcessDpiAwarenessContext").Call(dpiAwarenessPerMonitorV2)
+	winapi.User32.
+		NewProc("SetProcessDpiAwarenessContext").Call(dpiAwarenessPerMonitorV2)
 	os.Exit(m.Run())
 }
 

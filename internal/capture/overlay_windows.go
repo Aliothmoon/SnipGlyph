@@ -3,12 +3,11 @@
 package capture
 
 import (
+	"SnipGlyph/internal/winapi"
 	"context"
 	"errors"
 	"sync"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
 
 var (
@@ -46,11 +45,8 @@ func Select(ctx context.Context) (Shot, error) {
 }
 
 var (
-	user32                           = windows.NewLazySystemDLL("user32.dll")
-	procSetThreadDpiAwarenessContext = user32.NewProc("SetThreadDpiAwarenessContext")
-	procTranslateMessage             = user32.NewProc("TranslateMessage")
-	procSetTimer                     = user32.NewProc("SetTimer")
-	procKillTimer                    = user32.NewProc("KillTimer")
+	procSetTimer  = winapi.User32.NewProc("SetTimer")
+	procKillTimer = winapi.User32.NewProc("KillTimer")
 )
 
 const (

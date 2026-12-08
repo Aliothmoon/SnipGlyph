@@ -10,30 +10,29 @@ import (
 	"time"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
 
 var (
-	user32                         = windows.NewLazySystemDLL("user32.dll")
-	procOpenClipboard              = user32.NewProc("OpenClipboard")
-	procCreateWindowEx             = user32.NewProc("CreateWindowExW")
-	procDestroyWindow              = user32.NewProc("DestroyWindow")
-	procCloseClipboard             = user32.NewProc("CloseClipboard")
-	procEmptyClipboard             = user32.NewProc("EmptyClipboard")
-	procEnumClipboardFormats       = user32.NewProc("EnumClipboardFormats")
-	procGetClipboardData           = user32.NewProc("GetClipboardData")
-	procSetClipboardData           = user32.NewProc("SetClipboardData")
-	procGetClipboardSequenceNumber = user32.NewProc("GetClipboardSequenceNumber")
-	procGetClipboardOwner          = user32.NewProc("GetClipboardOwner")
-	procRegisterClipboardFormat    = user32.NewProc("RegisterClipboardFormatW")
-	procGetClipboardFormatName     = user32.NewProc("GetClipboardFormatNameW")
-	kernel32                       = windows.NewLazySystemDLL("kernel32.dll")
-	procGlobalAlloc                = kernel32.NewProc("GlobalAlloc")
-	procGlobalFree                 = kernel32.NewProc("GlobalFree")
-	procGlobalLock                 = kernel32.NewProc("GlobalLock")
-	procGlobalUnlock               = kernel32.NewProc("GlobalUnlock")
-	procGlobalSize                 = kernel32.NewProc("GlobalSize")
-	procRtlMoveMemory              = kernel32.NewProc("RtlMoveMemory")
+	procOpenClipboard = winapi.User32.NewProc("OpenClipboard")
+
+	procCloseClipboard             = winapi.User32.NewProc("CloseClipboard")
+	procEmptyClipboard             = winapi.User32.NewProc("EmptyClipboard")
+	procEnumClipboardFormats       = winapi.User32.NewProc("EnumClipboardFormats")
+	procGetClipboardData           = winapi.User32.NewProc("GetClipboardData")
+	procSetClipboardData           = winapi.User32.NewProc("SetClipboardData")
+	procGetClipboardSequenceNumber = winapi.User32.NewProc("GetClipboardSequenceNumber")
+	procGetClipboardOwner          = winapi.User32.NewProc("GetClipboardOwner")
+	procRegisterClipboardFormat    = winapi.User32.NewProc("RegisterClipboardFormatW")
+	procGetClipboardFormatName     = winapi.User32.NewProc("GetClipboardFormatNameW")
+
+	procGlobalAlloc   = winapi.Kernel32.NewProc("GlobalAlloc")
+	procGlobalFree    = winapi.Kernel32.NewProc("GlobalFree")
+	procGlobalLock    = winapi.Kernel32.NewProc("GlobalLock")
+	procGlobalUnlock  = winapi.Kernel32.NewProc("GlobalUnlock")
+	procGlobalSize    = winapi.Kernel32.NewProc("GlobalSize")
+	procRtlMoveMemory = winapi.Kernel32.NewProc("RtlMoveMemory")
 )
 
 var (
@@ -102,7 +101,7 @@ func Open(ctx context.Context) (*Clipboard, error) {
 	runtime.LockOSThread()
 	cls, _ := windows.UTF16PtrFromString("STATIC")
 	const hwndMessage = ^uintptr(2) // HWND_MESSAGE (-3)
-	hwnd, _, err := procCreateWindowEx.Call(0, uintptr(unsafe.Pointer(cls)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+	hwnd, _, err := winapi.CreateWindowExW.Call(0, uintptr(unsafe.Pointer(cls)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
 	if hwnd == 0 {
 		runtime.UnlockOSThread()
 		return nil, fmt.Errorf("create clipboard owner window: %w", err)
@@ -114,7 +113,8 @@ func Open(ctx context.Context) (*Clipboard, error) {
 		}
 		select {
 		case <-ctx.Done():
-			procDestroyWindow.Call(hwnd)
+			winapi.DestroyWindow.
+				Call(hwnd)
 			runtime.UnlockOSThread()
 			return nil, ErrBusy
 		case <-time.After(10 * time.Millisecond):
@@ -125,7 +125,8 @@ func Open(ctx context.Context) (*Clipboard, error) {
 // Close closes the clipboard.
 func (c *Clipboard) Close() {
 	procCloseClipboard.Call()
-	procDestroyWindow.Call(c.hwnd)
+	winapi.DestroyWindow.
+		Call(c.hwnd)
 	runtime.UnlockOSThread()
 }
 

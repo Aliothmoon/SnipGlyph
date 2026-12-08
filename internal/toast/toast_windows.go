@@ -20,15 +20,11 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/winapi"
 )
 
 var (
-	user32                           = windows.NewLazySystemDLL("user32.dll")
-	dwmapi                           = windows.NewLazySystemDLL("dwmapi.dll")
-	procUpdateLayeredWindow          = user32.NewProc("UpdateLayeredWindow")
-	procMonitorFromRect              = user32.NewProc("MonitorFromRect")
-	procSetThreadDpiAwarenessContext = user32.NewProc("SetThreadDpiAwarenessContext")
-	procDwmFlush                     = dwmapi.NewProc("DwmFlush")
+	procUpdateLayeredWindow = winapi.User32.NewProc("UpdateLayeredWindow")
 )
 
 const (
@@ -91,7 +87,8 @@ func registerClass() error {
 }
 
 func run(text string, anchor image.Rectangle, dismissed <-chan struct{}) error {
-	procSetThreadDpiAwarenessContext.Call(^uintptr(3)) // per-monitor v2
+	winapi.SetThreadDpiAwarenessContext.
+		Call(^uintptr(3)) // per-monitor v2
 	if err := registerClass(); err != nil {
 		return err
 	}
@@ -102,7 +99,7 @@ func run(text string, anchor image.Rectangle, dismissed <-chan struct{}) error {
 		anchor = image.Rect(int(pt.X), int(pt.Y), int(pt.X)+1, int(pt.Y)+1)
 	}
 	ar := win.RECT{Left: int32(anchor.Min.X), Top: int32(anchor.Min.Y), Right: int32(anchor.Max.X), Bottom: int32(anchor.Max.Y)}
-	hmon, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&ar)), win.MONITOR_DEFAULTTONEAREST)
+	hmon, _, _ := winapi.MonitorFromRect.Call(uintptr(unsafe.Pointer(&ar)), win.MONITOR_DEFAULTTONEAREST)
 	mi := win.MONITORINFO{}
 	mi.CbSize = uint32(unsafe.Sizeof(mi))
 	win.GetMonitorInfo(win.HMONITOR(hmon), &mi)
@@ -192,7 +189,7 @@ func run(text string, anchor image.Rectangle, dismissed <-chan struct{}) error {
 		if hasClock {
 			com.WaitForCompositorClock(nil, 20)
 		} else {
-			r1, _, _ := procDwmFlush.Call()
+			r1, _, _ := winapi.DwmFlush.Call()
 			if int32(r1) < 0 {
 				time.Sleep(16 * time.Millisecond)
 			}

@@ -7,16 +7,13 @@ import (
 	"sync"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
 
 var (
-	user32                = windows.NewLazySystemDLL("user32.dll")
-	procRegisterHotKey    = user32.NewProc("RegisterHotKey")
-	procUnregisterHotKey  = user32.NewProc("UnregisterHotKey")
-	procGetMessageW       = user32.NewProc("GetMessageW")
-	procPeekMessageW      = user32.NewProc("PeekMessageW")
-	procPostThreadMessage = user32.NewProc("PostThreadMessageW")
+	procRegisterHotKey   = winapi.User32.NewProc("RegisterHotKey")
+	procUnregisterHotKey = winapi.User32.NewProc("UnregisterHotKey")
 )
 
 const (
@@ -104,7 +101,8 @@ func (m *Manager) Close() {
 	}
 	m.closed = true
 	m.mu.Unlock()
-	procPostThreadMessage.Call(uintptr(m.threadID), wmStop, 0, 0)
+	winapi.PostThreadMessageW.
+		Call(uintptr(m.threadID), wmStop, 0, 0)
 	<-m.done
 }
 
@@ -117,7 +115,7 @@ func (m *Manager) do(r request) error {
 	r.reply = make(chan error, 1)
 	m.reqs <- r
 	// Enqueue before waking so the loop is guaranteed to see the request.
-	ok, _, err := procPostThreadMessage.Call(uintptr(m.threadID), wmWake, 0, 0)
+	ok, _, err := winapi.PostThreadMessageW.Call(uintptr(m.threadID), wmWake, 0, 0)
 	m.mu.Unlock()
 	if ok == 0 {
 		return fmt.Errorf("hotkey: wake thread: %w", err)
@@ -141,8 +139,10 @@ func (m *Manager) loop(ready chan<- struct{}) {
 
 	m.threadID = windows.GetCurrentThreadId()
 	var mg msg
-	// Force the thread's message queue into existence before anyone posts.
-	procPeekMessageW.Call(uintptr(unsafe.Pointer(&mg)), 0, 0, 0, pmNoRemove)
+	winapi.
+		// Force the thread's message queue into existence before anyone posts.
+		PeekMessageW.
+		Call(uintptr(unsafe.Pointer(&mg)), 0, 0, 0, pmNoRemove)
 	close(ready)
 
 	registered := map[int]bool{}
@@ -154,7 +154,7 @@ func (m *Manager) loop(ready chan<- struct{}) {
 	}()
 
 	for {
-		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&mg)), 0, 0, 0)
+		r, _, _ := winapi.GetMessageW.Call(uintptr(unsafe.Pointer(&mg)), 0, 0, 0)
 		if int32(r) <= 0 { // WM_QUIT or error
 			return
 		}

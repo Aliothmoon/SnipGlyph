@@ -15,53 +15,32 @@ import (
 	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/winapi"
 )
 
 var (
-	procRegisterClassExW      = modUser32.NewProc("RegisterClassExW")
-	procCreateWindowExW       = modUser32.NewProc("CreateWindowExW")
-	procDestroyWindow         = modUser32.NewProc("DestroyWindow")
-	procDefWindowProcW        = modUser32.NewProc("DefWindowProcW")
-	procGetMessageW           = modUser32.NewProc("GetMessageW")
-	procTranslateMessage      = modUser32.NewProc("TranslateMessage")
-	procDispatchMessageW      = modUser32.NewProc("DispatchMessageW")
-	procFindWindowW           = modUser32.NewProc("FindWindowW")
-	procPostMessageW          = modUser32.NewProc("PostMessageW")
-	procPostQuitMessage       = modUser32.NewProc("PostQuitMessage")
-	procGetCurrentThreadId    = modKernel32.NewProc("GetCurrentThreadId")
-	procGetModuleHandleW      = modKernel32.NewProc("GetModuleHandleW")
-	procLoadCursorW           = modUser32.NewProc("LoadCursorW")
-	procLoadImageW            = modUser32.NewProc("LoadImageW")
-	procSetCursor             = modUser32.NewProc("SetCursor")
-	procShowWindow            = modUser32.NewProc("ShowWindow")
-	procSetWindowPos          = modUser32.NewProc("SetWindowPos")
-	procGetWindowRect         = modUser32.NewProc("GetWindowRect")
-	procGetClientRect         = modUser32.NewProc("GetClientRect")
-	procIsZoomed              = modUser32.NewProc("IsZoomed")
-	procIsIconic              = modUser32.NewProc("IsIconic")
-	procIsWindowVisible       = modUser32.NewProc("IsWindowVisible")
-	procBeginPaint            = modUser32.NewProc("BeginPaint")
-	procEndPaint              = modUser32.NewProc("EndPaint")
-	procValidateRect          = modUser32.NewProc("ValidateRect")
-	procSetCapture            = modUser32.NewProc("SetCapture")
-	procReleaseCapture        = modUser32.NewProc("ReleaseCapture")
-	procTrackMouseEvent       = modUser32.NewProc("TrackMouseEvent")
-	procScreenToClient        = modUser32.NewProc("ScreenToClient")
-	procClientToScreen        = modUser32.NewProc("ClientToScreen")
-	procGetFocus               = modUser32.NewProc("GetFocus")
-	procSetFocus               = modUser32.NewProc("SetFocus")
-	procGetKeyState           = modUser32.NewProc("GetKeyState")
-	procSendMessageW          = modUser32.NewProc("SendMessageW")
-	procReleaseCaptureAndDrag = modUser32.NewProc("ReleaseCapture")
-	modOle32                  = windows.NewLazySystemDLL("ole32.dll")
-	procCoInitializeEx        = modOle32.NewProc("CoInitializeEx")
-	procCoUninitialize        = modOle32.NewProc("CoUninitialize")
+	procFindWindowW = winapi.User32.NewProc("FindWindowW")
+
+	procLoadImageW = winapi.User32.NewProc("LoadImageW")
+
+	procGetClientRect = winapi.User32.NewProc("GetClientRect")
+
+	procValidateRect = winapi.User32.NewProc("ValidateRect")
+	procSetCapture   = winapi.User32.NewProc("SetCapture")
+
+	procTrackMouseEvent = winapi.User32.NewProc("TrackMouseEvent")
+
+	procClientToScreen = winapi.User32.NewProc("ClientToScreen")
+	procGetFocus       = winapi.User32.NewProc("GetFocus")
+	procSetFocus       = winapi.User32.NewProc("SetFocus")
+
+	procSendMessageW = winapi.User32.NewProc("SendMessageW")
 )
 
 const (
-	wmApp        = 0x8000
-	wmAppPost    = wmApp + 1
-	wmAppFrame   = wmApp + 2
+	wmApp             = 0x8000
+	wmAppPost         = wmApp + 1
+	wmAppFrame        = wmApp + 2
 	wmAppExit         = wmApp + 3
 	wmAppTray         = wmApp + 4
 	wmAppShowExisting = wmApp + 5
@@ -185,14 +164,14 @@ const (
 )
 
 func moduleHandle() uintptr {
-	h, _, _ := procGetModuleHandleW.Call(0)
+	h, _, _ := winapi.GetModuleHandleW.Call(0)
 	return h
 }
 
 func registerClasses() error {
 	hostClassOnce.Do(func() {
 		name, _ := windows.UTF16PtrFromString(hostWindowClass)
-		cursor, _, _ := procLoadCursorW.Call(0, 32512) // IDC_ARROW
+		cursor, _, _ := winapi.LoadCursorW.Call(0, 32512) // IDC_ARROW
 		icon := loadAppIcon()
 		wc := wndClassExW{
 			Size:       uint32(unsafe.Sizeof(wndClassExW{})),
@@ -205,7 +184,7 @@ func registerClasses() error {
 			Background: 0, // NULL brush: never let GDI flash white
 			ClassName:  name,
 		}
-		if r1, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r1 == 0 {
+		if r1, _, err := winapi.RegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r1 == 0 {
 			hostClassErr = fmt.Errorf("RegisterClassExW(%s): %w", hostWindowClass, err)
 		}
 	})
@@ -220,7 +199,7 @@ func registerClasses() error {
 			Instance:  moduleHandle(),
 			ClassName: name,
 		}
-		if r1, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r1 == 0 {
+		if r1, _, err := winapi.RegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r1 == 0 {
 			msgClassErr = fmt.Errorf("RegisterClassExW(%s): %w", msgWindowClass, err)
 		}
 	})
@@ -252,7 +231,8 @@ func Init() error {
 	// Initialize STA COM on the UI thread (required by Windows 11 ComCtl v6
 	// Shell_NotifyIconW, ShellExecuteW, and shell integration APIs).
 	const coinitApartmentThreaded = 0x2
-	procCoInitializeEx.Call(0, coinitApartmentThreaded)
+	winapi.CoInitializeEx.
+		Call(0, coinitApartmentThreaded)
 	EnablePerMonitorDPIv2()
 
 	if err := registerClasses(); err != nil {
@@ -266,7 +246,7 @@ func Init() error {
 	name, _ := windows.UTF16PtrFromString(msgWindowClass)
 	// Top-level hidden helper window (not HWND_MESSAGE) so it receives
 	// broadcast WM_SETTINGCHANGE / WM_DWMCOLORIZATIONCOLORCHANGED / TaskbarCreated.
-	hwnd, _, lastErr := procCreateWindowExW.Call(
+	hwnd, _, lastErr := winapi.CreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(name)),
 		0,
@@ -279,7 +259,7 @@ func Init() error {
 		return fmt.Errorf("create msg host window: %w", lastErr)
 	}
 
-	tid, _, _ := procGetCurrentThreadId.Call()
+	tid, _, _ := winapi.GetCurrentThreadId.Call()
 	ctx, cancel := context.WithCancel(context.Background())
 
 	rt.mu.Lock()
@@ -295,7 +275,8 @@ func Init() error {
 
 	clk, err := NewFrameClock(func() {
 		if rt.framePending.CompareAndSwap(false, true) {
-			procPostMessageW.Call(hwnd, wmAppFrame, 0, 0)
+			winapi.PostMessageW.
+				Call(hwnd, wmAppFrame, 0, 0)
 		}
 	})
 	if err != nil {
@@ -328,12 +309,14 @@ func Shutdown() {
 		clk.Close()
 	}
 	if hwnd != 0 {
-		procDestroyWindow.Call(hwnd)
+		winapi.DestroyWindow.
+			Call(hwnd)
 	}
 	if dev != nil {
 		dev.Close()
 	}
-	procCoUninitialize.Call()
+	winapi.CoUninitialize.
+		Call()
 	runtime.UnlockOSThread()
 }
 
@@ -341,12 +324,14 @@ func Shutdown() {
 func Run() {
 	var m msgW
 	for {
-		r1, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		r1, _, _ := winapi.GetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(r1) <= 0 {
 			break
 		}
-		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
-		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		winapi.TranslateMessage.
+			Call(uintptr(unsafe.Pointer(&m)))
+		winapi.DispatchMessageW.
+			Call(uintptr(unsafe.Pointer(&m)))
 	}
 }
 
@@ -360,7 +345,8 @@ func Exit(code int) {
 		cancel()
 	}
 	if hwnd != 0 {
-		procPostMessageW.Call(hwnd, wmAppExit, uintptr(code), 0)
+		winapi.PostMessageW.
+			Call(hwnd, wmAppExit, uintptr(code), 0)
 	}
 }
 
@@ -393,8 +379,9 @@ func SignalExistingInstance() bool {
 		return false
 	}
 	const asfwAny = ^uintptr(0)
-	procAllowSetForegroundWindow.Call(asfwAny)
-	r1, _, _ := procPostMessageW.Call(hwnd, wmAppShowExisting, 0, 0)
+	winapi.AllowSetForegroundWindow.
+		Call(asfwAny)
+	r1, _, _ := winapi.PostMessageW.Call(hwnd, wmAppShowExisting, 0, 0)
 	return r1 != 0
 }
 
@@ -424,7 +411,7 @@ func RegisterMsgHook(msg uint32, fn func(hwnd, wp, lp uintptr) uintptr) {
 
 // IsUIThread reports whether the caller is running on the Win32 UI thread.
 func IsUIThread() bool {
-	tid, _, _ := procGetCurrentThreadId.Call()
+	tid, _, _ := winapi.GetCurrentThreadId.Call()
 	rt.mu.Lock()
 	uiTid := rt.uiThreadID
 	rt.mu.Unlock()
@@ -446,7 +433,8 @@ func Post(f func()) {
 	rt.queue = append(rt.queue, f)
 	rt.mu.Unlock()
 	if needSignal {
-		procPostMessageW.Call(hwnd, wmAppPost, 0, 0)
+		winapi.PostMessageW.
+			Call(hwnd, wmAppPost, 0, 0)
 	}
 }
 
@@ -593,7 +581,8 @@ func msgWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		handleFrameTick()
 		return 0
 	case wmAppExit:
-		procPostQuitMessage.Call(wp)
+		winapi.PostQuitMessage.
+			Call(wp)
 		return 0
 	case wmSettingChange, wmDwmColorizationColorChanged:
 		notifySystemThemeChange()
@@ -606,6 +595,6 @@ func msgWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return hook(hwnd, wp, lp)
 		}
 	}
-	r1, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
+	r1, _, _ := winapi.DefWindowProcW.Call(hwnd, msg, wp, lp)
 	return r1
 }

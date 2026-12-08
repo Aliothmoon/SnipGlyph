@@ -23,6 +23,7 @@ import (
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/winapi"
 )
 
 const (
@@ -53,25 +54,25 @@ const (
 	iconBig         = 1
 	iconSmall2      = 2
 
-	gaRoot            = 2
-	gwlExStyle  uintptr = ^uintptr(19) // -20
-	gwlStyle    uintptr = ^uintptr(15) // -16
-	gclpHIcon   uintptr = ^uintptr(13) // -14
-	gclpHIconSm uintptr = ^uintptr(33) // -34
-	wsChild           = 0x40000000
-	wsExToolWindow    = 0x00000080
-	wsExAppWindow     = 0x00040000
-	swpNoSize         = 0x0001
-	swpNoMove         = 0x0002
-	swpNoZOrder       = 0x0004
-	swpNoActivate     = 0x0010
-	swpFrameChanged   = 0x0020
-	hwndBottom        = 1
-	swHide            = 0
-	swShow            = 5
-	swShowMaximized   = 3
-	swRestore         = 9
-	swShowNoActivate  = 4
+	gaRoot                   = 2
+	gwlExStyle       uintptr = ^uintptr(19) // -20
+	gwlStyle         uintptr = ^uintptr(15) // -16
+	gclpHIcon        uintptr = ^uintptr(13) // -14
+	gclpHIconSm      uintptr = ^uintptr(33) // -34
+	wsChild                  = 0x40000000
+	wsExToolWindow           = 0x00000080
+	wsExAppWindow            = 0x00040000
+	swpNoSize                = 0x0001
+	swpNoMove                = 0x0002
+	swpNoZOrder              = 0x0004
+	swpNoActivate            = 0x0010
+	swpFrameChanged          = 0x0020
+	hwndBottom               = 1
+	swHide                   = 0
+	swShow                   = 5
+	swShowMaximized          = 3
+	swRestore                = 9
+	swShowNoActivate         = 4
 
 	smXVirtualScreen  = 76
 	smYVirtualScreen  = 77
@@ -93,51 +94,22 @@ const (
 )
 
 var (
-	user32                     = windows.NewLazySystemDLL("user32.dll")
-	shell32                    = windows.NewLazySystemDLL("shell32.dll")
-	kernel32                   = windows.NewLazySystemDLL("kernel32.dll")
-	gdi32                      = windows.NewLazySystemDLL("gdi32.dll")
-	ole32                      = windows.NewLazySystemDLL("ole32.dll")
-	dwmapi                     = windows.NewLazySystemDLL("dwmapi.dll")
-	procGetForegroundWindow    = user32.NewProc("GetForegroundWindow")
-	procGetAncestor            = user32.NewProc("GetAncestor")
-	procIsWindow               = user32.NewProc("IsWindow")
-	procIsWindowVisible        = user32.NewProc("IsWindowVisible")
-	procIsIconic               = user32.NewProc("IsIconic")
-	procIsZoomed               = user32.NewProc("IsZoomed")
-	procShowWindow             = user32.NewProc("ShowWindow")
-	procSetForegroundWindow    = user32.NewProc("SetForegroundWindow")
-	procAllowSetForegroundWin  = user32.NewProc("AllowSetForegroundWindow")
-	procGetWindowTextW         = user32.NewProc("GetWindowTextW")
-	procGetClassNameW          = user32.NewProc("GetClassNameW")
-	procGetWindowThreadPID     = user32.NewProc("GetWindowThreadProcessId")
-	procGetWindowLongPtrW      = user32.NewProc("GetWindowLongPtrW")
-	procSetWindowLongPtrW      = user32.NewProc("SetWindowLongPtrW")
-	procGetClassLongPtrW       = user32.NewProc("GetClassLongPtrW")
-	procGetWindowRect          = user32.NewProc("GetWindowRect")
-	procGetWindowPlacement     = user32.NewProc("GetWindowPlacement")
-	procSetWindowPlacement     = user32.NewProc("SetWindowPlacement")
-	procSetWindowPos           = user32.NewProc("SetWindowPos")
-	procGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
-	procSendMessageTimeoutW    = user32.NewProc("SendMessageTimeoutW")
-	procPostMessageW           = user32.NewProc("PostMessageW")
-	procFindWindowExW          = user32.NewProc("FindWindowExW")
-	procLoadIconW              = user32.NewProc("LoadIconW")
-	procDestroyIcon            = user32.NewProc("DestroyIcon")
-	procGetIconInfo            = user32.NewProc("GetIconInfo")
-	procPrintWindow            = user32.NewProc("PrintWindow")
-	procShellNotifyIconW       = shell32.NewProc("Shell_NotifyIconW")
-	procSHGetFileInfoW         = shell32.NewProc("SHGetFileInfoW")
-	procGetTickCount64         = kernel32.NewProc("GetTickCount64")
-	procGetObjectW             = gdi32.NewProc("GetObjectW")
-	procGetDIBits              = gdi32.NewProc("GetDIBits")
-	procDeleteObject           = gdi32.NewProc("DeleteObject")
-	procCoInitializeEx         = ole32.NewProc("CoInitializeEx")
-	procCoCreateInstance       = ole32.NewProc("CoCreateInstance")
-	procDwmRegisterThumbnail   = dwmapi.NewProc("DwmRegisterThumbnail")
-	procDwmUnregisterThumbnail = dwmapi.NewProc("DwmUnregisterThumbnail")
-	procDwmUpdateThumbProps    = dwmapi.NewProc("DwmUpdateThumbnailProperties")
-	procDwmQueryThumbSrcSize   = dwmapi.NewProc("DwmQueryThumbnailSourceSize")
+	procGetClassLongPtrW = winapi.User32.NewProc("GetClassLongPtrW")
+
+	procGetWindowPlacement = winapi.User32.NewProc("GetWindowPlacement")
+	procSetWindowPlacement = winapi.User32.NewProc("SetWindowPlacement")
+
+	procGetSystemMetrics    = winapi.User32.NewProc("GetSystemMetrics")
+	procSendMessageTimeoutW = winapi.User32.NewProc("SendMessageTimeoutW")
+
+	procFindWindowExW = winapi.User32.NewProc("FindWindowExW")
+	procLoadIconW     = winapi.User32.NewProc("LoadIconW")
+	procDestroyIcon   = winapi.User32.NewProc("DestroyIcon")
+
+	procSHGetFileInfoW = winapi.Shell32.NewProc("SHGetFileInfoW")
+	procGetTickCount64 = winapi.Kernel32.NewProc("GetTickCount64")
+	procGetObjectW     = winapi.Gdi32.NewProc("GetObjectW")
+	procGetDIBits      = winapi.Gdi32.NewProc("GetDIBits")
 )
 
 var (
@@ -343,15 +315,22 @@ func (m *Manager) convertEntryToLive(e *managedEntry) bool {
 
 	// Apply tool-window style and park off-screen BEFORE showing so the window never flashes on screen.
 	newEx := (e.origExStyle | wsExToolWindow) &^ wsExAppWindow
-	procSetWindowLongPtrW.Call(hwnd, gwlExStyle, newEx)
+	winapi.SetWindowLongPtrW.
+		Call(hwnd, gwlExStyle, newEx)
 	if e.wasMaximized {
-		// Clear WS_MAXIMIZE while hidden so SetWindowPos places it cleanly off-screen.
-		procShowWindow.Call(hwnd, swShowNoActivate)
-		procShowWindow.Call(hwnd, swRestore)
-		procSetWindowPos.Call(hwnd, hwndBottom, uintptr(int32(parkX)), uintptr(int32(parkY)), uintptr(w), uintptr(h), swpNoActivate|swpFrameChanged)
+		winapi.
+			// Clear WS_MAXIMIZE while hidden so SetWindowPos places it cleanly off-screen.
+			ShowWindow.
+			Call(hwnd, swShowNoActivate)
+		winapi.ShowWindow.
+			Call(hwnd, swRestore)
+		winapi.SetWindowPos.
+			Call(hwnd, hwndBottom, uintptr(int32(parkX)), uintptr(int32(parkY)), uintptr(w), uintptr(h), swpNoActivate|swpFrameChanged)
 	} else {
-		procSetWindowPos.Call(hwnd, hwndBottom, uintptr(int32(parkX)), uintptr(int32(parkY)), uintptr(w), uintptr(h), swpNoActivate|swpFrameChanged)
-		procShowWindow.Call(hwnd, swShowNoActivate)
+		winapi.SetWindowPos.
+			Call(hwnd, hwndBottom, uintptr(int32(parkX)), uintptr(int32(parkY)), uintptr(w), uintptr(h), swpNoActivate|swpFrameChanged)
+		winapi.ShowWindow.
+			Call(hwnd, swShowNoActivate)
 	}
 	m.taskbarDeleteTab(hwnd)
 	m.mu.Lock()
@@ -359,10 +338,13 @@ func (m *Manager) convertEntryToLive(e *managedEntry) bool {
 	m.mu.Unlock()
 
 	var after win.RECT
-	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&after)))
+	winapi.GetWindowRect.
+		Call(hwnd, uintptr(unsafe.Pointer(&after)))
 	if RectOverlapsVirtualScreen(int(after.Left), int(after.Top), int(after.Right), int(after.Bottom), vLeft, vTop, vWidth, vHeight) {
-		procShowWindow.Call(hwnd, swHide)
-		procSetWindowLongPtrW.Call(hwnd, gwlExStyle, e.origExStyle)
+		winapi.ShowWindow.
+			Call(hwnd, swHide)
+		winapi.SetWindowLongPtrW.
+			Call(hwnd, gwlExStyle, e.origExStyle)
 		return false
 	}
 	m.mu.Lock()
@@ -375,12 +357,16 @@ func (m *Manager) convertEntryToLive(e *managedEntry) bool {
 func (m *Manager) convertEntryToClassic(e *managedEntry) {
 	hwnd := e.info.HWND
 	snap := capturePreHideSnapshot(hwnd)
-	// Restore coordinates back to original rect before hiding so restoring later is exact.
-	procShowWindow.Call(hwnd, swHide)
-	procSetWindowLongPtrW.Call(hwnd, gwlExStyle, e.origExStyle)
+	winapi.
+		// Restore coordinates back to original rect before hiding so restoring later is exact.
+		ShowWindow.
+		Call(hwnd, swHide)
+	winapi.SetWindowLongPtrW.
+		Call(hwnd, gwlExStyle, e.origExStyle)
 	w := max(100, int(e.normalRect.Right-e.normalRect.Left))
 	h := max(80, int(e.normalRect.Bottom-e.normalRect.Top))
-	procSetWindowPos.Call(hwnd, 0, uintptr(e.normalRect.Left), uintptr(e.normalRect.Top), uintptr(w), uintptr(h), swpNoZOrder|swpNoActivate|swpFrameChanged)
+	winapi.SetWindowPos.
+		Call(hwnd, 0, uintptr(e.normalRect.Left), uintptr(e.normalRect.Top), uintptr(w), uintptr(h), swpNoZOrder|swpNoActivate|swpFrameChanged)
 	m.mu.Lock()
 	if snap != nil {
 		e.info.Snapshot = snap
@@ -412,7 +398,7 @@ func (m *Manager) Count() int {
 func (m *Manager) MinimizeForeground() error {
 	var retErr error
 	host.Do(func() {
-		fg, _, _ := procGetForegroundWindow.Call()
+		fg, _, _ := winapi.GetForegroundWindow.Call()
 		if fg == 0 {
 			retErr = ErrNoForegroundWindow
 			return
@@ -424,7 +410,7 @@ func (m *Manager) MinimizeForeground() error {
 
 func (m *Manager) minimizeHWNDOnUI(rawHWND uintptr) error {
 	hwnd := rawHWND
-	if root, _, _ := procGetAncestor.Call(rawHWND, gaRoot); root != 0 {
+	if root, _, _ := winapi.GetAncestor.Call(rawHWND, gaRoot); root != 0 {
 		hwnd = root
 	}
 	if hwnd == 0 || !isWindowAlive(hwnd) || !isWindowVisible(hwnd) {
@@ -449,7 +435,7 @@ func (m *Manager) minimizeHWNDOnUI(rawHWND uintptr) error {
 	wantLive := m.livePreview
 	m.mu.Unlock()
 
-	style, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyle)
+	style, _, _ := winapi.GetWindowLongPtrW.Call(hwnd, gwlStyle)
 	if style&wsChild != 0 {
 		return ErrUnsupportedWindow
 	}
@@ -461,7 +447,8 @@ func (m *Manager) minimizeHWNDOnUI(rawHWND uintptr) error {
 	}
 
 	var origRect win.RECT
-	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&origRect)))
+	winapi.GetWindowRect.
+		Call(hwnd, uintptr(unsafe.Pointer(&origRect)))
 	origW := int(origRect.Right - origRect.Left)
 	origH := int(origRect.Bottom - origRect.Top)
 	if origW <= 0 || origH <= 0 {
@@ -475,9 +462,9 @@ func (m *Manager) minimizeHWNDOnUI(rawHWND uintptr) error {
 	if normalRect.Right-normalRect.Left <= 0 || normalRect.Bottom-normalRect.Top <= 0 {
 		normalRect = origRect
 	}
-	wasZoomed, _, _ := procIsZoomed.Call(hwnd)
-	wasIconic, _, _ := procIsIconic.Call(hwnd)
-	origExStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+	wasZoomed, _, _ := winapi.IsZoomed.Call(hwnd)
+	wasIconic, _, _ := winapi.IsIconic.Call(hwnd)
+	origExStyle, _, _ := winapi.GetWindowLongPtrW.Call(hwnd, gwlExStyle)
 
 	title := windowTitle(hwnd)
 	if strings.TrimSpace(title) == "" {
@@ -502,33 +489,42 @@ func (m *Manager) minimizeHWNDOnUI(rawHWND uintptr) error {
 		parkX, parkY = int32(px), int32(py)
 
 		if wasZoomed != 0 {
-			// Restore from WS_MAXIMIZE so SetWindowPos can park off-screen cleanly without clipping to monitor workarea.
-			procShowWindow.Call(hwnd, swRestore)
+			winapi.
+				// Restore from WS_MAXIMIZE so SetWindowPos can park off-screen cleanly without clipping to monitor workarea.
+				ShowWindow.
+				Call(hwnd, swRestore)
 		}
 		newEx := (origExStyle | wsExToolWindow) &^ wsExAppWindow
-		procSetWindowLongPtrW.Call(hwnd, gwlExStyle, newEx)
+		winapi.SetWindowLongPtrW.
+			Call(hwnd, gwlExStyle, newEx)
 		m.taskbarDeleteTab(hwnd)
-		procSetWindowPos.Call(hwnd, hwndBottom, uintptr(parkX), uintptr(parkY), uintptr(origW), uintptr(origH), swpNoActivate|swpFrameChanged)
+		winapi.SetWindowPos.
+			Call(hwnd, hwndBottom, uintptr(parkX), uintptr(parkY), uintptr(origW), uintptr(origH), swpNoActivate|swpFrameChanged)
 
 		// Verify UIPI / permission: did the window actually move off the visible virtual screen?
 		var after win.RECT
-		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&after)))
+		winapi.GetWindowRect.
+			Call(hwnd, uintptr(unsafe.Pointer(&after)))
 		if !RectOverlapsVirtualScreen(int(after.Left), int(after.Top), int(after.Right), int(after.Bottom), vLeft, vTop, vWidth, vHeight) {
 			actualMode = ModeLiveKeep
 			tabDeleted = true
 		} else {
-			// Target refused off-screen move (e.g. elevated UIPI window or custom clamp). Roll back style and try classic SW_HIDE.
-			procSetWindowLongPtrW.Call(hwnd, gwlExStyle, origExStyle)
+			winapi.
+				// Target refused off-screen move (e.g. elevated UIPI window or custom clamp). Roll back style and try classic SW_HIDE.
+				SetWindowLongPtrW.
+				Call(hwnd, gwlExStyle, origExStyle)
 			m.taskbarAddTab(hwnd)
 			if wasZoomed != 0 {
-				procShowWindow.Call(hwnd, swShowMaximized)
+				winapi.ShowWindow.
+					Call(hwnd, swShowMaximized)
 			}
 			useLive = false
 		}
 	}
 
 	if !useLive {
-		procShowWindow.Call(hwnd, swHide)
+		winapi.ShowWindow.
+			Call(hwnd, swHide)
 		if isWindowVisible(hwnd) {
 			if ownedIcon && hicon != 0 {
 				procDestroyIcon.Call(hicon)
@@ -637,8 +633,10 @@ func (m *Manager) restoreOnUI(id uint32, focus bool) bool {
 	if isWindowAlive(e.info.HWND) {
 		m.restoreRawWindow(e.info.HWND, e.info.PID, e.info.Mode, e.origExStyle, e.origRect, e.normalRect, e.wasMaximized, e.wasIconic, e.tabDeleted)
 		if focus {
-			procAllowSetForegroundWin.Call(uintptr(e.info.PID))
-			procSetForegroundWindow.Call(e.info.HWND)
+			winapi.AllowSetForegroundWindow.
+				Call(uintptr(e.info.PID))
+			winapi.SetForegroundWindow.
+				Call(e.info.HWND)
 		}
 	}
 	slog.Info("window restored from tray", "title", e.info.Title, "process", e.info.ProcessName)
@@ -707,7 +705,8 @@ func (m *Manager) CloseWindow(id uint32) bool {
 		if isWindowAlive(e.info.HWND) {
 			// Restore normal coordinates first in case the app displays a "Save changes?" prompt on WM_CLOSE!
 			m.restoreRawWindow(e.info.HWND, e.info.PID, e.info.Mode, e.origExStyle, e.origRect, e.normalRect, e.wasMaximized, e.wasIconic, e.tabDeleted)
-			procPostMessageW.Call(e.info.HWND, wmClose, 0, 0)
+			winapi.PostMessageW.
+				Call(e.info.HWND, wmClose, 0, 0)
 		}
 		ok = true
 		m.notifyChange()
@@ -798,29 +797,38 @@ func (m *Manager) Dispose() {
 
 func (m *Manager) restoreRawWindow(hwnd uintptr, pid uint32, mode HideMode, origExStyle uintptr, origRect, normalRect win.RECT, wasMaximized, wasIconic, tabDeleted bool) {
 	if mode == ModeLiveKeep {
-		procSetWindowLongPtrW.Call(hwnd, gwlExStyle, origExStyle)
+		winapi.SetWindowLongPtrW.
+			Call(hwnd, gwlExStyle, origExStyle)
 		if wasMaximized {
 			nw := max(200, int(normalRect.Right-normalRect.Left))
 			nh := max(150, int(normalRect.Bottom-normalRect.Top))
-			procSetWindowPos.Call(hwnd, 0, uintptr(normalRect.Left), uintptr(normalRect.Top), uintptr(nw), uintptr(nh), swpNoZOrder|swpFrameChanged)
-			procShowWindow.Call(hwnd, swShowMaximized)
+			winapi.SetWindowPos.
+				Call(hwnd, 0, uintptr(normalRect.Left), uintptr(normalRect.Top), uintptr(nw), uintptr(nh), swpNoZOrder|swpFrameChanged)
+			winapi.ShowWindow.
+				Call(hwnd, swShowMaximized)
 		} else {
 			ow := max(100, int(origRect.Right-origRect.Left))
 			oh := max(80, int(origRect.Bottom-origRect.Top))
-			procSetWindowPos.Call(hwnd, 0, uintptr(origRect.Left), uintptr(origRect.Top), uintptr(ow), uintptr(oh), swpNoZOrder|swpFrameChanged)
-			procShowWindow.Call(hwnd, swShow)
+			winapi.SetWindowPos.
+				Call(hwnd, 0, uintptr(origRect.Left), uintptr(origRect.Top), uintptr(ow), uintptr(oh), swpNoZOrder|swpFrameChanged)
+			winapi.ShowWindow.
+				Call(hwnd, swShow)
 		}
 		m.taskbarAddTab(hwnd)
 		return
 	}
 	switch {
 	case wasIconic:
-		procShowWindow.Call(hwnd, swRestore)
+		winapi.ShowWindow.
+			Call(hwnd, swRestore)
 	case wasMaximized:
-		// A live→classic conversion un-maximized the window while parking it.
-		procShowWindow.Call(hwnd, swShowMaximized)
+		winapi.
+			// A live→classic conversion un-maximized the window while parking it.
+			ShowWindow.
+			Call(hwnd, swShowMaximized)
 	default:
-		procShowWindow.Call(hwnd, swShow)
+		winapi.ShowWindow.
+			Call(hwnd, swShow)
 	}
 	if tabDeleted {
 		// Entry was converted from live mode (or a live attempt failed after DeleteTab):
@@ -946,10 +954,13 @@ func (m *Manager) pollManagedWindows() {
 		}
 		if e.info.Mode == ModeLiveKeep {
 			var curR win.RECT
-			procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&curR)))
+			winapi.GetWindowRect.
+				Call(hwnd, uintptr(unsafe.Pointer(&curR)))
 			if RectOverlapsVirtualScreen(int(curR.Left), int(curR.Top), int(curR.Right), int(curR.Bottom), vLeft, vTop, vWidth, vHeight) {
-				// Target window moved itself back onto a visible monitor! Restore its taskbar presence cleanly.
-				procSetWindowLongPtrW.Call(hwnd, gwlExStyle, e.origExStyle)
+				winapi.
+					// Target window moved itself back onto a visible monitor! Restore its taskbar presence cleanly.
+					SetWindowLongPtrW.
+					Call(hwnd, gwlExStyle, e.origExStyle)
 				m.taskbarAddTab(hwnd)
 				removed = append(removed, e)
 				changed = true
@@ -960,7 +971,8 @@ func (m *Manager) pollManagedWindows() {
 		if newTitle := windowTitle(hwnd); newTitle != "" && newTitle != e.info.Title {
 			e.info.Title = newTitle
 			copyUTF16(e.nid.SzTip[:], formatTrayTooltip(newTitle, e.info.ProcessName))
-			procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&e.nid)))
+			winapi.Shell_NotifyIconW.
+				Call(nimModify, uintptr(unsafe.Pointer(&e.nid)))
 			changed = true
 		}
 		kept = append(kept, e)
@@ -999,12 +1011,14 @@ func (m *Manager) recheckParkedAfterDisplayChange() {
 			continue
 		}
 		var curR win.RECT
-		procGetWindowRect.Call(e.info.HWND, uintptr(unsafe.Pointer(&curR)))
+		winapi.GetWindowRect.
+			Call(e.info.HWND, uintptr(unsafe.Pointer(&curR)))
 		if RectOverlapsVirtualScreen(int(curR.Left), int(curR.Top), int(curR.Right), int(curR.Bottom), vLeft, vTop, vWidth, vHeight) {
 			w := max(100, int(curR.Right-curR.Left))
 			h := max(80, int(curR.Bottom-curR.Top))
 			px, py := ComputeParkPosition(vLeft, vTop, vWidth, vHeight, w, h)
-			procSetWindowPos.Call(e.info.HWND, hwndBottom, uintptr(int32(px)), uintptr(int32(py)), 0, 0, swpNoSize|swpNoActivate)
+			winapi.SetWindowPos.
+				Call(e.info.HWND, hwndBottom, uintptr(int32(px)), uintptr(int32(py)), 0, 0, swpNoSize|swpNoActivate)
 			e.parkX, e.parkY = int32(px), int32(py)
 		}
 	}
@@ -1070,9 +1084,10 @@ func (m *Manager) ensureTaskbarList() *taskbarListCOM {
 	if m.taskbarObj != nil {
 		return m.taskbarObj
 	}
-	procCoInitializeEx.Call(0, coinitApartmentThreaded)
+	winapi.CoInitializeEx.
+		Call(0, coinitApartmentThreaded)
 	var obj *taskbarListCOM
-	hr, _, _ := procCoCreateInstance.Call(
+	hr, _, _ := winapi.CoCreateInstance.Call(
 		uintptr(unsafe.Pointer(&clsidTaskbarList)),
 		0,
 		clsctxInprocServer,
@@ -1133,7 +1148,7 @@ func (lp *LivePreview) Update(dstHWND, srcHWND uintptr, left, top, right, bottom
 	if lp.thumb == 0 || lp.dstHWND != dstHWND || lp.srcHWND != srcHWND {
 		lp.Close()
 		var th uintptr
-		hr, _, _ := procDwmRegisterThumbnail.Call(dstHWND, srcHWND, uintptr(unsafe.Pointer(&th)))
+		hr, _, _ := winapi.DwmRegisterThumbnail.Call(dstHWND, srcHWND, uintptr(unsafe.Pointer(&th)))
 		if int32(hr) < 0 || th == 0 {
 			return false
 		}
@@ -1151,7 +1166,7 @@ func (lp *LivePreview) Update(dstHWND, srcHWND uintptr, left, top, right, bottom
 		opacity:       255,
 		fVisible:      vis,
 	}
-	hr, _, _ := procDwmUpdateThumbProps.Call(lp.thumb, uintptr(unsafe.Pointer(&props)))
+	hr, _, _ := winapi.DwmUpdateThumbnailProperties.Call(lp.thumb, uintptr(unsafe.Pointer(&props)))
 	lp.visible = visible && int32(hr) >= 0
 	return lp.visible
 }
@@ -1162,7 +1177,7 @@ func (lp *LivePreview) SourceSize() (int, int, bool) {
 		return 0, 0, false
 	}
 	var sz winSize
-	hr, _, _ := procDwmQueryThumbSrcSize.Call(lp.thumb, uintptr(unsafe.Pointer(&sz)))
+	hr, _, _ := winapi.DwmQueryThumbnailSourceSize.Call(lp.thumb, uintptr(unsafe.Pointer(&sz)))
 	if int32(hr) < 0 || sz.CX <= 0 || sz.CY <= 0 {
 		return 0, 0, false
 	}
@@ -1178,14 +1193,16 @@ func (lp *LivePreview) Hide() {
 		dwFlags:  dwmTnpVisible,
 		fVisible: 0,
 	}
-	procDwmUpdateThumbProps.Call(lp.thumb, uintptr(unsafe.Pointer(&props)))
+	winapi.DwmUpdateThumbnailProperties.
+		Call(lp.thumb, uintptr(unsafe.Pointer(&props)))
 	lp.visible = false
 }
 
 // Close unregisters the DWM thumbnail handle cleanly.
 func (lp *LivePreview) Close() {
 	if lp.thumb != 0 {
-		procDwmUnregisterThumbnail.Call(lp.thumb)
+		winapi.DwmUnregisterThumbnail.
+			Call(lp.thumb)
 		lp.thumb = 0
 	}
 	lp.dstHWND = 0
@@ -1196,24 +1213,25 @@ func (lp *LivePreview) Close() {
 // ---------- Win32 Utility Functions ----------
 
 func isWindowAlive(hwnd uintptr) bool {
-	r, _, _ := procIsWindow.Call(hwnd)
+	r, _, _ := winapi.IsWindow.Call(hwnd)
 	return r != 0
 }
 
 func isWindowVisible(hwnd uintptr) bool {
-	r, _, _ := procIsWindowVisible.Call(hwnd)
+	r, _, _ := winapi.IsWindowVisible.Call(hwnd)
 	return r != 0
 }
 
 func windowPID(hwnd uintptr) uint32 {
 	var pid uint32
-	procGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	winapi.GetWindowThreadProcessId.
+		Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 	return pid
 }
 
 func windowTitle(hwnd uintptr) string {
 	var buf [256]uint16
-	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	n, _, _ := winapi.GetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if n == 0 {
 		return ""
 	}
@@ -1222,7 +1240,7 @@ func windowTitle(hwnd uintptr) string {
 
 func windowClassName(hwnd uintptr) string {
 	var buf [128]uint16
-	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	n, _, _ := winapi.GetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if n == 0 {
 		return ""
 	}
@@ -1324,15 +1342,15 @@ func hiconToNRGBA(hicon uintptr) *image.NRGBA {
 		return nil
 	}
 	var ii iconInfo
-	ok, _, _ := procGetIconInfo.Call(hicon, uintptr(unsafe.Pointer(&ii)))
+	ok, _, _ := winapi.GetIconInfo.Call(hicon, uintptr(unsafe.Pointer(&ii)))
 	if ok == 0 {
 		return nil
 	}
 	if ii.HbmColor != 0 {
-		defer procDeleteObject.Call(ii.HbmColor)
+		defer winapi.DeleteObject.Call(ii.HbmColor)
 	}
 	if ii.HbmMask != 0 {
-		defer procDeleteObject.Call(ii.HbmMask)
+		defer winapi.DeleteObject.Call(ii.HbmMask)
 	}
 	if ii.HbmColor == 0 {
 		return nil
@@ -1397,7 +1415,8 @@ func hiconToNRGBA(hicon uintptr) *image.NRGBA {
 
 func capturePreHideSnapshot(hwnd uintptr) *image.NRGBA {
 	var wr win.RECT
-	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+	winapi.GetWindowRect.
+		Call(hwnd, uintptr(unsafe.Pointer(&wr)))
 	ww, wh := int(wr.Right-wr.Left), int(wr.Bottom-wr.Top)
 	if ww <= 4 || wh <= 4 || ww > 8192 || wh > 8192 {
 		return nil
@@ -1420,7 +1439,7 @@ func capturePreHideSnapshot(hwnd uintptr) *image.NRGBA {
 			if bmp := win.CreateDIBSection(memDC, &bih, win.DIB_RGB_COLORS, &bits, 0, 0); bmp != 0 && bits != nil {
 				defer win.DeleteObject(win.HGDIOBJ(bmp))
 				old := win.SelectObject(memDC, win.HGDIOBJ(bmp))
-				pwOK, _, _ := procPrintWindow.Call(hwnd, uintptr(memDC), pwRenderFullContent)
+				pwOK, _, _ := winapi.PrintWindow.Call(hwnd, uintptr(memDC), pwRenderFullContent)
 				win.SelectObject(memDC, old)
 				if pwOK != 0 {
 					raw := unsafe.Slice((*byte)(bits), ww*wh*4)
@@ -1475,10 +1494,11 @@ func capturePreHideSnapshot(hwnd uintptr) *image.NRGBA {
 
 func addNotifyIconWithRetry(nid *notifyIconDataW) bool {
 	for attempt := range 4 {
-		r, _, _ := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(nid)))
+		r, _, _ := winapi.Shell_NotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(nid)))
 		if r != 0 {
 			nid.UVersion = notifyIconVersion4
-			procShellNotifyIconW.Call(nimSetVersion, uintptr(unsafe.Pointer(nid)))
+			winapi.Shell_NotifyIconW.
+				Call(nimSetVersion, uintptr(unsafe.Pointer(nid)))
 			return true
 		}
 		if attempt < 3 {
@@ -1490,7 +1510,7 @@ func addNotifyIconWithRetry(nid *notifyIconDataW) bool {
 
 func deleteNotifyIconWithRetry(nid *notifyIconDataW) {
 	for attempt := range 4 {
-		r, _, _ := procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(nid)))
+		r, _, _ := winapi.Shell_NotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(nid)))
 		if r != 0 {
 			return
 		}

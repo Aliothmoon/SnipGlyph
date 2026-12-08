@@ -6,6 +6,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
 
@@ -26,9 +27,9 @@ const (
 	iscShowUICompositionWindow = 0x80000000
 	iscShowUICandidateWindow   = 0x00000001
 
-	cfsPoint   = 0x0002
+	cfsPoint    = 0x0002
 	cfsForcePos = 0x0020
-	cfsExclude = 0x0080
+	cfsExclude  = 0x0080
 
 	gcsCompStr   = 0x0008
 	gcsCursorPos = 0x0080
@@ -68,7 +69,8 @@ func SetIMEEnabled(hwnd uintptr, enabled bool) {
 		// If hwnd already holds keyboard focus, notify Windows TSF/IMM32 that
 		// the restored IME context is active immediately without requiring a focus toggle.
 		if focused, _, _ := procGetFocus.Call(); focused == hwnd {
-			procDefWindowProcW.Call(hwnd, wmIMESetContext, 1, iscShowUICandidateWindow)
+			winapi.DefWindowProcW.
+				Call(hwnd, wmIMESetContext, 1, iscShowUICandidateWindow)
 		}
 		return
 	}

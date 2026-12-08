@@ -16,44 +16,30 @@ import (
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/winapi"
 )
 
 var (
-	user32GO   = windows.NewLazySystemDLL("user32.dll")
-	gdi32GO    = windows.NewLazySystemDLL("gdi32.dll")
-	kernel32GO = windows.NewLazySystemDLL("kernel32.dll")
-	dwmapiGO   = windows.NewLazySystemDLL("dwmapi.dll")
+	procSetWindowRgnGO = winapi.User32.NewProc("SetWindowRgn")
 
-	procRegisterClassExGO     = user32GO.NewProc("RegisterClassExW")
-	procCreateWindowExGO      = user32GO.NewProc("CreateWindowExW")
-	procDestroyWindowGO       = user32GO.NewProc("DestroyWindow")
-	procDefWindowProcGO       = user32GO.NewProc("DefWindowProcW")
-	procShowWindowGO          = user32GO.NewProc("ShowWindow")
-	procIsWindowVisibleGO     = user32GO.NewProc("IsWindowVisible")
-	procSetWindowPosGO        = user32GO.NewProc("SetWindowPos")
-	procSetWindowRgnGO        = user32GO.NewProc("SetWindowRgn")
-	procSetLayeredWindowAttGO = user32GO.NewProc("SetLayeredWindowAttributes")
-	procInvalidateRectGO      = user32GO.NewProc("InvalidateRect")
-	procUpdateWindowGO        = user32GO.NewProc("UpdateWindow")
-	procBeginPaintGO          = user32GO.NewProc("BeginPaint")
-	procEndPaintGO            = user32GO.NewProc("EndPaint")
-	procFillRectGO            = user32GO.NewProc("FillRect")
-	procDrawTextWGO           = user32GO.NewProc("DrawTextW")
-	procGetModuleHandleGO     = kernel32GO.NewProc("GetModuleHandleW")
-	procDwmSetWinAttrGO       = dwmapiGO.NewProc("DwmSetWindowAttribute")
+	procInvalidateRectGO = winapi.User32.NewProc("InvalidateRect")
+	procUpdateWindowGO   = winapi.User32.NewProc("UpdateWindow")
 
-	procCreateRectRgnGO      = gdi32GO.NewProc("CreateRectRgn")
-	procCreateRoundRectRgnGO = gdi32GO.NewProc("CreateRoundRectRgn")
-	procCombineRgnGO         = gdi32GO.NewProc("CombineRgn")
-	procCreateSolidBrushGO   = gdi32GO.NewProc("CreateSolidBrush")
-	procCreatePenGO          = gdi32GO.NewProc("CreatePen")
-	procCreateFontWGO        = gdi32GO.NewProc("CreateFontW")
-	procSelectObjectGO       = gdi32GO.NewProc("SelectObject")
-	procDeleteObjectGO       = gdi32GO.NewProc("DeleteObject")
-	procRoundRectGO          = gdi32GO.NewProc("RoundRect")
-	procSetBkModeGO          = gdi32GO.NewProc("SetBkMode")
-	procSetTextColorGO       = gdi32GO.NewProc("SetTextColor")
-	procGetTextExtentPt32GO  = gdi32GO.NewProc("GetTextExtentPoint32W")
+	procFillRectGO  = winapi.User32.NewProc("FillRect")
+	procDrawTextWGO = winapi.User32.NewProc("DrawTextW")
+
+	procCreateRectRgnGO      = winapi.Gdi32.NewProc("CreateRectRgn")
+	procCreateRoundRectRgnGO = winapi.Gdi32.NewProc("CreateRoundRectRgn")
+	procCombineRgnGO         = winapi.Gdi32.NewProc("CombineRgn")
+	procCreateSolidBrushGO   = winapi.Gdi32.NewProc("CreateSolidBrush")
+	procCreatePenGO          = winapi.Gdi32.NewProc("CreatePen")
+	procCreateFontWGO        = winapi.Gdi32.NewProc("CreateFontW")
+	procSelectObjectGO       = winapi.Gdi32.NewProc("SelectObject")
+
+	procRoundRectGO         = winapi.Gdi32.NewProc("RoundRect")
+	procSetBkModeGO         = winapi.Gdi32.NewProc("SetBkMode")
+	procSetTextColorGO      = winapi.Gdi32.NewProc("SetTextColor")
+	procGetTextExtentPt32GO = winapi.Gdi32.NewProc("GetTextExtentPoint32W")
 )
 
 const (
@@ -197,17 +183,19 @@ func (o *gestureDragOverlay) HideImmediate() {
 		o.mu.Unlock()
 
 		if o.hwnd != 0 {
-			vis, _, _ := procIsWindowVisibleGO.Call(o.hwnd)
+			vis, _, _ := winapi.IsWindowVisible.Call(o.hwnd)
 			if vis != 0 || fl {
 				mustFlush = true
 			}
 			emptyRgn, _, _ := procCreateRectRgnGO.Call(0, 0, 0, 0)
 			if emptyRgn != 0 {
 				if ok, _, _ := procSetWindowRgnGO.Call(o.hwnd, emptyRgn, 0); ok == 0 {
-					procDeleteObjectGO.Call(emptyRgn)
+					winapi.DeleteObject.
+						Call(emptyRgn)
 				}
 			}
-			procShowWindowGO.Call(o.hwnd, swHideGO)
+			winapi.ShowWindow.
+				Call(o.hwnd, swHideGO)
 		}
 	})
 	if mustFlush {
@@ -225,10 +213,12 @@ func (o *gestureDragOverlay) Close() {
 			gestureRegMu.Lock()
 			delete(gestureByHWND, hwnd)
 			gestureRegMu.Unlock()
-			procDestroyWindowGO.Call(hwnd)
+			winapi.DestroyWindow.
+				Call(hwnd)
 		}
 		if o.font != 0 {
-			procDeleteObjectGO.Call(o.font)
+			winapi.DeleteObject.
+				Call(o.font)
 			o.font = 0
 			o.fontDPI = 0
 		}
@@ -237,7 +227,7 @@ func (o *gestureDragOverlay) Close() {
 
 func ensureGestureClass() {
 	gestureClsOnce.Do(func() {
-		hInst, _, _ := procGetModuleHandleGO.Call(0)
+		hInst, _, _ := winapi.GetModuleHandleW.Call(0)
 		clsPtr, _ := windows.UTF16PtrFromString(gestureFrameClassName)
 		wc := wndClassExGO{
 			Size:      uint32(unsafe.Sizeof(wndClassExGO{})),
@@ -246,7 +236,8 @@ func ensureGestureClass() {
 			Instance:  hInst,
 			ClassName: clsPtr,
 		}
-		procRegisterClassExGO.Call(uintptr(unsafe.Pointer(&wc)))
+		winapi.RegisterClassExW.
+			Call(uintptr(unsafe.Pointer(&wc)))
 	})
 }
 
@@ -255,12 +246,12 @@ func (o *gestureDragOverlay) ensureHWND() uintptr {
 		return o.hwnd
 	}
 	ensureGestureClass()
-	hInst, _, _ := procGetModuleHandleGO.Call(0)
+	hInst, _, _ := winapi.GetModuleHandleW.Call(0)
 	clsPtr, _ := windows.UTF16PtrFromString(gestureFrameClassName)
 	titlePtr, _ := windows.UTF16PtrFromString("SnipGlyph Gesture Frame")
 
 	exStyle := uintptr(wsExTopMostGO | wsExToolWindowGO | wsExLayeredGO | wsExTransparentGO | wsExNoActivateGO)
-	hwnd, _, _ := procCreateWindowExGO.Call(
+	hwnd, _, _ := winapi.CreateWindowExW.Call(
 		exStyle,
 		uintptr(unsafe.Pointer(clsPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
@@ -271,16 +262,21 @@ func (o *gestureDragOverlay) ensureHWND() uintptr {
 	if hwnd == 0 {
 		return 0
 	}
-	procSetLayeredWindowAttGO.Call(hwnd, 0, 245, lwaAlphaGO)
+	winapi.SetLayeredWindowAttributes.
+		Call(hwnd, 0, 245, lwaAlphaGO)
 	host.SetExcludedFromCapture(hwnd, true)
 	host.SetTransitionsDisabled(hwnd, true)
 
 	// Disable DWM non-client shadow & rounded corner frame on this region window.
-	var ncrpDisabled uint32 = 1 // DWMNCRP_DISABLED
-	procDwmSetWinAttrGO.Call(hwnd, 2, uintptr(unsafe.Pointer(&ncrpDisabled)), 4)
+	var ncrpDisabled uint32 = 1
+	winapi. // DWMNCRP_DISABLED
+		DwmSetWindowAttribute.
+		Call(hwnd, 2, uintptr(unsafe.Pointer(&ncrpDisabled)), 4)
 	if host.SupportsWin11Corners() {
-		var doNotRound uint32 = 1 // DWMWCP_DONOTROUND
-		procDwmSetWinAttrGO.Call(hwnd, 33, uintptr(unsafe.Pointer(&doNotRound)), 4)
+		var doNotRound uint32 = 1
+		winapi. // DWMWCP_DONOTROUND
+			DwmSetWindowAttribute.
+			Call(hwnd, 33, uintptr(unsafe.Pointer(&doNotRound)), 4)
 	}
 
 	gestureRegMu.Lock()
@@ -298,16 +294,17 @@ func (o *gestureDragOverlay) ensureFont(dpi int) uintptr {
 		return o.font
 	}
 	if o.font != 0 {
-		procDeleteObjectGO.Call(o.font)
+		winapi.DeleteObject.
+			Call(o.font)
 		o.font = 0
 	}
 	h := -int32(math.Round(12.0 * float64(dpi) / 96.0))
 	facePtr, _ := windows.UTF16PtrFromString("Cascadia Mono")
 	const (
-		fwSemiBold          = 600
-		defaultCharset      = 1
-		cleartypeQuality    = 5
-		ffModernFixedPitch  = 0x30 | 0x01
+		fwSemiBold         = 600
+		defaultCharset     = 1
+		cleartypeQuality   = 5
+		ffModernFixedPitch = 0x30 | 0x01
 	)
 	f, _, _ := procCreateFontWGO.Call(
 		uintptr(h), 0, 0, 0,
@@ -330,9 +327,10 @@ func (o *gestureDragOverlay) syncUI() {
 
 	if !active || r.Dx() < 2 || r.Dy() < 2 {
 		if o.hwnd != 0 {
-			vis, _, _ := procIsWindowVisibleGO.Call(o.hwnd)
+			vis, _, _ := winapi.IsWindowVisible.Call(o.hwnd)
 			if vis != 0 {
-				procShowWindowGO.Call(o.hwnd, swHideGO)
+				winapi.ShowWindow.
+					Call(o.hwnd, swHideGO)
 			}
 		}
 		return
@@ -376,7 +374,8 @@ func (o *gestureDragOverlay) syncUI() {
 			)
 			if holeRgn != 0 {
 				procCombineRgnGO.Call(outerRgn, outerRgn, holeRgn, rgnDiffGO)
-				procDeleteObjectGO.Call(holeRgn)
+				winapi.DeleteObject.
+					Call(holeRgn)
 			}
 		}
 		// Add +1 px to CreateRoundRectRgn bottom/right because GDI excludes the right/bottom pixel on round regions.
@@ -387,7 +386,8 @@ func (o *gestureDragOverlay) syncUI() {
 		)
 		if pillRgn != 0 {
 			procCombineRgnGO.Call(outerRgn, outerRgn, pillRgn, rgnOrGO)
-			procDeleteObjectGO.Call(pillRgn)
+			winapi.DeleteObject.
+				Call(pillRgn)
 		}
 	}
 
@@ -396,20 +396,23 @@ func (o *gestureDragOverlay) syncUI() {
 	o.mu.Unlock()
 
 	host.SetExcludedFromCapture(hwnd, true)
-	vis, _, _ := procIsWindowVisibleGO.Call(hwnd)
+	vis, _, _ := winapi.IsWindowVisible.Call(hwnd)
 	flags := uintptr(swpNoActivateGO)
 	if vis == 0 {
 		flags |= swpShowWindowGO
 	}
-	procSetWindowPosGO.Call(hwnd, hwndTopMostGO, uintptr(winL), uintptr(winT), uintptr(winW), uintptr(winH), flags)
+	winapi.SetWindowPos.
+		Call(hwnd, hwndTopMostGO, uintptr(winL), uintptr(winT), uintptr(winW), uintptr(winH), flags)
 	if outerRgn != 0 {
 		// On success SetWindowRgn transfers HRGN ownership to the OS; do not DeleteObject.
 		if ok, _, _ := procSetWindowRgnGO.Call(hwnd, outerRgn, 1); ok == 0 {
-			procDeleteObjectGO.Call(outerRgn)
+			winapi.DeleteObject.
+				Call(outerRgn)
 		}
 	}
 	if vis == 0 {
-		procShowWindowGO.Call(hwnd, swShowNoActiveGO)
+		winapi.ShowWindow.
+			Call(hwnd, swShowNoActiveGO)
 	}
 	procInvalidateRectGO.Call(hwnd, 0, 0)
 	procUpdateWindowGO.Call(hwnd)
@@ -422,16 +425,20 @@ func (o *gestureDragOverlay) paint(hdc uintptr) {
 	borderPen, _, _ := procCreatePenGO.Call(0, 1, gdiRGB(88, 96, 112))
 	defer func() {
 		if accentBr != 0 {
-			procDeleteObjectGO.Call(accentBr)
+			winapi.DeleteObject.
+				Call(accentBr)
 		}
 		if whiteBr != 0 {
-			procDeleteObjectGO.Call(whiteBr)
+			winapi.DeleteObject.
+				Call(whiteBr)
 		}
 		if pillBr != 0 {
-			procDeleteObjectGO.Call(pillBr)
+			winapi.DeleteObject.
+				Call(pillBr)
 		}
 		if borderPen != 0 {
-			procDeleteObjectGO.Call(borderPen)
+			winapi.DeleteObject.
+				Call(borderPen)
 		}
 	}()
 
@@ -623,13 +630,14 @@ func gestureFrameWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		o := gestureByHWND[hwnd]
 		gestureRegMu.RUnlock()
 		var ps paintStructGO
-		hdc, _, _ := procBeginPaintGO.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		hdc, _, _ := winapi.BeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		if hdc != 0 && o != nil {
 			o.paint(hdc)
 		}
-		procEndPaintGO.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		winapi.EndPaint.
+			Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0
 	}
-	ret, _, _ := procDefWindowProcGO.Call(hwnd, msg, wp, lp)
+	ret, _, _ := winapi.DefWindowProcW.Call(hwnd, msg, wp, lp)
 	return ret
 }
