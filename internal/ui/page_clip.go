@@ -59,6 +59,7 @@ type clipPage struct {
 	closeTrBt    widget.Button
 	pinItemBt    widget.Button
 	editBt       widget.Button
+	viewImgBt    widget.Button
 	saveEdBt       widget.Button
 	cancelEdBt     widget.Button
 	promptOkBt     widget.Button
@@ -97,8 +98,12 @@ type clipPage struct {
 	detailItem  *cliphist.Item
 	detailBmp   *com.ID2D1Bitmap1
 	detailEpoch uint64
-	detailW     int
-	detailH     int
+	detailW      int
+	detailH      int
+	detailOrigW  int
+	detailOrigH  int
+	detailImgR   gfx.Rect
+	detailImgHot bool
 
 	// Sub-modes
 	editing     int64
@@ -184,6 +189,7 @@ func newClipPage(ws *Workspace) *clipPage {
 			cp.togglePinItem(sel.ID, sel.Pinned)
 		}
 	}}
+	cp.viewImgBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Eye, Text: "看图", Tooltip: "打开内置看图器", OnClick: cp.openSelectedInViewer}
 	cp.editBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Edit, Text: tr.WorkspaceEdit, OnClick: func() {
 		if sel, ok := cp.selected(); ok && sel.Kind == cliphist.Text {
 			cp.startEdit(sel.ID)
@@ -400,13 +406,21 @@ func (p *clipPage) loadSelectedDetail() {
 	p.detailItem = &it
 	com.Release(&p.detailBmp)
 	p.detailW, p.detailH = 0, 0
+	p.detailOrigW, p.detailOrigH = 0, 0
+	p.detailImgR = gfx.Rect{}
 	switch it.Kind {
 	case cliphist.Text:
 		p.previewEd.SetReadOnly(true)
 		p.previewEd.SetText(lf(it.Text))
 	case cliphist.Files:
-		p.previewEd.SetReadOnly(true)
-		p.previewEd.SetText(strings.Join(it.Paths(), "\n"))
+		paths := it.Paths()
+		if len(paths) == 1 && IsImageFilePath(paths[0]) {
+			p.previewEd.SetText("")
+			p.decodeDetailFileImageAsync(it.ID, paths[0])
+		} else {
+			p.previewEd.SetReadOnly(true)
+			p.previewEd.SetText(strings.Join(paths, "\n"))
+		}
 	case cliphist.Image:
 		p.previewEd.SetText("")
 		p.decodeDetailImageAsync(it.ID, it.PNG)
@@ -418,7 +432,8 @@ func (p *clipPage) syncDetailButtons() {
 	sel, ok := p.selected()
 	p.pasteBt.Disabled = !ok
 	p.pastePlainBt.Disabled = !ok || !sel.Rich
-	p.copyBt.Disabled = !ok || (sel.Kind == cliphist.Image)
+	p.copyBt.Disabled = !ok
+	p.viewImgBt.Disabled = !ok || !p.isItemPreviewableImage(sel)
 	p.translateBt.Disabled = !ok || sel.Kind != cliphist.Text
 	p.editBt.Disabled = !ok || sel.Kind != cliphist.Text
 	p.pinItemBt.Disabled = !ok
@@ -456,7 +471,159 @@ func (p *clipPage) decodeDetailImageAsync(id int64, pngBytes []byte) {
 			p.detailBmp = bmp
 			p.detailEpoch = host.Device().Epoch()
 			p.detailW, p.detailH = dw, dh
+			p.detailOrigW, p.detailOrigH = w, h
 			p.ws.invalidate()
+		})
+	}()
+}
+
+func (p *clipPage) isItemPreviewableImage(s cliphist.Summary) bool {
+	if s.Kind == cliphist.Image {
+		return true
+	}
+	if s.Kind == cliphist.Files {
+		line := strings.TrimSpace(s.Preview)
+		if line != "" && !strings.ContainsAny(line, "\r\n") && IsImageFilePath(line) {
+			return true
+		}
+		if p.detailItem != nil && p.detailItem.ID == s.ID {
+			paths := p.detailItem.Paths()
+			return len(paths) == 1 && IsImageFilePath(paths[0])
+		}
+	}
+	return false
+}
+
+func (p *clipPage) isDetailPreviewImage() bool {
+	if p.detailItem == nil {
+		return false
+	}
+	if p.detailItem.Kind == cliphist.Image {
+		return true
+	}
+	if p.detailItem.Kind == cliphist.Files {
+		paths := p.detailItem.Paths()
+		return len(paths) == 1 && IsImageFilePath(paths[0])
+	}
+	return false
+}
+
+func (p *clipPage) decodeDetailFileImageAsync(id int64, filePath string) {
+	if filePath == "" {
+		return
+	}
+	go func() {
+		src, err := DecodeImageFile(filePath)
+		if err != nil || src == nil {
+			return
+		}
+		sb := src.Bounds()
+		w, h := sb.Dx(), sb.Dy()
+		scale := min(720.0/float64(max(w, 1)), 540.0/float64(max(h, 1)), 1.0)
+		dw, dh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
+		dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
+		draw.BiLinear.Scale(dst, dst.Rect, src, sb, draw.Src, nil)
+		Post(func() {
+			if p.ws.disposed || p.detailID != id || p.ws.win == nil || p.ws.win.Surface() == nil {
+				return
+			}
+			com.Release(&p.detailBmp)
+			bmp, _ := p.ws.win.Surface().NewBitmapFromNRGBA(dw, dh, dst.Pix)
+			p.detailBmp = bmp
+			p.detailEpoch = host.Device().Epoch()
+			p.detailW, p.detailH = dw, dh
+			p.detailOrigW, p.detailOrigH = w, h
+			p.ws.invalidate()
+		})
+	}()
+}
+
+func (p *clipPage) loadFullClipImage(id int64) (*image.NRGBA, string, error) {
+	if p.ws == nil || p.ws.opts.ClipStore == nil {
+		return nil, "", fmt.Errorf("store unavailable")
+	}
+	ctx, cancel := storeCtx()
+	it, err := p.ws.opts.ClipStore.Get(ctx, id)
+	cancel()
+	if err != nil {
+		return nil, "", err
+	}
+	if it.Kind == cliphist.Image && len(it.PNG) > 0 {
+		im, decErr := DecodeImageBytes(it.PNG)
+		title := fmt.Sprintf("剪贴板图片 %d×%d", it.Width, it.Height)
+		if it.Source != "" {
+			title = it.Source + " · " + title
+		}
+		return im, title, decErr
+	}
+	if it.Kind == cliphist.Files {
+		paths := it.Paths()
+		if len(paths) == 1 && IsImageFilePath(paths[0]) {
+			im, decErr := DecodeImageFile(paths[0])
+			return im, paths[0], decErr
+		}
+	}
+	return nil, "", fmt.Errorf("not an image item")
+}
+
+func (p *clipPage) openSelectedInViewer() {
+	if sel, ok := p.selected(); ok {
+		p.openItemInViewer(sel.ID)
+	}
+}
+
+func (p *clipPage) openItemInViewer(targetID int64) {
+	if p.ws == nil || p.ws.opts.ClipStore == nil {
+		return
+	}
+	var gallery []ImageViewerEntry
+	initIdx := 0
+	for _, s := range p.items {
+		if !p.isItemPreviewableImage(s) {
+			continue
+		}
+		itemID := s.ID
+		label := fmt.Sprintf("图片 #%d", itemID)
+		if s.Kind == cliphist.Image && s.Width > 0 && s.Height > 0 {
+			label = fmt.Sprintf("%d × %d", s.Width, s.Height)
+			if s.Source != "" {
+				label = s.Source + " · " + label
+			}
+		} else if s.Kind == cliphist.Files {
+			label = strings.TrimSpace(s.Preview)
+		}
+		if itemID == targetID {
+			initIdx = len(gallery)
+		}
+		gallery = append(gallery, ImageViewerEntry{
+			Title: label,
+			Load: func() (*image.NRGBA, error) {
+				im, _, err := p.loadFullClipImage(itemID)
+				return im, err
+			},
+		})
+	}
+	if len(gallery) == 0 {
+		im, title, err := p.loadFullClipImage(targetID)
+		if err != nil || im == nil {
+			return
+		}
+		p.ws.OpenImageViewer(im, title, nil, 0)
+		return
+	}
+	p.ws.OpenImageViewer(nil, "", gallery, initIdx)
+}
+
+func (p *clipPage) sendItemToWorkbench(targetID int64) {
+	go func() {
+		im, _, err := p.loadFullClipImage(targetID)
+		if err != nil || im == nil {
+			return
+		}
+		Post(func() {
+			if p.ws != nil && !p.ws.disposed {
+				p.ws.OpenStitchImages(im)
+			}
 		})
 	}()
 }
@@ -1026,6 +1193,12 @@ func (p *clipPage) openItemMenu(idx int) {
 			widget.MenuItem{Text: tr.ClipMenuTranslate, Shortcut: "Ctrl+T", Icon: icons.Translate, OnClick: func() { p.translateItem(it.ID, false) }},
 			widget.MenuItem{Text: tr.ClipMenuOpenTranslate, Icon: icons.PanelLeft, OnClick: func() { p.translateItem(it.ID, true) }},
 		)
+	} else if p.isItemPreviewableImage(it) {
+		itemID := it.ID
+		items = append(items,
+			widget.MenuItem{Text: "查看图片", Icon: icons.Eye, OnClick: func() { p.openItemInViewer(itemID) }},
+			widget.MenuItem{Text: "发送到图片工作台", Icon: icons.Stitch, OnClick: func() { p.sendItemToWorkbench(itemID) }},
+		)
 	}
 	items = append(items, widget.MenuItem{Separator: true})
 
@@ -1131,9 +1304,16 @@ func (p *clipPage) layout(area gfx.Rect) {
 				hx = p.translateBt.Bounds.X - 4
 				p.editBt.Bounds = gfx.Rect{X: hx - 82, Y: p.prevCard.Y + 7, W: 82, H: 25}
 				hx = p.editBt.Bounds.X - 4
+				p.viewImgBt.Bounds = gfx.Rect{}
 			} else {
 				p.translateBt.Bounds = gfx.Rect{}
 				p.editBt.Bounds = gfx.Rect{}
+				if p.isItemPreviewableImage(sel) {
+					p.viewImgBt.Bounds = gfx.Rect{X: hx - 62, Y: p.prevCard.Y + 7, W: 62, H: 25}
+					hx = p.viewImgBt.Bounds.X - 4
+				} else {
+					p.viewImgBt.Bounds = gfx.Rect{}
+				}
 			}
 			if sel.Pinned {
 				p.pinItemBt.Icon = icons.PinFilled
@@ -1150,6 +1330,7 @@ func (p *clipPage) layout(area gfx.Rect) {
 			p.copyBt.Bounds = gfx.Rect{}
 			p.translateBt.Bounds = gfx.Rect{}
 			p.editBt.Bounds = gfx.Rect{}
+			p.viewImgBt.Bounds = gfx.Rect{}
 			p.pinItemBt.Bounds = gfx.Rect{}
 		}
 		p.prevFoot = gfx.Rect{X: p.prevCard.X + 12, Y: p.prevCard.Bottom() - 42, W: p.prevCard.W - 24, H: 32}
@@ -1318,7 +1499,7 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 		dirty = true
 	}
 
-	for _, bt := range []*widget.Button{&p.copyBt, &p.translateBt, &p.copyTrBt, &p.openTrBt, &p.closeTrBt, &p.pasteBt, &p.pastePlainBt, &p.editBt, &p.pinItemBt} {
+	for _, bt := range []*widget.Button{&p.copyBt, &p.translateBt, &p.copyTrBt, &p.openTrBt, &p.closeTrBt, &p.pasteBt, &p.pastePlainBt, &p.editBt, &p.viewImgBt, &p.pinItemBt} {
 		if c, d := bt.HandleEvent(win, ev, th); c {
 			return true, true
 		} else if d {
@@ -1329,7 +1510,26 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 		}
 	}
 
-	if !p.prevCard.Empty() && p.detailItem != nil && p.detailItem.Kind != cliphist.Image {
+	if !p.prevCard.Empty() && !p.detailImgR.Empty() {
+		if ev.Kind == host.EventMouseMove {
+			hotImg := p.detailImgR.Contains(ev.X, ev.Y)
+			if hotImg {
+				win.SetCursor(host.CursorHand)
+			}
+			if hotImg != p.detailImgHot {
+				p.detailImgHot = hotImg
+				dirty = true
+			}
+		} else if ev.Kind == host.EventMouseLeave && p.detailImgHot {
+			p.detailImgHot = false
+			dirty = true
+		} else if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && p.detailImgR.Contains(ev.X, ev.Y) {
+			p.openSelectedInViewer()
+			return true, true
+		}
+	}
+
+	if !p.prevCard.Empty() && p.detailItem != nil && !p.isDetailPreviewImage() {
 		if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
 			if !p.previewEd.Bounds().Contains(ev.X, ev.Y) {
 				p.previewEd.Focus(win, false, th.ReducedMotion)
@@ -1571,26 +1771,45 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 				Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
 			}, pal.Ink2)
 			if p.editing == 0 {
-				for _, bt := range []*widget.Button{&p.pinItemBt, &p.editBt, &p.translateBt, &p.copyBt} {
+				for _, bt := range []*widget.Button{&p.pinItemBt, &p.viewImgBt, &p.editBt, &p.translateBt, &p.copyBt} {
 					if !bt.Bounds.Empty() && bt.Draw(c, th, now) {
 						keep = true
 					}
 				}
 			}
 
-			if sel.Kind == cliphist.Image {
+			if p.isItemPreviewableImage(sel) {
 				area := gfx.Rect{X: p.prevCard.X + 14, Y: p.prevCard.Y + 40, W: p.prevCard.W - 28, H: max(40, p.prevCard.H-100)}
 				if p.detailBmp != nil && p.detailEpoch == host.Device().Epoch() {
 					sc := min(area.W/float32(max(p.detailW, 1)), area.H/float32(max(p.detailH, 1)), 1)
 					dw, dh := float32(p.detailW)*sc, float32(p.detailH)*sc
 					dst := gfx.Rect{X: area.X + (area.W-dw)*0.5, Y: area.Y + (area.H-dh)*0.5, W: dw, H: dh}
+					p.detailImgR = dst
 					c.DrawBitmapRounded(p.detailBmp, dst, 6, 1)
-					c.StrokeRoundedRect(dst, 6, pal.StrokeStrong, 1)
+					borderCol := pal.StrokeStrong
+					if p.detailImgHot {
+						borderCol = pal.Accent
+					}
+					c.StrokeRoundedRect(dst, 6, borderCol, 1)
+					if dst.W >= 104 && dst.H >= 36 {
+						badge := gfx.Rect{X: dst.Right() - 96, Y: dst.Bottom() - 28, W: 88, H: 22}
+						bgAlpha := float32(0.62)
+						if p.detailImgHot {
+							bgAlpha = 0.85
+						}
+						c.FillRoundedRect(badge, 5, gfx.RGBA(18, 20, 24, bgAlpha))
+						icons.Draw(c, icons.Eye, gfx.Rect{X: badge.X + 7, Y: badge.Y + 4, W: 14, H: 14}, gfx.RGBA(255, 255, 255, 0.95))
+						c.DrawText("点击看大图", gfx.Rect{X: badge.X + 24, Y: badge.Y, W: badge.W - 28, H: badge.H}, gfx.TextStyle{
+							Family: th.FontSans, Size: 10.5, VAlign: gfx.VAlignCenter,
+						}, gfx.RGBA(255, 255, 255, 0.95))
+					}
 				} else {
+					p.detailImgR = area
 					c.FillRoundedRect(area, 6, pal.Hover)
 					icons.Draw(c, icons.Image, area.Inset((area.W-28)*0.5, (area.H-28)*0.5), pal.Ink3)
 				}
 			} else {
+				p.detailImgR = gfx.Rect{}
 				if p.previewEd.Draw(c, th, now) {
 					keep = true
 				}

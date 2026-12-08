@@ -4,6 +4,8 @@ import (
 	"image"
 	"image/color"
 	"testing"
+
+	"SnipGlyph/internal/annotate"
 )
 
 func solidImg(w, h int, c color.NRGBA) *image.NRGBA {
@@ -159,5 +161,71 @@ func TestAutoEdgeColorAndExportLimitsAndRecovery(t *testing.T) {
 	ClearRecoveryState(recDir)
 	if HasRecoveryState(recDir) {
 		t.Fatalf("ClearRecoveryState did not remove state")
+	}
+}
+
+func TestCropTransformAndWorkbenchAnnotations(t *testing.T) {
+	v := NewWorkbenchView(WorkbenchOptions{}, nil)
+	defer v.Release()
+
+	v.AddImages(solidImg(120, 80, color.NRGBA{220, 40, 40, 255}))
+	if caps := v.Document().Capabilities(); caps.Width != 120 || caps.Height != 80 {
+		t.Fatalf("initial bounds: got %dx%d want 120x80", caps.Width, caps.Height)
+	}
+
+	// Add an annotation directly inside the Image Workbench and verify RenderFinal composites it.
+	v.AnnotDocument().Add(&annotate.Item{
+		Tool:        annotate.ToolGeometry,
+		GeoShape:    annotate.ShapeRect,
+		Filled:      true,
+		Color:       annotate.Color{R: 10, G: 200, B: 60, A: 255},
+		Opacity:     1,
+		StrokeWidth: 2,
+		Rect:        annotate.RectF{X: 30, Y: 20, W: 40, H: 30},
+	})
+	v.pushHistory(wbUndoAnnot)
+
+	comp, err := v.RenderFinal()
+	if err != nil || comp == nil {
+		t.Fatalf("RenderFinal failed: %v", err)
+	}
+	gotPx := comp.NRGBAAt(45, 35)
+	if gotPx.G < 180 || gotPx.R > 40 {
+		t.Fatalf("expected green filled annotation pixel at (45,35), got %+v", gotPx)
+	}
+
+	// Crop canvas to (20, 10)-(80, 60) -> 60x50, shifting annotation (30,20) -> (10,10)!
+	if !v.ApplyCrop(image.Rect(20, 10, 80, 60)) {
+		t.Fatalf("ApplyCrop failed")
+	}
+	croppedOut, err := v.RenderFinal()
+	if err != nil || croppedOut.Bounds().Dx() != 60 || croppedOut.Bounds().Dy() != 50 {
+		t.Fatalf("cropped bounds mismatch: %v err=%v", croppedOut.Bounds(), err)
+	}
+	shiftedPx := croppedOut.NRGBAAt(25, 25)
+	if shiftedPx.G < 180 {
+		t.Fatalf("expected translated green annotation pixel at (25,25) after crop, got %+v", shiftedPx)
+	}
+
+	// Undo crop restores both 120x80 image and annotation at (45,35)!
+	if !v.Undo() {
+		t.Fatalf("Undo crop failed")
+	}
+	if caps := v.Document().Capabilities(); caps.Width != 120 || caps.Height != 80 {
+		t.Fatalf("after undo crop: got %dx%d want 120x80", caps.Width, caps.Height)
+	}
+
+	// Rotate 90° CW -> 80x120, then Undo -> 120x80!
+	if !v.Document().TransformCanvasOrSelected(TransformRotateCW) {
+		t.Fatalf("TransformRotateCW failed")
+	}
+	if caps := v.Document().Capabilities(); caps.Width != 80 || caps.Height != 120 {
+		t.Fatalf("after rotate CW: got %dx%d want 80x120", caps.Width, caps.Height)
+	}
+	if !v.Document().Undo() {
+		t.Fatalf("Document.Undo rotate failed")
+	}
+	if caps := v.Document().Capabilities(); caps.Width != 120 || caps.Height != 80 {
+		t.Fatalf("after undo rotate: got %dx%d want 120x80", caps.Width, caps.Height)
 	}
 }

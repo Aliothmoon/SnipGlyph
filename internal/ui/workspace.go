@@ -76,6 +76,7 @@ type WorkspaceOptions struct {
 	OnStitchEdit      func(img *image.NRGBA)
 	OnStitchPin       func(img *image.NRGBA)
 	OnStitchSave      func(img *image.NRGBA, caps stitch.ExportCapabilities) string
+	OnOpenBBox        func(img *image.NRGBA, name string)
 	OnTestHWAccel     func() error
 	OnPrtScTakeover   func(enable bool) error
 	OnExplorerMenu    func(enable bool) error
@@ -190,7 +191,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		{Icon: icons.Clipboard, Label: tr.NavClipboard},
 		{Icon: icons.History, Label: tr.NavHistory},
 		{Icon: icons.Translate, Label: tr.NavTranslate},
-		{Icon: icons.Image, Label: "拼图"},
+		{Icon: icons.Image, Label: tr.NavWorkbench},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	})
 	ws.nav.OnSelect = func(i int) { ws.SelectPage(Page(i)) }
@@ -447,6 +448,36 @@ func (ws *Workspace) OpenStitchImages(imgs...*image.NRGBA) {
 	ws.OpenPage(PageStitch)
 }
 
+// OpenImageViewer launches SnipGlyph's built-in Image Viewer wired to Pin, Annotate, Save, Workbench, and BBox callbacks.
+func (ws *Workspace) OpenImageViewer(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int) {
+	if ws.disposed {
+		return
+	}
+	var onSave func(img *image.NRGBA)
+	if ws.opts.OnStitchSave != nil {
+		onSave = func(img *image.NRGBA) {
+			ws.opts.OnStitchSave(img, stitch.ExportCapabilities{
+				Width: img.Bounds().Dx(), Height: img.Bounds().Dy(),
+				CanCopyEdit: true, CanJPG: true,
+			})
+		}
+	}
+	_, _ = OpenImageViewer(ImageViewerOptions{
+		Title:      title,
+		Initial:    initial,
+		Gallery:    gallery,
+		InitialIdx: initialIdx,
+		OnPin:      ws.opts.OnStitchPin,
+		OnEdit:     ws.opts.OnStitchEdit,
+		OnSave:     onSave,
+		OnOpenBench: func(img *image.NRGBA, _ string) {
+			ws.OpenStitchImages(img)
+		},
+		OnOpenBBox: ws.opts.OnOpenBBox,
+		OnToast:    ws.opts.OnToast,
+	})
+}
+
 // StitchView exposes the embedded stitching workbench for recovery checks.
 func (ws *Workspace) StitchView() *stitch.WorkbenchView {
 	if ws.stitchP == nil {
@@ -545,7 +576,7 @@ func (ws *Workspace) ReloadLabels() {
 		{Icon: icons.Clipboard, Label: tr.NavClipboard},
 		{Icon: icons.History, Label: tr.NavHistory},
 		{Icon: icons.Translate, Label: tr.NavTranslate},
-		{Icon: icons.Image, Label: "拼图"},
+		{Icon: icons.Image, Label: tr.NavWorkbench},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	}
 	ws.clipP.reloadLabels()

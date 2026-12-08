@@ -307,6 +307,176 @@ func (d *Document) CanUndo() bool {
 	return len(d.undoStack) > 0
 }
 
+// CanRedo reports whether redo history is non-empty.
+func (d *Document) CanRedo() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.redoStack) > 0
+}
+
+// CropCanvas renders the current canvas and crops it to rect (in canvas pixel coordinates),
+// replacing the items with the cropped composite while pushing an undo snapshot so Ctrl+Z restores
+// the full multi-image layout.
+func (d *Document) CropCanvas(rect image.Rectangle) (image.Rectangle, bool) {
+	full, err := d.Render()
+	if err != nil || full == nil {
+		return image.Rectangle{}, false
+	}
+	r := rect.Canon().Intersect(full.Bounds())
+	if r.Dx() < 2 || r.Dy() < 2 {
+		return image.Rectangle{}, false
+	}
+	cropped := image.NewNRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	for y := 0; y < r.Dy(); y++ {
+		sOff := (r.Min.Y+y)*full.Stride + r.Min.X*4
+		dOff := y * cropped.Stride
+		copy(cropped.Pix[dOff:dOff+r.Dx()*4], full.Pix[sOff:sOff+r.Dx()*4])
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pushUndoLocked()
+	d.nextID++
+	d.Items = []*Item{{
+		ID:     d.nextID,
+		Label:  "裁剪画布",
+		Image:  cropped,
+		Width:  float64(r.Dx()),
+		Height: float64(r.Dy()),
+	}}
+	d.PerGaps = nil
+	d.Margin = Margin{Uniform: true}
+	d.FixedWidth = 0
+	d.FixedHeight = 0
+	d.autoBgValid = false
+	d.relayoutLocked()
+	return r, true
+}
+
+// TransformOp selects a 90-degree rotation or mirror flip in the Image Workbench.
+type TransformOp int
+
+const (
+	TransformRotateCCW TransformOp = iota
+	TransformRotateCW
+	TransformFlipH
+	TransformFlipV
+)
+
+// TransformCanvasOrSelected applies op to the selected item(s) (or single item when len(Items)==1),
+// or to the rendered composite canvas when multiple items exist with none selected. Fully undoable.
+func (d *Document) TransformCanvasOrSelected(op TransformOp) bool {
+	d.mu.Lock()
+	if len(d.Items) == 0 {
+		d.mu.Unlock()
+		return false
+	}
+	var targets []*Item
+	for _, it := range d.Items {
+		if it.Selected {
+			targets = append(targets, it)
+		}
+	}
+	if len(targets) == 0 && len(d.Items) == 1 {
+		targets = []*Item{d.Items[0]}
+	}
+	if len(targets) > 0 {
+		d.pushUndoLocked()
+		for _, it := range targets {
+			if it.Image == nil {
+				continue
+			}
+			it.Image = applyTransformNRGBA(it.Image, op)
+			it.Width = float64(it.Image.Bounds().Dx())
+			it.Height = float64(it.Image.Bounds().Dy())
+		}
+		d.autoBgValid = false
+		d.relayoutLocked()
+		d.mu.Unlock()
+		return true
+	}
+	d.mu.Unlock()
+
+	full, err := d.Render()
+	if err != nil || full == nil {
+		return false
+	}
+	xf := applyTransformNRGBA(full, op)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pushUndoLocked()
+	d.nextID++
+	d.Items = []*Item{{
+		ID:     d.nextID,
+		Label:  "变换画布",
+		Image:  xf,
+		Width:  float64(xf.Bounds().Dx()),
+		Height: float64(xf.Bounds().Dy()),
+	}}
+	d.PerGaps = nil
+	d.Margin = Margin{Uniform: true}
+	d.FixedWidth = 0
+	d.FixedHeight = 0
+	d.autoBgValid = false
+	d.relayoutLocked()
+	return true
+}
+
+func applyTransformNRGBA(src *image.NRGBA, op TransformOp) *image.NRGBA {
+	if src == nil {
+		return nil
+	}
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
+	switch op {
+	case TransformRotateCW:
+		dst := image.NewNRGBA(image.Rect(0, 0, h, w))
+		for y := 0; y < h; y++ {
+			sRow := y * src.Stride
+			for x := 0; x < w; x++ {
+				si := sRow + x*4
+				dx, dy := h-1-y, x
+				di := dy*dst.Stride + dx*4
+				copy(dst.Pix[di:di+4], src.Pix[si:si+4])
+			}
+		}
+		return dst
+	case TransformRotateCCW:
+		dst := image.NewNRGBA(image.Rect(0, 0, h, w))
+		for y := 0; y < h; y++ {
+			sRow := y * src.Stride
+			for x := 0; x < w; x++ {
+				si := sRow + x*4
+				dx, dy := y, w-1-x
+				di := dy*dst.Stride + dx*4
+				copy(dst.Pix[di:di+4], src.Pix[si:si+4])
+			}
+		}
+		return dst
+	case TransformFlipH:
+		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			sRow := y * src.Stride
+			dRow := y * dst.Stride
+			for x := 0; x < w; x++ {
+				si := sRow + x*4
+				di := dRow + (w-1-x)*4
+				copy(dst.Pix[di:di+4], src.Pix[si:si+4])
+			}
+		}
+		return dst
+	case TransformFlipV:
+		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			sRow := y * src.Stride
+			dRow := (h - 1 - y) * dst.Stride
+			copy(dst.Pix[dRow:dRow+w*4], src.Pix[sRow:sRow+w*4])
+		}
+		return dst
+	default:
+		return src
+	}
+}
+
 // SetLayout switches between Vertical, Horizontal, and Freeform modes.
 // switching layout clears the undo/redo stack.
 func (d *Document) SetLayout(mode LayoutMode) {

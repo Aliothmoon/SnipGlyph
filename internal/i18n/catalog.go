@@ -31,6 +31,9 @@ type Catalog struct {
 	NavClipboard             string
 	NavHistory               string
 	NavTranslate             string
+	NavWorkbench             string
+	NavFormula               string
+	NavBBox                  string
 	NavSettings              string
 	WorkspaceSearchAll       string
 	WorkspacePreview         string
@@ -290,6 +293,9 @@ var zhCN = Catalog{
 	NavClipboard:             "剪贴板",
 	NavHistory:               "历史记录",
 	NavTranslate:             "快捷翻译",
+	NavWorkbench:             "图片工作台",
+	NavFormula:               "公式",
+	NavBBox:                  "BBox 坐标",
 	NavSettings:              "设置",
 	WorkspaceSearchAll:       "搜索当前页面… (Ctrl+F)",
 	WorkspacePreview:         "预览",
@@ -565,6 +571,9 @@ var enUS = Catalog{
 	NavClipboard:             "Clipboard",
 	NavHistory:               "History",
 	NavTranslate:             "Translate",
+	NavWorkbench:             "Workbench",
+	NavFormula:               "Formula",
+	NavBBox:                  "BBox",
 	NavSettings:              "Settings",
 	WorkspaceSearchAll:       "Search current page… (Ctrl+F)",
 	WorkspacePreview:         "Preview",

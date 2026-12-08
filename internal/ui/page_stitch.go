@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"time"
 
 	"SnipGlyph/internal/fluent/theme"
@@ -26,6 +27,9 @@ func newStitchPage(ws *Workspace) *stitchPage {
 		OnEditImage: ws.opts.OnStitchEdit,
 		OnPinImage:  ws.opts.OnStitchPin,
 		OnSaveImage: ws.opts.OnStitchSave,
+		OnViewImage: func(img *image.NRGBA) {
+			ws.OpenImageViewer(img, "图片工作台", nil, 0)
+		},
 		OnToast:     ws.opts.OnToast,
 	}, ws.invalidate)
 	return p
@@ -52,8 +56,7 @@ func (p *stitchPage) draw(c *gfx.Canvas, _ *theme.Theme, now time.Time) bool {
 	if p.view == nil || p.ws.win == nil {
 		return false
 	}
-	p.view.Render(c, p.ws.win.Surface(), p.bounds, now)
-	return false
+	return p.view.Render(c, p.ws.win.Surface(), p.bounds, now)
 }
 
 func (p *stitchPage) statusSummary() (hint, count string, isErr bool) {
