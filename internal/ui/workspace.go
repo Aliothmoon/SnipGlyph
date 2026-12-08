@@ -21,6 +21,7 @@ import (
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/stitch"
+	"SnipGlyph/internal/traymin"
 )
 
 // Page identifies one top-level page inside the unified Argus-style Workspace.
@@ -33,6 +34,7 @@ const (
 	PageStitch
 	PageFormula
 	PageBBox
+	PageTrayWindows
 	PageSettings
 )
 
@@ -89,6 +91,11 @@ type WorkspaceOptions struct {
 	OnPrtScTakeover   func(enable bool) error
 	OnExplorerMenu    func(enable bool) error
 	OnToast           func(msg string)
+
+	// Tray-minimized background windows (Traymond-style)
+	TrayMin                 *traymin.Manager
+	OnPinLiveWindow         func(hwnd uintptr, title string)
+	OnToggleTrayLivePreview func(on bool)
 }
 
 // Workspace is SnipGlyph's unified Argus-style Windows 11 Mica application
@@ -119,6 +126,7 @@ type Workspace struct {
 	stitchP  *stitchPage
 	formulaP *formulaPage
 	bboxP    *bboxPage
+	trayP    *trayPage
 	setP     *settingsPage
 
 	// Shell motion & mode state
@@ -176,6 +184,9 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	}
 	ws.minBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Minimize, OnClick: func() {
 		ws.quickMode = false
+		if ws.trayP != nil {
+			ws.trayP.hideLivePreview()
+		}
 		if !ws.pinned {
 			ws.win.SetTopMost(false)
 		}
@@ -194,6 +205,8 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 				ws.clipP.onSearchChanged(s)
 			case PageHistory:
 				ws.histP.onSearchChanged(s)
+			case PageTrayWindows:
+				ws.trayP.onSearchChanged(s)
 			}
 		},
 	})
@@ -205,6 +218,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		{Icon: icons.Image, Label: tr.NavWorkbench},
 		{Icon: icons.Formula, Label: tr.NavFormula},
 		{Icon: icons.Crop, Label: tr.NavBBox},
+		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	})
 	ws.nav.OnSelect = func(i int) { ws.SelectPage(Page(i)) }
@@ -256,6 +270,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	ws.stitchP = newStitchPage(ws)
 	ws.formulaP = newFormulaPage(ws)
 	ws.bboxP = newBBoxPage(ws)
+	ws.trayP = newTrayPage(ws)
 	ws.setP = newSettingsPage(ws)
 	if ws.opts.OnOpenBBox == nil {
 		ws.opts.OnOpenBBox = ws.OpenInBBox
@@ -331,6 +346,9 @@ func (ws *Workspace) SelectPage(p Page) {
 		ws.setP.closeAllDropdowns()
 		ws.setP.stopAllHotkeyRec()
 	}
+	if prev == PageTrayWindows && p != PageTrayWindows && ws.trayP != nil {
+		ws.trayP.hideLivePreview()
+	}
 	if p != PageClipboard {
 		ws.quickMode = false // browsing other pages keeps the workspace open
 	}
@@ -356,6 +374,9 @@ func (ws *Workspace) SelectPage(p Page) {
 		ws.formulaP.latexEd.Focus(ws.win, true, th.ReducedMotion)
 	case PageBBox:
 		ws.search.Focus(ws.win, false, true)
+	case PageTrayWindows:
+		ws.search.Focus(ws.win, false, true)
+		ws.trayP.refresh(ws.trayP.selectedID())
 	case PageSettings:
 		ws.search.Focus(ws.win, false, true)
 		ws.setP.reloadFromConfig()
@@ -381,13 +402,20 @@ func (ws *Workspace) syncSearchForPage() {
 	case PageHistory:
 		ws.search.SetPlaceholder(tr.HistorySearchCue)
 		ws.search.SetText(ws.histP.query)
+	case PageTrayWindows:
+		if tr.Lang == i18n.En {
+			ws.search.SetPlaceholder("Search tray windows or process… (Ctrl+F)")
+		} else {
+			ws.search.SetPlaceholder("搜索已收纳窗口或进程… (Ctrl+F)")
+		}
+		ws.search.SetText(ws.trayP.query)
 	default:
 		ws.search.SetPlaceholder(tr.WorkspaceSearchAll)
 	}
 }
 
 func (ws *Workspace) showSearchBar() bool {
-	return ws.page == PageClipboard || ws.page == PageHistory
+	return ws.page == PageClipboard || ws.page == PageHistory || ws.page == PageTrayWindows
 }
 
 // OpenQuickClip summons the unified workspace in quick clipboard paste mode (Alt+V).
@@ -586,6 +614,9 @@ func (ws *Workspace) hideMode(immediate bool) {
 		ws.setP.closeAllDropdowns()
 		ws.setP.stopAllHotkeyRec()
 	}
+	if ws.trayP != nil {
+		ws.trayP.hideLivePreview()
+	}
 	ws.search.Focus(ws.win, false, true)
 	ws.clipP.previewEd.Focus(ws.win, false, true)
 	ws.clipP.trResultEd.Focus(ws.win, false, true)
@@ -643,6 +674,36 @@ func (ws *Workspace) RefreshHistory() {
 	}
 }
 
+// RefreshTrayWindows reloads the tray-minimized windows list and live preview.
+func (ws *Workspace) RefreshTrayWindows() {
+	if !ws.disposed && ws.trayP != nil {
+		ws.trayP.refresh(ws.trayP.selectedID())
+	}
+}
+
+// OpenTrayWindow opens Workspace on the Tray Windows page and focuses the given window ID.
+func (ws *Workspace) OpenTrayWindow(id uint32) {
+	ws.OpenPage(PageTrayWindows)
+	if ws.trayP != nil {
+		ws.trayP.openWindow(id)
+	}
+}
+
+// SyncTrayLivePreview updates the live-preview toggle across both the Tray Windows
+// page and the Settings page when changed externally.
+func (ws *Workspace) SyncTrayLivePreview(on bool) {
+	if ws.disposed {
+		return
+	}
+	if ws.trayP != nil {
+		ws.trayP.syncLiveToggle(on)
+	}
+	if ws.setP != nil && ws.setP.trayLiveTog != nil {
+		ws.setP.trayLiveTog.SetChecked(on, theme.Current())
+	}
+	ws.invalidate()
+}
+
 func (ws *Workspace) SyncRecording(clipOn, histOn bool) {
 	ws.opts.ClipRecording = clipOn
 	ws.opts.HistRecording = histOn
@@ -664,11 +725,15 @@ func (ws *Workspace) ReloadLabels() {
 		{Icon: icons.Image, Label: tr.NavWorkbench},
 		{Icon: icons.Formula, Label: tr.NavFormula},
 		{Icon: icons.Crop, Label: tr.NavBBox},
+		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	}
 	ws.clipP.reloadLabels()
 	ws.histP.reloadLabels()
 	ws.transP.reloadLabels()
+	if ws.trayP != nil {
+		ws.trayP.reloadLabels()
+	}
 	ws.setP.reloadLabels()
 	ws.syncSearchForPage()
 	ws.invalidate()
@@ -689,6 +754,9 @@ func (ws *Workspace) Dispose() {
 	ws.stitchP.close()
 	ws.formulaP.close()
 	ws.bboxP.close()
+	if ws.trayP != nil {
+		ws.trayP.close()
+	}
 	ws.setP.close()
 	if ws.win != nil {
 		ws.win.Close()
@@ -771,6 +839,8 @@ func (ws *Workspace) layout(w, h float32) {
 		ws.formulaP.layout(ws.pageR)
 	case PageBBox:
 		ws.bboxP.layout(ws.pageR)
+	case PageTrayWindows:
+		ws.trayP.layout(ws.pageR)
 	case PageSettings:
 		ws.setP.layout(ws.pageR)
 	}
@@ -853,6 +923,9 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 				ws.SelectPage(PageBBox)
 				return
 			case '7':
+				ws.SelectPage(PageTrayWindows)
+				return
+			case '8':
 				ws.SelectPage(PageSettings)
 				return
 			case 'F':
@@ -871,6 +944,8 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 					ws.clipP.onSearchChanged("")
 				} else if ws.page == PageHistory {
 					ws.histP.onSearchChanged("")
+				} else if ws.page == PageTrayWindows {
+					ws.trayP.onSearchChanged("")
 				}
 				ws.invalidate()
 				return
@@ -932,6 +1007,8 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		pc, pd = ws.formulaP.handleEvent(ev, th)
 	case PageBBox:
 		pc, pd = ws.bboxP.handleEvent(ev, th)
+	case PageTrayWindows:
+		pc, pd = ws.trayP.handleEvent(ev, th)
 	case PageSettings:
 		pc, pd = ws.setP.handleEvent(ev, th)
 	}
@@ -1009,6 +1086,10 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		if ws.bboxP.draw(c, th, now) {
 			keep = true
 		}
+	case PageTrayWindows:
+		if ws.trayP.draw(c, th, now) {
+			keep = true
+		}
 	case PageSettings:
 		if ws.setP.draw(c, th, now) {
 			keep = true
@@ -1034,6 +1115,8 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		hint, count, isErr = ws.formulaP.statusSummary()
 	case PageBBox:
 		hint, count, isErr = ws.bboxP.statusSummary()
+	case PageTrayWindows:
+		hint, count, isErr = ws.trayP.statusSummary()
 	case PageSettings:
 		hint, count, isErr = ws.setP.statusSummary()
 	}

@@ -26,13 +26,17 @@ import (
 	"SnipGlyph/internal/recorder"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/script"
+	"github.com/tailscale/win"
+
 	"SnipGlyph/internal/toast"
+	"SnipGlyph/internal/traymin"
 	"SnipGlyph/internal/ui"
 	"SnipGlyph/internal/winclip"
 )
 
 type suiteState struct {
 	pinMgr     *pin.Manager
+	trayMin    *traymin.Manager
 	floatBall  *floatball.Controller
 	globalHook *hook.GlobalManager
 	scriptEng  *script.Engine
@@ -155,9 +159,37 @@ func (a *App) initSuite() {
 		}
 		return script.IPCResponse{OK: true, Output: out}
 	})
+
+	// Tray-minimized background windows manager (Traymond-style + live DWM preview)
+	a.trayMin = traymin.NewManager(traymin.Options{
+		StatePath:   filepath.Join(dd, "tray_windows.json"),
+		LivePreview: a.cfg.Suite.TrayMin.LivePreview,
+		OnChange: func() {
+			if a.workspace != nil {
+				a.workspace.RefreshTrayWindows()
+			}
+			if a.tray != nil {
+				_ = a.tray.SetMenu(a.menu())
+			}
+		},
+		OnOpenPage: func(id uint32) {
+			a.openTrayWindowPage(id)
+		},
+		OnPinLive: func(hwnd uintptr, title string) {
+			a.pinLiveTrayWindow(hwnd, title)
+		},
+		OnToast: func(msg string) {
+			toast.Show(msg, image.Rectangle{})
+		},
+	})
 }
 
 func (a *App) onStartupReady() {
+	if a.trayMin != nil {
+		if n := a.trayMin.RecoverFromCrash(); n > 0 {
+			toast.Show(fmt.Sprintf("已自动恢复上次异常退出前收纳的 %d 个窗口", n), image.Rectangle{})
+		}
+	}
 	if a.pinMgr != nil && a.cfg.Suite.Pin.RestoreOnStartup {
 		a.pinMgr.RestoreStartup()
 	}
@@ -193,6 +225,9 @@ func (a *App) onStartupReady() {
 }
 
 func (a *App) applySuiteConfig() {
+	if a.trayMin != nil {
+		a.trayMin.SetLivePreviewAndConvert(a.cfg.Suite.TrayMin.LivePreview)
+	}
 	if a.floatBall != nil {
 		a.floatBall.ApplyConfig(a.cfg.Suite.FloatBall)
 	}
@@ -206,6 +241,9 @@ func (a *App) applySuiteConfig() {
 }
 
 func (a *App) closeSuite() {
+	if a.trayMin != nil {
+		a.trayMin.Dispose()
+	}
 	if a.stopIPC != nil {
 		a.stopIPC()
 	}
@@ -486,6 +524,46 @@ func (a *App) runRestoreClosedPin() {
 func (a *App) runSwitchPinGroup() {
 	if a.pinMgr != nil {
 		a.pinMgr.ShowGroupSwitcherHUD()
+	}
+}
+
+func (a *App) runMinimizeToTray() {
+	if a.trayMin == nil {
+		return
+	}
+	if a.workspace != nil && a.workspace.ActuallyVisible() && host.ForegroundWindow() == a.workspace.HWND() {
+		a.workspace.Hide()
+		return
+	}
+	if err := a.trayMin.MinimizeForeground(); err != nil {
+		toast.Show(err.Error(), image.Rectangle{})
+	}
+}
+
+func (a *App) runRestoreAllTrayWindows() {
+	if a.trayMin == nil {
+		return
+	}
+	n := a.trayMin.RestoreAll()
+	if n > 0 {
+		toast.Show(fmt.Sprintf("已还原全部 %d 个托盘窗口", n), image.Rectangle{})
+	}
+}
+
+func (a *App) openTrayWindowPage(id uint32) {
+	if err := a.ensureWorkspace(); err != nil {
+		slog.Error("open tray window page", "err", err)
+		return
+	}
+	a.workspace.OpenTrayWindow(id)
+}
+
+func (a *App) pinLiveTrayWindow(hwnd uintptr, title string) {
+	if a.pinMgr == nil || hwnd == 0 {
+		return
+	}
+	if err := a.pinMgr.PinLiveWindow(win.HWND(hwnd), title); err != nil {
+		toast.Show("无法打开画中画监控："+err.Error(), image.Rectangle{})
 	}
 }
 

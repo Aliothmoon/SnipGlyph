@@ -116,6 +116,14 @@ type AISettings struct {
 	FallbackLang string `json:"fallback_lang"`
 }
 
+// TrayMinSettings configures Traymond-style minimize-to-tray behavior.
+type TrayMinSettings struct {
+	// LivePreview keeps hidden windows alive off-screen so DwmRegisterThumbnail
+	// can stream real-time 60 FPS background previews and floating PiP monitors.
+	// When false, uses classic SW_HIDE (power-saving, displays pre-hide static snapshot).
+	LivePreview bool `json:"live_preview"`
+}
+
 // SuiteConfig aggregates all extended feature settings under `config.json`'s `suite` key.
 type SuiteConfig struct {
 	Capture               CaptureSettings   `json:"capture"`
@@ -133,6 +141,7 @@ type SuiteConfig struct {
 	PauseInFullscreenGame bool              `json:"pause_in_fullscreen_game"`
 	PrtScTakeover         bool              `json:"prtsc_takeover"`
 	ExplorerContextMenu   bool              `json:"explorer_context_menu"`
+	TrayMin               TrayMinSettings   `json:"tray_min"`
 }
 
 // DefaultSuiteConfig constructs the full SnipGlyph default configuration tree.
@@ -191,6 +200,9 @@ func DefaultSuiteConfig() SuiteConfig {
 		MixNumpad:             true,
 		BuiltInShortcuts:      DefaultBuiltInShortcuts(),
 		PauseInFullscreenGame: true,
+		TrayMin: TrayMinSettings{
+			LivePreview: true,
+		},
 	}
 }
 

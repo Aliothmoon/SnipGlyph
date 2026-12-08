@@ -51,11 +51,12 @@ type dwmThumbnailProperties struct {
 // liveWindowMirror maintains a zero-copy GPU DWM thumbnail mirroring a cropped sub-region
 // of a source HWND onto a PinWindow even when the source window is occluded or moved.
 type liveWindowMirror struct {
-	srcHWND   win.HWND
-	srcTitle  string
-	srcRect   win.RECT // source-local crop region in physical pixels
-	thumb     uintptr
-	hiddenSrc bool
+	srcHWND    win.HWND
+	srcTitle   string
+	srcRect    win.RECT // source-local crop region in physical pixels
+	fullWindow bool     // when true, omit dwmTnpRectSource so full window auto-tracks resize
+	thumb      uintptr
+	hiddenSrc  bool
 }
 
 func newLiveWindowMirror(dstHWND, srcHWND win.HWND, screenCrop capture.Rect, hideSrc bool) (*liveWindowMirror, error) {
@@ -69,18 +70,24 @@ func newLiveWindowMirror(dstHWND, srcHWND win.HWND, screenCrop capture.Rect, hid
 	// Clamp crop into source window bounds and convert to window-local coordinates.
 	srcW := max(1, int(wr.Right-wr.Left))
 	srcH := max(1, int(wr.Bottom-wr.Top))
-	relL := max(0, screenCrop.Left-int(wr.Left))
-	relT := max(0, screenCrop.Top-int(wr.Top))
-	relR := min(srcW, screenCrop.Right-int(wr.Left))
-	relB := min(srcH, screenCrop.Bottom-int(wr.Top))
-	if relR <= relL || relB <= relT {
-		relL, relT, relR, relB = 0, 0, srcW, srcH
+	fullWin := screenCrop.Empty()
+	relL, relT, relR, relB := 0, 0, srcW, srcH
+	if !fullWin {
+		relL = max(0, screenCrop.Left-int(wr.Left))
+		relT = max(0, screenCrop.Top-int(wr.Top))
+		relR = min(srcW, screenCrop.Right-int(wr.Left))
+		relB = min(srcH, screenCrop.Bottom-int(wr.Top))
+		if relR <= relL || relB <= relT {
+			relL, relT, relR, relB = 0, 0, srcW, srcH
+			fullWin = true
+		}
 	}
 
 	m := &liveWindowMirror{
-		srcHWND:  srcHWND,
-		srcTitle: windowTitle(srcHWND),
-		srcRect:  win.RECT{Left: int32(relL), Top: int32(relT), Right: int32(relR), Bottom: int32(relB)},
+		srcHWND:    srcHWND,
+		srcTitle:   windowTitle(srcHWND),
+		srcRect:    win.RECT{Left: int32(relL), Top: int32(relT), Right: int32(relR), Bottom: int32(relB)},
+		fullWindow: fullWin,
 	}
 	if hideSrc {
 		win.ShowWindow(srcHWND, win.SW_HIDE)
@@ -106,8 +113,12 @@ func (m *liveWindowMirror) update(dstW, dstH, insetPx int, opacity byte, visible
 	in := int32(max(0, insetPx))
 	r := max(in+1, int32(dstW)-in)
 	b := max(in+1, int32(dstH)-in)
+	flags := uint32(dwmTnpRectDestination | dwmTnpOpacity | dwmTnpVisible)
+	if !m.fullWindow {
+		flags |= dwmTnpRectSource
+	}
 	props := dwmThumbnailProperties{
-		dwFlags:       dwmTnpRectDestination | dwmTnpRectSource | dwmTnpOpacity | dwmTnpVisible,
+		dwFlags:       flags,
 		rcDestination: win.RECT{Left: in, Top: in, Right: r, Bottom: b},
 		rcSource:      m.srcRect,
 		opacity:       opacity,

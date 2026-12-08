@@ -429,6 +429,55 @@ func (m *Manager) PinWindowRegion(srcHWND win.HWND, screenCrop capture.Rect) err
 	return spawnErr
 }
 
+// PinLiveWindow creates a floating Picture-in-Picture live DWM monitor for a whole window
+// (for example, a background window minimized to tray in live-keep mode).
+func (m *Manager) PinLiveWindow(srcHWND win.HWND, title string) error {
+	if srcHWND == 0 || !isWindowAlive(srcHWND) {
+		return fmt.Errorf("目标窗口已关闭或不可用")
+	}
+	var wr win.RECT
+	if !win.GetWindowRect(srcHWND, &wr) {
+		return fmt.Errorf("无法获取目标窗口尺寸")
+	}
+	srcW := max(160, int(wr.Right-wr.Left))
+	srcH := max(120, int(wr.Bottom-wr.Top))
+	// Fit initial PiP monitor comfortably inside 560x380 while preserving aspect ratio.
+	w, h := srcW, srcH
+	const maxW, maxH = 560, 380
+	if w > maxW || h > maxH {
+		sx := float64(maxW) / float64(w)
+		sy := float64(maxH) / float64(h)
+		scale := sx
+		if sy < scale {
+			scale = sy
+		}
+		w = max(200, int(float64(w)*scale))
+		h = max(130, int(float64(h)*scale))
+	}
+	x, y := m.defaultPos(w, h, capture.Rect{})
+	rec := &PinRecord{
+		ID:          -time.Now().UnixNano(), // transient negative ID (not stored in SQLite)
+		GroupID:     m.ActiveGroupID(),
+		Kind:      KindWindow,
+		State:     StateOpen,
+		Title:     title,
+		X:         x,
+		Y:           y,
+		Width:       w,
+		Height:      h,
+		Zoom:        1.0,
+		Opacity:     m.opts.DefaultOpacity,
+		TopMost:     true,
+		Shadow:      true,
+		CreatedAt:   time.Now(),
+	}
+	var spawnErr error
+	host.Do(func() {
+		_, spawnErr = m.spawnFromRecord(rec, nil, nil, srcHWND, capture.Rect{})
+	})
+	return spawnErr
+}
+
 // PinSelectedExplorerFiles queries File Explorer's selected items via PowerShell COM Shell.Application and pins them.
 func (m *Manager) PinSelectedExplorerFiles() error {
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",

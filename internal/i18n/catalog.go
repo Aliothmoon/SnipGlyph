@@ -23,6 +23,8 @@ type Catalog struct {
 	ActionSelectionTranslate  string
 	ActionInputTranslate      string
 	ActionClipboardHistory    string
+	ActionMinimizeToTray      string
+	ActionRestoreAllTray      string
 
 	// Tray menu & notifications
 	TrayOpenMain             string
@@ -34,6 +36,7 @@ type Catalog struct {
 	NavWorkbench             string
 	NavFormula               string
 	NavBBox                  string
+	NavTrayWindows           string
 	NavSettings              string
 	WorkspaceSearchAll       string
 	WorkspacePreview         string
@@ -128,9 +131,11 @@ type Catalog struct {
 	SettingsAutostart         string
 	SettingsSaveHistory       string
 	SettingsSaveClipboard      string
-	SettingsClipboardLimit     string
-	SettingsClipboardLimitDesc string
-	SettingsClipboardLimitErr  string
+	SettingsClipboardLimit      string
+	SettingsClipboardLimitDesc  string
+	SettingsClipboardLimitErr   string
+	SettingsTrayLivePreview     string
+	SettingsTrayLivePreviewDesc string
 	SettingsHotkeys           string
 	SettingsKeyHint           string
 	HotkeyUnset               string
@@ -289,6 +294,8 @@ var zhCN = Catalog{
 	ActionSelectionTranslate:  "划词翻译",
 	ActionInputTranslate:      "输入翻译",
 	ActionClipboardHistory:    "剪贴板历史",
+	ActionMinimizeToTray:      "收纳当前窗口到托盘",
+	ActionRestoreAllTray:      "还原所有托盘窗口",
 
 	TrayOpenMain:             "打开主窗口",
 	TrayHistory:              "历史记录",
@@ -299,6 +306,7 @@ var zhCN = Catalog{
 	NavWorkbench:             "图片工作台",
 	NavFormula:               "公式",
 	NavBBox:                  "BBox 坐标",
+	NavTrayWindows:           "后台窗口",
 	NavSettings:              "设置",
 	WorkspaceSearchAll:       "搜索当前页面… (Ctrl+F)",
 	WorkspacePreview:         "预览",
@@ -391,9 +399,11 @@ var zhCN = Catalog{
 	SettingsAutostart:         "开机时自动启动",
 	SettingsSaveHistory:       "保存历史记录（最近 %d 条）",
 	SettingsSaveClipboard:      "记录剪贴板历史（最近 %d 条）",
-	SettingsClipboardLimit:     "剪贴板历史保留上限（条）",
-	SettingsClipboardLimitDesc: "仅裁剪默认分组中的未置顶记录；置顶项与自定义分组永久保留",
-	SettingsClipboardLimitErr:  "剪贴板历史上限需为 10 ~ 1000000 之间的整数",
+	SettingsClipboardLimit:      "剪贴板历史保留上限（条）",
+	SettingsClipboardLimitDesc:  "仅裁剪默认分组中的未置顶记录；置顶项与自定义分组永久保留",
+	SettingsClipboardLimitErr:   "剪贴板历史上限需为 10 ~ 1000000 之间的整数",
+	SettingsTrayLivePreview:     "托盘收纳启用实时后台预览",
+	SettingsTrayLivePreviewDesc: "开启后以屏幕外保活模式隐藏窗口，支持工作区实时画面与画中画监控；关闭则经典隐藏更省资源",
 	SettingsHotkeys:           "快捷键",
 	SettingsKeyHint:           "点击输入框按下快捷键，Backspace 清除",
 	HotkeyUnset:               "未设置",
@@ -570,6 +580,8 @@ var enUS = Catalog{
 	ActionSelectionTranslate:  "Selection Translate",
 	ActionInputTranslate:      "Input Translate",
 	ActionClipboardHistory:    "Clipboard History",
+	ActionMinimizeToTray:      "Minimize Window to Tray",
+	ActionRestoreAllTray:      "Restore All Tray Windows",
 
 	TrayOpenMain:             "Open SnipGlyph",
 	TrayHistory:              "History",
@@ -580,6 +592,7 @@ var enUS = Catalog{
 	NavWorkbench:             "Workbench",
 	NavFormula:               "Formula",
 	NavBBox:                  "BBox",
+	NavTrayWindows:           "Tray Windows",
 	NavSettings:              "Settings",
 	WorkspaceSearchAll:       "Search current page… (Ctrl+F)",
 	WorkspacePreview:         "Preview",
@@ -672,9 +685,11 @@ var enUS = Catalog{
 	SettingsAutostart:         "Start with Windows",
 	SettingsSaveHistory:       "Save translation & OCR history (last %d)",
 	SettingsSaveClipboard:      "Save clipboard history (last %d)",
-	SettingsClipboardLimit:     "Clipboard history limit (items)",
-	SettingsClipboardLimitDesc: "Applies to unpinned items in the default tab; pinned items and custom tabs are kept",
-	SettingsClipboardLimitErr:  "Clipboard history limit must be an integer between 10 and 1,000,000",
+	SettingsClipboardLimit:      "Clipboard history limit (items)",
+	SettingsClipboardLimitDesc:  "Applies to unpinned items in the default tab; pinned items and custom tabs are kept",
+	SettingsClipboardLimitErr:   "Clipboard history limit must be an integer between 10 and 1,000,000",
+	SettingsTrayLivePreview:     "Live preview for tray-minimized windows",
+	SettingsTrayLivePreviewDesc: "Keep hidden windows off-screen for live DWM preview & PiP monitoring; turn off for power-saving SW_HIDE",
 	SettingsHotkeys:           "Hotkeys",
 	SettingsKeyHint:           "Click a box and press a key combo; Backspace to clear",
 	HotkeyUnset:               "Not set",

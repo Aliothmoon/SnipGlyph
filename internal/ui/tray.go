@@ -74,6 +74,7 @@ type MenuItem struct {
 	Shortcut string
 	Primary  bool
 	Disabled bool
+	Submenu  []MenuItem
 	OnClick  func()
 }
 
@@ -86,6 +87,7 @@ type Tray struct {
 	tooltip       string
 	items         []MenuItem
 	onPrimary          func()
+	onTaskbarCreated   func()
 	lastPrimaryEv      uint32
 	lastPrimaryAt      time.Time
 	lastMenuEv         uint32
@@ -100,6 +102,14 @@ type Tray struct {
 func (t *Tray) SetPrimaryAction(fn func()) {
 	t.mu.Lock()
 	t.onPrimary = fn
+	t.mu.Unlock()
+}
+
+// SetOnTaskbarCreated registers a callback fired right after Explorer restarts
+// and SnipGlyph re-adds its own tray icon (used by traymin to re-add window icons).
+func (t *Tray) SetOnTaskbarCreated(fn func()) {
+	t.mu.Lock()
+	t.onTaskbarCreated = fn
 	t.mu.Unlock()
 }
 
@@ -130,6 +140,12 @@ func NewTray(tooltip string, items []MenuItem) (*Tray, error) {
 			if !t.disposed {
 				if err := t.addIcon(); err != nil {
 					slog.Warn("restore tray icon after explorer restart", "err", err)
+				}
+				t.mu.Lock()
+				cb := t.onTaskbarCreated
+				t.mu.Unlock()
+				if cb != nil {
+					cb()
 				}
 			}
 			return 0
@@ -237,7 +253,7 @@ func BuildTrayWidgetItems(src []MenuItem) []widget.MenuItem {
 			items = append(items, widget.MenuItem{Separator: true})
 			continue
 		}
-		items = append(items, widget.MenuItem{
+		wi := widget.MenuItem{
 			Text:     it.Text,
 			Shortcut: it.Shortcut,
 			Icon:     trayIconFor(it.Text, tr),
@@ -245,7 +261,11 @@ func BuildTrayWidgetItems(src []MenuItem) []widget.MenuItem {
 			Disabled: it.Disabled,
 			Danger:   it.Text == tr.TrayExit,
 			OnClick:  it.OnClick,
-		})
+		}
+		if len(it.Submenu) > 0 {
+			wi.Submenu = BuildTrayWidgetItems(it.Submenu)
+		}
+		items = append(items, wi)
 	}
 	return items
 }
@@ -274,6 +294,12 @@ func trayIconFor(label string, tr *i18n.Catalog) icons.ID {
 		return icons.Translate
 	case tr.ActionClipboardHistory:
 		return icons.Clipboard
+	case tr.ActionMinimizeToTray:
+		return icons.Minimize
+	case tr.ActionRestoreAllTray, "还原全部窗口":
+		return icons.Restore
+	case "在工作区预览":
+		return icons.Eye
 	case tr.TrayHistory:
 		return icons.History
 	case tr.TraySettings:
@@ -285,6 +311,9 @@ func trayIconFor(label string, tr *i18n.Catalog) icons.ID {
 	case tr.TrayExit:
 		return icons.Exit
 	default:
+		if len(label) >= 15 && label[:15] == "已收纳窗口" {
+			return icons.WindowPin
+		}
 		return icons.None
 	}
 }

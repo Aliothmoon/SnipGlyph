@@ -298,7 +298,8 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 	p.syncWindowChrome()
 
 	if rec.Kind == KindWindow && liveSrc != 0 {
-		if lm, err := newLiveWindowMirror(win.HWND(p.win.HWND()), liveSrc, liveCrop, m.opts.HideSourceOnWin); err == nil {
+		hideSrc := m.opts.HideSourceOnWin && !liveCrop.Empty()
+		if lm, err := newLiveWindowMirror(win.HWND(p.win.HWND()), liveSrc, liveCrop, hideSrc); err == nil {
 			p.liveMirror = lm
 			lm.update(w, h, p.liveBorderInsetPx(), byte(rec.Opacity*255), true)
 		}

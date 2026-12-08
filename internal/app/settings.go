@@ -103,6 +103,20 @@ func (a *App) ensureWorkspace() error {
 		OnPrtScTakeover:   hook.SetPrtScTakeover,
 		OnExplorerMenu:    func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },
 		OnToast:           func(msg string) { toast.Show(msg, image.Rectangle{}) },
+		TrayMin:           a.trayMin,
+		OnPinLiveWindow:   a.pinLiveTrayWindow,
+		OnToggleTrayLivePreview: func(on bool) {
+			a.cfg.Suite.TrayMin.LivePreview = on
+			if a.trayMin != nil {
+				a.trayMin.SetLivePreviewAndConvert(on)
+			}
+			if a.workspace != nil {
+				a.workspace.SyncTrayLivePreview(on)
+			}
+			if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+				slog.Warn("save tray live preview setting", "err", err)
+			}
+		},
 	})
 	if err != nil {
 		return err

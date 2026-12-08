@@ -91,9 +91,11 @@ type Hotkeys struct {
 	InteractiveCapture  string `json:"interactive_capture"`
 	CustomCapture       string `json:"custom_capture"`
 	CaptureAndCopy      string `json:"capture_and_copy"`
-	PinClipboard        string `json:"pin_clipboard"`
-	RestoreClosedPin    string `json:"restore_closed_pin"`
-	SwitchPinGroup      string `json:"switch_pin_group"`
+	PinClipboard          string `json:"pin_clipboard"`
+	RestoreClosedPin      string `json:"restore_closed_pin"`
+	SwitchPinGroup        string `json:"switch_pin_group"`
+	MinimizeToTray        string `json:"minimize_to_tray"`
+	RestoreAllTrayWindows string `json:"restore_all_tray_windows"`
 }
 
 func Default() Config {
@@ -115,9 +117,11 @@ func Default() Config {
 			InteractiveCapture:  "Ctrl+F1",
 			CustomCapture:       "Alt+1",
 			CaptureAndCopy:      "Ctrl+Alt+1",
-			PinClipboard:        "F3",
-			RestoreClosedPin:    "Ctrl+3",
-			SwitchPinGroup:      "Ctrl+`",
+			PinClipboard:          "F3",
+			RestoreClosedPin:      "Ctrl+3",
+			SwitchPinGroup:        "Ctrl+`",
+			MinimizeToTray:        "Win+Shift+Z",
+			RestoreAllTrayWindows: "",
 		},
 		Translate: Translate{
 			TargetLang: "zh-Hans",

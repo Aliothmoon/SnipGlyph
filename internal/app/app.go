@@ -45,11 +45,14 @@ const (
 	PinClipboard
 	RestoreClosedPin
 	SwitchPinGroup
+	MinimizeToTray
+	RestoreAllTrayWindows
 )
 
 var allActions = []Action{
 	ScreenshotOCR, SilentOCR, ScreenshotTranslate, SelectionTranslate, InputTranslate, ClipboardHistory,
 	InteractiveCapture, CustomCapture, CaptureAndCopy, PinClipboard, RestoreClosedPin, SwitchPinGroup,
+	MinimizeToTray, RestoreAllTrayWindows,
 }
 
 func (a Action) String() string {
@@ -79,6 +82,10 @@ func (a Action) String() string {
 		return "恢复贴图"
 	case SwitchPinGroup:
 		return "切换贴图组"
+	case MinimizeToTray:
+		return tr.ActionMinimizeToTray
+	case RestoreAllTrayWindows:
+		return tr.ActionRestoreAllTray
 	}
 	return fmt.Sprintf("Action(%d)", int(a))
 }
@@ -109,6 +116,10 @@ func (a Action) logName() string {
 		return "restore_closed_pin"
 	case SwitchPinGroup:
 		return "switch_pin_group"
+	case MinimizeToTray:
+		return "minimize_to_tray"
+	case RestoreAllTrayWindows:
+		return "restore_all_tray_windows"
 	}
 	return fmt.Sprintf("action_%d", int(a))
 }
@@ -139,6 +150,10 @@ func (a Action) hotkey(h config.Hotkeys) string {
 		return h.RestoreClosedPin
 	case SwitchPinGroup:
 		return h.SwitchPinGroup
+	case MinimizeToTray:
+		return h.MinimizeToTray
+	case RestoreAllTrayWindows:
+		return h.RestoreAllTrayWindows
 	}
 	return ""
 }
@@ -247,6 +262,9 @@ func Run(opts Options) error {
 		return fmt.Errorf("create tray icon: %w", err)
 	}
 	a.tray.SetPrimaryAction(a.toggleWorkspace)
+	if a.trayMin != nil {
+		a.tray.SetOnTaskbarCreated(a.trayMin.ReaddAllIcons)
+	}
 	ui.OnShowExisting(func() {
 		page := ui.PageClipboard
 		if a.workspace != nil {
@@ -403,6 +421,47 @@ func (a *App) menu() []ui.MenuItem {
 		item(PinClipboard),
 		item(ScreenshotOCR),
 		item(ScreenshotTranslate),
+		item(MinimizeToTray),
+	}
+	if a.trayMin != nil {
+		if wins := a.trayMin.List(); len(wins) > 0 {
+			sub := make([]ui.MenuItem, 0, len(wins)+3)
+			for _, w := range wins {
+				id := w.ID
+				label := w.Title
+				if rs := []rune(label); len(rs) > 36 {
+					label = string(rs[:35]) + "…"
+				}
+				if w.ProcessName != "" {
+					label = fmt.Sprintf("%s (%s)", label, w.ProcessName)
+				}
+				sub = append(sub, ui.MenuItem{
+					Text: label,
+					OnClick: func() {
+						ui.Do(func() { a.trayMin.Restore(id) })
+					},
+				})
+			}
+			sub = append(sub,
+				ui.MenuItem{},
+				ui.MenuItem{
+					Text: "在工作区预览",
+					OnClick: func() {
+						ui.Do(func() { a.openTrayWindowPage(0) })
+					},
+				},
+				ui.MenuItem{
+					Text: "还原全部窗口",
+					OnClick: func() {
+						ui.Do(a.runRestoreAllTrayWindows)
+					},
+				},
+			)
+			items = append(items, ui.MenuItem{
+				Text:    fmt.Sprintf("已收纳窗口 (%d)", len(wins)),
+				Submenu: sub,
+			})
+		}
 	}
 	for _, ca := range a.cfg.Suite.CustomActions {
 		if ca.ShowInTray && ca.Script != "" {
@@ -496,6 +555,10 @@ func (a *App) trigger(act Action) {
 		ui.Do(a.runRestoreClosedPin)
 	case SwitchPinGroup:
 		ui.Do(a.runSwitchPinGroup)
+	case MinimizeToTray:
+		ui.Do(a.runMinimizeToTray)
+	case RestoreAllTrayWindows:
+		ui.Do(a.runRestoreAllTrayWindows)
 	default:
 		a.tray.Info(act.String(), i18n.Current().TrayFeatureWIP)
 	}

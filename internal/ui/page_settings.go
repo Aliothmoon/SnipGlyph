@@ -53,6 +53,7 @@ type settingsPage struct {
 	histTog     *widget.Toggle
 	clipTog     *widget.Toggle
 	clipLimitEd *text.Editor
+	trayLiveTog *widget.Toggle
 
 	// Appearance controls (live preview!)
 	themeModes    []string
@@ -170,6 +171,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		Placeholder: strconv.Itoa(cliphist.DefaultLimit),
 		OnChange:    func(string) { markDirty() },
 	})
+	p.trayLiveTog = widget.NewToggle(true)
+	p.trayLiveTog.OnChange = func(bool) { markDirty() }
 
 	// Sub-tab 1: Appearance & Motion (live preview!)
 	p.themeModes = []string{"auto", "light", "dark"}
@@ -208,6 +211,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		{"贴图 (剪贴板)", func(h *config.Hotkeys) *string { return &h.PinClipboard }},
 		{"恢复最近关闭贴图", func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }},
 		{"切换贴图分组", func(h *config.Hotkeys) *string { return &h.SwitchPinGroup }},
+		{tr.ActionMinimizeToTray, func(h *config.Hotkeys) *string { return &h.MinimizeToTray }},
+		{tr.ActionRestoreAllTray, func(h *config.Hotkeys) *string { return &h.RestoreAllTrayWindows }},
 	}
 	for _, d := range defs {
 		hb := widget.NewHotkeyBox("", tr.HotkeyUnset, tr.SettingsKeyHint)
@@ -419,6 +424,7 @@ func (p *settingsPage) reloadFromConfig() {
 		clipLim = cliphist.DefaultLimit
 	}
 	p.clipLimitEd.SetText(strconv.Itoa(clipLim))
+	p.trayLiveTog.SetChecked(cfg.Suite.TrayMin.LivePreview, instant)
 
 	p.themeDD.Selected = max(0, slices.Index(p.themeModes, cfg.Appearance.Theme))
 	p.backdropDD.Selected = max(0, slices.Index(p.backdropModes, cfg.Appearance.Backdrop))
@@ -496,6 +502,14 @@ func (p *settingsPage) reloadLabels() {
 		tr.ActionSelectionTranslate,
 		tr.ActionInputTranslate,
 		tr.ActionClipboardHistory,
+		"区域截图",
+		"自定义截图",
+		"截图并直接复制",
+		"贴图 (剪贴板)",
+		"恢复最近关闭贴图",
+		"切换贴图分组",
+		tr.ActionMinimizeToTray,
+		tr.ActionRestoreAllTray,
 	}
 	for i := range p.hotkeys {
 		if i < len(hkLabels) {
@@ -552,6 +566,7 @@ func (p *settingsPage) collect() (config.Config, error) {
 		}
 		cfg.Clipboard.Limit = lim
 	}
+	cfg.Suite.TrayMin.LivePreview = p.trayLiveTog.Checked
 	for _, hk := range p.hotkeys {
 		*hk.ptr(&cfg.Hotkeys) = hk.box.Value
 	}
@@ -629,6 +644,9 @@ func (p *settingsPage) save() {
 		p.ws.SyncRecording(cfg.Clipboard.Enabled, cfg.History.Enabled)
 		if p.ws.clipP != nil {
 			p.ws.clipP.reload(p.ws.clipP.detailID)
+		}
+		if p.ws.trayP != nil {
+			p.ws.trayP.syncLiveToggle(cfg.Suite.TrayMin.LivePreview)
 		}
 		p.ws.transP.syncEngines()
 		p.ws.invalidate()
@@ -746,7 +764,7 @@ func (p *settingsPage) layoutControls() {
 	for _, dd := range p.allDropdowns() {
 		dd.Bounds = gfx.Rect{}
 	}
-	p.autoTog.Bounds, p.histTog.Bounds, p.clipTog.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
+	p.autoTog.Bounds, p.histTog.Bounds, p.clipTog.Bounds, p.trayLiveTog.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
 	p.clipLimitEd.SetBounds(gfx.Rect{})
 	for _, hk := range p.hotkeys {
 		hk.box.Bounds = gfx.Rect{}
@@ -780,7 +798,9 @@ func (p *settingsPage) layoutControls() {
 		p.clipTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
 		y += 58
 		p.clipLimitEd.SetBounds(gfx.Rect{X: x + w - 128 - 16, Y: y + 11, W: 128, H: 32})
-		p.scroller.SetBounds(316, r.H)
+		y += 58
+		p.trayLiveTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
+		p.scroller.SetBounds(376, r.H)
 
 	case 1: // Appearance & Motion
 		p.themeDD.Bounds = gfx.Rect{X: x + w - 200 - 16, Y: y + 11, W: 200, H: 32}
@@ -906,7 +926,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		}
 	}
 
-	for _, tog := range []*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.uiaTog, p.incCurTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog} {
+	for _, tog := range []*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.trayLiveTog, p.uiaTog, p.incCurTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog} {
 		if c, d := tog.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -1044,6 +1064,11 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		y += 58
 		drawSettingRow(y, 54, tr.SettingsClipboardLimit, tr.SettingsClipboardLimitDesc, 156)
 		if p.clipLimitEd.Draw(c, th, now) {
+			keep = true
+		}
+		y += 58
+		drawSettingRow(y, 54, tr.SettingsTrayLivePreview, tr.SettingsTrayLivePreviewDesc, 74)
+		if p.trayLiveTog.Draw(c, th, now) {
 			keep = true
 		}
 
