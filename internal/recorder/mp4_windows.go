@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/simd"
 	"SnipGlyph/internal/winapi"
@@ -552,7 +553,7 @@ func TestHardwareAccel() error {
 		return err
 	}
 	if hwCount == 0 {
-		return errors.New("recorder: 未检测到可用的硬件 H.264 编码器 (GPU MFT)，将使用软件编码")
+		return errors.New(i18n.Tr("recorder: 未检测到可用的硬件 H.264 编码器 (GPU MFT)，将使用软件编码"))
 	}
 
 	tmp, err := os.CreateTemp("", "snipglyph-hwtest-*.mp4")
@@ -712,7 +713,7 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 
 		audioMix, err := OpenAudioStreamMixer(archive.SystemAudioPath(), archive.MicAudioPath(), trimStart, trimEnd, edit)
 		if err != nil {
-			return fmt.Errorf("打开音轨混音器失败: %w", err)
+			return i18n.Errorf("打开音轨混音器失败: %w", err)
 		}
 		if audioMix != nil {
 			defer audioMix.Close()

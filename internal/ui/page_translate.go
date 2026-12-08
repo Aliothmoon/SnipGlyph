@@ -28,8 +28,8 @@ type translatePage struct {
 	ws *Workspace
 
 	// Toolbar controls
-	ocrBt    widget.Button
-	shotTrBt widget.Button
+	ocrBt       widget.Button
+	shotTrBt    widget.Button
 	targetLangs []translate.Lang
 	targetDD    *widget.Dropdown
 	engineDD    *widget.Dropdown
@@ -243,7 +243,7 @@ func (p *translatePage) targetLangLabels() []string {
 			if tr.Lang == i18n.En {
 				out[i] = "Auto target"
 			} else {
-				out[i] = "自动方向"
+				out[i] = i18n.Tr("自动方向")
 			}
 		} else {
 			out[i] = l.Name()

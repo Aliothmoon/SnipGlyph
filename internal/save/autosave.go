@@ -1,6 +1,7 @@
 package save
 
 import (
+	"SnipGlyph/internal/i18n"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -27,38 +28,38 @@ const (
 
 // SizePreset is shared between Custom Screenshot (Alt+1) and the Modern Save Dialog.
 type SizePreset struct {
-	Title       string `json:"title"`
-	Description string `json:"description,omitempty"`
-	HasSize     bool   `json:"has_size"`
-	Width       int    `json:"width,omitempty"`
-	Height      int    `json:"height,omitempty"`
-	LockAspect  bool   `json:"lock_aspect,omitempty"`
-	HasPos      bool   `json:"has_pos,omitempty"`
-	X           int    `json:"x,omitempty"`
-	Y           int    `json:"y,omitempty"`
+	Title       string  `json:"title"`
+	Description string  `json:"description,omitempty"`
+	HasSize     bool    `json:"has_size"`
+	Width       int     `json:"width,omitempty"`
+	Height      int     `json:"height,omitempty"`
+	LockAspect  bool    `json:"lock_aspect,omitempty"`
+	HasPos      bool    `json:"has_pos,omitempty"`
+	X           int     `json:"x,omitempty"`
+	Y           int     `json:"y,omitempty"`
 	DelaySec    float64 `json:"delay_sec,omitempty"`
 }
 
 // DefaultSizePresets returns 5 built-in screenshot/save size presets.
 func DefaultSizePresets() []SizePreset {
 	return []SizePreset{
-		{Title: "小红书笔记", Description: "3:4 竖版图文", HasSize: true, Width: 1080, Height: 1440, LockAspect: true},
-		{Title: "短视频", Description: "9:16 竖屏封面", HasSize: true, Width: 1080, Height: 1920, LockAspect: true},
-		{Title: "微信文章封面", Description: "2.35:1 公众号头图", HasSize: true, Width: 900, Height: 383, LockAspect: true},
-		{Title: "哔哩哔哩视频封面", Description: "16:10 B站封面", HasSize: true, Width: 1146, Height: 717, LockAspect: true},
-		{Title: "电商商品图", Description: "1:1 正方形主图", HasSize: true, Width: 800, Height: 800, LockAspect: true},
+		{Title: i18n.Tr("小红书笔记"), Description: i18n.Tr("3:4 竖版图文"), HasSize: true, Width: 1080, Height: 1440, LockAspect: true},
+		{Title: i18n.Tr("短视频"), Description: i18n.Tr("9:16 竖屏封面"), HasSize: true, Width: 1080, Height: 1920, LockAspect: true},
+		{Title: i18n.Tr("微信文章封面"), Description: i18n.Tr("2.35:1 公众号头图"), HasSize: true, Width: 900, Height: 383, LockAspect: true},
+		{Title: i18n.Tr("哔哩哔哩视频封面"), Description: i18n.Tr("16:10 B站封面"), HasSize: true, Width: 1146, Height: 717, LockAspect: true},
+		{Title: i18n.Tr("电商商品图"), Description: i18n.Tr("1:1 正方形主图"), HasSize: true, Width: 800, Height: 800, LockAspect: true},
 	}
 }
 
 // AutoSaveConfig controls automatic saving and old-file cleanup.
 type AutoSaveConfig struct {
-	Enabled       bool
-	PathTemplate  string
-	Conflict      ConflictPolicy
-	CleanupDays   int // 0 disables cleanup; 1..365 cleans non-recursively by extension
-	EnabledTypes  map[Trigger]bool
-	Quality       int
-	WriteEXIF     bool
+	Enabled      bool
+	PathTemplate string
+	Conflict     ConflictPolicy
+	CleanupDays  int // 0 disables cleanup; 1..365 cleans non-recursively by extension
+	EnabledTypes map[Trigger]bool
+	Quality      int
+	WriteEXIF    bool
 }
 
 // AutoSaver deduplicates auto-saves within a single capture session ID.

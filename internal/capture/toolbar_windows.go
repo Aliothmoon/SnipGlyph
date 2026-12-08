@@ -11,6 +11,7 @@ import (
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/i18n"
 )
 
 // 7 grouped annotation tool slots matching clean single-row Icon Toolbar design.
@@ -28,33 +29,33 @@ func toolMeta(t annotate.ToolKind, geoShape annotate.GeometryShape) (icons.ID, s
 	switch t {
 	case annotate.ToolGeometry:
 		if geoShape == annotate.ShapeEllipse {
-			return icons.Ellipse, "椭圆 / 矩形", "Shift+1"
+			return icons.Ellipse, i18n.Tr("椭圆 / 矩形"), "Shift+1"
 		}
-		return icons.Rect, "矩形 / 椭圆", "Shift+1"
+		return icons.Rect, i18n.Tr("矩形 / 椭圆"), "Shift+1"
 	case annotate.ToolSpotlight:
-		return icons.Spotlight, "聚光灯高亮", "Shift+0"
+		return icons.Spotlight, i18n.Tr("聚光灯高亮"), "Shift+0"
 	case annotate.ToolPencil:
-		return icons.Pencil, "自由铅笔", "Shift+5"
+		return icons.Pencil, i18n.Tr("自由铅笔"), "Shift+5"
 	case annotate.ToolHighlighter:
-		return icons.Highlighter, "荧光马克笔", "Shift+6"
+		return icons.Highlighter, i18n.Tr("荧光马克笔"), "Shift+6"
 	case annotate.ToolArrow:
-		return icons.Arrow, "箭头标注", "Shift+3"
+		return icons.Arrow, i18n.Tr("箭头标注"), "Shift+3"
 	case annotate.ToolBrokenLine:
-		return icons.Polyline, "直线 / 折线", "Shift+2"
+		return icons.Polyline, i18n.Tr("直线 / 折线"), "Shift+2"
 	case annotate.ToolMagnifier:
-		return icons.Magnifier, "局部放大镜", "Shift+="
+		return icons.Magnifier, i18n.Tr("局部放大镜"), "Shift+="
 	case annotate.ToolText:
-		return icons.Text, "文字标注", "Shift+8"
+		return icons.Text, i18n.Tr("文字标注"), "Shift+8"
 	case annotate.ToolWatermark:
-		return icons.Watermark, "水印图章", "Shift+-"
+		return icons.Watermark, i18n.Tr("水印图章"), "Shift+-"
 	case annotate.ToolSerial:
-		return icons.Serial, "步骤序号", "Shift+4"
+		return icons.Serial, i18n.Tr("步骤序号"), "Shift+4"
 	case annotate.ToolMosaic:
-		return icons.Mosaic, "马赛克 / 模糊", "Shift+7"
+		return icons.Mosaic, i18n.Tr("马赛克 / 模糊"), "Shift+7"
 	case annotate.ToolAutoMosaic:
-		return icons.AutoMosaic, "智能隐私打码", "Shift+["
+		return icons.AutoMosaic, i18n.Tr("智能隐私打码"), "Shift+["
 	case annotate.ToolEraser:
-		return icons.Eraser, "橡皮擦", "Shift+9"
+		return icons.Eraser, i18n.Tr("橡皮擦"), "Shift+9"
 	default:
 		return icons.Cursor, "", ""
 	}
@@ -232,8 +233,8 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 		}
 		totalW += itemGap
 	}
-	totalW += divW + 2*(btnSz+itemGap)       // Undo, Redo
-	totalW += divW + 5*(btnSz+itemGap)       // LongShot, Record, OCR, Translate, More
+	totalW += divW + 2*(btnSz+itemGap)           // Undo, Redo
+	totalW += divW + 5*(btnSz+itemGap)           // LongShot, Record, OCR, Translate, More
 	totalW += divW + 4*(btnSz+itemGap) - itemGap // Save, Pin, Cancel, Copy
 
 	hasPropBar := (s.stage == stageAnnotating && s.activeTool != annotate.ToolNone) || s.doc.Selected() != nil
@@ -292,7 +293,7 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 	// Left Drag Grip (⋮⋮)
 	gripR := Rect{cx, cy, cx + gripW, cy + btnSz}
 	s.toolbarButtons = append(s.toolbarButtons, hitButton{
-		rect: gripR, id: "tb:grip", label: "拖拽移动工具栏 (双击复位)", icon: icons.GripDots,
+		rect: gripR, id: "tb:grip", label: i18n.Tr("拖拽移动工具栏 (双击复位)"), icon: icons.GripDots,
 	})
 	icons.Draw(cv, icons.GripDots, gfx.Rect{X: float32(gripR.Left + ox), Y: float32(gripR.Top+oy) + 6*sc, W: float32(gripW), H: float32(btnSz) - 12*sc}, tt.fgMuted)
 	cx += gripW
@@ -320,7 +321,7 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 			cid := fmt.Sprintf("chev:%d", idx)
 			cr := Rect{cx, cy, cx + chevW, cy + btnSz}
 			s.toolbarButtons = append(s.toolbarButtons, hitButton{
-				rect: cr, id: cid, label: "展开更多此类工具", icon: icons.ChevronDown, active: s.openSlotMenu == idx,
+				rect: cr, id: cid, label: i18n.Tr("展开更多此类工具"), icon: icons.ChevronDown, active: s.openSlotMenu == idx,
 			})
 			cfr := gfx.Rect{X: float32(cr.Left + ox), Y: float32(cr.Top + oy), W: float32(cr.Dx()), H: float32(cr.Dy())}
 			if s.hoverBtnID == cid || s.openSlotMenu == idx {
@@ -352,27 +353,27 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 		return br
 	}
 
-	addActBtn("op:undo", "撤销", "Ctrl+Z", icons.Undo, ActionNone, false, !s.doc.CanUndo(), false, gfx.Color{})
-	addActBtn("op:redo", "重做", "Ctrl+Y", icons.Redo, ActionNone, false, !s.doc.CanRedo(), false, gfx.Color{})
+	addActBtn("op:undo", i18n.Tr("撤销"), "Ctrl+Z", icons.Undo, ActionNone, false, !s.doc.CanUndo(), false, gfx.Color{})
+	addActBtn("op:redo", i18n.Tr("重做"), "Ctrl+Y", icons.Redo, ActionNone, false, !s.doc.CanRedo(), false, gfx.Color{})
 
 	s.drawVertDivider(cv, cx+divW/2, tbY, barH, ox, oy, tt.divider)
 	cx += divW
 
 	// Group 3: Primary Capture & Recognition Actions + More (⋯)
-	addActBtn("a:long", "滚动长截图", "L", icons.LongShot, ActionLongShot, false, false, false, gfx.Color{})
-	addActBtn("a:rec", "录屏 / GIF", "G", icons.RecordVideo, ActionRecord, false, false, false, gfx.Color{})
-	addActBtn("a:ocr", "识别文字", "Shift+C", icons.OCR, ActionOCR, false, false, false, gfx.Color{})
-	addActBtn("a:tr", "截图翻译", "Ctrl+Q", icons.Translate, ActionTranslate, false, false, false, gfx.Color{})
-	moreAnchor := addActBtn("tb:more", "更多识别与工具", "", icons.More, ActionNone, s.moreMenuOpen, false, false, gfx.Color{})
+	addActBtn("a:long", i18n.Tr("滚动长截图"), "L", icons.LongShot, ActionLongShot, false, false, false, gfx.Color{})
+	addActBtn("a:rec", i18n.Tr("录屏 / GIF"), "G", icons.RecordVideo, ActionRecord, false, false, false, gfx.Color{})
+	addActBtn("a:ocr", i18n.Tr("识别文字"), "Shift+C", icons.OCR, ActionOCR, false, false, false, gfx.Color{})
+	addActBtn("a:tr", i18n.Tr("截图翻译"), "Ctrl+Q", icons.Translate, ActionTranslate, false, false, false, gfx.Color{})
+	moreAnchor := addActBtn("tb:more", i18n.Tr("更多识别与工具"), "", icons.More, ActionNone, s.moreMenuOpen, false, false, gfx.Color{})
 
 	s.drawVertDivider(cv, cx+divW/2, tbY, barH, ox, oy, tt.divider)
 	cx += divW
 
 	// Group 4: Commit / Exit (Save, Pin, Cancel ✕, Confirm/Copy ✓)
-	addActBtn("a:save", "保存图像", "Ctrl+S", icons.Save, ActionSave, false, false, false, gfx.Color{})
-	addActBtn("a:pin", "贴到屏幕", "F3", icons.Pin, ActionPin, false, false, false, gfx.Color{})
-	addActBtn("op:cancel", "取消截图", "Esc", icons.Close, ActionNone, false, false, true, gfx.Color{})
-	addActBtn("a:copy", "复制并完成", "Enter", icons.Check, ActionCopy, false, false, false, tt.success)
+	addActBtn("a:save", i18n.Tr("保存图像"), "Ctrl+S", icons.Save, ActionSave, false, false, false, gfx.Color{})
+	addActBtn("a:pin", i18n.Tr("贴到屏幕"), "F3", icons.Pin, ActionPin, false, false, false, gfx.Color{})
+	addActBtn("op:cancel", i18n.Tr("取消截图"), "Esc", icons.Close, ActionNone, false, false, true, gfx.Color{})
+	addActBtn("a:copy", i18n.Tr("复制并完成"), "Enter", icons.Check, ActionCopy, false, false, false, tt.success)
 
 	// 3. Context-Sensitive Secondary Property Sub-bar (Layer 1)
 	if hasPropBar {
@@ -434,15 +435,15 @@ func (s *interactiveSession) drawInfoBar(cv *gfx.Canvas, sel, mon Rect, ox, oy i
 	var iconPills []infoIconSpec
 	if s.stage != stagePreSelect {
 		iconPills = append(iconPills,
-			infoIconSpec{id: "info:colorpick", label: "选色放大镜模式", shortcut: "K", icon: icons.Palette, active: s.colorPickMode},
-			infoIconSpec{id: "info:cursor", label: "包含鼠标光标", shortcut: "`", icon: icons.Cursor, active: s.showCursor},
-			infoIconSpec{id: "info:aspect", label: "锁定宽高比", icon: icons.Lock, active: s.lockAspect},
-			infoIconSpec{id: "info:round", label: fmt.Sprintf("圆角裁剪 (%dpx)", s.cornerRadius), icon: icons.RoundCorner, active: s.cornerRadius > 0},
-			infoIconSpec{id: "info:fx", label: "边缘特效: " + effectLabel(s.effect), icon: icons.ShadowEffect, active: s.effect != EffectNone},
-			infoIconSpec{id: "info:refresh", label: "刷新屏幕画面", shortcut: "F5", icon: icons.Refresh},
+			infoIconSpec{id: "info:colorpick", label: i18n.Tr("选色放大镜模式"), shortcut: "K", icon: icons.Palette, active: s.colorPickMode},
+			infoIconSpec{id: "info:cursor", label: i18n.Tr("包含鼠标光标"), shortcut: "`", icon: icons.Cursor, active: s.showCursor},
+			infoIconSpec{id: "info:aspect", label: i18n.Tr("锁定宽高比"), icon: icons.Lock, active: s.lockAspect},
+			infoIconSpec{id: "info:round", label: i18n.Trf("圆角裁剪 (%dpx)", s.cornerRadius), icon: icons.RoundCorner, active: s.cornerRadius > 0},
+			infoIconSpec{id: "info:fx", label: i18n.Tr("边缘特效: ") + effectLabel(s.effect), icon: icons.ShadowEffect, active: s.effect != EffectNone},
+			infoIconSpec{id: "info:refresh", label: i18n.Tr("刷新屏幕画面"), shortcut: "F5", icon: icons.Refresh},
 		)
 		if s.getQRText() != "" {
-			iconPills = append(iconPills, infoIconSpec{id: "info:qr", label: "复制识别到的二维码", icon: icons.QRCode, active: true})
+			iconPills = append(iconPills, infoIconSpec{id: "info:qr", label: i18n.Tr("复制识别到的二维码"), icon: icons.QRCode, active: true})
 		}
 	}
 
@@ -471,7 +472,7 @@ func (s *interactiveSession) drawInfoBar(cv *gfx.Canvas, sel, mon Rect, ox, oy i
 	cv.StrokeRoundedRect(fr, float32(h)*0.5, gfx.RGBA(255, 255, 255, 0.16*alpha), 1)
 
 	dimR := Rect{x + int(4*sc), y + int(2*sc), x + int(4*sc) + dimW, y + h - int(2*sc)}
-	s.infoButtons = append(s.infoButtons, hitButton{rect: dimR, id: "info:unit", label: "切换 px / dp 单位", shortcut: "I"})
+	s.infoButtons = append(s.infoButtons, hitButton{rect: dimR, id: "info:unit", label: i18n.Tr("切换 px / dp 单位"), shortcut: "I"})
 	if s.hoverBtnID == "info:unit" {
 		cv.FillRoundedRect(gfx.Rect{X: float32(dimR.Left + ox), Y: float32(dimR.Top + oy), W: float32(dimR.Dx()), H: float32(dimR.Dy())}, float32(dimR.Dy())*0.5, gfx.RGBA(255, 255, 255, 0.12*alpha))
 	}
@@ -506,16 +507,16 @@ func (s *interactiveSession) drawPropertySubBar(cv *gfx.Canvas, tbR Rect, propY,
 	}
 
 	type propCtrl struct {
-		id       string
-		tooltip  string
-		icon     icons.ID
-		text     string
-		dotPx    float32
-		w        int
-		active   bool
-		divider  bool
-		isColor  bool
-		swatch   color.NRGBA
+		id      string
+		tooltip string
+		icon    icons.ID
+		text    string
+		dotPx   float32
+		w       int
+		active  bool
+		divider bool
+		isColor bool
+		swatch  color.NRGBA
 	}
 	var ctrls []propCtrl
 	iconW := int(28 * sc)
@@ -536,116 +537,116 @@ func (s *interactiveSession) drawPropertySubBar(cv *gfx.Canvas, tbR Rect, propY,
 	}
 	addStrokeDots := func(small, med, large float32) {
 		cur := s.strokeWidth
-		addDot("st:w1", fmt.Sprintf("细 (%.0fpx)", small), 4.5, absF(cur-small) < 1.1)
-		addDot("st:w2", fmt.Sprintf("中 (%.0fpx)", med), 7.5, absF(cur-med) <= 1.6)
-		addDot("st:w3", fmt.Sprintf("粗 (%.0fpx)", large), 11.0, cur >= large-1.0)
-		addText("st:wval", "滚轮微调粗细", fmt.Sprintf("%.0fpx", cur), int(38*sc), false)
+		addDot("st:w1", i18n.Trf("细 (%.0fpx)", small), 4.5, absF(cur-small) < 1.1)
+		addDot("st:w2", i18n.Trf("中 (%.0fpx)", med), 7.5, absF(cur-med) <= 1.6)
+		addDot("st:w3", i18n.Trf("粗 (%.0fpx)", large), 11.0, cur >= large-1.0)
+		addText("st:wval", i18n.Tr("滚轮微调粗细"), fmt.Sprintf("%.0fpx", cur), int(38*sc), false)
 	}
 	showSwatches := true
 	useHlSwatches := false
 
 	switch tool {
 	case annotate.ToolGeometry:
-		addIcon("st:geo_rect", "矩形", icons.Rect, s.geoShape == annotate.ShapeRect)
-		addIcon("st:geo_elli", "椭圆", icons.Ellipse, s.geoShape == annotate.ShapeEllipse)
+		addIcon("st:geo_rect", i18n.Tr("矩形"), icons.Rect, s.geoShape == annotate.ShapeRect)
+		addIcon("st:geo_elli", i18n.Tr("椭圆"), icons.Ellipse, s.geoShape == annotate.ShapeEllipse)
 		addDiv()
 		fillIc := icons.Rect
 		if s.geoFilled {
 			fillIc = icons.RectFilled
 		}
-		addIcon("st:fill", "切换实心填充", fillIc, s.geoFilled)
+		addIcon("st:fill", i18n.Tr("切换实心填充"), fillIc, s.geoFilled)
 		addDiv()
 		addStrokeDots(2, 4, 8)
 	case annotate.ToolArrow:
-		addIcon("st:arr_1", "单向箭头", icons.Arrow, s.arrowShape != annotate.ArrowSolidBoth)
-		addIcon("st:arr_2", "双向箭头", icons.ArrowDouble, s.arrowShape == annotate.ArrowSolidBoth)
+		addIcon("st:arr_1", i18n.Tr("单向箭头"), icons.Arrow, s.arrowShape != annotate.ArrowSolidBoth)
+		addIcon("st:arr_2", i18n.Tr("双向箭头"), icons.ArrowDouble, s.arrowShape == annotate.ArrowSolidBoth)
 		addDiv()
 		addStrokeDots(2, 4, 8)
 	case annotate.ToolBrokenLine:
-		addIcon("st:line_str", "直线 (按住 Shift 锁定 45°)", icons.LineStraight, !s.linePolyMode)
-		addIcon("st:line_poly", "多段折线 (点击加点 · 双击/右键完成)", icons.Polyline, s.linePolyMode)
+		addIcon("st:line_str", i18n.Tr("直线 (按住 Shift 锁定 45°)"), icons.LineStraight, !s.linePolyMode)
+		addIcon("st:line_poly", i18n.Tr("多段折线 (点击加点 · 双击/右键完成)"), icons.Polyline, s.linePolyMode)
 		addDiv()
 		addStrokeDots(2, 4, 8)
 	case annotate.ToolPencil:
 		addStrokeDots(2, 4, 9)
 	case annotate.ToolHighlighter:
 		useHlSwatches = true
-		addIcon("st:hl_line", "自由涂抹", icons.Highlighter, s.hlMode == annotate.HighlighterLine)
-		addIcon("st:hl_rect", "矩形荧光框", icons.RectFilled, s.hlMode == annotate.HighlighterRect)
+		addIcon("st:hl_line", i18n.Tr("自由涂抹"), icons.Highlighter, s.hlMode == annotate.HighlighterLine)
+		addIcon("st:hl_rect", i18n.Tr("矩形荧光框"), icons.RectFilled, s.hlMode == annotate.HighlighterRect)
 		addDiv()
-		blendTxt := "叠底"
+		blendTxt := i18n.Tr("叠底")
 		if s.hlBlend != annotate.BlendMultiply {
-			blendTxt = "半透"
+			blendTxt = i18n.Tr("半透")
 		}
-		addText("st:hl_blend", "切换正片叠底 / 半透明混合", blendTxt, pillW, s.hlBlend == annotate.BlendMultiply)
+		addText("st:hl_blend", i18n.Tr("切换正片叠底 / 半透明混合"), blendTxt, pillW, s.hlBlend == annotate.BlendMultiply)
 		addDiv()
 		addStrokeDots(3, 5, 8)
 	case annotate.ToolText:
-		addText("st:fs1", "小字号 (14pt)", "小", int(28*sc), s.textFontSize <= 15)
-		addText("st:fs2", "标准字号 (20pt)", "中", int(28*sc), s.textFontSize > 15 && s.textFontSize <= 25)
-		addText("st:fs3", "大字号 (32pt)", "大", int(28*sc), s.textFontSize > 25)
-		addText("st:fsval", "滚轮调整字号", fmt.Sprintf("%.0fpt", s.textFontSize), int(40*sc), false)
+		addText("st:fs1", i18n.Tr("小字号 (14pt)"), i18n.Tr("小"), int(28*sc), s.textFontSize <= 15)
+		addText("st:fs2", i18n.Tr("标准字号 (20pt)"), i18n.Tr("中"), int(28*sc), s.textFontSize > 15 && s.textFontSize <= 25)
+		addText("st:fs3", i18n.Tr("大字号 (32pt)"), i18n.Tr("大"), int(28*sc), s.textFontSize > 25)
+		addText("st:fsval", i18n.Tr("滚轮调整字号"), fmt.Sprintf("%.0fpt", s.textFontSize), int(40*sc), false)
 		addDiv()
-		addIcon("st:txt_bold", "粗体", icons.Bold, s.textBold)
-		addText("st:txt_out", "文字描边", "描边", int(40*sc), s.textOutline)
-		addText("st:txt_bg", "背景底卡", "底卡", int(40*sc), s.textBgCard)
+		addIcon("st:txt_bold", i18n.Tr("粗体"), icons.Bold, s.textBold)
+		addText("st:txt_out", i18n.Tr("文字描边"), i18n.Tr("描边"), int(40*sc), s.textOutline)
+		addText("st:txt_bg", i18n.Tr("背景底卡"), i18n.Tr("底卡"), int(40*sc), s.textBgCard)
 	case annotate.ToolSerial:
-		addText("st:ser_solid", "实心徽章", "●", int(26*sc), s.serialStyle == annotate.SerialSolidCircle || s.serialStyle == annotate.SerialOutlinedCircle)
-		addText("st:ser_ring", "空心圆环", "○", int(26*sc), s.serialStyle == annotate.SerialHollowCircle)
-		addText("st:ser_sq", "圆角方章", "■", int(26*sc), s.serialStyle == annotate.SerialRoundedSquare)
+		addText("st:ser_solid", i18n.Tr("实心徽章"), "●", int(26*sc), s.serialStyle == annotate.SerialSolidCircle || s.serialStyle == annotate.SerialOutlinedCircle)
+		addText("st:ser_ring", i18n.Tr("空心圆环"), "○", int(26*sc), s.serialStyle == annotate.SerialHollowCircle)
+		addText("st:ser_sq", i18n.Tr("圆角方章"), "■", int(26*sc), s.serialStyle == annotate.SerialRoundedSquare)
 		addDiv()
-		addText("st:ser_123", "数字序号", "123", int(36*sc), s.serialFmt == annotate.SerialArabic)
-		addText("st:ser_abc", "字母序号", "ABC", int(36*sc), s.serialFmt == annotate.SerialUpperAlpha)
+		addText("st:ser_123", i18n.Tr("数字序号"), "123", int(36*sc), s.serialFmt == annotate.SerialArabic)
+		addText("st:ser_abc", i18n.Tr("字母序号"), "ABC", int(36*sc), s.serialFmt == annotate.SerialUpperAlpha)
 		addDiv()
-		addText("st:ser_dec", "起始序号 -1", "-", int(24*sc), false)
-		addText("st:ser_num", "当前下一个序号", fmt.Sprintf("#%d", s.serialNext), int(34*sc), false)
-		addText("st:ser_inc", "起始序号 +1", "+", int(24*sc), false)
+		addText("st:ser_dec", i18n.Tr("起始序号 -1"), "-", int(24*sc), false)
+		addText("st:ser_num", i18n.Tr("当前下一个序号"), fmt.Sprintf("#%d", s.serialNext), int(34*sc), false)
+		addText("st:ser_inc", i18n.Tr("起始序号 +1"), "+", int(24*sc), false)
 	case annotate.ToolMosaic:
 		showSwatches = s.mosaicMode == annotate.MosaicSolidFill
-		addIcon("st:mos_br", "画笔涂抹打码", icons.Pencil, s.mosaicBrush)
-		addIcon("st:mos_rc", "矩形区域打码", icons.Rect, !s.mosaicBrush)
+		addIcon("st:mos_br", i18n.Tr("画笔涂抹打码"), icons.Pencil, s.mosaicBrush)
+		addIcon("st:mos_rc", i18n.Tr("矩形区域打码"), icons.Rect, !s.mosaicBrush)
 		addDiv()
-		addIcon("st:mos_px", "像素马赛克", icons.Mosaic, s.mosaicMode == annotate.MosaicPixelate)
-		addIcon("st:mos_bl", "高斯模糊", icons.Blur, s.mosaicMode == annotate.MosaicBlur)
+		addIcon("st:mos_px", i18n.Tr("像素马赛克"), icons.Mosaic, s.mosaicMode == annotate.MosaicPixelate)
+		addIcon("st:mos_bl", i18n.Tr("高斯模糊"), icons.Blur, s.mosaicMode == annotate.MosaicBlur)
 		addDiv()
-		addDot("st:ms1", "轻度粒度", 4.5, s.mosaicStrength <= 10)
-		addDot("st:ms2", "中度粒度", 7.5, s.mosaicStrength > 10 && s.mosaicStrength <= 22)
-		addDot("st:ms3", "重度粒度", 11.0, s.mosaicStrength > 22)
+		addDot("st:ms1", i18n.Tr("轻度粒度"), 4.5, s.mosaicStrength <= 10)
+		addDot("st:ms2", i18n.Tr("中度粒度"), 7.5, s.mosaicStrength > 10 && s.mosaicStrength <= 22)
+		addDot("st:ms3", i18n.Tr("重度粒度"), 11.0, s.mosaicStrength > 22)
 	case annotate.ToolAutoMosaic:
 		showSwatches = false
-		addIcon("st:am_px", "像素马赛克", icons.Mosaic, s.doc.AutoMode == annotate.MosaicPixelate)
-		addIcon("st:am_bl", "高斯模糊", icons.Blur, s.doc.AutoMode == annotate.MosaicBlur)
+		addIcon("st:am_px", i18n.Tr("像素马赛克"), icons.Mosaic, s.doc.AutoMode == annotate.MosaicPixelate)
+		addIcon("st:am_bl", i18n.Tr("高斯模糊"), icons.Blur, s.doc.AutoMode == annotate.MosaicBlur)
 		addDiv()
-		addText("st:am_all", "全部遮挡", "全遮挡", int(52*sc), false)
-		addText("st:am_none", "全部取消遮挡", "全取消", int(52*sc), false)
-		addText("st:am_rescan", "重新识别区域", "重扫", int(42*sc), false)
+		addText("st:am_all", i18n.Tr("全部遮挡"), i18n.Tr("全遮挡"), int(52*sc), false)
+		addText("st:am_none", i18n.Tr("全部取消遮挡"), i18n.Tr("全取消"), int(52*sc), false)
+		addText("st:am_rescan", i18n.Tr("重新识别区域"), i18n.Tr("重扫"), int(42*sc), false)
 	case annotate.ToolEraser:
 		showSwatches = false
-		addIcon("st:era_br", "画笔擦除", icons.Eraser, s.eraserBrush)
-		addIcon("st:era_rc", "矩形擦除", icons.Rect, !s.eraserBrush)
+		addIcon("st:era_br", i18n.Tr("画笔擦除"), icons.Eraser, s.eraserBrush)
+		addIcon("st:era_rc", i18n.Tr("矩形擦除"), icons.Rect, !s.eraserBrush)
 		addDiv()
 		addStrokeDots(2, 5, 9)
 		addDiv()
-		addIcon("st:clear_all", "清空全部标注 (可 Ctrl+Z 撤销)", icons.Broom, false)
+		addIcon("st:clear_all", i18n.Tr("清空全部标注 (可 Ctrl+Z 撤销)"), icons.Broom, false)
 	case annotate.ToolSpotlight:
 		showSwatches = false
-		addIcon("st:spot_elli", "圆形 / 椭圆聚光灯", icons.Ellipse, s.spotShape == annotate.ShapeEllipse)
-		addIcon("st:spot_rect", "圆角矩形聚光灯", icons.Rect, s.spotShape == annotate.ShapeRect)
+		addIcon("st:spot_elli", i18n.Tr("圆形 / 椭圆聚光灯"), icons.Ellipse, s.spotShape == annotate.ShapeEllipse)
+		addIcon("st:spot_rect", i18n.Tr("圆角矩形聚光灯"), icons.Rect, s.spotShape == annotate.ShapeRect)
 		addDiv()
 		op := s.doc.SpotlightOpacity
-		addText("st:sp_50", "遮罩暗度 50%", "50%", int(38*sc), op <= 0.56)
-		addText("st:sp_70", "遮罩暗度 70%", "70%", int(38*sc), op > 0.56 && op <= 0.78)
-		addText("st:sp_85", "遮罩暗度 85%", "85%", int(38*sc), op > 0.78)
+		addText("st:sp_50", i18n.Tr("遮罩暗度 50%"), "50%", int(38*sc), op <= 0.56)
+		addText("st:sp_70", i18n.Tr("遮罩暗度 70%"), "70%", int(38*sc), op > 0.56 && op <= 0.78)
+		addText("st:sp_85", i18n.Tr("遮罩暗度 85%"), "85%", int(38*sc), op > 0.78)
 	case annotate.ToolMagnifier:
-		addIcon("st:mag_el", "圆形放大镜", icons.Ellipse, s.magShape == annotate.ShapeEllipse)
-		addIcon("st:mag_rc", "方形放大镜", icons.Rect, s.magShape == annotate.ShapeRect)
+		addIcon("st:mag_el", i18n.Tr("圆形放大镜"), icons.Ellipse, s.magShape == annotate.ShapeEllipse)
+		addIcon("st:mag_rc", i18n.Tr("方形放大镜"), icons.Rect, s.magShape == annotate.ShapeRect)
 		addDiv()
 		for _, z := range []float32{1.5, 2.0, 3.0, 4.0} {
 			lbl := fmt.Sprintf("%.1f×", z)
 			if z == float32(int(z)) {
 				lbl = fmt.Sprintf("%.0f×", z)
 			}
-			addText(fmt.Sprintf("st:mz:%.1f", z), "放大倍率 "+lbl, lbl, int(36*sc), absF(s.magZoom-z) < 0.2)
+			addText(fmt.Sprintf("st:mz:%.1f", z), i18n.Tr("放大倍率 ")+lbl, lbl, int(36*sc), absF(s.magZoom-z) < 0.2)
 		}
 	case annotate.ToolWatermark:
 		wm := s.doc.Watermark
@@ -658,17 +659,17 @@ func (s *interactiveSession) drawPropertySubBar(cv *gfx.Canvas, tbR Rect, propY,
 		if s.typingWatermark {
 			wmTxt = s.textEdit.DisplayString()
 		}
-		addText("st:wm_input", "点击输入自定义水印或图章内容 (Enter 完成)", wmTxt, int(154*sc), s.typingWatermark)
-		addText("st:wm_preset", "切换常用图章预设词条", "模板", int(38*sc), false)
+		addText("st:wm_input", i18n.Tr("点击输入自定义水印或图章内容 (Enter 完成)"), wmTxt, int(154*sc), s.typingWatermark)
+		addText("st:wm_preset", i18n.Tr("切换常用图章预设词条"), i18n.Tr("模板"), int(38*sc), false)
 		addDiv()
-		addText("st:wm_tile", "全图斜向平铺", "平铺", int(38*sc), pos == annotate.WatermarkTile)
-		addText("st:wm_br", "右下角图章", "右下", int(38*sc), pos == annotate.WatermarkBottomRight)
-		addText("st:wm_ct", "居中图章", "居中", int(38*sc), pos == annotate.WatermarkCenter)
+		addText("st:wm_tile", i18n.Tr("全图斜向平铺"), i18n.Tr("平铺"), int(38*sc), pos == annotate.WatermarkTile)
+		addText("st:wm_br", i18n.Tr("右下角图章"), i18n.Tr("右下"), int(38*sc), pos == annotate.WatermarkBottomRight)
+		addText("st:wm_ct", i18n.Tr("居中图章"), i18n.Tr("居中"), int(38*sc), pos == annotate.WatermarkCenter)
 		addDiv()
-		addText("st:wm_s1", "小字号", "小", int(26*sc), wm != nil && wm.FontSize <= 18)
-		addText("st:wm_s2", "中字号", "中", int(26*sc), wm != nil && wm.FontSize > 18 && wm.FontSize <= 30)
-		addText("st:wm_s3", "大字号", "大", int(26*sc), wm != nil && wm.FontSize > 30)
-		addIcon("st:wm_clear", "清除水印图章", icons.Trash, false)
+		addText("st:wm_s1", i18n.Tr("小字号"), i18n.Tr("小"), int(26*sc), wm != nil && wm.FontSize <= 18)
+		addText("st:wm_s2", i18n.Tr("中字号"), i18n.Tr("中"), int(26*sc), wm != nil && wm.FontSize > 18 && wm.FontSize <= 30)
+		addText("st:wm_s3", i18n.Tr("大字号"), i18n.Tr("大"), int(26*sc), wm != nil && wm.FontSize > 30)
+		addIcon("st:wm_clear", i18n.Tr("清除水印图章"), icons.Trash, false)
 	}
 
 	if showSwatches {
@@ -683,7 +684,7 @@ func (s *interactiveSession) drawPropertySubBar(cv *gfx.Canvas, tbR Rect, propY,
 		for i, col := range pal {
 			ctrls = append(ctrls, propCtrl{
 				id:      fmt.Sprintf("sw:%d", i),
-				tooltip: fmt.Sprintf("颜色 #%02X%02X%02X", col.R, col.G, col.B),
+				tooltip: i18n.Trf("颜色 #%02X%02X%02X", col.R, col.G, col.B),
 				w:       swSz,
 				isColor: true,
 				swatch:  col,
@@ -775,7 +776,7 @@ func (s *interactiveSession) drawPropertySubBar(cv *gfx.Canvas, tbR Rect, propY,
 			disp := c.text
 			tcol := tt.fg
 			if disp == "" {
-				disp = "点击输入水印/图章…"
+				disp = i18n.Tr("点击输入水印/图章…")
 				tcol = tt.fgMuted
 			} else if c.active && s.caretOn {
 				cur := max(0, min(s.textEdit.Cursor, len(s.textEdit.Runes)))
@@ -864,13 +865,13 @@ func (s *interactiveSession) drawMoreActionsMenu(cv *gfx.Canvas, anchor Rect, pr
 		action PostAction
 	}
 	items := []moreItem{
-		{id: "m:tbl", label: "表格识别", hk: "Shift+Q", icon: icons.Table, action: ActionTableOCR},
-		{id: "m:fml", label: "公式识别", hk: "Shift+F", icon: icons.Formula, action: ActionFormulaOCR},
-		{id: "m:doc", label: "文档识别", hk: "Shift+E", icon: icons.Document, action: ActionDocOCR},
-		{id: "m:win", label: "实时窗口贴图", hk: "Alt+W", icon: icons.WindowPin, action: ActionWindowPin},
-		{id: "m:sti", label: "拼图工作台", hk: "Alt+D", icon: icons.Stitch, action: ActionStitch},
-		{id: "m:edt", label: "独立标注编辑器", hk: "E", icon: icons.ImageEditor, action: ActionEdit},
-		{id: "m:qsv", label: "快速保存图像", hk: "Ctrl+Shift+S", icon: icons.QuickSave, action: ActionQuickSave},
+		{id: "m:tbl", label: i18n.Tr("表格识别"), hk: "Shift+Q", icon: icons.Table, action: ActionTableOCR},
+		{id: "m:fml", label: i18n.Tr("公式识别"), hk: "Shift+F", icon: icons.Formula, action: ActionFormulaOCR},
+		{id: "m:doc", label: i18n.Tr("文档识别"), hk: "Shift+E", icon: icons.Document, action: ActionDocOCR},
+		{id: "m:win", label: i18n.Tr("实时窗口贴图"), hk: "Alt+W", icon: icons.WindowPin, action: ActionWindowPin},
+		{id: "m:sti", label: i18n.Tr("拼图工作台"), hk: "Alt+D", icon: icons.Stitch, action: ActionStitch},
+		{id: "m:edt", label: i18n.Tr("独立标注编辑器"), hk: "E", icon: icons.ImageEditor, action: ActionEdit},
+		{id: "m:qsv", label: i18n.Tr("快速保存图像"), hk: "Ctrl+Shift+S", icon: icons.QuickSave, action: ActionQuickSave},
 	}
 	rowH := int(32 * sc)
 	pad := int(5 * sc)
@@ -1081,7 +1082,7 @@ func (s *interactiveSession) drawColorLoupe(ox, oy int) {
 		coordLine = fmt.Sprintf("(%s)  %d×%d", s.currentCoordsString(), s.sel.Dx(), s.sel.Dy())
 	}
 	s.drawText(coordLine, s.tfSmall, gfx.Rect{X: gx, Y: fy + 18*sc, W: float32(gridW), H: 16 * sc}, gfx.RGBA(226, 232, 240, 0.92))
-	s.drawText("C 复制色值 · Shift 切格式", s.tfSmall, gfx.Rect{X: gx, Y: fy + 35*sc, W: float32(gridW), H: 15 * sc}, gfx.RGBA(161, 161, 170, 0.88))
+	s.drawText(i18n.Tr("C 复制色值 · Shift 切格式"), s.tfSmall, gfx.Rect{X: gx, Y: fy + 35*sc, W: float32(gridW), H: 15 * sc}, gfx.RGBA(161, 161, 170, 0.88))
 
 	st := box.Inset(0.5, 0.5).Rounded(8*sc - 0.5)
 	s.setColor(gfx.RGBA(255, 255, 255, 0.22))
@@ -1102,7 +1103,7 @@ func (s *interactiveSession) drawModeSwitcherHUD(ox, oy int) {
 	s.rt.FillRoundedRectangle(&rr, s.brush)
 	x := cx + int(8*sc)
 	for _, m := range modes {
-		fr := gfx.Rect{X: float32(x + ox), Y: float32(cy+int(5*sc)+oy), W: float32(itemW - int(4*sc)), H: float32(h - int(10*sc))}
+		fr := gfx.Rect{X: float32(x + ox), Y: float32(cy + int(5*sc) + oy), W: float32(itemW - int(4*sc)), H: float32(h - int(10*sc))}
 		if s.mode == m {
 			pr := fr.Rounded(6 * sc)
 			s.setColor(gfx.Hex(0x0485F7, 1))
@@ -1126,13 +1127,7 @@ func (s *interactiveSession) drawShortcutCheatSheet(ox, oy int) {
 	st := box.Inset(0.5, 0.5).Rounded(10*sc - 0.5)
 	s.setColor(gfx.RGBA(255, 255, 255, 0.18))
 	s.rt.DrawRoundedRectangle(&st, s.brush, 1, nil)
-	lines := []string{
-		"快捷键速查 (按 F1 关闭)",
-		"单击: 锁定默认高亮窗口   右键: 取消选区 / 退出",
-		"双击 / Enter: 复制完成   F3 / Ctrl+T: 贴到屏幕",
-		"Shift+1..9: 标注工具     滚轮: 层级 / 笔画粗细",
-		"K: 选色放大镜模式        `: 包含鼠标光标开关",
-	}
+	lines := []string{i18n.Tr("快捷键速查 (按 F1 关闭)"), i18n.Tr("单击: 锁定默认高亮窗口   右键: 取消选区 / 退出"), i18n.Tr("双击 / Enter: 复制完成   F3 / Ctrl+T: 贴到屏幕"), i18n.Tr("Shift+1..9: 标注工具     滚轮: 层级 / 笔画粗细"), i18n.Tr("K: 选色放大镜模式        `: 包含鼠标光标开关")}
 	ly := float32(y+oy) + 10*sc
 	for i, ln := range lines {
 		tf := s.tfSmall
@@ -1440,7 +1435,7 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 	case "st:clear_all":
 		s.doc.ClearAllUndoable()
 		s.annDirty = true
-		s.showToast("已清空标注 (Ctrl+Z 可恢复)")
+		s.showToast(i18n.Tr("已清空标注 (Ctrl+Z 可恢复)"))
 	case "st:spot_elli":
 		s.spotShape = annotate.ShapeEllipse
 		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolSpotlight {
@@ -1485,7 +1480,7 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		}
 		s.doc.Watermark = nil
 		s.annDirty = true
-		s.showToast("已清除水印图章")
+		s.showToast(i18n.Tr("已清除水印图章"))
 	case "st:wm_tile":
 		if s.doc.Watermark != nil {
 			s.doc.Watermark.Position = annotate.WatermarkTile

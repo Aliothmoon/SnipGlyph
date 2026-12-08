@@ -19,6 +19,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winclip"
 )
@@ -50,7 +51,7 @@ func BBoxFromPoints(a, b BBoxPt) BBox {
 func ParseCommaInts(raw, label string, expected int) ([]int, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return nil, fmt.Errorf("%s 不能为空", label)
+		return nil, i18n.Errorf("%s 不能为空", label)
 	}
 	normalized := strings.ReplaceAll(s, "，", ",")
 	parts := strings.Split(normalized, ",")
@@ -59,7 +60,7 @@ func ParseCommaInts(raw, label string, expected int) ([]int, error) {
 		if expected == 4 {
 			example = "x, y, w, h"
 		}
-		return nil, fmt.Errorf("%s 格式不正确，请用逗号分隔（如 %s）", label, example)
+		return nil, i18n.Errorf("%s 格式不正确，请用逗号分隔（如 %s）", label, example)
 	}
 	out := make([]int, expected)
 	for i, part := range parts {
@@ -69,11 +70,11 @@ func ParseCommaInts(raw, label string, expected int) ([]int, error) {
 			if expected == 4 {
 				example = "x, y, w, h"
 			}
-			return nil, fmt.Errorf("%s 格式不正确，请用逗号分隔（如 %s）", label, example)
+			return nil, i18n.Errorf("%s 格式不正确，请用逗号分隔（如 %s）", label, example)
 		}
 		v, err := strconv.Atoi(p)
 		if err != nil {
-			return nil, fmt.Errorf("%s 中的每一项都必须是整数", label)
+			return nil, i18n.Errorf("%s 中的每一项都必须是整数", label)
 		}
 		out[i] = v
 	}
@@ -207,28 +208,28 @@ type bboxPage struct {
 func newBBoxPage(ws *Workspace) *bboxPage {
 	p := &bboxPage{
 		ws:       ws,
-		bboxInfo: "拖拽框选后会在这里显示 BBox",
+		bboxInfo: i18n.Tr("拖拽框选后会在这里显示 BBox"),
 	}
 
 	p.openBt = widget.Button{
 		Kind:    widget.ButtonPrimary,
 		Icon:    icons.Folder,
-		Text:    "打开图片",
-		Tooltip: "选择本地图片文件 (支持拖入图片)",
+		Text:    i18n.Tr("打开图片"),
+		Tooltip: i18n.Tr("选择本地图片文件 (支持拖入图片)"),
 		OnClick: p.chooseImageFile,
 	}
 	p.pasteBt = widget.Button{
 		Kind:    widget.ButtonStandard,
 		Icon:    icons.Clipboard,
-		Text:    "粘贴图片",
-		Tooltip: "从剪贴板导入图片 (Ctrl+V)",
+		Text:    i18n.Tr("粘贴图片"),
+		Tooltip: i18n.Tr("从剪贴板导入图片 (Ctrl+V)"),
 		OnClick: p.pasteImage,
 	}
 	p.shotBt = widget.Button{
 		Kind:    widget.ButtonStandard,
 		Icon:    icons.Camera,
-		Text:    "截图导入",
-		Tooltip: "隐藏当前窗口并框选屏幕区域载入 BBox 工具",
+		Text:    i18n.Tr("截图导入"),
+		Tooltip: i18n.Tr("隐藏当前窗口并框选屏幕区域载入 BBox 工具"),
 		OnClick: func() {
 			if ws.opts.TriggerScreenshotBBox != nil {
 				ws.HideImmediate()
@@ -239,8 +240,8 @@ func newBBoxPage(ws *Workspace) *bboxPage {
 	p.viewBt = widget.Button{
 		Kind:    widget.ButtonSubtle,
 		Icon:    icons.Eye,
-		Text:    "看大图",
-		Tooltip: "在内置看图器中打开当前图片",
+		Text:    i18n.Tr("看大图"),
+		Tooltip: i18n.Tr("在内置看图器中打开当前图片"),
 		OnClick: func() {
 			if p.img != nil {
 				ws.OpenImageViewer(p.img, p.imgName, nil, 0)
@@ -263,43 +264,43 @@ func newBBoxPage(ws *Workspace) *bboxPage {
 
 	p.markPtBt = widget.Button{
 		Kind:    widget.ButtonStandard,
-		Text:    "标记十字",
-		Tooltip: "按输入的 XY 坐标在图中标记金色十字 (也可右键点击画布取点)",
+		Text:    i18n.Tr("标记十字"),
+		Tooltip: i18n.Tr("按输入的 XY 坐标在图中标记金色十字 (也可右键点击画布取点)"),
 		OnClick: p.markCrossFromInputs,
 	}
 	p.copyXYBt = widget.Button{
 		Kind:    widget.ButtonSubtle,
 		Icon:    icons.Copy,
-		Text:    "复制 XY",
-		Tooltip: "复制当前 XY 坐标 (x, y)",
+		Text:    i18n.Tr("复制 XY"),
+		Tooltip: i18n.Tr("复制当前 XY 坐标 (x, y)"),
 		OnClick: p.copyXY,
 	}
 
 	p.markBoxBt = widget.Button{
 		Kind:    widget.ButtonStandard,
-		Text:    "标记红框",
-		Tooltip: "按输入的 XYWH 在图中标记红框",
+		Text:    i18n.Tr("标记红框"),
+		Tooltip: i18n.Tr("按输入的 XYWH 在图中标记红框"),
 		OnClick: p.markBoxFromInputs,
 	}
 	p.clearBt = widget.Button{
 		Kind:    widget.ButtonStandard,
 		Icon:    icons.Broom,
-		Text:    "清除标记",
-		Tooltip: "清除十字、输入红框与拖拽绿框",
+		Text:    i18n.Tr("清除标记"),
+		Tooltip: i18n.Tr("清除十字、输入红框与拖拽绿框"),
 		OnClick: p.clearMarks,
 	}
 	p.copyXYWHBt = widget.Button{
 		Kind:    widget.ButtonSubtle,
 		Icon:    icons.Copy,
-		Text:    "复制 XYWH",
-		Tooltip: "复制 x, y, w, h",
+		Text:    i18n.Tr("复制 XYWH"),
+		Tooltip: i18n.Tr("复制 x, y, w, h"),
 		OnClick: func() { p.copyActiveBox(false) },
 	}
 	p.copyXYXYBt = widget.Button{
 		Kind:    widget.ButtonSubtle,
 		Icon:    icons.Copy,
-		Text:    "复制 XYXY",
-		Tooltip: "复制 x1, y1, x2, y2",
+		Text:    i18n.Tr("复制 XYXY"),
+		Tooltip: i18n.Tr("复制 x1, y1, x2, y2"),
 		OnClick: func() { p.copyActiveBox(true) },
 	}
 	return p
@@ -330,7 +331,7 @@ func (p *bboxPage) LoadImage(im *image.NRGBA, name string) {
 	p.hasSelectBox = false
 	p.dragging = false
 	p.errMsg = ""
-	p.bboxInfo = "拖拽框选后会在这里显示 BBox"
+	p.bboxInfo = i18n.Tr("拖拽框选后会在这里显示 BBox")
 	p.ws.invalidate()
 }
 
@@ -346,7 +347,7 @@ func (p *bboxPage) LoadFile(path string) {
 				return
 			}
 			if err != nil || im == nil {
-				p.errMsg = "加载图片失败: " + filepath.Base(path)
+				p.errMsg = i18n.Tr("加载图片失败: ") + filepath.Base(path)
 				p.ws.invalidate()
 				return
 			}
@@ -356,7 +357,7 @@ func (p *bboxPage) LoadFile(path string) {
 }
 
 func (p *bboxPage) chooseImageFile() {
-	if fp, ok, _ := save.ShowOpenFileDialog("", "选择一张图片", "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)", "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif"); ok && fp != "" {
+	if fp, ok, _ := save.ShowOpenFileDialog("", i18n.Tr("选择一张图片"), i18n.Tr("图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)"), "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif"); ok && fp != "" {
 		p.LoadFile(fp)
 	}
 }
@@ -371,7 +372,7 @@ func (p *bboxPage) pasteImage() {
 			im := imageToNRGBA(rc.Image)
 			Post(func() {
 				if !p.ws.disposed {
-					p.LoadImage(im, fmt.Sprintf("剪贴板_%dx%d.png", im.Bounds().Dx(), im.Bounds().Dy()))
+					p.LoadImage(im, i18n.Trf("剪贴板_%dx%d.png", im.Bounds().Dx(), im.Bounds().Dy()))
 				}
 			})
 			return
@@ -393,14 +394,14 @@ func (p *bboxPage) clearMarks() {
 	p.hasSelectBox = false
 	p.dragging = false
 	p.errMsg = ""
-	p.bboxInfo = "拖拽框选后会在这里显示 BBox"
+	p.bboxInfo = i18n.Tr("拖拽框选后会在这里显示 BBox")
 	p.ws.invalidate()
 }
 
 func (p *bboxPage) setBBoxInfo(box *BBox, prefix string) {
 	p.errMsg = ""
 	if box == nil {
-		p.bboxInfo = "拖拽框选后会在这里显示 BBox"
+		p.bboxInfo = i18n.Tr("拖拽框选后会在这里显示 BBox")
 	} else {
 		p.bboxInfo = fmt.Sprintf("%s: x=%d, y=%d, w=%d, h=%d", prefix, box.X, box.Y, box.W, box.H)
 	}
@@ -408,7 +409,7 @@ func (p *bboxPage) setBBoxInfo(box *BBox, prefix string) {
 
 func (p *bboxPage) ensureImageLoaded() bool {
 	if p.img == nil || p.imgW <= 0 || p.imgH <= 0 {
-		p.errMsg = "请先打开、粘贴、截图或拖入一张图片"
+		p.errMsg = i18n.Tr("请先打开、粘贴、截图或拖入一张图片")
 		p.ws.invalidate()
 		return false
 	}
@@ -427,7 +428,7 @@ func (p *bboxPage) markCrossFromInputs() {
 	}
 	x, y := vals[0], vals[1]
 	if x < 0 || x >= p.imgW || y < 0 || y >= p.imgH {
-		p.errMsg = fmt.Sprintf("十字坐标超出图片范围 (允许 x=0~%d, y=0~%d)", p.imgW-1, p.imgH-1)
+		p.errMsg = i18n.Trf("十字坐标超出图片范围 (允许 x=0~%d, y=0~%d)", p.imgW-1, p.imgH-1)
 		p.ws.invalidate()
 		return
 	}
@@ -449,18 +450,18 @@ func (p *bboxPage) markBoxFromInputs() {
 	}
 	x, y, w, h := vals[0], vals[1], vals[2], vals[3]
 	if w <= 0 || h <= 0 {
-		p.errMsg = "红框的 W 和 H 必须大于 0"
+		p.errMsg = i18n.Tr("红框的 W 和 H 必须大于 0")
 		p.ws.invalidate()
 		return
 	}
 	if x < 0 || y < 0 || x+w > p.imgW || y+h > p.imgH {
-		p.errMsg = fmt.Sprintf("红框超出图片范围 (尺寸 %d×%d，输入 x=%d, y=%d, w=%d, h=%d)", p.imgW, p.imgH, x, y, w, h)
+		p.errMsg = i18n.Trf("红框超出图片范围 (尺寸 %d×%d，输入 x=%d, y=%d, w=%d, h=%d)", p.imgW, p.imgH, x, y, w, h)
 		p.ws.invalidate()
 		return
 	}
 	p.hasInputBox = true
 	p.inputBox = BBox{X: x, Y: y, W: w, H: h}
-	p.setBBoxInfo(&p.inputBox, "输入红框")
+	p.setBBoxInfo(&p.inputBox, i18n.Tr("输入红框"))
 	p.ws.invalidate()
 }
 
@@ -492,7 +493,7 @@ func (p *bboxPage) copyXY() {
 	copyTextAsync(txt, func(err error) {
 		if !p.ws.disposed && err == nil {
 			p.errMsg = ""
-			p.bboxInfo = "已复制 XY: " + txt
+			p.bboxInfo = i18n.Tr("已复制 XY: ") + txt
 			p.ws.invalidate()
 		}
 	})
@@ -514,7 +515,7 @@ func (p *bboxPage) copyActiveBox(xyxy bool) {
 	copyTextAsync(txt, func(err error) {
 		if !p.ws.disposed && err == nil {
 			p.errMsg = ""
-			p.bboxInfo = fmt.Sprintf("已复制 %s: %s", tag, txt)
+			p.bboxInfo = i18n.Trf("已复制 %s: %s", tag, txt)
 			p.ws.invalidate()
 		}
 	})
@@ -647,7 +648,7 @@ func (p *bboxPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 			if nextDrag, ok := p.vp.clampViewToImage(ev.X, ev.Y); ok {
 				p.dragB = nextDrag
 				live := BBoxFromPoints(p.dragA, p.dragB)
-				p.setBBoxInfo(&live, "当前拖拽")
+				p.setBBoxInfo(&live, i18n.Tr("当前拖拽"))
 			}
 			if win != nil {
 				win.SetCursor(host.CursorCross)
@@ -678,7 +679,7 @@ func (p *bboxPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 				p.dragB = pt
 				p.hasSelectBox = false
 				zero := BBox{X: pt.X, Y: pt.Y, W: 0, H: 0}
-				p.setBBoxInfo(&zero, "当前拖拽")
+				p.setBBoxInfo(&zero, i18n.Tr("当前拖拽"))
 				if win != nil {
 					win.SetCapture()
 					win.SetCursor(host.CursorCross)
@@ -709,7 +710,7 @@ func (p *bboxPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 				win.ReleaseCapture()
 			}
 			p.xywhEd.SetText(fmt.Sprintf("%d, %d, %d, %d", p.selectionBox.X, p.selectionBox.Y, p.selectionBox.W, p.selectionBox.H))
-			p.setBBoxInfo(&p.selectionBox, "拖拽结果")
+			p.setBBoxInfo(&p.selectionBox, i18n.Tr("拖拽结果"))
 			return true, true
 		}
 	}
@@ -733,13 +734,13 @@ func (p *bboxPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	}
 
 	// Row 1 metadata: Image info + live original-pixel mouse hover readout
-	imgInfo := "未加载图片"
+	imgInfo := i18n.Tr("未加载图片")
 	if p.img != nil {
-		imgInfo = fmt.Sprintf("图片: %s   原始尺寸: %d × %d", p.imgName, p.imgW, p.imgH)
+		imgInfo = i18n.Trf("图片: %s   原始尺寸: %d × %d", p.imgName, p.imgW, p.imgH)
 	}
-	mouseInfo := "鼠标: -"
+	mouseInfo := i18n.Tr("鼠标: -")
 	if p.hasHover {
-		mouseInfo = fmt.Sprintf("鼠标: x=%d, y=%d", p.hoverPt.X, p.hoverPt.Y)
+		mouseInfo = i18n.Trf("鼠标: x=%d, y=%d", p.hoverPt.X, p.hoverPt.Y)
 	}
 	mouseW := float32(180)
 	infoX := p.viewBt.Bounds.Right() + 12
@@ -784,10 +785,9 @@ func (p *bboxPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	c.StrokeRoundedRect(p.canvasCard, theme.RadiusCard, pal.Stroke, 1)
 
 	if p.img == nil {
-		c.DrawText("把图片拖进窗口，或点击「打开图片 / 粘贴图片 / 截图导入」\n悬浮可看原始像素坐标，左键拖拽获取 BBox，右键点击快捷标记十字坐标",
-			p.canvasCard.Inset(24, 24), gfx.TextStyle{
-				Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
-			}, gfx.RGBA(230, 234, 240, 0.85))
+		c.DrawText(i18n.Tr("把图片拖进窗口，或点击「打开图片 / 粘贴图片 / 截图导入」\n悬浮可看原始像素坐标，左键拖拽获取 BBox，右键点击快捷标记十字坐标"), p.canvasCard.Inset(24, 24), gfx.TextStyle{
+			Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
+		}, gfx.RGBA(230, 234, 240, 0.85))
 		return keep
 	}
 
@@ -850,7 +850,7 @@ func (p *bboxPage) statusSummary() (hint, count string, isErr bool) {
 		return p.errMsg, "", true
 	}
 	if p.img == nil {
-		return "拖入图片、Ctrl+V 粘贴或点击截图导入以测量像素坐标与 BBox", "未加载", false
+		return i18n.Tr("拖入图片、Ctrl+V 粘贴或点击截图导入以测量像素坐标与 BBox"), i18n.Tr("未加载"), false
 	}
 	return p.bboxInfo, fmt.Sprintf("%d × %d px", p.imgW, p.imgH), false
 }

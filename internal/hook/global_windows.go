@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 
 	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/input"
 	"SnipGlyph/internal/winapi"
 )
@@ -589,7 +590,7 @@ func SetExplorerContextMenu(enable bool, exePath string) error {
 	if err != nil {
 		return err
 	}
-	_ = k.SetStringValue("", "使用 SnipGlyph 贴图到屏幕")
+	_ = k.SetStringValue("", i18n.Tr("使用 SnipGlyph 贴图到屏幕"))
 	_ = k.SetStringValue("Icon", absExe+",0")
 	_ = k.Close()
 

@@ -17,6 +17,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winapi"
 	"SnipGlyph/internal/winclip"
@@ -418,7 +419,7 @@ func (s *Session) captureLoop() {
 			}
 			if reachedBottom && s.cb.OnToast != nil {
 				cbToast := s.cb.OnToast
-				go cbToast("已到达页面底部，自动停止滚动")
+				go cbToast(i18n.Tr("已到达页面底部，自动停止滚动"))
 			}
 			if res.Changed || s.previewImg == nil {
 				thumb, green := s.stitcher.PreviewThumbnail(220, 620)
@@ -524,7 +525,7 @@ func (s *Session) finish(action OutputAction) {
 							res.SavedPath = picked
 							break
 						} else if s.cb.OnToast != nil {
-							s.cb.OnToast(fmt.Sprintf("保存失败（%v），请换目录重试", err))
+							s.cb.OnToast(i18n.Trf("保存失败（%v），请换目录重试", err))
 						}
 					}
 				}
@@ -633,7 +634,7 @@ func (s *Session) keyMatch(id string, ev host.Event, fallbackVK uint32, fCtrl, f
 
 func (s *Session) notifyUltraLongUnsupported(action string) {
 	if s.cfg.OnToast != nil {
-		s.cfg.OnToast("超长截图暂不支持" + action + "，请使用保存 (Ctrl+S) 或快速保存 (Ctrl+Shift+S)")
+		s.cfg.OnToast(i18n.Tr("超长截图暂不支持") + action + i18n.Tr("，请使用保存 (Ctrl+S) 或快速保存 (Ctrl+Shift+S)"))
 	}
 }
 
@@ -648,19 +649,19 @@ func (s *Session) handleKeyDown(ev host.Event) {
 		s.finish(ActionSave)
 	case s.keyMatch("shared.copy", ev, 'C', true, false, false):
 		if ultra {
-			s.notifyUltraLongUnsupported("复制到剪贴板")
+			s.notifyUltraLongUnsupported(i18n.Tr("复制到剪贴板"))
 		} else {
 			s.finish(ActionCopy)
 		}
 	case s.keyMatch("shared.ocr", ev, 'C', false, true, false):
 		if ultra {
-			s.notifyUltraLongUnsupported("文字识别")
+			s.notifyUltraLongUnsupported(i18n.Tr("文字识别"))
 		} else {
 			s.finish(ActionOCR)
 		}
 	case s.keyMatch("cap.pin", ev, 'T', true, false, false):
 		if ultra {
-			s.notifyUltraLongUnsupported("贴图")
+			s.notifyUltraLongUnsupported(i18n.Tr("贴图"))
 		} else {
 			s.finish(ActionPin)
 		}
@@ -674,7 +675,7 @@ func (s *Session) handleKeyDown(ev host.Event) {
 		s.invokeButton("reset")
 	case s.cfg.SingleKeyShortcuts && s.keyMatch("ls.edit", ev, 'E', false, false, false):
 		if ultra {
-			s.notifyUltraLongUnsupported("进入编辑")
+			s.notifyUltraLongUnsupported(i18n.Tr("进入编辑"))
 		} else {
 			s.finish(ActionEdit)
 		}
@@ -803,32 +804,32 @@ func (s *Session) renderControlBar(c *gfx.Canvas, _ time.Time) bool {
 		danger   bool
 		divider  bool
 	}
-	dirIc, dirTip := icons.ScrollV, "当前纵向拼接 (点击切换横向)"
+	dirIc, dirTip := icons.ScrollV, i18n.Tr("当前纵向拼接 (点击切换横向)")
 	if dir == DirHorizontal {
-		dirIc, dirTip = icons.ScrollH, "当前横向拼接 (点击切换纵向)"
+		dirIc, dirTip = icons.ScrollH, i18n.Tr("当前横向拼接 (点击切换纵向)")
 	}
-	playIc, playTip := icons.Play, "继续拼接捕获"
+	playIc, playTip := icons.Play, i18n.Tr("继续拼接捕获")
 	if capturing {
-		playIc, playTip = icons.Pause, "暂停拼接捕获"
+		playIc, playTip = icons.Pause, i18n.Tr("暂停拼接捕获")
 	}
 	items := []item{
-		{id: "grip", tip: "拖拽移动控制栏", ic: icons.GripDots, w: 16},
+		{id: "grip", tip: i18n.Tr("拖拽移动控制栏"), ic: icons.GripDots, w: 16},
 		{divider: true, w: 7},
 		{id: "play", tip: playTip, ic: playIc, w: 30, active: capturing},
 		{id: "dir", tip: dirTip, ic: dirIc, w: 30},
-		{id: "auto", tip: "自动滚动页面", hk: "A", ic: icons.LongShot, w: 30, active: autoScroll},
-		{id: "autotrim", tip: "自动裁剪首尾重复边栏", ic: icons.Crop, w: 30, active: autoTrim},
+		{id: "auto", tip: i18n.Tr("自动滚动页面"), hk: "A", ic: icons.LongShot, w: 30, active: autoScroll},
+		{id: "autotrim", tip: i18n.Tr("自动裁剪首尾重复边栏"), ic: icons.Crop, w: 30, active: autoTrim},
 		{divider: true, w: 7},
-		{id: "trim_head", tip: "裁剪顶部/左侧", hk: "J", ic: icons.TrimTop, w: 28},
-		{id: "trim_tail", tip: "裁剪底部/右侧", hk: "K", ic: icons.TrimBottom, w: 28},
-		{id: "reset", tip: "清空重新开始", hk: "L", ic: icons.Refresh, w: 28},
+		{id: "trim_head", tip: i18n.Tr("裁剪顶部/左侧"), hk: "J", ic: icons.TrimTop, w: 28},
+		{id: "trim_tail", tip: i18n.Tr("裁剪底部/右侧"), hk: "K", ic: icons.TrimBottom, w: 28},
+		{id: "reset", tip: i18n.Tr("清空重新开始"), hk: "L", ic: icons.Refresh, w: 28},
 		{divider: true, w: 7},
-		{id: "edit", tip: "完成后标注编辑", hk: "E", ic: icons.Pencil, w: 30, disabled: ultra},
-		{id: "ocr", tip: "识别长图文字", hk: "Shift+C", ic: icons.OCR, w: 30, disabled: ultra},
-		{id: "pin", tip: "贴到屏幕", hk: "Ctrl+T", ic: icons.Pin, w: 30, disabled: ultra},
-		{id: "copy", tip: "复制到剪贴板", hk: "Ctrl+C", ic: icons.Copy, w: 30, disabled: ultra},
-		{id: "save", tip: "保存长截图", hk: "Ctrl+S", ic: icons.Save, text: "保存", w: 62, primary: true},
-		{id: "cancel", tip: "取消长截图", hk: "Esc", ic: icons.Close, w: 28, danger: true},
+		{id: "edit", tip: i18n.Tr("完成后标注编辑"), hk: "E", ic: icons.Pencil, w: 30, disabled: ultra},
+		{id: "ocr", tip: i18n.Tr("识别长图文字"), hk: "Shift+C", ic: icons.OCR, w: 30, disabled: ultra},
+		{id: "pin", tip: i18n.Tr("贴到屏幕"), hk: "Ctrl+T", ic: icons.Pin, w: 30, disabled: ultra},
+		{id: "copy", tip: i18n.Tr("复制到剪贴板"), hk: "Ctrl+C", ic: icons.Copy, w: 30, disabled: ultra},
+		{id: "save", tip: i18n.Tr("保存长截图"), hk: "Ctrl+S", ic: icons.Save, text: i18n.Tr("保存"), w: 62, primary: true},
+		{id: "cancel", tip: i18n.Tr("取消长截图"), hk: "Esc", ic: icons.Close, w: 28, danger: true},
 	}
 
 	s.hits = s.hits[:0]
@@ -881,7 +882,7 @@ func (s *Session) renderControlBar(c *gfx.Canvas, _ time.Time) bool {
 	// Trailing live dimensions pill (always fits inside 560 DIP!).
 	status := fmt.Sprintf("%d×%d", cw, ch)
 	if ultra {
-		status = "超长 " + status
+		status = i18n.Tr("超长 ") + status
 	}
 	c.DrawText(status, gfx.Rect{X: x + 2, Y: 0, W: max(40, w-x-8), H: h}, gfx.TextStyle{
 		Family:  th.FontMono,
@@ -914,9 +915,9 @@ func (s *Session) renderPreview(c *gfx.Canvas, _ time.Time) bool {
 	s.mu.Unlock()
 
 	cw, ch := s.stitcher.Dimensions()
-	hdr := fmt.Sprintf("长截图实时预览 · %dx%d", cw, ch)
+	hdr := i18n.Trf("长截图实时预览 · %dx%d", cw, ch)
 	if res.UltraLong {
-		hdr += " (超长)"
+		hdr += i18n.Tr(" (超长)")
 	}
 	c.DrawText(hdr, gfx.Rect{X: 10, Y: 6, W: w - 20, H: 20}, gfx.TextStyle{
 		Family: th.FontSans,
@@ -965,7 +966,7 @@ func (s *Session) renderPreview(c *gfx.Canvas, _ time.Time) bool {
 	if !res.Matched && res.FailMessage != "" && !dismissed {
 		br := gfx.Rect{X: 8, Y: h - 46, W: w - 16, H: 38}
 		c.FillRoundedRect(br, 6, gfx.RGBA(180, 48, 48, 0.92))
-		c.DrawText(res.FailMessage+" (点击忽略)", br, gfx.TextStyle{
+		c.DrawText(res.FailMessage+i18n.Tr(" (点击忽略)"), br, gfx.TextStyle{
 			Family: th.FontSans,
 			Size:   10.5,
 			Align:  gfx.AlignCenter,
@@ -1012,12 +1013,12 @@ func (s *Session) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 	s.mu.Unlock()
 
 	accent := gfx.RGBA(4, 133, 247, 1) // #0485F7 Brand Blue
-	badgeTxt := fmt.Sprintf("长截图 · 滚动捕获中  %d×%d", s.rect.Dx(), s.rect.Dy())
+	badgeTxt := i18n.Trf("长截图 · 滚动捕获中  %d×%d", s.rect.Dx(), s.rect.Dy())
 	if autoScroll && capturing {
-		badgeTxt = fmt.Sprintf("长截图 · 自动滚动中  %d×%d", s.rect.Dx(), s.rect.Dy())
+		badgeTxt = i18n.Trf("长截图 · 自动滚动中  %d×%d", s.rect.Dx(), s.rect.Dy())
 	} else if !capturing {
 		accent = gfx.RGBA(245, 158, 11, 1) // Amber paused
-		badgeTxt = fmt.Sprintf("长截图 · 已暂停  %d×%d", s.rect.Dx(), s.rect.Dy())
+		badgeTxt = i18n.Trf("长截图 · 已暂停  %d×%d", s.rect.Dx(), s.rect.Dy())
 	}
 
 	// Draw outer halo + crisp 2 DIP frame + 4 corner L-brackets strictly OUTSIDE the hole.

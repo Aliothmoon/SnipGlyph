@@ -11,6 +11,7 @@ import (
 	"github.com/tailscale/win"
 
 	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winapi"
 )
 
@@ -275,7 +276,7 @@ func windowTitle(hwnd win.HWND) string {
 	buf := make([]uint16, 256)
 	n, _, _ := winapi.GetWindowTextW.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if n == 0 {
-		return "窗口"
+		return i18n.Tr("窗口")
 	}
 	return syscall.UTF16ToString(buf[:n])
 }

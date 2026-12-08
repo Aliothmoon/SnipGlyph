@@ -13,6 +13,7 @@ import (
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/colorpick"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winapi"
 )
 
@@ -30,13 +31,13 @@ const (
 func (m CaptureMode) Label() string {
 	switch m {
 	case ModeFreehand:
-		return "自由截图"
+		return i18n.Tr("自由截图")
 	case ModePolygon:
-		return "折线截图"
+		return i18n.Tr("折线截图")
 	case ModeMultiWindow:
-		return "多窗口截图"
+		return i18n.Tr("多窗口截图")
 	default:
-		return "矩形截图"
+		return i18n.Tr("矩形截图")
 	}
 }
 

@@ -40,12 +40,12 @@ const (
 )
 
 const (
-	workspaceDefaultW  = 940
-	workspaceDefaultH  = 640
-	workspaceTitleH    = float32(48)
-	workspaceStatusH   = float32(28)
-	navWidthExpanded   = float32(162)
-	navWidthCollapsed  = float32(56)
+	workspaceDefaultW = 940
+	workspaceDefaultH = 640
+	workspaceTitleH   = float32(48)
+	workspaceStatusH  = float32(28)
+	navWidthExpanded  = float32(162)
+	navWidthCollapsed = float32(56)
 )
 
 // WorkspaceOptions wires all SnipGlyph capabilities into the unified window.
@@ -123,9 +123,9 @@ type Workspace struct {
 	tooltip     widget.Tooltip
 
 	// Pages
-	clipP   *clipPage
-	histP   *historyPage
-	transP  *translatePage
+	clipP    *clipPage
+	histP    *historyPage
+	transP   *translatePage
 	stitchP  *stitchPage
 	formulaP *formulaPage
 	bboxP    *bboxPage
@@ -133,10 +133,10 @@ type Workspace struct {
 	setP     *settingsPage
 
 	// Shell motion & mode state
-	navWidthAnim motion.FloatTween
-	pageSlide    motion.FloatTween
-	navCollapsed bool
-	pinned       bool
+	navWidthAnim   motion.FloatTween
+	pageSlide      motion.FloatTween
+	navCollapsed   bool
+	pinned         bool
 	quickMode      bool // true when summoned by Alt+V quick paste
 	captureActive  bool // true while a SnipGlyph screen capture overlay is active
 	holdOpen       bool // test helper to prevent blur auto-hide
@@ -144,9 +144,9 @@ type Workspace struct {
 	page           Page
 
 	// Layout rects (DIP)
-	titleR      gfx.Rect
-	navR        gfx.Rect
-	pageR       gfx.Rect
+	titleR  gfx.Rect
+	navR    gfx.Rect
+	pageR   gfx.Rect
 	statusR gfx.Rect
 }
 
@@ -409,7 +409,7 @@ func (ws *Workspace) syncSearchForPage() {
 		if tr.Lang == i18n.En {
 			ws.search.SetPlaceholder("Search tray windows or process… (Ctrl+F)")
 		} else {
-			ws.search.SetPlaceholder("搜索已收纳窗口或进程… (Ctrl+F)")
+			ws.search.SetPlaceholder(i18n.Tr("搜索已收纳窗口或进程… (Ctrl+F)"))
 		}
 		ws.search.SetText(ws.trayP.query)
 	default:
@@ -499,7 +499,7 @@ func (ws *Workspace) OpenInTranslate(source, translation string) {
 
 // OpenInTranslateAndRun switches to the Translate Workbench and immediately translates source.
 // OpenStitchImages switches Workspace to PageStitch and imports optional initial images (Alt+D).
-func (ws *Workspace) OpenStitchImages(imgs...*image.NRGBA) {
+func (ws *Workspace) OpenStitchImages(imgs ...*image.NRGBA) {
 	if ws.disposed {
 		return
 	}
@@ -574,7 +574,6 @@ func (ws *Workspace) OpenImageViewer(initial *image.NRGBA, title string, gallery
 }
 
 // StitchView exposes the embedded stitching workbench for recovery checks.
-
 
 func (ws *Workspace) OpenInTranslateAndRun(source string) {
 	ws.OpenPage(PageTranslate)
@@ -991,8 +990,6 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 	} else if d {
 		dirty = true
 	}
-
-
 
 	// 8. Active page dispatch
 	var pc, pd bool

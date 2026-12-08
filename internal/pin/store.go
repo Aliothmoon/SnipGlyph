@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"SnipGlyph/internal/i18n"
 	_ "modernc.org/sqlite"
 )
 
@@ -116,14 +117,12 @@ func (s *Store) ensureDefaultGroup() error {
 		return nil
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO pin_groups(name, color_hex, sort_order, is_default, created_at) VALUES(?, ?, 0, 1, ?)`,
-		"默认分组", "#0485F7", time.Now().UnixMilli(),
+		`INSERT INTO pin_groups(name, color_hex, sort_order, is_default, created_at) VALUES(?, ?, 0, 1, ?)`, i18n.Tr("默认分组"), "#0485F7", time.Now().UnixMilli(),
 	)
 	return err
 }
 
 // SetMaxHistory updates the per-group closed history cap and immediately purges excess old records.
-
 
 // SaveBlob writes binary payload bytes into the internal pin_blobs folder (so dynamic pins survive source deletion).
 func (s *Store) SaveBlob(ext string, data []byte) (string, error) {
@@ -217,12 +216,9 @@ func (s *Store) CreateGroup(name, colorHex string) (PinGroup, error) {
 
 // UpdateGroup renames/recolors a pin group (works on default group too).
 
-
 // ReorderGroups persists manual drag order of group IDs.
 
-
 // ClearGroup deletes all active and closed pins in groupID while preserving the group itself.
-
 
 // DeleteGroup removes a non-default group. If migrateToID > 0, migrates BOTH unclosed pins
 // AND closed history to migrateToID; otherwise deletes them permanently.
@@ -350,7 +346,6 @@ func (s *Store) TransitionUnclosedToClosed() error {
 
 // ClearAllClosedHistory purges closed pin history across ALL groups (Tray -> 清除记录).
 
-
 func (s *Store) pruneClosedLocked(groupID int64) {
 	if s.maxHist == 0 {
 		s.deleteBlobsForQueryLocked(`SELECT blob_path FROM pins WHERE group_id = ? AND state = 'closed'`, groupID)
@@ -382,7 +377,7 @@ func (s *Store) pruneClosedLocked(groupID int64) {
 	}
 }
 
-func (s *Store) deleteBlobsForQueryLocked(query string, args...any) {
+func (s *Store) deleteBlobsForQueryLocked(query string, args ...any) {
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return
@@ -400,7 +395,7 @@ func (s *Store) deleteBlobsForQueryLocked(query string, args...any) {
 	}
 }
 
-func (s *Store) queryPinsLocked(query string, args...any) ([]PinRecord, error) {
+func (s *Store) queryPinsLocked(query string, args ...any) ([]PinRecord, error) {
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err

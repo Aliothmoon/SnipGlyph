@@ -19,6 +19,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/longshot"
 	"SnipGlyph/internal/save"
 )
@@ -257,7 +258,7 @@ func (s *LiveSession) recordLoop() {
 			sysTrack = StartWASAPITrackWithError(arch0.SystemAudioPath(), true, func(err error) {
 				slog.Warn("system audio capture failed", "err", err)
 				if s.cb.OnToast != nil {
-					s.cb.OnToast("系统音频录制异常（将继续录制画面）：" + err.Error())
+					s.cb.OnToast(i18n.Tr("系统音频录制异常（将继续录制画面）：") + err.Error())
 				}
 			})
 			arch0.mu.Lock()
@@ -268,7 +269,7 @@ func (s *LiveSession) recordLoop() {
 			micTrack = StartWASAPITrackWithError(arch0.MicAudioPath(), false, func(err error) {
 				slog.Warn("microphone audio capture failed", "err", err)
 				if s.cb.OnToast != nil {
-					s.cb.OnToast("麦克风录制异常（请检查设备）：" + err.Error())
+					s.cb.OnToast(i18n.Tr("麦克风录制异常（请检查设备）：") + err.Error())
 				}
 			})
 			arch0.mu.Lock()
@@ -509,10 +510,7 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 		if outPath == "" {
 			defFile := fmt.Sprintf("recording_%s.mp4", time.Now().Format("20060102_150405"))
 			host.Do(func() {
-				if p, ok, _ := save.ShowMediaSaveDialog(0, "", defFile, "保存快速录屏 (MP4)", "mp4",
-					"MP4 视频 (*.mp4)", "*.mp4",
-					"所有文件 (*.*)", "*.*",
-				); ok {
+				if p, ok, _ := save.ShowMediaSaveDialog(0, "", defFile, i18n.Tr("保存快速录屏 (MP4)"), "mp4", i18n.Tr("MP4 视频 (*.mp4)"), "*.mp4", i18n.Tr("所有文件 (*.*)"), "*.*"); ok {
 					outPath = p
 				}
 			})
@@ -565,7 +563,7 @@ func runQuickMP4Export(
 	err := exportFn(arch, ed, outPath)
 	if err != nil {
 		if cb.OnToast != nil {
-			cb.OnToast("快速录屏保存失败，已保留源帧可重新导出: " + err.Error())
+			cb.OnToast(i18n.Tr("快速录屏保存失败，已保留源帧可重新导出: ") + err.Error())
 		}
 		openFallback(arch, cfg, cb)
 		return err
@@ -573,7 +571,7 @@ func runQuickMP4Export(
 	_ = arch.MarkCompleted()
 	_ = arch.Cleanup()
 	if cb.OnToast != nil {
-		cb.OnToast("已保存快速录屏: " + filepath.Base(outPath))
+		cb.OnToast(i18n.Tr("已保存快速录屏: ") + filepath.Base(outPath))
 	}
 	return nil
 }
@@ -633,7 +631,7 @@ func (s *LiveSession) restartRecording() {
 			newSys = StartWASAPITrackWithError(next.SystemAudioPath(), true, func(err error) {
 				slog.Warn("system audio capture failed", "err", err)
 				if s.cb.OnToast != nil {
-					s.cb.OnToast("系统音频录制异常（将继续录制画面）：" + err.Error())
+					s.cb.OnToast(i18n.Tr("系统音频录制异常（将继续录制画面）：") + err.Error())
 				}
 			})
 			next.mu.Lock()
@@ -644,7 +642,7 @@ func (s *LiveSession) restartRecording() {
 			newMic = StartWASAPITrackWithError(next.MicAudioPath(), false, func(err error) {
 				slog.Warn("microphone audio capture failed", "err", err)
 				if s.cb.OnToast != nil {
-					s.cb.OnToast("麦克风录制异常（请检查设备）：" + err.Error())
+					s.cb.OnToast(i18n.Tr("麦克风录制异常（请检查设备）：") + err.Error())
 				}
 			})
 			next.mu.Lock()
@@ -825,7 +823,7 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 
 	s.hits = s.hits[:0]
 	gripR := gfx.Rect{X: 6, Y: 6, W: 16, H: h - 12}
-	s.hits = append(s.hits, recHit{id: "grip", tip: "拖拽移动录屏控制栏", rect: gripR})
+	s.hits = append(s.hits, recHit{id: "grip", tip: i18n.Tr("拖拽移动录屏控制栏"), rect: gripR})
 	icons.Draw(c, icons.GripDots, gfx.Rect{X: 7, Y: (h - 14) * 0.5, W: 14, H: 14}, pal.Ink3)
 
 	dotCol := gfx.RGBA(239, 68, 68, 1)
@@ -836,10 +834,10 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 
 	status := fmt.Sprintf("%s · %df", formatMMSS(int(durMs/1000)), nFrames)
 	if paused {
-		status = "已暂停 " + formatMMSS(int(durMs/1000))
+		status = i18n.Tr("已暂停 ") + formatMMSS(int(durMs/1000))
 	}
 	if rem > 0 {
-		status = fmt.Sprintf("倒计时 %ds", rem)
+		status = i18n.Trf("倒计时 %ds", rem)
 	}
 	c.DrawText(status, gfx.Rect{X: 41, Y: 0, W: 108, H: h},
 		gfx.TextStyle{Family: th.FontMono, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
@@ -875,16 +873,16 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 		}
 	}
 
-	pauseIc, pauseTip := icons.Pause, "暂停录制"
+	pauseIc, pauseTip := icons.Pause, i18n.Tr("暂停录制")
 	if paused {
-		pauseIc, pauseTip = icons.Play, "继续录制"
+		pauseIc, pauseTip = icons.Play, i18n.Tr("继续录制")
 	}
-	restTip := "重新录制 (点击两次确认)"
+	restTip := i18n.Tr("重新录制 (点击两次确认)")
 	restTxt := ""
 	restW := float32(32)
 	if armed {
-		restTip = "再次点击确认清空重录"
-		restTxt = "确认?"
+		restTip = i18n.Tr("再次点击确认清空重录")
+		restTxt = i18n.Tr("确认?")
 		restW = 62
 	}
 	x := float32(159)
@@ -892,9 +890,9 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 	x += 36
 	addIconBtn("restart", restTip, "", icons.Refresh, restTxt, x, restW, false, false, armed)
 	x += restW + 4
-	addIconBtn("stop", "完成录制并进入剪辑", "", icons.Stop, "完成", x, 66, true, false, false)
+	addIconBtn("stop", i18n.Tr("完成录制并进入剪辑"), "", icons.Stop, i18n.Tr("完成"), x, 66, true, false, false)
 	x += 70
-	addIconBtn("cancel", "取消录制", "Esc", icons.Close, "", x, 30, false, true, false)
+	addIconBtn("cancel", i18n.Tr("取消录制"), "Esc", icons.Close, "", x, 30, false, true, false)
 	return armed
 }
 
@@ -941,7 +939,7 @@ func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*Playba
 	ed.Quality = cfg.Quality
 	ed.UseHardwareAccel = cfg.UseHardwareAccel
 
-	tb := widget.NewTitleBar("录屏回放与剪辑 · SnipGlyph", icons.RecordVideo)
+	tb := widget.NewTitleBar(i18n.Tr("录屏回放与剪辑 · SnipGlyph"), icons.RecordVideo)
 	tb.ShowMin = true
 	tb.ShowMax = true
 
@@ -967,7 +965,7 @@ func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*Playba
 
 	var err error
 	pe.win, err = host.NewWindow(host.WindowConfig{
-		Title:        "录屏回放与剪辑 · SnipGlyph",
+		Title:        i18n.Tr("录屏回放与剪辑 · SnipGlyph"),
 		WidthDIP:     980,
 		HeightDIP:    660,
 		MinWidthDIP:  800,
@@ -1285,18 +1283,18 @@ func (pe *PlaybackEditor) invokeAction(id string, clickX float32, r gfx.Rect) {
 	case "quality":
 		pe.edit.Quality = (pe.edit.Quality + 1) % 3
 	case "hw_test":
-		pe.statusMsg = "正在测试 GPU 硬件加速..."
+		pe.statusMsg = i18n.Tr("正在测试 GPU 硬件加速...")
 		pe.statusErr = false
 		go func() {
 			err := TestHardwareAccel()
 			pe.mu.Lock()
 			if err == nil {
 				pe.edit.UseHardwareAccel = true
-				pe.statusMsg = "硬件加速测试通过，已启用"
+				pe.statusMsg = i18n.Tr("硬件加速测试通过，已启用")
 				pe.statusErr = false
 			} else {
 				pe.edit.UseHardwareAccel = false
-				pe.statusMsg = "硬件加速不可用，保持软件编码"
+				pe.statusMsg = i18n.Tr("硬件加速不可用，保持软件编码")
 				pe.statusErr = false
 			}
 			pe.mu.Unlock()
@@ -1346,25 +1344,24 @@ func (pe *PlaybackEditor) triggerExport(fmtKind ExportFormat, pinDynamic bool) {
 		var filterLabel, filterPat, title string
 		switch fmtKind {
 		case FormatMP4:
-			title = "导出 MP4 视频"
-			filterLabel, filterPat = "MP4 视频 (*.mp4)", "*.mp4"
+			title = i18n.Tr("导出 MP4 视频")
+			filterLabel, filterPat = i18n.Tr("MP4 视频 (*.mp4)"), "*.mp4"
 		case FormatGIF:
-			title = "导出 GIF 动图"
-			filterLabel, filterPat = "GIF 动图 (*.gif)", "*.gif"
+			title = i18n.Tr("导出 GIF 动图")
+			filterLabel, filterPat = i18n.Tr("GIF 动图 (*.gif)"), "*.gif"
 		case FormatWebP:
-			title = "导出动态 WebP"
-			filterLabel, filterPat = "WebP 动图 (*.webp)", "*.webp"
+			title = i18n.Tr("导出动态 WebP")
+			filterLabel, filterPat = i18n.Tr("WebP 动图 (*.webp)"), "*.webp"
 		default:
-			title = "导出录屏"
-			filterLabel, filterPat = "所有文件 (*.*)", "*.*"
+			title = i18n.Tr("导出录屏")
+			filterLabel, filterPat = i18n.Tr("所有文件 (*.*)"), "*.*"
 		}
 		var owner uintptr
 		if pe.win != nil {
 			owner = uintptr(pe.win.HWND())
 		}
 		p, ok, _ := save.ShowMediaSaveDialog(owner, "", defName, title, ext,
-			filterLabel, filterPat,
-			"所有文件 (*.*)", "*.*",
+			filterLabel, filterPat, i18n.Tr("所有文件 (*.*)"), "*.*",
 		)
 		if !ok || p == "" {
 			return
@@ -1375,7 +1372,7 @@ func (pe *PlaybackEditor) triggerExport(fmtKind ExportFormat, pinDynamic bool) {
 	pe.mu.Lock()
 	pe.exporting = true
 	pe.exportPct = 0
-	pe.statusMsg = "正在导出 " + string(fmtKind) + "..."
+	pe.statusMsg = i18n.Tr("正在导出 ") + string(fmtKind) + "..."
 	pe.statusErr = false
 	pe.mu.Unlock()
 	pe.signalWorker()
@@ -1396,10 +1393,10 @@ func (pe *PlaybackEditor) triggerExport(fmtKind ExportFormat, pinDynamic bool) {
 		pe.exporting = false
 		doCleanup := pe.cleanupAfterExport
 		if err != nil {
-			pe.statusMsg = "导出失败: " + err.Error()
+			pe.statusMsg = i18n.Tr("导出失败: ") + err.Error()
 			pe.statusErr = true
 		} else {
-			pe.statusMsg = "已导出: " + filepath.Base(outPath)
+			pe.statusMsg = i18n.Tr("已导出: ") + filepath.Base(outPath)
 			pe.statusErr = false
 		}
 		pe.mu.Unlock()
@@ -1501,15 +1498,15 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	curX := track.X + track.W*(float32(curTs)/float32(dur))
 	c.FillRoundedRect(gfx.Rect{X: curX - 2, Y: track.Y - 3, W: 4, H: track.H + 6}, 2, pal.Accent)
 
-	playLbl, playIc := "播放", icons.Play
+	playLbl, playIc := i18n.Tr("播放"), icons.Play
 	if playing {
-		playLbl, playIc = "暂停", icons.Pause
+		playLbl, playIc = i18n.Tr("暂停"), icons.Pause
 	}
 	ty := timeArea.Y + 42
 	addBtn("play", playLbl, playIc, gfx.Rect{X: timeArea.X + 12, Y: ty, W: 68, H: 28}, playing, false, len(pe.archive.Manifest.Frames) <= 1)
-	addBtn("trim_in", "设为起点", icons.None, gfx.Rect{X: timeArea.X + 86, Y: ty, W: 72, H: 28}, false, false, false)
-	addBtn("trim_out", "设为终点", icons.None, gfx.Rect{X: timeArea.X + 164, Y: ty, W: 72, H: 28}, false, false, false)
-	addBtn("speed", fmt.Sprintf("%.2gX 倍速", ed.Speed), icons.None, gfx.Rect{X: timeArea.X + 242, Y: ty, W: 82, H: 28}, ed.Speed != 1.0, false, false)
+	addBtn("trim_in", i18n.Tr("设为起点"), icons.None, gfx.Rect{X: timeArea.X + 86, Y: ty, W: 72, H: 28}, false, false, false)
+	addBtn("trim_out", i18n.Tr("设为终点"), icons.None, gfx.Rect{X: timeArea.X + 164, Y: ty, W: 72, H: 28}, false, false, false)
+	addBtn("speed", i18n.Trf("%.2gX 倍速", ed.Speed), icons.None, gfx.Rect{X: timeArea.X + 242, Y: ty, W: 82, H: 28}, ed.Speed != 1.0, false, false)
 
 	c.DrawText(fmt.Sprintf("%s / %s", formatMMSS(int(curTs/1000)), formatMMSS(int(dur/1000))),
 		gfx.Rect{X: timeArea.X + 330, Y: ty, W: max(60, timeArea.W-342), H: 28},
@@ -1522,37 +1519,37 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	ry := sideArea.Y + 12
 	bw2 := (rw - 6) / 2
 
-	c.DrawText("非破坏性键鼠/进度叠加", gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
+	c.DrawText(i18n.Tr("非破坏性键鼠/进度叠加"), gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
 		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
 	ry += 22
-	addBtn("cursor", "鼠标波纹", icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, ed.Overlay.ShowCursor, false, false)
-	addBtn("smooth", "平滑轨迹", icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, ed.Overlay.SmoothCursor, false, false)
+	addBtn("cursor", i18n.Tr("鼠标波纹"), icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, ed.Overlay.ShowCursor, false, false)
+	addBtn("smooth", i18n.Tr("平滑轨迹"), icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, ed.Overlay.SmoothCursor, false, false)
 	ry += 32
-	addBtn("keys", "按键显示", icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, ed.Overlay.ShowKeys, false, false)
-	addBtn("progress", "进度条/倒计", icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, ed.Overlay.Progress != ProgressNone, false, false)
+	addBtn("keys", i18n.Tr("按键显示"), icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, ed.Overlay.ShowKeys, false, false)
+	addBtn("progress", i18n.Tr("进度条/倒计"), icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, ed.Overlay.Progress != ProgressNone, false, false)
 	ry += 38
 
-	c.DrawText("双轨独立音频混音", gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
+	c.DrawText(i18n.Tr("双轨独立音频混音"), gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
 		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
 	ry += 22
-	sysLbl := "系统音: 开"
+	sysLbl := i18n.Tr("系统音: 开")
 	if ed.SystemMuted {
-		sysLbl = "系统音: 静音"
+		sysLbl = i18n.Tr("系统音: 静音")
 	}
-	micLbl := "麦克风: 开"
+	micLbl := i18n.Tr("麦克风: 开")
 	if ed.MicMuted {
-		micLbl = "麦克风: 静音"
+		micLbl = i18n.Tr("麦克风: 静音")
 	}
 	addBtn("sys_mute", sysLbl, icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, !ed.SystemMuted, false, false)
 	addBtn("mic_mute", micLbl, icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, !ed.MicMuted, false, false)
 	ry += 38
 
-	c.DrawText("编码画质与硬件加速", gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
+	c.DrawText(i18n.Tr("编码画质与硬件加速"), gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
 		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
 	ry += 22
-	qNames := [3]string{"画质: 轻量", "画质: 标准", "画质: 原始"}
+	qNames := [3]string{i18n.Tr("画质: 轻量"), i18n.Tr("画质: 标准"), i18n.Tr("画质: 原始")}
 	addBtn("quality", qNames[ed.Quality%3], icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, false, false, false)
-	addBtn("hw_test", "硬件加速", icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, ed.UseHardwareAccel, false, false)
+	addBtn("hw_test", i18n.Tr("硬件加速"), icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, ed.UseHardwareAccel, false, false)
 	ry += 36
 
 	if status != "" {
@@ -1575,11 +1572,11 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	}
 
 	by := sideArea.Y + sideArea.H - 74
-	addBtn("exp_gif", "导出 GIF", icons.Save, gfx.Rect{X: rx, Y: by, W: bw2, H: 30}, false, false, exporting)
-	addBtn("exp_webp", "导出 WebP", icons.Save, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 30}, false, false, exporting)
+	addBtn("exp_gif", i18n.Tr("导出 GIF"), icons.Save, gfx.Rect{X: rx, Y: by, W: bw2, H: 30}, false, false, exporting)
+	addBtn("exp_webp", i18n.Tr("导出 WebP"), icons.Save, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 30}, false, false, exporting)
 	by += 36
-	addBtn("pin_gif", "贴为动图", icons.Pin, gfx.Rect{X: rx, Y: by, W: bw2, H: 30}, false, false, exporting)
-	addBtn("exp_mp4", "导出 MP4", icons.Save, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 30}, false, true, exporting)
+	addBtn("pin_gif", i18n.Tr("贴为动图"), icons.Pin, gfx.Rect{X: rx, Y: by, W: bw2, H: 30}, false, false, exporting)
+	addBtn("exp_mp4", i18n.Tr("导出 MP4"), icons.Save, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 30}, false, true, exporting)
 
 	return keep
 }
@@ -1620,13 +1617,13 @@ func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 	s.mu.Unlock()
 
 	accent := gfx.RGBA(239, 68, 68, 1) // Recording Red
-	badgeTxt := fmt.Sprintf("录屏中  %d×%d", s.rect.Dx(), s.rect.Dy())
+	badgeTxt := i18n.Trf("录屏中  %d×%d", s.rect.Dx(), s.rect.Dy())
 	if rem > 0 {
 		accent = gfx.RGBA(4, 133, 247, 1) // Countdown Brand Blue
-		badgeTxt = fmt.Sprintf("准备录屏 (%ds)  %d×%d", rem, s.rect.Dx(), s.rect.Dy())
+		badgeTxt = i18n.Trf("准备录屏 (%ds)  %d×%d", rem, s.rect.Dx(), s.rect.Dy())
 	} else if paused {
 		accent = gfx.RGBA(245, 158, 11, 1) // Paused Amber
-		badgeTxt = fmt.Sprintf("录屏已暂停  %d×%d", s.rect.Dx(), s.rect.Dy())
+		badgeTxt = i18n.Trf("录屏已暂停  %d×%d", s.rect.Dx(), s.rect.Dy())
 	}
 
 	// Outer halo + crisp 2 DIP border + 4 bold L-corner brackets strictly OUTSIDE s.rect.

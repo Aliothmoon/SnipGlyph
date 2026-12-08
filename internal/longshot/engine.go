@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/simd"
 )
 
@@ -90,15 +91,15 @@ func DefaultConfig() Config {
 
 // MatchResult describes the outcome of feeding a new viewport frame into the Stitcher.
 type MatchResult struct {
-	Matched      bool    // False if alignment failed (user scrolled too fast / non-overlapping)
-	Changed      bool    // True if canvas grew, shrank (auto-trim), or viewport moved
-	Delta        int     // Positive = forward scroll, Negative = reverse scroll
-	Confidence   float64 // 0..1 similarity score
-	ViewportPos  int     // Current viewport start coordinate along the stitch axis (for green preview rect)
-	ViewportLen  int     // Viewport size along the stitch axis
-	TotalLen     int     // Current total length along the stitch axis
-	UltraLong    bool    // True once TotalLen > UltraLongThreshold
-	FailMessage  string  // Dismissible hint when !Matched
+	Matched     bool    // False if alignment failed (user scrolled too fast / non-overlapping)
+	Changed     bool    // True if canvas grew, shrank (auto-trim), or viewport moved
+	Delta       int     // Positive = forward scroll, Negative = reverse scroll
+	Confidence  float64 // 0..1 similarity score
+	ViewportPos int     // Current viewport start coordinate along the stitch axis (for green preview rect)
+	ViewportLen int     // Viewport size along the stitch axis
+	TotalLen    int     // Current total length along the stitch axis
+	UltraLong   bool    // True once TotalLen > UltraLongThreshold
+	FailMessage string  // Dismissible hint when !Matched
 }
 
 // Stitcher incrementally stitches viewport frames along DirVertical or DirHorizontal,
@@ -272,7 +273,7 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 	defer s.mu.Unlock()
 
 	if frame == nil || frame.Bounds().Dx() < 8 || frame.Bounds().Dy() < 8 {
-		return MatchResult{Matched: false, FailMessage: "无效画面"}
+		return MatchResult{Matched: false, FailMessage: i18n.Tr("无效画面")}
 	}
 
 	var mainLen, crossLen int
@@ -492,7 +493,7 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 			ViewportLen: mainLen,
 			TotalLen:    s.logicalLenLocked(),
 			UltraLong:   s.logicalLenLocked() > s.cfg.UltraLongThreshold,
-			FailMessage: "拼接匹配失败，请往回滚动直到绿框重新出现",
+			FailMessage: i18n.Tr("拼接匹配失败，请往回滚动直到绿框重新出现"),
 		}
 	}
 
@@ -1024,8 +1025,6 @@ func (m *streamingStitchImage) NRGBAAt(x, y int) color.NRGBA {
 
 // ---------- Canonical Axis Helpers & Fast Matching Primitives ----------
 
-
-
 func canonicalizeFrameInto(dst []byte, img *image.NRGBA, dir Direction) (pix []byte, mainLen, crossLen int) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -1071,8 +1070,6 @@ type lineSig struct {
 	mid  uint16 // mid-third luma *16
 	rgt  uint16 // right-third luma *16
 }
-
-
 
 func computeLineSignaturesInto(dst []lineSig, pix []byte, lines, crossLen, matchCross int) []lineSig {
 	var sigs []lineSig

@@ -4,7 +4,7 @@ package annotate
 
 import (
 	"context"
-	"fmt"
+
 	"image"
 	"math"
 	"strings"
@@ -18,6 +18,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -52,7 +53,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	}
 	title := opts.Title
 	if title == "" {
-		title = "图像标注编辑 · SnipGlyph"
+		title = i18n.Tr("图像标注编辑 · SnipGlyph")
 	}
 
 	edWinMu.Lock()
@@ -101,19 +102,19 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		tip  string
 		tool ToolKind
 	}{
-		{icons.Rect, "矩形 / 几何 (1)", ToolGeometry},
-		{icons.Arrow, "箭头 (2)", ToolArrow},
-		{icons.LineStraight, "直线 (3)", ToolBrokenLine},
-		{icons.Serial, "步骤序号 (4)", ToolSerial},
-		{icons.Pencil, "自由铅笔 (5)", ToolPencil},
-		{icons.Highlighter, "荧光马克笔 (6)", ToolHighlighter},
-		{icons.Mosaic, "马赛克打码 (7)", ToolMosaic},
-		{icons.AutoMosaic, "智能隐私框选", ToolAutoMosaic},
-		{icons.Text, "文字标注 (8)", ToolText},
-		{icons.Eraser, "橡皮擦 (9)", ToolEraser},
-		{icons.Spotlight, "聚光灯高亮 (0)", ToolSpotlight},
-		{icons.Magnifier, "局部放大镜", ToolMagnifier},
-		{icons.Watermark, "水印图章", ToolWatermark},
+		{icons.Rect, i18n.Tr("矩形 / 几何 (1)"), ToolGeometry},
+		{icons.Arrow, i18n.Tr("箭头 (2)"), ToolArrow},
+		{icons.LineStraight, i18n.Tr("直线 (3)"), ToolBrokenLine},
+		{icons.Serial, i18n.Tr("步骤序号 (4)"), ToolSerial},
+		{icons.Pencil, i18n.Tr("自由铅笔 (5)"), ToolPencil},
+		{icons.Highlighter, i18n.Tr("荧光马克笔 (6)"), ToolHighlighter},
+		{icons.Mosaic, i18n.Tr("马赛克打码 (7)"), ToolMosaic},
+		{icons.AutoMosaic, i18n.Tr("智能隐私框选"), ToolAutoMosaic},
+		{icons.Text, i18n.Tr("文字标注 (8)"), ToolText},
+		{icons.Eraser, i18n.Tr("橡皮擦 (9)"), ToolEraser},
+		{icons.Spotlight, i18n.Tr("聚光灯高亮 (0)"), ToolSpotlight},
+		{icons.Magnifier, i18n.Tr("局部放大镜"), ToolMagnifier},
+		{icons.Watermark, i18n.Tr("水印图章"), ToolWatermark},
 	}
 
 	syncTextDraft := func() {
@@ -205,7 +206,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		wmInitText = doc.Watermark.Text
 	}
 	wmEd := text.New(text.Config{
-		Placeholder: "输入水印或图章文字…",
+		Placeholder: i18n.Tr("输入水印或图章文字…"),
 		LeadingIcon: icons.Edit,
 		ClearButton: true,
 		OnChange: func(val string) {
@@ -245,11 +246,11 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		toolBtns[i] = b
 	}
 
-	btnShape := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Ellipse, Tooltip: "切换矩形 / 椭圆"}
-	btnFill := widget.Button{Kind: widget.ButtonIcon, Icon: icons.RectFilled, Tooltip: "切换实心填充"}
-	btnWSmall := widget.Button{Kind: widget.ButtonSubtle, Text: "细", Tooltip: "细笔画 (2px)"}
-	btnWMed := widget.Button{Kind: widget.ButtonSubtle, Text: "中", Active: true, Tooltip: "标准笔画 (4px)"}
-	btnWLarge := widget.Button{Kind: widget.ButtonSubtle, Text: "粗", Tooltip: "粗笔画 (8px)"}
+	btnShape := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Ellipse, Tooltip: i18n.Tr("切换矩形 / 椭圆")}
+	btnFill := widget.Button{Kind: widget.ButtonIcon, Icon: icons.RectFilled, Tooltip: i18n.Tr("切换实心填充")}
+	btnWSmall := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("细"), Tooltip: i18n.Tr("细笔画 (2px)")}
+	btnWMed := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("中"), Active: true, Tooltip: i18n.Tr("标准笔画 (4px)")}
+	btnWLarge := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("粗"), Tooltip: i18n.Tr("粗笔画 (8px)")}
 
 	setStroke := func(sw float32) {
 		strokeW = sw
@@ -293,13 +294,13 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	btnWMed.OnClick = func() { setStroke(4) }
 	btnWLarge.OnClick = func() { setStroke(8) }
 
-	btnUndo := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Undo, Tooltip: "撤销 (Ctrl+Z)"}
-	btnRedo := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Redo, Tooltip: "重做 (Ctrl+Y)"}
-	btnClear := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Broom, Tooltip: "清空全部标注 (可撤销)"}
-	btnDocOCR := widget.Button{Kind: widget.ButtonSubtle, Icon: icons.Document, Text: "文档识别"}
-	btnPin := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Pin, Text: "贴图"}
-	btnSave := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Save, Text: "保存"}
-	btnCopy := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Copy, Text: "复制"}
+	btnUndo := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Undo, Tooltip: i18n.Tr("撤销 (Ctrl+Z)")}
+	btnRedo := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Redo, Tooltip: i18n.Tr("重做 (Ctrl+Y)")}
+	btnClear := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Broom, Tooltip: i18n.Tr("清空全部标注 (可撤销)")}
+	btnDocOCR := widget.Button{Kind: widget.ButtonSubtle, Icon: icons.Document, Text: i18n.Tr("文档识别")}
+	btnPin := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Pin, Text: i18n.Tr("贴图")}
+	btnSave := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Save, Text: i18n.Tr("保存")}
+	btnCopy := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Copy, Text: i18n.Tr("复制")}
 
 	var compBuf *image.NRGBA
 
@@ -842,11 +843,11 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 							}
 							part := HitTestGizmo(box, pt.X, pt.Y, cTol, bTol)
 							if part.IsCorner() {
-							doc.SaveUndo()
-							resizingPart = part
-							resizeOrigItem = sel.Clone()
-							resizeOrigBox = box
-							win.SetCapture()
+								doc.SaveUndo()
+								resizingPart = part
+								resizeOrigItem = sel.Clone()
+								resizeOrigBox = box
+								win.SetCapture()
 								win.Invalidate()
 								return
 							}
@@ -1186,8 +1187,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 				}
 				sx += 25
 			}
-			c.DrawText(fmt.Sprintf("%.0f%%  (Ctrl+滚轮缩放 · 滚轮调字号/粗细 · 双击文字重编辑)", zoom*100),
-				gfx.Rect{X: sx + 8, Y: sy - 3, W: max(40, btnDocOCR.Bounds.X-sx-16), H: 26},
+			c.DrawText(i18n.Trf("%.0f%%  (Ctrl+滚轮缩放 · 滚轮调字号/粗细 · 双击文字重编辑)", zoom*100), gfx.Rect{X: sx + 8, Y: sy - 3, W: max(40, btnDocOCR.Bounds.X-sx-16), H: 26},
 				gfx.TextStyle{Family: curTh.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink3)
 
 			if tip.Draw(c, curTh, now) {

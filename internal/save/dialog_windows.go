@@ -20,6 +20,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 )
 
 // ModernSaveOptions configures the Modern Save Fluent 2 GPU Window.
@@ -91,7 +92,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 	if len(presets) == 0 {
 		presets = DefaultSizePresets()
 	}
-	presetLabels := []string{"原始尺寸"}
+	presetLabels := []string{i18n.Tr("原始尺寸")}
 	for _, p := range presets {
 		if p.HasSize {
 			presetLabels = append(presetLabels, fmt.Sprintf("%s (%d×%d)", p.Title, p.Width, p.Height))
@@ -126,30 +127,34 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 	var previewBmp *com.ID2D1Bitmap1
 	var tip widget.Tooltip
 
-	tb := widget.NewTitleBar("保存图像 · SnipGlyph", icons.Save)
-	pinBtn := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Pin, Active: topMost, Tooltip: "置顶窗口"}
+	tb := widget.NewTitleBar(i18n.Tr("保存图像 · SnipGlyph"), icons.Save)
+	pinBtn := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Pin, Active: topMost, Tooltip: i18n.Tr("置顶窗口")}
 	tb.Extra = []*widget.Button{&pinBtn}
 
-	edName := text.New(text.Config{Placeholder: "文件名或粘贴 file:// 路径"})
+	edName := text.New(text.Config{Placeholder: i18n.Tr("文件名或粘贴 file:// 路径")})
 	edName.SetText(initName)
-	edW := text.New(text.Config{Placeholder: "宽"})
-	edH := text.New(text.Config{Placeholder: "高"})
+	edW := text.New(text.Config{Placeholder: i18n.Tr("宽")})
+	edH := text.New(text.Config{Placeholder: i18n.Tr("高")})
 	edW.SetText(strconv.Itoa(outW))
 	edH.SetText(strconv.Itoa(outH))
 
-	ddFmt := widget.NewDropdown(saveFormatLabels, curFmtIdx)
+	locFmtLabels := make([]string, len(saveFormatLabels))
+	for i, s := range saveFormatLabels {
+		locFmtLabels[i] = i18n.Tr(s)
+	}
+	ddFmt := widget.NewDropdown(locFmtLabels, curFmtIdx)
 	ddPreset := widget.NewDropdown(presetLabels, 0)
 	togEXIF := widget.NewToggle(opts.WriteEXIF)
 
-	btnBrowse := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Folder, Tooltip: "选择保存文件夹..."}
-	btnLockAspect := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Lock, Active: true, Tooltip: "锁定宽高比"}
-	btnUnit := widget.Button{Kind: widget.ButtonStandard, Text: "像素 px", Tooltip: "切换像素 / 百分比缩放"}
+	btnBrowse := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Folder, Tooltip: i18n.Tr("选择保存文件夹...")}
+	btnLockAspect := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Lock, Active: true, Tooltip: i18n.Tr("锁定宽高比")}
+	btnUnit := widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("像素 px"), Tooltip: i18n.Tr("切换像素 / 百分比缩放")}
 	btnQMinus := widget.Button{Kind: widget.ButtonStandard, Text: "-5"}
 	btnQPlus := widget.Button{Kind: widget.ButtonStandard, Text: "+5"}
-	btnResetSz := widget.Button{Kind: widget.ButtonSubtle, Text: "重置尺寸"}
-	btnClassic := widget.Button{Kind: widget.ButtonSubtle, Text: "经典另存为..."}
-	btnCancel := widget.Button{Kind: widget.ButtonStandard, Text: "取消"}
-	btnSave := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Save, Text: "保存"}
+	btnResetSz := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("重置尺寸")}
+	btnClassic := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("经典另存为...")}
+	btnCancel := widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("取消")}
+	btnSave := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Save, Text: i18n.Tr("保存")}
 
 	tabBtns := make([]*widget.Button, min(3, len(favDirs)))
 	for i := range tabBtns {
@@ -340,11 +345,11 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 		syncingWH = true
 		usePercent = !usePercent
 		if usePercent {
-			btnUnit.Text = "百分比 %"
+			btnUnit.Text = i18n.Tr("百分比 %")
 			edW.SetText(strconv.Itoa(int(math.Round(float64(outW) * 100 / float64(origW)))))
 			edH.SetText(strconv.Itoa(int(math.Round(float64(outH) * 100 / float64(origH)))))
 		} else {
-			btnUnit.Text = "像素 px"
+			btnUnit.Text = i18n.Tr("像素 px")
 			edW.SetText(strconv.Itoa(outW))
 			edH.SetText(strconv.Itoa(outH))
 		}
@@ -432,7 +437,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 			Now:       opts.Meta.Now,
 		}, opts.Conflict)
 		if err != nil {
-			statusMsg = "保存失败: " + err.Error()
+			statusMsg = i18n.Tr("保存失败: ") + err.Error()
 			win.Invalidate()
 			return
 		}
@@ -501,7 +506,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:        "保存图像",
+		Title:        i18n.Tr("保存图像"),
 		WidthDIP:     winW,
 		HeightDIP:    winH,
 		MinWidthDIP:  660,
@@ -665,7 +670,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 			estMu.Lock()
 			eb := estBytes
 			estMu.Unlock()
-			infoTxt := fmt.Sprintf("%d × %d px  ·  预估 %.1f KB  ·  %s", outW, outH, float64(eb)/1024.0, curDir)
+			infoTxt := i18n.Trf("%d × %d px  ·  预估 %.1f KB  ·  %s", outW, outH, float64(eb)/1024.0, curDir)
 			infoCol := pal.Ink2
 			if statusMsg != "" {
 				infoTxt = statusMsg
@@ -681,20 +686,20 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 					Family: curTh.FontSans, Size: 11.5, Weight: 400, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter,
 				}, pal.Ink2)
 			}
-			lbl("文件名 (Enter 直接保存)", edName.Bounds().Y-18)
-			lbl("图像格式", ddFmt.Bounds.Y-18)
-			lbl("尺寸预设与宽高缩放", ddPreset.Bounds.Y-18)
+			lbl(i18n.Tr("文件名 (Enter 直接保存)"), edName.Bounds().Y-18)
+			lbl(i18n.Tr("图像格式"), ddFmt.Bounds.Y-18)
+			lbl(i18n.Tr("尺寸预设与宽高缩放"), ddPreset.Bounds.Y-18)
 
 			qCol := pal.Ink
-			qTxt := fmt.Sprintf("压缩质量: %d%%", quality)
+			qTxt := i18n.Trf("压缩质量: %d%%", quality)
 			if !formatHasLossyQuality(saveFormats[ddFmt.Selected]) {
 				qCol = pal.Ink3
-				qTxt = "压缩质量: 无损"
+				qTxt = i18n.Tr("压缩质量: 无损")
 			}
 			c.DrawText(qTxt, gfx.Rect{X: rx, Y: btnQMinus.Bounds.Y, W: 116, H: 28}, gfx.TextStyle{
 				Family: curTh.FontSans, Size: 12, Weight: 400, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true,
 			}, qCol)
-			c.DrawText("写入 EXIF 时间信息", gfx.Rect{X: rx, Y: togEXIF.Bounds.Y - 4, W: 150, H: 28}, gfx.TextStyle{
+			c.DrawText(i18n.Tr("写入 EXIF 时间信息"), gfx.Rect{X: rx, Y: togEXIF.Bounds.Y - 4, W: 150, H: 28}, gfx.TextStyle{
 				Family: curTh.FontSans, Size: 12, Weight: 400, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter,
 			}, pal.Ink)
 

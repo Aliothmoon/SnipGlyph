@@ -28,6 +28,7 @@ import (
 	"SnipGlyph/internal/script"
 	"github.com/tailscale/win"
 
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/traymin"
 	"SnipGlyph/internal/ui"
@@ -35,12 +36,12 @@ import (
 )
 
 type suiteState struct {
-	pinMgr     *pin.Manager
-	trayMin    *traymin.Manager
-	floatBall  *floatball.Controller
-	globalHook *hook.GlobalManager
-	scriptEng  *script.Engine
-	stopIPC    func()
+	pinMgr         *pin.Manager
+	trayMin        *traymin.Manager
+	floatBall      *floatball.Controller
+	globalHook     *hook.GlobalManager
+	scriptEng      *script.Engine
+	stopIPC        func()
 	autoSaver      *save.AutoSaver
 	gestureOverlay *gestureDragOverlay
 
@@ -67,9 +68,9 @@ func (a *App) initSuite() {
 
 	// 1. Pin Manager (SQLite pins.db + 7 pin types + groups)
 	pm, err := pin.NewManager(pin.ManagerOptions{
-		StorePath:        filepath.Join(dd, "pins.db"),
-		MaxHistory:       max(0, a.cfg.Suite.Pin.MaxClosedPerGroup),
-		RestoreByCreated: a.cfg.Suite.Pin.RestoreOrder == "created",
+		StorePath:              filepath.Join(dd, "pins.db"),
+		MaxHistory:             max(0, a.cfg.Suite.Pin.MaxClosedPerGroup),
+		RestoreByCreated:       a.cfg.Suite.Pin.RestoreOrder == "created",
 		RestoreOnStartup:       a.cfg.Suite.Pin.RestoreOnStartup,
 		HideSourceOnWin:        a.cfg.Suite.Pin.HideSourceOnWinPin,
 		UnpinnedShowsTaskbar:   a.cfg.Suite.Pin.UnpinnedShowsTaskbar,
@@ -77,14 +78,20 @@ func (a *App) initSuite() {
 		DisableWheelToolResize: a.cfg.Suite.Capture.DisableWheelToolResize,
 		Shortcuts:              a.cfg.Suite.BuildKeyTable(),
 		Gestures:               a.cfg.Suite.BuildPinGestureTable(),
-		OnOCR:            func(img *image.NRGBA) { go a.openOCRForImage(img) },
-		OnTranslate:      func(img *image.NRGBA, txt string) { go a.openTranslateForImage(img, txt) },
-		OnTableOCR:       func(img *image.NRGBA) { ui.Do(func() { _, _ = recog.OpenTableWindow(img, a.buildAIClient(), a.recogCallbacks()) }) },
-		OnFormulaOCR:     func(img *image.NRGBA) { ui.Do(func() { _, _ = recog.OpenFormulaWindow(img, a.buildAIClient(), a.recogCallbacks()) }) },
-		OnDocOCR:         func(img *image.NRGBA) { ui.Do(func() { _, _ = recog.OpenDocumentWindow(img, a.buildAIClient(), a.recogCallbacks()) }) },
-		OnOpenStitch:     func(imgs []*image.NRGBA) { ui.Do(func() { a.openStitchImages(imgs...) }) },
-		OnOpenSave:       func(img *image.NRGBA) { ui.Do(func() { a.openModernSave(img) }) },
-		OnToast:          func(msg string) { toast.Show(msg, image.Rectangle{}) },
+		OnOCR:                  func(img *image.NRGBA) { go a.openOCRForImage(img) },
+		OnTranslate:            func(img *image.NRGBA, txt string) { go a.openTranslateForImage(img, txt) },
+		OnTableOCR: func(img *image.NRGBA) {
+			ui.Do(func() { _, _ = recog.OpenTableWindow(img, a.buildAIClient(), a.recogCallbacks()) })
+		},
+		OnFormulaOCR: func(img *image.NRGBA) {
+			ui.Do(func() { _, _ = recog.OpenFormulaWindow(img, a.buildAIClient(), a.recogCallbacks()) })
+		},
+		OnDocOCR: func(img *image.NRGBA) {
+			ui.Do(func() { _, _ = recog.OpenDocumentWindow(img, a.buildAIClient(), a.recogCallbacks()) })
+		},
+		OnOpenStitch: func(imgs []*image.NRGBA) { ui.Do(func() { a.openStitchImages(imgs...) }) },
+		OnOpenSave:   func(img *image.NRGBA) { ui.Do(func() { a.openModernSave(img) }) },
+		OnToast:      func(msg string) { toast.Show(msg, image.Rectangle{}) },
 	})
 	if err != nil {
 		slog.Warn("init pin manager failed", "err", err)
@@ -198,7 +205,7 @@ func (a *App) initSuite() {
 func (a *App) onStartupReady() {
 	if a.trayMin != nil {
 		if n := a.trayMin.RecoverFromCrash(); n > 0 {
-			toast.Show(fmt.Sprintf("已自动恢复上次异常退出前收纳的 %d 个窗口", n), image.Rectangle{})
+			toast.Show(i18n.Trf("已自动恢复上次异常退出前收纳的 %d 个窗口", n), image.Rectangle{})
 		}
 	}
 	if a.pinMgr != nil && a.cfg.Suite.Pin.RestoreOnStartup {
@@ -231,7 +238,7 @@ func (a *App) onStartupReady() {
 	if len(a.opts.StartupPinFiles) > 0 && a.pinMgr != nil {
 		if err := a.pinMgr.PinPathsAuto(a.opts.StartupPinFiles); err != nil {
 			slog.Warn("startup pin files failed", "err", err)
-			toast.Show("贴图失败："+err.Error(), image.Rectangle{})
+			toast.Show(i18n.Tr("贴图失败：")+err.Error(), image.Rectangle{})
 		}
 	}
 	// Run cold-start CLI `-r` / `-f` script if supplied.
@@ -420,7 +427,7 @@ func (a *App) runInteractiveCapture(opts capture.SessionOptions) {
 	if err != nil {
 		if err != capture.ErrCanceled && err != capture.ErrBusy {
 			slog.Error("interactive capture failed", "err", err)
-			toast.Show("截图失败: "+err.Error(), image.Rectangle{})
+			toast.Show(i18n.Tr("截图失败: ")+err.Error(), image.Rectangle{})
 		}
 		return
 	}
@@ -452,7 +459,7 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 			anchor := image.Rect(res.Bounds.Left, res.Bounds.Top, res.Bounds.Right, res.Bounds.Bottom)
 			winclip.SetImageAsync(res.Image, true, func(err error) {
 				if err == nil {
-					toast.Show("已复制截图到剪贴板", anchor)
+					toast.Show(i18n.Tr("已复制截图到剪贴板"), anchor)
 				}
 			})
 		}
@@ -518,7 +525,7 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 			txt := res.ColorText
 			winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
 				if err == nil {
-					toast.Show("已复制颜色: "+txt, image.Rectangle{})
+					toast.Show(i18n.Tr("已复制颜色: ")+txt, image.Rectangle{})
 				}
 			})
 		}
@@ -527,7 +534,7 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 			col := res.ColorText
 			ui.Do(func() {
 				if err := a.pinMgr.PinColor(col); err != nil {
-					toast.Show("贴色卡失败: "+err.Error(), image.Rectangle{})
+					toast.Show(i18n.Tr("贴色卡失败: ")+err.Error(), image.Rectangle{})
 				}
 			})
 		}
@@ -540,7 +547,7 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 			txt := res.QRText
 			winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
 				if err == nil {
-					toast.Show("已复制二维码: "+txt, image.Rectangle{})
+					toast.Show(i18n.Tr("已复制二维码: ")+txt, image.Rectangle{})
 				}
 			})
 		} else if res.Image != nil && native.Available() {
@@ -577,14 +584,14 @@ func (a *App) runPinClipboard() {
 	}
 	if err := a.pinMgr.PinFromClipboard(context.Background()); err != nil {
 		slog.Warn("pin clipboard failed", "err", err)
-		toast.Show("贴图失败: "+err.Error(), image.Rectangle{})
+		toast.Show(i18n.Tr("贴图失败: ")+err.Error(), image.Rectangle{})
 	}
 }
 
 func (a *App) runRestoreClosedPin() {
 	if a.pinMgr != nil {
 		if !a.pinMgr.RestoreLastClosed() {
-			toast.Show("没有可恢复的已关闭贴图", image.Rectangle{})
+			toast.Show(i18n.Tr("没有可恢复的已关闭贴图"), image.Rectangle{})
 		}
 	}
 }
@@ -614,7 +621,7 @@ func (a *App) runRestoreAllTrayWindows() {
 	}
 	n := a.trayMin.RestoreAll()
 	if n > 0 {
-		toast.Show(fmt.Sprintf("已还原全部 %d 个托盘窗口", n), image.Rectangle{})
+		toast.Show(i18n.Trf("已还原全部 %d 个托盘窗口", n), image.Rectangle{})
 	}
 }
 
@@ -631,13 +638,9 @@ func (a *App) pinLiveTrayWindow(hwnd uintptr, title string) {
 		return
 	}
 	if err := a.pinMgr.PinLiveWindow(win.HWND(hwnd), title); err != nil {
-		toast.Show("无法打开画中画监控："+err.Error(), image.Rectangle{})
+		toast.Show(i18n.Tr("无法打开画中画监控：")+err.Error(), image.Rectangle{})
 	}
 }
-
-
-
-
 
 func (a *App) runGlobalMouseAction(action hook.GlobalMouseActionID, r capture.Rect) {
 	if a.gestureOverlay != nil {
@@ -795,14 +798,14 @@ func (a *App) openOCRForImage(img *image.NRGBA) {
 	res, err := a.ocr.Recognize(ctx, ocr.Image{Width: img.Bounds().Dx(), Height: img.Bounds().Dy(), Pix: bgra})
 	cancel()
 	if err != nil {
-		toast.Show("OCR 识别失败: "+err.Error(), image.Rectangle{})
+		toast.Show(i18n.Tr("OCR 识别失败: ")+err.Error(), image.Rectangle{})
 		return
 	}
 	if a.cfg.Suite.Capture.DirectCopyOCR || a.cfg.Suite.Capture.DirectCopySelectedOCR {
 		txt, _ := recog.FormatOCR(res, recog.FormatOptions{ParaMode: recog.ParaSmart, FilterWatermarks: true})
 		winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
 			if err == nil {
-				toast.Show("已直接复制识别文字", image.Rectangle{})
+				toast.Show(i18n.Tr("已直接复制识别文字"), image.Rectangle{})
 			}
 		})
 		return
@@ -835,7 +838,7 @@ func (a *App) openModernSave(img *image.NRGBA) {
 		FilenameTemplate: a.cfg.Suite.Save.NameTemplate,
 		Quality:          a.cfg.Suite.Save.Quality,
 		WriteEXIF:        a.cfg.Suite.Save.WriteEXIF,
-		OnSaved:          func(p string) { toast.Show("已保存: "+filepath.Base(p), image.Rectangle{}) },
+		OnSaved:          func(p string) { toast.Show(i18n.Tr("已保存: ")+filepath.Base(p), image.Rectangle{}) },
 	})
 }
 
@@ -880,11 +883,11 @@ func (a *App) quickSaveImage(img *image.NRGBA) {
 		Now:       time.Now(),
 	}, save.ConflictSuffix)
 	if err == nil {
-		toast.Show("已快速保存: "+filepath.Base(out), image.Rectangle{})
+		toast.Show(i18n.Tr("已快速保存: ")+filepath.Base(out), image.Rectangle{})
 		return
 	}
 	slog.Warn("quick save image failed, falling back to save dialog", "target", target, "err", err)
-	toast.Show(fmt.Sprintf("快存失败（%v），已保留截图供另存为", err), image.Rectangle{})
+	toast.Show(i18n.Trf("快存失败（%v），已保留截图供另存为", err), image.Rectangle{})
 	ui.Post(func() { a.openModernSave(img) })
 }
 
@@ -906,12 +909,12 @@ func (a *App) quickSaveStitcher(img *image.NRGBA, st *longshot.Stitcher) string 
 	p := filepath.Join(dir, name)
 	saved, err := st.SaveToFileUnique(p, a.cfg.Suite.Save.Quality)
 	if err == nil {
-		toast.Show("已快存长截图: "+filepath.Base(saved), image.Rectangle{})
+		toast.Show(i18n.Tr("已快存长截图: ")+filepath.Base(saved), image.Rectangle{})
 		return saved
 	}
 	// Preserve the stitched result while st is still open and let the user choose another directory.
 	slog.Warn("quick save longshot failed, offering save-as retry", "target", p, "err", err)
-	toast.Show(fmt.Sprintf("长截图快存失败（%v），请另选目录保存", err), image.Rectangle{})
+	toast.Show(i18n.Trf("长截图快存失败（%v），请另选目录保存", err), image.Rectangle{})
 	for {
 		var picked string
 		var ok bool
@@ -922,11 +925,11 @@ func (a *App) quickSaveStitcher(img *image.NRGBA, st *longshot.Stitcher) string 
 			return ""
 		}
 		if err2 := st.SaveToFile(picked, a.cfg.Suite.Save.Quality); err2 == nil {
-			toast.Show("已保存长截图: "+filepath.Base(picked), image.Rectangle{})
+			toast.Show(i18n.Tr("已保存长截图: ")+filepath.Base(picked), image.Rectangle{})
 			return picked
 		} else {
 			slog.Warn("longshot fallback save-as failed", "target", picked, "err", err2)
-			toast.Show(fmt.Sprintf("另存为失败（%v），请换目录重试", err2), image.Rectangle{})
+			toast.Show(i18n.Trf("另存为失败（%v），请换目录重试", err2), image.Rectangle{})
 		}
 	}
 }
@@ -943,7 +946,7 @@ func (a *App) openImageEditor(img *image.NRGBA, doc *annotate.Document) {
 		return
 	}
 	_, _ = annotate.OpenImageEditor(annotate.EditorOptions{
-		Title:  "SnipGlyph 图像标注编辑",
+		Title:  i18n.Tr("SnipGlyph 图像标注编辑"),
 		Base:   img,
 		Doc:    doc,
 		OnCopy: func(out *image.NRGBA) { winclip.SetImageAsync(out, true, nil) },
@@ -978,8 +981,6 @@ func (a *App) pinImageWithDoc(img *image.NRGBA, doc *annotate.Document) {
 	}
 	_ = a.pinMgr.PinImage(img, r, doc)
 }
-
-
 
 func (a *App) openStitchImages(imgs ...*image.NRGBA) {
 	if err := a.ensureWorkspace(); err != nil {
@@ -1050,7 +1051,7 @@ func (a *App) openWorkspaceFormula(latex string) {
 func (a *App) recognizeFormulaStrings(ctx context.Context, img *image.NRGBA) ([]string, error) {
 	client := a.buildAIClient()
 	if client == nil {
-		return nil, fmt.Errorf("请先在 设置 → AI 服务 中配置多模态模型")
+		return nil, i18n.Errorf("请先在 设置 → AI 服务 中配置多模态模型")
 	}
 	items, err := client.RecognizeFormulas(ctx, img)
 	if err != nil {
@@ -1086,7 +1087,7 @@ func (a *App) screenshotFormulaToWorkspace() {
 	im := capture.BGRAToNRGBA(shot.Pix, b.Dx(), b.Dy(), false)
 	ui.Do(func() {
 		if a.ensureWorkspace() == nil && a.workspace != nil {
-			a.workspace.OpenFormulaImage(im, fmt.Sprintf("截图 %d×%d", b.Dx(), b.Dy()))
+			a.workspace.OpenFormulaImage(im, i18n.Trf("截图 %d×%d", b.Dx(), b.Dy()))
 		}
 	})
 }
@@ -1112,7 +1113,7 @@ func (a *App) screenshotToBBox() {
 	im := capture.BGRAToNRGBA(shot.Pix, b.Dx(), b.Dy(), false)
 	ui.Do(func() {
 		if a.ensureWorkspace() == nil && a.workspace != nil {
-			a.workspace.OpenInBBox(im, fmt.Sprintf("截图_%dx%d.png", b.Dx(), b.Dy()))
+			a.workspace.OpenInBBox(im, i18n.Trf("截图_%dx%d.png", b.Dx(), b.Dy()))
 		}
 	})
 }
@@ -1272,13 +1273,33 @@ func (h *appScriptHost) GifShotPause() {
 	}
 }
 
-func (h *appScriptHost) PinFromClipboard()           { h.app.runPinClipboard() }
-func (h *appScriptHost) PinFromFiles(paths []string) { if h.app.pinMgr != nil { _ = h.app.pinMgr.PinFiles(paths) } }
-func (h *appScriptHost) PinSelectedFile()            { if h.app.pinMgr != nil { _ = h.app.pinMgr.PinSelectedExplorerFiles() } }
-func (h *appScriptHost) RestoreLastClosedPin()       { h.app.runRestoreClosedPin() }
-func (h *appScriptHost) CloseAllPin()                { if h.app.pinMgr != nil { h.app.pinMgr.CloseAll() } }
-func (h *appScriptHost) DestroyAllPin()              { if h.app.pinMgr != nil { h.app.pinMgr.DestroyAll() } }
-func (h *appScriptHost) HideOrShowAllPin()           { if h.app.pinMgr != nil { h.app.pinMgr.HideOrShowAll() } }
+func (h *appScriptHost) PinFromClipboard() { h.app.runPinClipboard() }
+func (h *appScriptHost) PinFromFiles(paths []string) {
+	if h.app.pinMgr != nil {
+		_ = h.app.pinMgr.PinFiles(paths)
+	}
+}
+func (h *appScriptHost) PinSelectedFile() {
+	if h.app.pinMgr != nil {
+		_ = h.app.pinMgr.PinSelectedExplorerFiles()
+	}
+}
+func (h *appScriptHost) RestoreLastClosedPin() { h.app.runRestoreClosedPin() }
+func (h *appScriptHost) CloseAllPin() {
+	if h.app.pinMgr != nil {
+		h.app.pinMgr.CloseAll()
+	}
+}
+func (h *appScriptHost) DestroyAllPin() {
+	if h.app.pinMgr != nil {
+		h.app.pinMgr.DestroyAll()
+	}
+}
+func (h *appScriptHost) HideOrShowAllPin() {
+	if h.app.pinMgr != nil {
+		h.app.pinMgr.HideOrShowAll()
+	}
+}
 func (h *appScriptHost) HideOrShowPinsExceptSelected() {
 	if h.app.pinMgr != nil {
 		h.app.pinMgr.HideOrShowExcept(0)
@@ -1301,8 +1322,16 @@ func (h *appScriptHost) SwitchPinGroup(nameOrIdx string) {
 		}
 	}
 }
-func (h *appScriptHost) TrigMousePenetration()      { if h.app.pinMgr != nil { h.app.pinMgr.ToggleClickThroughUnderCursor() } }
-func (h *appScriptHost) SetAllPinToRoiMode(on bool) { if h.app.pinMgr != nil { h.app.pinMgr.SetAllThumbnailMode(on) } }
+func (h *appScriptHost) TrigMousePenetration() {
+	if h.app.pinMgr != nil {
+		h.app.pinMgr.ToggleClickThroughUnderCursor()
+	}
+}
+func (h *appScriptHost) SetAllPinToRoiMode(on bool) {
+	if h.app.pinMgr != nil {
+		h.app.pinMgr.SetAllThumbnailMode(on)
+	}
+}
 func (h *appScriptHost) SaveAllPinImageTo(dir string) int {
 	if h.app.pinMgr == nil {
 		return 0
@@ -1321,6 +1350,8 @@ func (h *appScriptHost) DisableShortcuts(off bool) {
 		h.app.globalHook.SetDisabled(off)
 	}
 }
-func (h *appScriptHost) MoveCursorBy(dx, dy int)             { hook.MoveCursorBy(dx, dy) }
-func (h *appScriptHost) ToggleWindowTopmostUnderMouse() bool { return hook.ToggleWindowTopmostUnderMouse() }
-func (h *appScriptHost) Quit()                               { ui.Exit(0) }
+func (h *appScriptHost) MoveCursorBy(dx, dy int) { hook.MoveCursorBy(dx, dy) }
+func (h *appScriptHost) ToggleWindowTopmostUnderMouse() bool {
+	return hook.ToggleWindowTopmostUnderMouse()
+}
+func (h *appScriptHost) Quit() { ui.Exit(0) }

@@ -3,6 +3,7 @@
 package recorder
 
 import (
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winapi"
 	"encoding/binary"
 	"fmt"
@@ -213,7 +214,7 @@ func (t *WASAPITrack) run() {
 	var devPtr unsafe.Pointer
 	hr, _, _ = syscall.SyscallN(vtblMethod(enumPtr, 4), uintptr(enumPtr), dataFlow, eConsole, uintptr(unsafe.Pointer(&devPtr)))
 	if int32(hr) < 0 || devPtr == nil {
-		t.setErr(fmt.Errorf("未找到可用默认音频设备 (0x%08x)", uint32(hr)))
+		t.setErr(i18n.Errorf("未找到可用默认音频设备 (0x%08x)", uint32(hr)))
 		return
 	}
 	defer comRelease(devPtr)
@@ -229,7 +230,7 @@ func (t *WASAPITrack) run() {
 		uintptr(unsafe.Pointer(&clientPtr)),
 	)
 	if int32(hr) < 0 || clientPtr == nil {
-		t.setErr(fmt.Errorf("激活音频设备失败 (0x%08x)", uint32(hr)))
+		t.setErr(i18n.Errorf("激活音频设备失败 (0x%08x)", uint32(hr)))
 		return
 	}
 	defer comRelease(clientPtr)
@@ -238,7 +239,7 @@ func (t *WASAPITrack) run() {
 	var fmtPtr *waveFormatEx
 	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 8), uintptr(clientPtr), uintptr(unsafe.Pointer(&fmtPtr)))
 	if int32(hr) < 0 || fmtPtr == nil {
-		t.setErr(fmt.Errorf("获取音频混音格式失败 (0x%08x)", uint32(hr)))
+		t.setErr(i18n.Errorf("获取音频混音格式失败 (0x%08x)", uint32(hr)))
 		return
 	}
 	defer procCoTaskMemFreeA.Call(uintptr(unsafe.Pointer(fmtPtr)))
@@ -256,7 +257,7 @@ func (t *WASAPITrack) run() {
 		}
 	}
 	if srcRate <= 0 || srcCh <= 0 {
-		t.setErr(fmt.Errorf("音频设备返回无效采样格式 (rate=%d, ch=%d)", srcRate, srcCh))
+		t.setErr(i18n.Errorf("音频设备返回无效采样格式 (rate=%d, ch=%d)", srcRate, srcCh))
 		return
 	}
 
@@ -273,7 +274,7 @@ func (t *WASAPITrack) run() {
 		0,
 	)
 	if int32(hr) < 0 {
-		t.setErr(fmt.Errorf("初始化音频采集流失败 (0x%08x)", uint32(hr)))
+		t.setErr(i18n.Errorf("初始化音频采集流失败 (0x%08x)", uint32(hr)))
 		return
 	}
 
@@ -286,14 +287,14 @@ func (t *WASAPITrack) run() {
 		uintptr(unsafe.Pointer(&capPtr)),
 	)
 	if int32(hr) < 0 || capPtr == nil {
-		t.setErr(fmt.Errorf("获取音频采集客户端失败 (0x%08x)", uint32(hr)))
+		t.setErr(i18n.Errorf("获取音频采集客户端失败 (0x%08x)", uint32(hr)))
 		return
 	}
 	defer comRelease(capPtr)
 
 	f, err := os.Create(t.outPath)
 	if err != nil {
-		t.setErr(fmt.Errorf("创建音频缓存文件失败: %w", err))
+		t.setErr(i18n.Errorf("创建音频缓存文件失败: %w", err))
 		return
 	}
 	defer f.Close()
@@ -301,7 +302,7 @@ func (t *WASAPITrack) run() {
 	// IAudioClient::Start (vtbl slot 10)
 	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 10), uintptr(clientPtr))
 	if int32(hr) < 0 {
-		t.setErr(fmt.Errorf("启动音频采集失败 (0x%08x)", uint32(hr)))
+		t.setErr(i18n.Errorf("启动音频采集失败 (0x%08x)", uint32(hr)))
 		return
 	}
 	defer syscall.SyscallN(vtblMethod(clientPtr, 11), uintptr(clientPtr)) // Stop
@@ -320,7 +321,7 @@ func (t *WASAPITrack) run() {
 				var pktFrames uint32
 				hr, _, _ = syscall.SyscallN(vtblMethod(capPtr, 5), uintptr(capPtr), uintptr(unsafe.Pointer(&pktFrames)))
 				if int32(hr) < 0 {
-					t.setErr(fmt.Errorf("音频设备已断开或采集异常 (0x%08x)", uint32(hr)))
+					t.setErr(i18n.Errorf("音频设备已断开或采集异常 (0x%08x)", uint32(hr)))
 					return
 				}
 				if pktFrames == 0 {
@@ -341,7 +342,7 @@ func (t *WASAPITrack) run() {
 					uintptr(unsafe.Pointer(&qpcPos)),
 				)
 				if int32(hr) < 0 {
-					t.setErr(fmt.Errorf("读取音频缓冲区失败 (0x%08x)", uint32(hr)))
+					t.setErr(i18n.Errorf("读取音频缓冲区失败 (0x%08x)", uint32(hr)))
 					return
 				}
 				t.mu.Lock()
@@ -362,7 +363,7 @@ func (t *WASAPITrack) run() {
 							writeBuf = binary.LittleEndian.AppendUint16(writeBuf, uint16(s))
 						}
 						if _, err := f.Write(writeBuf); err != nil {
-							writeErr = fmt.Errorf("写入音频缓存失败: %w", err)
+							writeErr = i18n.Errorf("写入音频缓存失败: %w", err)
 						}
 					}
 				}

@@ -8,9 +8,9 @@ import (
 	"image"
 	"image/color"
 	_ "image/gif"
-	"log/slog"
 	_ "image/jpeg"
 	_ "image/png"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -29,6 +29,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winclip"
 )
@@ -80,13 +81,13 @@ type WorkbenchView struct {
 	annotCompBuf       *image.NRGBA
 	annotDragBuf       *image.NRGBA
 	wasInteractiveDrag bool
-	baseDirty    bool
-	annotDirty   bool
-	previewDirty bool
-	previewRect  gfx.Rect // Rendered canvas destination rect in DIP
-	previewScale float32
-	saveMu       sync.Mutex
-	saveTimer    *time.Timer
+	baseDirty          bool
+	annotDirty         bool
+	previewDirty       bool
+	previewRect        gfx.Rect // Rendered canvas destination rect in DIP
+	previewScale       float32
+	saveMu             sync.Mutex
+	saveTimer          *time.Timer
 
 	// Unified LIFO undo/redo history bridging layout/crop and annotation edits
 	undoHist []wbUndoKind
@@ -176,7 +177,7 @@ func NewWorkbenchView(opts WorkbenchOptions, invalidate func()) *WorkbenchView {
 	}
 	for i, im := range opts.InitialImages {
 		if im != nil {
-			doc.AddImage(im, fmt.Sprintf("图 %d", i+1), "")
+			doc.AddImage(im, i18n.Trf("图 %d", i+1), "")
 		}
 	}
 	annotDoc := annotate.NewDocument()
@@ -205,7 +206,7 @@ func NewWorkbenchView(opts WorkbenchOptions, invalidate func()) *WorkbenchView {
 		invalidate:     invalidate,
 	}
 	v.wmEd = text.New(text.Config{
-		Placeholder: "输入水印或图章文字…",
+		Placeholder: i18n.Tr("输入水印或图章文字…"),
 		LeadingIcon: icons.Edit,
 		ClearButton: true,
 		OnChange: func(val string) {
@@ -1458,17 +1459,17 @@ func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area
 					}
 					tw, tht := annotate.MeasureTextBounds("", v.fontSize, v.textBold, v.textBg, 4)
 					it := &annotate.Item{
-						Tool:     annotate.ToolText,
-						Color:    v.toolColor,
-						Opacity:  1,
-						Rect:     annotate.RectF{X: pt.X, Y: pt.Y, W: tw, H: tht},
-						FontName: "Microsoft YaHei UI",
-						FontSize: v.fontSize,
-						Bold:     v.textBold,
+						Tool:          annotate.ToolText,
+						Color:         v.toolColor,
+						Opacity:       1,
+						Rect:          annotate.RectF{X: pt.X, Y: pt.Y, W: tw, H: tht},
+						FontName:      "Microsoft YaHei UI",
+						FontSize:      v.fontSize,
+						Bold:          v.textBold,
 						TextBg:        v.textBg,
 						TextBgCol:     annotate.Color{R: 20, G: 22, B: 28, A: 255},
 						TextBgOpacity: 0.82,
-						Wrap: annotate.WrapWordOrAnywhere,
+						Wrap:          annotate.WrapWordOrAnywhere,
 					}
 					v.annotDoc.Add(it)
 					v.pushHistory(wbUndoAnnot)
@@ -1641,7 +1642,7 @@ func (v *WorkbenchView) deleteSelected() {
 func (v *WorkbenchView) invokeHit(win *host.Window, h uiHit) {
 	switch h.id {
 	case "import":
-		if p, ok, _ := save.ShowOpenFileDialog("", "导入图片到工作台", "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp)", "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp"); ok && p != "" {
+		if p, ok, _ := save.ShowOpenFileDialog("", i18n.Tr("导入图片到工作台"), i18n.Tr("图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp)"), "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp"); ok && p != "" {
 			v.AddFiles([]string{p})
 		}
 	case "paste":
@@ -1953,7 +1954,7 @@ func (v *WorkbenchView) exportCopy() {
 	caps := v.doc.Capabilities()
 	if !caps.CanCopyEdit {
 		if v.opts.OnToast != nil {
-			v.opts.OnToast("超过 29,000 px，仅支持保存文件")
+			v.opts.OnToast(i18n.Tr("超过 29,000 px，仅支持保存文件"))
 		}
 		return
 	}
@@ -1964,7 +1965,7 @@ func (v *WorkbenchView) exportCopy() {
 	toastFn := v.opts.OnToast
 	winclip.SetImageAsync(img, true, func(err error) {
 		if err == nil && toastFn != nil {
-			toastFn("图片已复制到剪贴板")
+			toastFn(i18n.Tr("图片已复制到剪贴板"))
 		}
 	})
 	if v.doc.CloseAfterExport && v.opts.OnRequestClose != nil {
@@ -2015,16 +2016,16 @@ func (v *WorkbenchView) exportSave() {
 		if err != nil {
 			slog.Error("stitch workbench export save failed", "path", path, "err", err)
 			if v.opts.OnToast != nil {
-				v.opts.OnToast("保存失败：" + err.Error())
+				v.opts.OnToast(i18n.Tr("保存失败：") + err.Error())
 			}
 			return
 		}
 		v.doc.Dirty = false
 		if v.opts.OnToast != nil {
 			if downgraded {
-				v.opts.OnToast("尺寸超出 JPG 限制，已自动保存为 PNG：" + filepath.Base(finalPath))
+				v.opts.OnToast(i18n.Tr("尺寸超出 JPG 限制，已自动保存为 PNG：") + filepath.Base(finalPath))
 			} else {
-				v.opts.OnToast("已保存：" + filepath.Base(finalPath))
+				v.opts.OnToast(i18n.Tr("已保存：") + filepath.Base(finalPath))
 			}
 		}
 		if v.doc.CloseAfterExport && v.opts.OnRequestClose != nil {
@@ -2039,7 +2040,7 @@ func (v *WorkbenchView) exportSave() {
 // so the extension always matches the encoded file contents.
 func writeExportFile(img *image.NRGBA, path string, caps ExportCapabilities) (finalPath string, downgraded bool, err error) {
 	if img == nil {
-		return "", false, fmt.Errorf("导出图像为空")
+		return "", false, i18n.Errorf("导出图像为空")
 	}
 	fmtKind := save.FormatFromExt(path)
 	finalPath = path
@@ -2055,26 +2056,26 @@ func writeExportFile(img *image.NRGBA, path string, caps ExportCapabilities) (fi
 	}
 	data, err := save.Encode(img, fmtKind, save.EncodeOptions{Quality: 92})
 	if err != nil {
-		return finalPath, downgraded, fmt.Errorf("图像编码失败: %w", err)
+		return finalPath, downgraded, i18n.Errorf("图像编码失败: %w", err)
 	}
 	dir := filepath.Dir(finalPath)
 	tmp, err := os.CreateTemp(dir, ".snipglyph_stitch_*.tmp")
 	if err != nil {
-		return finalPath, downgraded, fmt.Errorf("创建临时文件失败: %w", err)
+		return finalPath, downgraded, i18n.Errorf("创建临时文件失败: %w", err)
 	}
 	tmpName := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
-		return finalPath, downgraded, fmt.Errorf("写入文件失败: %w", err)
+		return finalPath, downgraded, i18n.Errorf("写入文件失败: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
-		return finalPath, downgraded, fmt.Errorf("刷新文件失败: %w", err)
+		return finalPath, downgraded, i18n.Errorf("刷新文件失败: %w", err)
 	}
 	if err := os.Rename(tmpName, finalPath); err != nil {
 		_ = os.Remove(tmpName)
-		return finalPath, downgraded, fmt.Errorf("保存文件失败: %w", err)
+		return finalPath, downgraded, i18n.Errorf("保存文件失败: %w", err)
 	}
 	return finalPath, downgraded, nil
 }
@@ -2113,13 +2114,13 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	// ---- Left pane: Layer list (Z-order & order) ----
 	c.FillRoundedRect(leftRect, theme.RadiusCard, pal.Layer)
 	c.StrokeRoundedRect(leftRect, theme.RadiusCard, pal.Stroke, 1)
-	c.DrawText("图片列表 / 图层", gfx.Rect{X: leftRect.X + 10, Y: leftRect.Y + 8, W: leftRect.W - 20, H: 20},
+	c.DrawText(i18n.Tr("图片列表 / 图层"), gfx.Rect{X: leftRect.X + 10, Y: leftRect.Y + 8, W: leftRect.W - 20, H: 20},
 		gfx.TextStyle{Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink)
 
 	topBtnW := (leftRect.W - 24) / 3
-	addBtn("import", 0, gfx.Rect{X: leftRect.X + 8, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "导入", icons.None, false, false, false, false)
-	addBtn("paste", 0, gfx.Rect{X: leftRect.X + 12 + topBtnW, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "粘贴", icons.None, false, false, false, false)
-	addBtn("clear", 0, gfx.Rect{X: leftRect.X + 16 + topBtnW*2, Y: leftRect.Y + 34, W: topBtnW, H: 26}, "清空", icons.None, false, false, false, false)
+	addBtn("import", 0, gfx.Rect{X: leftRect.X + 8, Y: leftRect.Y + 34, W: topBtnW, H: 26}, i18n.Tr("导入"), icons.None, false, false, false, false)
+	addBtn("paste", 0, gfx.Rect{X: leftRect.X + 12 + topBtnW, Y: leftRect.Y + 34, W: topBtnW, H: 26}, i18n.Tr("粘贴"), icons.None, false, false, false, false)
+	addBtn("clear", 0, gfx.Rect{X: leftRect.X + 16 + topBtnW*2, Y: leftRect.Y + 34, W: topBtnW, H: 26}, i18n.Tr("清空"), icons.None, false, false, false, false)
 
 	v.doc.mu.Lock()
 	itemsCopy := append([]*Item(nil), v.doc.Items...)
@@ -2161,13 +2162,13 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	c.StrokeRoundedRect(toolBarR, theme.RadiusCard, pal.Stroke, 1)
 
 	type wbToolDef struct {
-		id   string
-		idx  int
-		ic   icons.ID
-		lbl  string
-		tip  string
-		act  bool
-		dis  bool
+		id  string
+		idx int
+		ic  icons.ID
+		lbl string
+		tip string
+		act bool
+		dis bool
 	}
 	geoIc := icons.Rect
 	if v.geoShape == annotate.ShapeEllipse {
@@ -2182,29 +2183,29 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 		mosIc = icons.Blur
 	}
 	tDefs := []wbToolDef{
-		{"tool_select", 0, icons.Cursor, "", "排版与选择 (Esc)", !v.cropMode && v.activeTool == annotate.ToolNone, !hasCanvas},
-		{"tool_crop", 0, icons.Crop, "", "裁剪画布", v.cropMode, !hasCanvas},
-		{"xf_rot_l", 0, icons.None, "↺", "逆时针旋转 90°", false, !hasCanvas},
-		{"xf_rot_r", 0, icons.None, "↻", "顺时针旋转 90°", false, !hasCanvas},
-		{"xf_flip_h", 0, icons.None, "⇄", "水平镜像翻转", false, !hasCanvas},
-		{"tool_ann", int(annotate.ToolGeometry), geoIc, "", "矩形 / 椭圆 (1)", v.activeTool == annotate.ToolGeometry, !hasCanvas},
-		{"tool_ann", int(annotate.ToolArrow), icons.Arrow, "", "箭头 (2)", v.activeTool == annotate.ToolArrow, !hasCanvas},
-		{"tool_ann", int(annotate.ToolBrokenLine), lineIc, "", "多段折线 / 直线 (3)", v.activeTool == annotate.ToolBrokenLine, !hasCanvas},
-		{"tool_ann", int(annotate.ToolSerial), icons.Serial, "", "步骤序号 (4)", v.activeTool == annotate.ToolSerial, !hasCanvas},
-		{"tool_ann", int(annotate.ToolPencil), icons.Pencil, "", "自由铅笔 (5)", v.activeTool == annotate.ToolPencil, !hasCanvas},
-		{"tool_ann", int(annotate.ToolHighlighter), icons.Highlighter, "", "荧光马克笔 (6)", v.activeTool == annotate.ToolHighlighter, !hasCanvas},
-		{"tool_ann", int(annotate.ToolMosaic), mosIc, "", "马赛克 / 模糊打码 (7)", v.activeTool == annotate.ToolMosaic, !hasCanvas},
-		{"tool_ann", int(annotate.ToolText), icons.Text, "", "文字标注 (8)", v.activeTool == annotate.ToolText, !hasCanvas},
-		{"tool_ann", int(annotate.ToolSpotlight), icons.Spotlight, "", "聚光灯高亮 (0)", v.activeTool == annotate.ToolSpotlight, !hasCanvas},
-		{"tool_ann", int(annotate.ToolMagnifier), icons.Magnifier, "", "局部放大镜", v.activeTool == annotate.ToolMagnifier, !hasCanvas},
-		{"tool_ann", int(annotate.ToolWatermark), icons.Watermark, "", "水印图章", v.activeTool == annotate.ToolWatermark, !hasCanvas},
-		{"tool_ann", int(annotate.ToolEraser), icons.Eraser, "", "橡皮擦 (9)", v.activeTool == annotate.ToolEraser, !hasCanvas},
-		{"wb_undo", 0, icons.Undo, "", "撤销 (Ctrl+Z)", false, !v.CanUndo()},
-		{"wb_redo", 0, icons.Redo, "", "重做 (Ctrl+Y)", false, !v.CanRedo()},
-		{"wb_clear_ann", 0, icons.Broom, "", "清空标注", false, !v.hasAnnotations()},
+		{"tool_select", 0, icons.Cursor, "", i18n.Tr("排版与选择 (Esc)"), !v.cropMode && v.activeTool == annotate.ToolNone, !hasCanvas},
+		{"tool_crop", 0, icons.Crop, "", i18n.Tr("裁剪画布"), v.cropMode, !hasCanvas},
+		{"xf_rot_l", 0, icons.None, "↺", i18n.Tr("逆时针旋转 90°"), false, !hasCanvas},
+		{"xf_rot_r", 0, icons.None, "↻", i18n.Tr("顺时针旋转 90°"), false, !hasCanvas},
+		{"xf_flip_h", 0, icons.None, "⇄", i18n.Tr("水平镜像翻转"), false, !hasCanvas},
+		{"tool_ann", int(annotate.ToolGeometry), geoIc, "", i18n.Tr("矩形 / 椭圆 (1)"), v.activeTool == annotate.ToolGeometry, !hasCanvas},
+		{"tool_ann", int(annotate.ToolArrow), icons.Arrow, "", i18n.Tr("箭头 (2)"), v.activeTool == annotate.ToolArrow, !hasCanvas},
+		{"tool_ann", int(annotate.ToolBrokenLine), lineIc, "", i18n.Tr("多段折线 / 直线 (3)"), v.activeTool == annotate.ToolBrokenLine, !hasCanvas},
+		{"tool_ann", int(annotate.ToolSerial), icons.Serial, "", i18n.Tr("步骤序号 (4)"), v.activeTool == annotate.ToolSerial, !hasCanvas},
+		{"tool_ann", int(annotate.ToolPencil), icons.Pencil, "", i18n.Tr("自由铅笔 (5)"), v.activeTool == annotate.ToolPencil, !hasCanvas},
+		{"tool_ann", int(annotate.ToolHighlighter), icons.Highlighter, "", i18n.Tr("荧光马克笔 (6)"), v.activeTool == annotate.ToolHighlighter, !hasCanvas},
+		{"tool_ann", int(annotate.ToolMosaic), mosIc, "", i18n.Tr("马赛克 / 模糊打码 (7)"), v.activeTool == annotate.ToolMosaic, !hasCanvas},
+		{"tool_ann", int(annotate.ToolText), icons.Text, "", i18n.Tr("文字标注 (8)"), v.activeTool == annotate.ToolText, !hasCanvas},
+		{"tool_ann", int(annotate.ToolSpotlight), icons.Spotlight, "", i18n.Tr("聚光灯高亮 (0)"), v.activeTool == annotate.ToolSpotlight, !hasCanvas},
+		{"tool_ann", int(annotate.ToolMagnifier), icons.Magnifier, "", i18n.Tr("局部放大镜"), v.activeTool == annotate.ToolMagnifier, !hasCanvas},
+		{"tool_ann", int(annotate.ToolWatermark), icons.Watermark, "", i18n.Tr("水印图章"), v.activeTool == annotate.ToolWatermark, !hasCanvas},
+		{"tool_ann", int(annotate.ToolEraser), icons.Eraser, "", i18n.Tr("橡皮擦 (9)"), v.activeTool == annotate.ToolEraser, !hasCanvas},
+		{"wb_undo", 0, icons.Undo, "", i18n.Tr("撤销 (Ctrl+Z)"), false, !v.CanUndo()},
+		{"wb_redo", 0, icons.Redo, "", i18n.Tr("重做 (Ctrl+Y)"), false, !v.CanRedo()},
+		{"wb_clear_ann", 0, icons.Broom, "", i18n.Tr("清空标注"), false, !v.hasAnnotations()},
 	}
 	if v.opts.OnViewImage != nil {
-		tDefs = append(tDefs, wbToolDef{"wb_view", 0, icons.Eye, "", "在内置看图器中打开", false, !hasCanvas})
+		tDefs = append(tDefs, wbToolDef{"wb_view", 0, icons.Eye, "", i18n.Tr("在内置看图器中打开"), false, !hasCanvas})
 	}
 
 	availBarW := max(100, toolBarR.W-12)
@@ -2226,14 +2227,14 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 		sx := toolBarR.X + 8
 		c.Line(toolBarR.X+8, toolBarR.Y+34, toolBarR.Right()-8, toolBarR.Y+34, pal.Stroke, 1, false)
 		if v.cropMode {
-			info := "在画布上拖拽框选裁剪区域 (Enter 应用 · Esc 取消)"
+			info := i18n.Tr("在画布上拖拽框选裁剪区域 (Enter 应用 · Esc 取消)")
 			if v.cropHasBox {
-				info = fmt.Sprintf("裁剪框: (%d, %d)  %d × %d px", v.cropRectPx.Min.X, v.cropRectPx.Min.Y, v.cropRectPx.Dx(), v.cropRectPx.Dy())
+				info = i18n.Trf("裁剪框: (%d, %d)  %d × %d px", v.cropRectPx.Min.X, v.cropRectPx.Min.Y, v.cropRectPx.Dx(), v.cropRectPx.Dy())
 			}
 			applyR := gfx.Rect{X: toolBarR.Right() - 146, Y: sy, W: 76, H: 26}
 			cancelR := gfx.Rect{X: toolBarR.Right() - 64, Y: sy, W: 56, H: 26}
-			addBtn("crop_apply", 0, applyR, "应用裁剪", icons.Check, false, true, false, !v.cropHasBox)
-			addBtn("crop_cancel", 0, cancelR, "取消", icons.None, false, false, false, false)
+			addBtn("crop_apply", 0, applyR, i18n.Tr("应用裁剪"), icons.Check, false, true, false, !v.cropHasBox)
+			addBtn("crop_cancel", 0, cancelR, i18n.Tr("取消"), icons.None, false, false, false, false)
 			c.DrawText(info, gfx.Rect{X: sx, Y: sy, W: max(40, applyR.X-sx-8), H: 26},
 				gfx.TextStyle{Family: th.FontMono, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink2)
 		} else {
@@ -2289,52 +2290,52 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 				rxSub -= 4
 			}
 			if effTool != annotate.ToolText && effTool != annotate.ToolSerial && effTool != annotate.ToolSpotlight && effTool != annotate.ToolMagnifier && effTool != annotate.ToolWatermark {
-				placeSubRight("st_stroke", 8, 26, "粗", v.strokeW > 6)
-				placeSubRight("st_stroke", 4, 26, "中", v.strokeW > 2.5 && v.strokeW <= 6)
-				placeSubRight("st_stroke", 2, 26, "细", v.strokeW <= 2.5)
+				placeSubRight("st_stroke", 8, 26, i18n.Tr("粗"), v.strokeW > 6)
+				placeSubRight("st_stroke", 4, 26, i18n.Tr("中"), v.strokeW > 2.5 && v.strokeW <= 6)
+				placeSubRight("st_stroke", 2, 26, i18n.Tr("细"), v.strokeW <= 2.5)
 			}
 			switch effTool {
 			case annotate.ToolGeometry:
-				placeSubRight("st_geo_fill", 0, 40, "实心", v.geoFilled)
-				shLbl := "矩形"
+				placeSubRight("st_geo_fill", 0, 40, i18n.Tr("实心"), v.geoFilled)
+				shLbl := i18n.Tr("矩形")
 				if v.geoShape == annotate.ShapeEllipse {
-					shLbl = "椭圆"
+					shLbl = i18n.Tr("椭圆")
 				}
 				placeSubRight("st_geo_shape", 0, 42, shLbl, false)
 			case annotate.ToolBrokenLine:
-				pLbl := "折线"
+				pLbl := i18n.Tr("折线")
 				if !v.polyMode {
-					pLbl = "直线"
+					pLbl = i18n.Tr("直线")
 				}
 				placeSubRight("st_poly", 0, 44, pLbl, v.polyMode)
 			case annotate.ToolSpotlight:
-				sLbl := "圆形"
+				sLbl := i18n.Tr("圆形")
 				if v.spotShape == annotate.ShapeRect {
-					sLbl = "矩形"
+					sLbl = i18n.Tr("矩形")
 				}
 				placeSubRight("st_spot_shape", 0, 44, sLbl, false)
 			case annotate.ToolMosaic:
-				bLbl := "涂抹"
+				bLbl := i18n.Tr("涂抹")
 				if !v.mosaicBrush {
-					bLbl = "框选"
+					bLbl = i18n.Tr("框选")
 				}
 				placeSubRight("st_mosaic_brush", 0, 42, bLbl, !v.mosaicBrush)
-				mLbl := "像素"
+				mLbl := i18n.Tr("像素")
 				if v.mosaicMode == annotate.MosaicBlur {
-					mLbl = "模糊"
+					mLbl = i18n.Tr("模糊")
 				}
 				placeSubRight("st_mosaic_mode", 0, 42, mLbl, v.mosaicMode == annotate.MosaicBlur)
 			case annotate.ToolSerial:
-				sLbl := "实心"
+				sLbl := i18n.Tr("实心")
 				if v.serialStyle == annotate.SerialHollowCircle {
-					sLbl = "圆环"
+					sLbl = i18n.Tr("圆环")
 				} else if v.serialStyle == annotate.SerialRoundedSquare {
-					sLbl = "方章"
+					sLbl = i18n.Tr("方章")
 				}
 				placeSubRight("st_ser_style", 0, 42, sLbl, false)
 			case annotate.ToolText:
-				placeSubRight("st_txt_bold", 0, 40, "加粗", v.textBold)
-				placeSubRight("st_txt_bg", 0, 40, "底框", v.textBg)
+				placeSubRight("st_txt_bold", 0, 40, i18n.Tr("加粗"), v.textBold)
+				placeSubRight("st_txt_bg", 0, 40, i18n.Tr("底框"), v.textBg)
 			}
 		}
 	} else {
@@ -2354,7 +2355,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 
 	if len(itemsCopy) == 0 {
 		v.previewRect = gfx.Rect{}
-		c.DrawText("Ctrl+V 粘贴、点击导入或拖入图片", centerRect.Inset(16, 16),
+		c.DrawText(i18n.Tr("Ctrl+V 粘贴、点击导入或拖入图片"), centerRect.Inset(16, 16),
 			gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true}, pal.Ink2)
 	} else {
 		var curEpoch uint64
@@ -2573,12 +2574,12 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			}
 		}
 
-		footer := fmt.Sprintf("画布 %d × %d px · %d 张图片", caps.Width, caps.Height, len(itemsCopy))
+		footer := i18n.Trf("画布 %d × %d px · %d 张图片", caps.Width, caps.Height, len(itemsCopy))
 		if nAnn := len(v.annotDoc.Items); nAnn > 0 {
-			footer += fmt.Sprintf(" · %d 处标注", nAnn)
+			footer += i18n.Trf(" · %d 处标注", nAnn)
 		}
 		if !caps.CanCopyEdit {
-			footer += " (超 29,000 px 仅支持保存)"
+			footer += i18n.Tr(" (超 29,000 px 仅支持保存)")
 		}
 		c.DrawText(footer, gfx.Rect{X: centerRect.X + 10, Y: centerRect.Y + centerRect.H - 22, W: centerRect.W - 20, H: 18},
 			gfx.TextStyle{Family: th.FontMono, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
@@ -2622,47 +2623,47 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 		ry += 21
 	}
 
-	secTitle("布局模式")
-	addInspBtn("layout_v", gfx.Rect{X: rx, Y: ry, W: bw3, H: 26}, "纵向", v.doc.Layout == LayoutVertical)
-	addInspBtn("layout_h", gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 26}, "横向", v.doc.Layout == LayoutHorizontal)
-	addInspBtn("layout_f", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 26}, "自由", v.doc.Layout == LayoutFree)
+	secTitle(i18n.Tr("布局模式"))
+	addInspBtn("layout_v", gfx.Rect{X: rx, Y: ry, W: bw3, H: 26}, i18n.Tr("纵向"), v.doc.Layout == LayoutVertical)
+	addInspBtn("layout_h", gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 26}, i18n.Tr("横向"), v.doc.Layout == LayoutHorizontal)
+	addInspBtn("layout_f", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 26}, i18n.Tr("自由"), v.doc.Layout == LayoutFree)
 	ry += 33
 
 	if v.doc.Layout != LayoutFree {
-		secTitle("对齐方式")
-		addInspBtn("align_s", gfx.Rect{X: rx, Y: ry, W: bw3, H: 26}, "起端", v.doc.Align == AlignStart)
-		addInspBtn("align_c", gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 26}, "居中", v.doc.Align == AlignCenter)
-		addInspBtn("align_e", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 26}, "末端", v.doc.Align == AlignEnd)
+		secTitle(i18n.Tr("对齐方式"))
+		addInspBtn("align_s", gfx.Rect{X: rx, Y: ry, W: bw3, H: 26}, i18n.Tr("起端"), v.doc.Align == AlignStart)
+		addInspBtn("align_c", gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 26}, i18n.Tr("居中"), v.doc.Align == AlignCenter)
+		addInspBtn("align_e", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 26}, i18n.Tr("末端"), v.doc.Align == AlignEnd)
 		ry += 33
 	} else {
-		secTitle("自由排版")
-		addInspBtn("grid", gfx.Rect{X: rx, Y: ry, W: rw, H: 26}, "自动网格排列", false)
+		secTitle(i18n.Tr("自由排版"))
+		addInspBtn("grid", gfx.Rect{X: rx, Y: ry, W: rw, H: 26}, i18n.Tr("自动网格排列"), false)
 		ry += 33
 	}
 
-	secTitle(fmt.Sprintf("图片间距: %d px", v.doc.UniformGap))
+	secTitle(i18n.Trf("图片间距: %d px", v.doc.UniformGap))
 	addInspBtn("gap_dec", gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, "- 8px", false)
 	addInspBtn("gap_inc", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, "+ 8px", false)
 	ry += 33
 
 	mt, _, _, _ := v.doc.Margin.Effective()
-	secTitle(fmt.Sprintf("画布外边距: %d px", mt))
+	secTitle(i18n.Trf("画布外边距: %d px", mt))
 	addInspBtn("margin_dec", gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, "- 8px", false)
 	addInspBtn("margin_inc", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, "+ 8px", false)
 	ry += 33
 
-	secTitle("画布背景")
-	addInspBtn("bg_auto", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, "自动取色", v.doc.BgMode == BgAutoEdge)
-	addInspBtn("bg_trans", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, "透明", v.doc.BgMode == BgTransparent)
+	secTitle(i18n.Tr("画布背景"))
+	addInspBtn("bg_auto", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, i18n.Tr("自动取色"), v.doc.BgMode == BgAutoEdge)
+	addInspBtn("bg_trans", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, i18n.Tr("透明"), v.doc.BgMode == BgTransparent)
 	ry += 29
-	addInspBtn("bg_white", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, "纯白", v.doc.BgMode == BgWhite)
-	addInspBtn("bg_black", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, "纯黑", v.doc.BgMode == BgBlack)
+	addInspBtn("bg_white", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, i18n.Tr("纯白"), v.doc.BgMode == BgWhite)
+	addInspBtn("bg_black", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, i18n.Tr("纯黑"), v.doc.BgMode == BgBlack)
 	ry += 32
 
 	if v.opts.OnRequestClose != nil {
-		closeLbl := "导出后关闭: 关"
+		closeLbl := i18n.Tr("导出后关闭: 关")
 		if v.doc.CloseAfterExport {
-			closeLbl = "导出后关闭: 开"
+			closeLbl = i18n.Tr("导出后关闭: 开")
 		}
 		addInspBtn("close_after", gfx.Rect{X: rx, Y: ry, W: rw, H: 26}, closeLbl, v.doc.CloseAfterExport)
 	}
@@ -2671,11 +2672,11 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	// Subtle divider + Pinned bottom export action bar
 	c.Line(rx, footerTop, rx+rw, footerTop, pal.Stroke, 1, false)
 	by := footerTop + 6
-	addBtn("edit", 0, gfx.Rect{X: rx, Y: by, W: bw2, H: 28}, "独立标注", icons.Edit, false, false, false, !caps.CanCopyEdit || !hasCanvas)
-	addBtn("pin", 0, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 28}, "贴到屏幕", icons.Pin, false, false, false, !caps.CanCopyEdit || !hasCanvas)
+	addBtn("edit", 0, gfx.Rect{X: rx, Y: by, W: bw2, H: 28}, i18n.Tr("独立标注"), icons.Edit, false, false, false, !caps.CanCopyEdit || !hasCanvas)
+	addBtn("pin", 0, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 28}, i18n.Tr("贴到屏幕"), icons.Pin, false, false, false, !caps.CanCopyEdit || !hasCanvas)
 	by += 32
-	addBtn("copy", 0, gfx.Rect{X: rx, Y: by, W: bw2, H: 28}, "复制", icons.Copy, false, false, false, !caps.CanCopyEdit || !hasCanvas)
-	addBtn("save", 0, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 28}, "保存", icons.Save, false, true, false, !hasCanvas)
+	addBtn("copy", 0, gfx.Rect{X: rx, Y: by, W: bw2, H: 28}, i18n.Tr("复制"), icons.Copy, false, false, false, !caps.CanCopyEdit || !hasCanvas)
+	addBtn("save", 0, gfx.Rect{X: rx + bw2 + 6, Y: by, W: bw2, H: 28}, i18n.Tr("保存"), icons.Save, false, true, false, !hasCanvas)
 
 	if v.tip.Draw(c, th, now) {
 		anim = true
@@ -2684,4 +2685,3 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 }
 
 // OpenWorkbench launches the Image Workbench in a standalone Fluent 2 Mica window (e.g., via Alt+D).
-

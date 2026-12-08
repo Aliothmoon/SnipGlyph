@@ -28,6 +28,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/winapi"
 	"SnipGlyph/internal/winclip"
@@ -915,7 +916,7 @@ func sessWndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 		if targets != nil {
 			s.doc.AutoTargets = targets
 			s.annDirty = true
-			s.showToast(fmt.Sprintf("智能打码: 检测到 %d 处目标 (点击或框选切换)", len(targets)))
+			s.showToast(i18n.Trf("智能打码: 检测到 %d 处目标 (点击或框选切换)", len(targets)))
 			s.invalidateAll()
 		}
 		return 0
@@ -1382,7 +1383,7 @@ func (s *interactiveSession) onRButtonUp(x, y int) {
 	}
 	if s.colorPickMode {
 		s.colorPickMode = false
-		s.showToast("已退出选色模式")
+		s.showToast(i18n.Tr("已退出选色模式"))
 		s.invalidateAll()
 		return
 	}
@@ -2025,7 +2026,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 		}
 		if s.colorPickMode {
 			s.colorPickMode = false
-			s.showToast("已退出选色模式")
+			s.showToast(i18n.Tr("已退出选色模式"))
 			s.invalidateAll()
 			return true
 		}
@@ -2087,9 +2088,9 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 	case win.VK_OEM_3: // Backtick ` -> toggle cursor inclusion
 		s.showCursor = !s.showCursor
 		if s.showCursor {
-			s.showToast("包含鼠标光标: 开")
+			s.showToast(i18n.Tr("包含鼠标光标: 开"))
 		} else {
-			s.showToast("包含鼠标光标: 关")
+			s.showToast(i18n.Tr("包含鼠标光标: 关"))
 		}
 		s.annDirty = true
 		s.invalidateAll()
@@ -2130,7 +2131,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 		} else {
 			s.mode = CaptureMode((int(s.mode) + 1) % 4)
 		}
-		s.showToast("模式: " + s.mode.Label())
+		s.showToast(i18n.Tr("模式: ") + s.mode.Label())
 		s.invalidateAll()
 		return true
 	}
@@ -2146,10 +2147,10 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 		}
 		if s.detectMode == DetectElements {
 			s.detectMode = DetectWindowsOnly
-			s.showToast("检测模式: 仅窗口")
+			s.showToast(i18n.Tr("检测模式: 仅窗口"))
 		} else {
 			s.detectMode = DetectElements
-			s.showToast("检测模式: 检测窗口与子元素")
+			s.showToast(i18n.Tr("检测模式: 检测窗口与子元素"))
 		}
 		if s.stage == stagePreSelect && s.hasMouse {
 			s.hover(s.mouseX, s.mouseY)
@@ -2218,10 +2219,10 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 	case match("shared.reedit", 'E', true, false, false):
 		if s.doc.EditMode == annotate.ReEditEnabled {
 			s.doc.EditMode = annotate.ReEditDisabled
-			s.showToast("标注二次编辑: 关")
+			s.showToast(i18n.Tr("标注二次编辑: 关"))
 		} else {
 			s.doc.EditMode = annotate.ReEditEnabled
-			s.showToast("标注二次编辑: 开")
+			s.showToast(i18n.Tr("标注二次编辑: 开"))
 		}
 		s.invalidateAll()
 		return true
@@ -2276,9 +2277,9 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 	case match("cap.info_unit", 'I', false, false, false):
 		s.useDP = !s.useDP
 		if s.useDP {
-			s.showToast("尺寸单位: dp")
+			s.showToast(i18n.Tr("尺寸单位: dp"))
 		} else {
-			s.showToast("尺寸单位: px")
+			s.showToast(i18n.Tr("尺寸单位: px"))
 		}
 		s.invalidateAll()
 		return true
@@ -2322,7 +2323,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 		if s.stage == stageAnnotating && s.activeTool != annotate.ToolNone {
 			col := s.colorUnderCursor()
 			s.applyPickedColor(col)
-			s.showToast("已吸取颜色: " + s.formatColor(col))
+			s.showToast(i18n.Tr("已吸取颜色: ") + s.formatColor(col))
 			s.invalidateAll()
 			return true
 		}
@@ -2482,7 +2483,7 @@ func (s *interactiveSession) startAsyncAutoMosaicScan() {
 		return
 	}
 	s.autoMosScanning = true
-	s.showToast("智能打码: 正在后台识别文字与条码...")
+	s.showToast(i18n.Tr("智能打码: 正在后台识别文字与条码..."))
 	bgra := s.f.crop(sel)
 	hwnd := s.hwnd
 	ocrFn := s.opts.AutoMosaicOCR
@@ -2998,7 +2999,7 @@ func (s *interactiveSession) cycleWatermarkPreset() {
 		s.opts.OnWatermarkTextChange(txt)
 	}
 	s.annDirty = true
-	s.showToast("图章内容: " + txt)
+	s.showToast(i18n.Tr("图章内容: ") + txt)
 	s.invalidateAll()
 }
 
@@ -3129,7 +3130,7 @@ func (s *interactiveSession) selectMonitorOrAll() {
 func (s *interactiveSession) stepRectHistory(older bool) {
 	rects := GlobalHistory.Rects()
 	if len(rects) == 0 {
-		s.showToast("无历史选区记录")
+		s.showToast(i18n.Tr("无历史选区记录"))
 		return
 	}
 	if s.rectHistIdx < 0 {
@@ -3143,7 +3144,7 @@ func (s *interactiveSession) stepRectHistory(older bool) {
 	if !r.Empty() {
 		s.setSel(r, false)
 		s.stage = stageAdjusting
-		s.showToast(fmt.Sprintf("选区历史 %d/%d", s.rectHistIdx+1, len(rects)))
+		s.showToast(i18n.Trf("选区历史 %d/%d", s.rectHistIdx+1, len(rects)))
 		s.invalidateAll()
 	}
 }
@@ -3151,7 +3152,7 @@ func (s *interactiveSession) stepRectHistory(older bool) {
 func (s *interactiveSession) stepShotHistory(delta int) {
 	shots := GlobalHistory.Shots()
 	if len(shots) == 0 {
-		s.showToast("无历史截图记录")
+		s.showToast(i18n.Tr("无历史截图记录"))
 		return
 	}
 	if s.shotHistIdx < 0 {
@@ -3171,7 +3172,7 @@ func (s *interactiveSession) stepShotHistory(delta int) {
 		s.annBaseImg = nil
 		s.annDirty = true
 		s.stage = stageAdjusting
-		s.showToast(fmt.Sprintf("已恢复冻结截图历史 %d/%d", s.shotHistIdx+1, len(shots)))
+		s.showToast(i18n.Trf("已恢复冻结截图历史 %d/%d", s.shotHistIdx+1, len(shots)))
 		s.invalidateAll()
 	}
 }
@@ -3276,9 +3277,9 @@ func (s *interactiveSession) toggleColorPickMode() {
 	}
 	s.colorPickMode = !s.colorPickMode
 	if s.colorPickMode {
-		s.showToast("选色模式: 左键或 C 复制色值 · Shift 切格式 · WASD 微调 · Esc 退出")
+		s.showToast(i18n.Tr("选色模式: 左键或 C 复制色值 · Shift 切格式 · WASD 微调 · Esc 退出"))
 	} else {
-		s.showToast("已退出选色模式")
+		s.showToast(i18n.Tr("已退出选色模式"))
 	}
 	s.invalidateAll()
 }
@@ -3944,11 +3945,11 @@ func (s *interactiveSession) hitTestHandle(x, y int) dragHandle {
 func effectLabel(e VisualEffect) string {
 	switch e {
 	case EffectShadow:
-		return "阴影"
+		return i18n.Tr("阴影")
 	case EffectBorder:
-		return "边框"
+		return i18n.Tr("边框")
 	default:
-		return "无特效"
+		return i18n.Tr("无特效")
 	}
 }
 

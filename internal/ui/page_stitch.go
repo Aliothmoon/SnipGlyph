@@ -3,13 +3,13 @@
 package ui
 
 import (
-	"fmt"
 	"image"
 	"time"
 
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/stitch"
 )
 
@@ -28,9 +28,9 @@ func newStitchPage(ws *Workspace) *stitchPage {
 		OnPinImage:  ws.opts.OnStitchPin,
 		OnSaveImage: ws.opts.OnStitchSave,
 		OnViewImage: func(img *image.NRGBA) {
-			ws.OpenImageViewer(img, "图片工作台", nil, 0)
+			ws.OpenImageViewer(img, i18n.Tr("图片工作台"), nil, 0)
 		},
-		OnToast:     ws.opts.OnToast,
+		OnToast: ws.opts.OnToast,
 	}, ws.invalidate)
 	return p
 }
@@ -65,8 +65,7 @@ func (p *stitchPage) statusSummary() (hint, count string, isErr bool) {
 	}
 	caps := p.view.Document().Capabilities()
 	if caps.Width == 0 {
-		return "Ctrl+V 粘贴或拖入图片", "0 张", false
+		return i18n.Tr("Ctrl+V 粘贴或拖入图片"), i18n.Tr("0 张"), false
 	}
-	return fmt.Sprintf("画布 %d × %d px", caps.Width, caps.Height),
-		fmt.Sprintf("%d 张", len(p.view.Document().Items)), false
+	return i18n.Trf("画布 %d × %d px", caps.Width, caps.Height), i18n.Trf("%d 张", len(p.view.Document().Items)), false
 }

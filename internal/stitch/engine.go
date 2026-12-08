@@ -9,13 +9,14 @@ import (
 	"image/draw"
 	"image/png"
 
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/simd"
 	"math"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -356,7 +357,7 @@ func (d *Document) CropCanvas(rect image.Rectangle) (image.Rectangle, bool) {
 	d.Items = []*Item{{
 		ID:     d.nextID,
 		Rev:    d.nextRev,
-		Label:  "裁剪画布",
+		Label:  i18n.Tr("裁剪画布"),
 		Image:  cropped,
 		Width:  float64(r.Dx()),
 		Height: float64(r.Dy()),
@@ -429,7 +430,7 @@ func (d *Document) TransformCanvasOrSelected(op TransformOp) bool {
 	d.Items = []*Item{{
 		ID:     d.nextID,
 		Rev:    d.nextRev,
-		Label:  "变换画布",
+		Label:  i18n.Tr("变换画布"),
 		Image:  xf,
 		Width:  float64(xf.Bounds().Dx()),
 		Height: float64(xf.Bounds().Dy()),
@@ -529,7 +530,7 @@ func (d *Document) AddImage(img *image.NRGBA, label, sourcePath string) *Item {
 	d.nextID++
 	d.nextRev++
 	if label == "" {
-		label = fmt.Sprintf("图片 %d", d.nextID)
+		label = i18n.Trf("图片 %d", d.nextID)
 	}
 	it := &Item{
 		ID:         d.nextID,
@@ -648,7 +649,6 @@ func (d *Document) SetPerGapLive(gapIdx, px int) {
 
 // GapAt returns the effective gap in pixels after Items[gapIdx].
 
-
 func (d *Document) gapAtLocked(gapIdx int) int {
 	if gapIdx >= 0 && gapIdx < len(d.PerGaps) && d.PerGaps[gapIdx] >= 0 {
 		return d.PerGaps[gapIdx]
@@ -708,7 +708,6 @@ func (d *Document) SetBackground(mode BackgroundMode, custom color.NRGBA) {
 }
 
 // Relayout recomputes item positions, canvas dimensions, and interactive gap handles.
-
 
 func (d *Document) relayoutLocked() {
 	d.syncPerGapsLocked()

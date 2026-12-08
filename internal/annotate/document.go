@@ -1,6 +1,7 @@
 package annotate
 
 import (
+	"SnipGlyph/internal/i18n"
 	"encoding/json"
 	"math"
 	"slices"
@@ -17,10 +18,10 @@ func allocID() uint64 { return nextItemID.Add(1) }
 type Document struct {
 	Items            []*Item
 	Watermark        *WatermarkSpec
-	SpotlightOpacity float32     // Shared across all spotlights (0.0..1.0, default 0.70)
-	SpotlightStroke  bool        // Shared outline toggle (default false)
-	SpotlightStrokeW float32     // Shared outline width
-	SpotlightColor   Color       // Shared outline color
+	SpotlightOpacity float32 // Shared across all spotlights (0.0..1.0, default 0.70)
+	SpotlightStroke  bool    // Shared outline toggle (default false)
+	SpotlightStrokeW float32 // Shared outline width
+	SpotlightColor   Color   // Shared outline color
 	AutoTargets      []AutoMosaicTarget
 	AutoMode         MosaicMode
 	AutoStrength     int
@@ -792,7 +793,7 @@ func MeasureTextBounds(text string, fontSize float32, bold, hasBg bool, bgPad fl
 	padX, padY, lineH := TextPaddingAndLineHeight(fontSize, hasBg, bgPad)
 	if text == "" {
 		// Compact placeholder ("输入文字") before first character is entered.
-		phW := MeasureLineWidth("输入文字", fontSize*0.88, false)
+		phW := MeasureLineWidth(i18n.Tr("输入文字"), fontSize*0.88, false)
 		if phW <= 0 {
 			phW = fontSize * 3.6
 		}

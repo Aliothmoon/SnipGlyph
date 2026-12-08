@@ -99,7 +99,7 @@ func newTrayPage(ws *Workspace) *trayPage {
 	p.restoreAllBt = widget.Button{
 		Kind: widget.ButtonSubtle,
 		Icon: icons.Restore,
-		Text: "还原全部",
+		Text: i18n.Tr("还原全部"),
 		OnClick: func() {
 			if ws.opts.TrayMin != nil {
 				ws.opts.TrayMin.RestoreAll()
@@ -111,7 +111,7 @@ func newTrayPage(ws *Workspace) *trayPage {
 	p.pipBt = widget.Button{
 		Kind: widget.ButtonLink,
 		Icon: icons.WindowPin,
-		Text: "画中画",
+		Text: i18n.Tr("画中画"),
 		OnClick: func() {
 			p.openSelectedPiP()
 		},
@@ -120,7 +120,7 @@ func newTrayPage(ws *Workspace) *trayPage {
 	p.restoreBt = widget.Button{
 		Kind: widget.ButtonLink,
 		Icon: icons.Restore,
-		Text: "还原",
+		Text: i18n.Tr("还原"),
 		OnClick: func() {
 			p.restoreSelected()
 		},
@@ -129,7 +129,7 @@ func newTrayPage(ws *Workspace) *trayPage {
 	p.closeBt = widget.Button{
 		Kind:   widget.ButtonLink,
 		Icon:   icons.Close,
-		Text:   "关闭",
+		Text:   i18n.Tr("关闭"),
 		Danger: true,
 		OnClick: func() {
 			p.confirmCloseSelected()
@@ -139,7 +139,7 @@ func newTrayPage(ws *Workspace) *trayPage {
 	p.restorePrimaryBt = widget.Button{
 		Kind: widget.ButtonPrimary,
 		Icon: icons.Restore,
-		Text: "还原并聚焦",
+		Text: i18n.Tr("还原并聚焦"),
 		OnClick: func() {
 			p.restoreSelected()
 		},
@@ -148,7 +148,7 @@ func newTrayPage(ws *Workspace) *trayPage {
 	p.pipPrimaryBt = widget.Button{
 		Kind: widget.ButtonStandard,
 		Icon: icons.WindowPin,
-		Text: "画中画监控",
+		Text: i18n.Tr("画中画监控"),
 		OnClick: func() {
 			p.openSelectedPiP()
 		},
@@ -169,12 +169,12 @@ func (p *trayPage) reloadLabels() {
 		p.restorePrimaryBt.Text = "Restore & Focus"
 		p.pipPrimaryBt.Text = "Live PiP"
 	} else {
-		p.restoreAllBt.Text = "还原全部"
-		p.pipBt.Text = "画中画"
-		p.restoreBt.Text = "还原"
-		p.closeBt.Text = "关闭"
-		p.restorePrimaryBt.Text = "还原并聚焦"
-		p.pipPrimaryBt.Text = "画中画监控"
+		p.restoreAllBt.Text = i18n.Tr("还原全部")
+		p.pipBt.Text = i18n.Tr("画中画")
+		p.restoreBt.Text = i18n.Tr("还原")
+		p.closeBt.Text = i18n.Tr("关闭")
+		p.restorePrimaryBt.Text = i18n.Tr("还原并聚焦")
+		p.pipPrimaryBt.Text = i18n.Tr("画中画监控")
 	}
 }
 
@@ -336,7 +336,7 @@ func (p *trayPage) openSelectedPiP() {
 	}
 	if it.Mode != traymin.ModeLiveKeep {
 		if p.ws.opts.OnToast != nil {
-			p.ws.opts.OnToast("经典隐藏模式不支持实时画中画，请先开启「实时预览保活」")
+			p.ws.opts.OnToast(i18n.Tr("经典隐藏模式不支持实时画中画，请先开启「实时预览保活」"))
 		}
 		return
 	}
@@ -352,9 +352,9 @@ func (p *trayPage) confirmCloseSelected() {
 	}
 	p.live.Hide()
 	curTr := i18n.Current()
-	title := "关闭后台窗口"
-	msg := fmt.Sprintf("确定要向「%s」发送关闭请求吗？未保存的内容将由该程序自行提示。", it.Title)
-	okLabel := "关闭窗口"
+	title := i18n.Tr("关闭后台窗口")
+	msg := i18n.Trf("确定要向「%s」发送关闭请求吗？未保存的内容将由该程序自行提示。", it.Title)
+	okLabel := i18n.Tr("关闭窗口")
 	if curTr.Lang == i18n.En {
 		title = "Close Background Window"
 		msg = fmt.Sprintf("Send close request to \"%s\"?", it.Title)
@@ -383,7 +383,7 @@ func (p *trayPage) openRowContextMenu(idx int) {
 
 	items := []widget.MenuItem{
 		{
-			Text:    "还原此窗口",
+			Text:    i18n.Tr("还原此窗口"),
 			Icon:    icons.Restore,
 			Primary: true,
 			OnClick: func() {
@@ -395,7 +395,7 @@ func (p *trayPage) openRowContextMenu(idx int) {
 			},
 		},
 		{
-			Text:     "实时画中画监控",
+			Text:     i18n.Tr("实时画中画监控"),
 			Icon:     icons.WindowPin,
 			Disabled: !canPiP,
 			OnClick: func() {
@@ -406,7 +406,7 @@ func (p *trayPage) openRowContextMenu(idx int) {
 		},
 		{Separator: true},
 		{
-			Text:   "关闭此窗口",
+			Text:   i18n.Tr("关闭此窗口"),
 			Icon:   icons.Close,
 			Danger: true,
 			OnClick: func() {
@@ -430,11 +430,11 @@ func (p *trayPage) statusSummary() (hint, count string, isErr bool) {
 		count = fmt.Sprintf("%d windows", len(p.items))
 		return hint, count, false
 	}
-	hint = fmt.Sprintf("%s 收纳 · Enter 还原 · Del 关闭", hk)
+	hint = i18n.Trf("%s 收纳 · Enter 还原 · Del 关闭", hk)
 	if strings.TrimSpace(p.query) != "" {
-		count = fmt.Sprintf("找到 %d / %d 个", len(p.items), p.allCount)
+		count = i18n.Trf("找到 %d / %d 个", len(p.items), p.allCount)
 	} else {
-		count = fmt.Sprintf("已收纳 %d 个", p.allCount)
+		count = i18n.Trf("已收纳 %d 个", p.allCount)
 	}
 	return hint, count, false
 }
@@ -714,7 +714,7 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	if p.liveToggle.Draw(c, th, now) {
 		keep = true
 	}
-	togLabel := "实时预览"
+	togLabel := i18n.Tr("实时预览")
 	if tr.Lang == i18n.En {
 		togLabel = "Live Preview"
 	}
@@ -729,9 +729,9 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	c.DrawFluentSurface(p.listCardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
 	c.PushClip(p.listViewR)
 	if len(p.items) == 0 {
-		msg := "暂无收纳窗口"
+		msg := i18n.Tr("暂无收纳窗口")
 		if strings.TrimSpace(p.query) != "" {
-			msg = "无匹配窗口"
+			msg = i18n.Tr("无匹配窗口")
 		}
 		if tr.Lang == i18n.En {
 			msg = "No hidden windows"
@@ -776,10 +776,10 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			}, pal.Ink)
 
 			// Second line: process name + mode badge + hidden time
-			badge := "实时"
+			badge := i18n.Tr("实时")
 			badgeCol := pal.Accent
 			if it.Mode != traymin.ModeLiveKeep {
-				badge = "经典"
+				badge = i18n.Tr("经典")
 				badgeCol = pal.Ink3
 			}
 			if tr.Lang == i18n.En {
@@ -827,7 +827,7 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	it, hasSel := p.current()
 	if !hasSel {
 		p.live.Hide()
-		placeholder := "选择窗口以预览"
+		placeholder := i18n.Tr("选择窗口以预览")
 		if tr.Lang == i18n.En {
 			placeholder = "Select a window"
 		}
@@ -907,7 +907,7 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			c.DrawBitmapRounded(bmp, fitR, 6, 1)
 			c.StrokeRoundedRect(fitR, 6, pal.StrokeStrong, 1)
 		} else {
-			noPrev := "暂无预览"
+			noPrev := i18n.Tr("暂无预览")
 			if tr.Lang == i18n.En {
 				noPrev = "No preview"
 			}
@@ -916,7 +916,7 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			}, pal.Ink3)
 		}
 		if it.Mode == traymin.ModeClassicSWHide {
-			classicNote := "静态快照"
+			classicNote := i18n.Tr("静态快照")
 			if tr.Lang == i18n.En {
 				classicNote = "Static snapshot"
 			}
@@ -928,7 +928,7 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 	// Footer metadata + primary buttons
 	modeTag := it.Mode.Label()
-	metaLine := fmt.Sprintf("%s · %d×%d · %s · %s 收纳", it.ProcessName, it.OrigWidth, it.OrigHeight, modeTag, it.HiddenAt.Format("15:04"))
+	metaLine := i18n.Trf("%s · %d×%d · %s · %s 收纳", it.ProcessName, it.OrigWidth, it.OrigHeight, modeTag, it.HiddenAt.Format("15:04"))
 	metaW := max(40, p.pipPrimaryBt.Bounds.X-p.metaFootR.X-10)
 	c.DrawText(metaLine, gfx.Rect{X: p.metaFootR.X, Y: p.metaFootR.Y, W: metaW, H: p.metaFootR.H}, gfx.TextStyle{
 		Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,

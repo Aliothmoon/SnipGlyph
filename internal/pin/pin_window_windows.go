@@ -35,6 +35,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winapi"
@@ -212,7 +213,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 	case KindFile:
 		p.fileSizes = make([]string, len(rec.Files))
 		for i, fp := range rec.Files {
-			szStr := "文件夹"
+			szStr := i18n.Tr("文件夹")
 			if st, err := os.Stat(fp); err == nil && !st.IsDir() {
 				szStr = formatByteSize(st.Size())
 			}
@@ -425,7 +426,7 @@ func (p *PinWindow) persistPin(op string) {
 	}
 	if err := p.mgr.store.SavePin(p.rec); err != nil {
 		slog.Error("persist pin failed", "op", op, "pin_id", p.rec.ID, "err", err)
-		msg := "保存贴图状态失败：" + err.Error()
+		msg := i18n.Tr("保存贴图状态失败：") + err.Error()
 		if p.win != nil && !p.win.Closed() {
 			p.showHUD(msg)
 		} else if p.mgr.opts.OnToast != nil {
@@ -436,12 +437,12 @@ func (p *PinWindow) persistPin(op string) {
 
 func (p *PinWindow) reportCopyResult(okMsg string, err error) {
 	if okMsg == "" {
-		okMsg = "已复制"
+		okMsg = i18n.Tr("已复制")
 	}
 	host.Post(func() {
 		if err != nil {
 			slog.Warn("pin clipboard write failed", "pin_id", p.rec.ID, "err", err)
-			msg := "复制失败：" + err.Error()
+			msg := i18n.Tr("复制失败：") + err.Error()
 			if p.win != nil && !p.win.Closed() {
 				p.showHUD(msg)
 			} else if p.mgr != nil && p.mgr.opts.OnToast != nil {
@@ -542,11 +543,11 @@ func (p *PinWindow) openMiniBar() {
 	}
 	th := theme.Current()
 	var mb *host.Window
-	exitBtn := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Eye, Text: "退出穿透"}
+	exitBtn := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Eye, Text: i18n.Tr("退出穿透")}
 	exitBtn.OnClick = func() { p.SetClickThrough(false) }
 
 	mb, _ = host.NewWindow(host.WindowConfig{
-		Title:       "穿透控制",
+		Title:       i18n.Tr("穿透控制"),
 		WidthDIP:    112,
 		HeightDIP:   30,
 		Frameless:   true,
@@ -717,15 +718,15 @@ func (p *PinWindow) renderAnnotBar(c *gfx.Canvas, ab *host.Window) bool {
 		tool annotate.ToolKind
 	}
 	tools := []tSpec{
-		{id: "rect", tip: "矩形", hk: "1", ic: icons.Rect, tool: annotate.ToolGeometry},
-		{id: "arrow", tip: "箭头", hk: "2", ic: icons.Arrow, tool: annotate.ToolArrow},
-		{id: "line", tip: "直线", hk: "3", ic: icons.LineStraight, tool: annotate.ToolBrokenLine},
-		{id: "pen", tip: "铅笔", hk: "4", ic: icons.Pencil, tool: annotate.ToolPencil},
-		{id: "hl", tip: "荧光笔", hk: "5", ic: icons.Highlighter, tool: annotate.ToolHighlighter},
-		{id: "text", tip: "文字", hk: "6", ic: icons.Text, tool: annotate.ToolText},
-		{id: "serial", tip: "序号", hk: "7", ic: icons.Serial, tool: annotate.ToolSerial},
-		{id: "mosaic", tip: "马赛克", hk: "8", ic: icons.Mosaic, tool: annotate.ToolMosaic},
-		{id: "eraser", tip: "橡皮擦", hk: "9", ic: icons.Eraser, tool: annotate.ToolEraser},
+		{id: "rect", tip: i18n.Tr("矩形"), hk: "1", ic: icons.Rect, tool: annotate.ToolGeometry},
+		{id: "arrow", tip: i18n.Tr("箭头"), hk: "2", ic: icons.Arrow, tool: annotate.ToolArrow},
+		{id: "line", tip: i18n.Tr("直线"), hk: "3", ic: icons.LineStraight, tool: annotate.ToolBrokenLine},
+		{id: "pen", tip: i18n.Tr("铅笔"), hk: "4", ic: icons.Pencil, tool: annotate.ToolPencil},
+		{id: "hl", tip: i18n.Tr("荧光笔"), hk: "5", ic: icons.Highlighter, tool: annotate.ToolHighlighter},
+		{id: "text", tip: i18n.Tr("文字"), hk: "6", ic: icons.Text, tool: annotate.ToolText},
+		{id: "serial", tip: i18n.Tr("序号"), hk: "7", ic: icons.Serial, tool: annotate.ToolSerial},
+		{id: "mosaic", tip: i18n.Tr("马赛克"), hk: "8", ic: icons.Mosaic, tool: annotate.ToolMosaic},
+		{id: "eraser", tip: i18n.Tr("橡皮擦"), hk: "9", ic: icons.Eraser, tool: annotate.ToolEraser},
 	}
 
 	x := float32(6)
@@ -755,12 +756,12 @@ func (p *PinWindow) renderAnnotBar(c *gfx.Canvas, ab *host.Window) bool {
 		ic  icons.ID
 		dis bool
 	}{
-		{id: "undo", tip: "撤销", hk: "Ctrl+Z", ic: icons.Undo, dis: !p.doc.CanUndo()},
-		{id: "redo", tip: "重做", hk: "Ctrl+Y", ic: icons.Redo, dis: !p.doc.CanRedo()},
-		{id: "clear", tip: "清空标注", ic: icons.Broom},
-		{id: "copy", tip: "复制贴图", hk: "Ctrl+C", ic: icons.Copy},
-		{id: "save", tip: "保存图像", hk: "Ctrl+S", ic: icons.Save},
-		{id: "done", tip: "完成标注", hk: "Space", ic: icons.Check},
+		{id: "undo", tip: i18n.Tr("撤销"), hk: "Ctrl+Z", ic: icons.Undo, dis: !p.doc.CanUndo()},
+		{id: "redo", tip: i18n.Tr("重做"), hk: "Ctrl+Y", ic: icons.Redo, dis: !p.doc.CanRedo()},
+		{id: "clear", tip: i18n.Tr("清空标注"), ic: icons.Broom},
+		{id: "copy", tip: i18n.Tr("复制贴图"), hk: "Ctrl+C", ic: icons.Copy},
+		{id: "save", tip: i18n.Tr("保存图像"), hk: "Ctrl+S", ic: icons.Save},
+		{id: "done", tip: i18n.Tr("完成标注"), hk: "Space", ic: icons.Check},
 	}
 	for _, ac := range acts {
 		r := gfx.Rect{X: x, Y: 4, W: 30, H: 28}
@@ -793,7 +794,7 @@ func (p *PinWindow) renderAnnotBar(c *gfx.Canvas, ab *host.Window) bool {
 		{"w:8", 8, 5.8},
 	} {
 		dr := gfx.Rect{X: sx, Y: 39, W: 24, H: 24}
-		p.barHits = append(p.barHits, pinBarHit{id: sp.id, tip: fmt.Sprintf("粗细 %.0fpx", sp.w), rect: dr})
+		p.barHits = append(p.barHits, pinBarHit{id: sp.id, tip: i18n.Trf("粗细 %.0fpx", sp.w), rect: dr})
 		act := math.Abs(float64(p.annotStroke-sp.w)) < 1.0
 		if act {
 			c.FillRoundedRect(dr, 5, pal.SelectedBg)
@@ -919,7 +920,7 @@ func (p *PinWindow) handleAnnotBarEvent(ab *host.Window, ev host.Event) {
 				p.bmpDirty = true
 				p.win.Invalidate()
 			case "copy":
-				p.copyPinContent(false, false, "已复制贴图")
+				p.copyPinContent(false, false, i18n.Tr("已复制贴图"))
 			case "save":
 				if p.mgr.opts.OnOpenSave != nil {
 					if im := p.ExportImage(true); im != nil {
@@ -1120,7 +1121,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				return
 			}
 			p.annotStroke = max(1, min(36, p.annotStroke+float32(step)))
-			p.showHUD(fmt.Sprintf("画笔粗细: %.0fpx", p.annotStroke))
+			p.showHUD(i18n.Trf("画笔粗细: %.0fpx", p.annotStroke))
 			if p.annotBar != nil {
 				p.annotBar.Invalidate()
 			}
@@ -1157,7 +1158,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 					p.setZoom(1.0)
 					p.rec.Opacity = 1.0
 					p.applyOpacity()
-					p.showHUD("已重置 100%")
+					p.showHUD(i18n.Tr("已重置 100%"))
 				} else if p.prevZoom > 0 {
 					p.setZoom(p.prevZoom)
 					p.rec.Opacity = p.prevOpacity
@@ -1170,14 +1171,14 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 					p.SetThumbnailMode(!p.roiMode)
 				} else if math.Abs(p.rec.Zoom-1.0) > 0.01 {
 					p.setZoom(1.0)
-					p.showHUD("缩放: 100%")
+					p.showHUD(i18n.Tr("缩放: 100%"))
 				}
 			}
 			return
 		}
 		if ev.Button == host.ButtonRight {
 			if p.gestureMatch("copy", "right", ev.Mods, true, false, false) {
-				p.copyPinContent(false, false, "已复制")
+				p.copyPinContent(false, false, i18n.Tr("已复制"))
 				return
 			}
 			if p.gestureMatch("annot_bar", "right", ev.Mods, false, false, true) && p.rec.Kind == KindImage {
@@ -1223,7 +1224,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				if idx >= 0 && idx < len(rows) {
 					val := rows[idx].val
 					winclip.SetTextAsync(val, winclip.WriteOptions{}, func(err error) {
-						p.reportCopyResult("已复制 "+val, err)
+						p.reportCopyResult(i18n.Tr("已复制 ")+val, err)
 					})
 					return
 				}
@@ -1392,13 +1393,13 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				return
 			}
 			if p.gestureMatch("copy_close", "doubleleft", ev.Mods, true, false, false) {
-				p.copyPinContent(false, false, "已复制并关闭")
+				p.copyPinContent(false, false, i18n.Tr("已复制并关闭"))
 				p.CloseToHistory()
 				return
 			}
 			if p.gestureMatch("copy_text", "doubleleft", ev.Mods, false, false, true) {
 				if p.rec.Kind == KindText {
-					p.copyPinContent(true, false, "已复制文本")
+					p.copyPinContent(true, false, i18n.Tr("已复制文本"))
 				} else if p.mgr.opts.OnOCR != nil {
 					if im := p.ExportImage(true); im != nil {
 						go p.mgr.opts.OnOCR(im)
@@ -2118,19 +2119,19 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 				}
 			}
 			p.playSpeed = next
-			p.showHUD(fmt.Sprintf("倍速 %.1fx", p.playSpeed))
+			p.showHUD(i18n.Trf("倍速 %.1fx", p.playSpeed))
 			return
 		case vk == 0x26 && !ev.Mods.Ctrl:
 			p.playSpeed = min(8.0, p.playSpeed*1.5)
-			p.showHUD(fmt.Sprintf("倍速 %.1fx", p.playSpeed))
+			p.showHUD(i18n.Trf("倍速 %.1fx", p.playSpeed))
 			return
 		case vk == 0x28 && !ev.Mods.Ctrl:
 			p.playSpeed = max(0.1, p.playSpeed*2.0/3.0)
-			p.showHUD(fmt.Sprintf("倍速 %.1fx", p.playSpeed))
+			p.showHUD(i18n.Trf("倍速 %.1fx", p.playSpeed))
 			return
 		case vk == 'R' && !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt:
 			p.playSpeed = 1.0
-			p.showHUD("倍速 1.0x")
+			p.showHUD(i18n.Tr("倍速 1.0x"))
 			return
 		}
 	}
@@ -2206,14 +2207,14 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		}
 		return
 	case p.keyMatch("imgpin.copy_orig", ev, 'C', true, true, false):
-		p.copyPinContent(true, false, "已复制原图")
+		p.copyPinContent(true, false, i18n.Tr("已复制原图"))
 		return
 	case p.keyMatch("shared.copy", ev, 'C', true, false, false) || (vk == 'C' && ev.Mods.Ctrl && ev.Mods.Alt):
-		p.copyPinContent(ev.Mods.Shift, ev.Mods.Alt, "已复制")
+		p.copyPinContent(ev.Mods.Shift, ev.Mods.Alt, i18n.Tr("已复制"))
 		return
 	case p.keyMatch("pin.zoom_reset", ev, '0', true, false, false):
 		p.setZoom(1.0)
-		p.showHUD("缩放: 100%")
+		p.showHUD(i18n.Tr("缩放: 100%"))
 		return
 	case p.keyMatch("pin.opacity_up", ev, 0x26, true, false, false):
 		p.adjustOpacity(+0.05)
@@ -2240,9 +2241,9 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		p.syncAnnotRecord()
 		p.persistPin("toggle_topmost")
 		if p.rec.TopMost {
-			p.showHUD("已置顶")
+			p.showHUD(i18n.Tr("已置顶"))
 		} else {
-			p.showHUD("已取消置顶")
+			p.showHUD(i18n.Tr("已取消置顶"))
 		}
 		return
 	case p.keyMatch("pin.lock", ev, 'L', false, false, false):
@@ -2251,9 +2252,9 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		p.syncAnnotRecord()
 		p.persistPin("toggle_locked")
 		if p.rec.Locked {
-			p.showHUD("已锁定 (右键解锁)")
+			p.showHUD(i18n.Tr("已锁定 (右键解锁)"))
 		} else {
-			p.showHUD("已解锁")
+			p.showHUD(i18n.Tr("已解锁"))
 		}
 		return
 	case p.keyMatch("pin.hide", ev, 'B', false, false, false):
@@ -2307,43 +2308,43 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		return
 	case p.keyMatch("imgpin.rot_cw", ev, '1', false, false, false):
 		if p.rec.Kind == KindWindow {
-			p.showHUD("窗口贴图不支持旋转，按 P 冻结为图片后可变换")
+			p.showHUD(i18n.Tr("窗口贴图不支持旋转，按 P 冻结为图片后可变换"))
 			return
 		}
 		p.pushTransformUndo()
 		p.rec.Transform.Rot90 = (p.rec.Transform.Rot90 + 1) % 4
 		p.bmpDirty = true
-		p.showHUD("顺时针旋转 90°")
+		p.showHUD(i18n.Tr("顺时针旋转 90°"))
 		return
 	case p.keyMatch("imgpin.rot_ccw", ev, '2', false, false, false):
 		if p.rec.Kind == KindWindow {
-			p.showHUD("窗口贴图不支持旋转，按 P 冻结为图片后可变换")
+			p.showHUD(i18n.Tr("窗口贴图不支持旋转，按 P 冻结为图片后可变换"))
 			return
 		}
 		p.pushTransformUndo()
 		p.rec.Transform.Rot90 = (p.rec.Transform.Rot90 + 3) % 4
 		p.bmpDirty = true
-		p.showHUD("逆时针旋转 90°")
+		p.showHUD(i18n.Tr("逆时针旋转 90°"))
 		return
 	case p.keyMatch("imgpin.flip_h", ev, '3', false, false, false):
 		if p.rec.Kind == KindWindow {
-			p.showHUD("窗口贴图不支持翻转，按 P 冻结为图片后可变换")
+			p.showHUD(i18n.Tr("窗口贴图不支持翻转，按 P 冻结为图片后可变换"))
 			return
 		}
 		p.pushTransformUndo()
 		p.rec.Transform.FlipH = !p.rec.Transform.FlipH
 		p.bmpDirty = true
-		p.showHUD("水平翻转")
+		p.showHUD(i18n.Tr("水平翻转"))
 		return
 	case p.keyMatch("imgpin.flip_v", ev, '4', false, false, false):
 		if p.rec.Kind == KindWindow {
-			p.showHUD("窗口贴图不支持翻转，按 P 冻结为图片后可变换")
+			p.showHUD(i18n.Tr("窗口贴图不支持翻转，按 P 冻结为图片后可变换"))
 			return
 		}
 		p.pushTransformUndo()
 		p.rec.Transform.FlipV = !p.rec.Transform.FlipV
 		p.bmpDirty = true
-		p.showHUD("垂直翻转")
+		p.showHUD(i18n.Tr("垂直翻转"))
 		return
 	case p.keyMatch("imgpin.reset_xform", ev, '0', false, false, false):
 		p.pushTransformUndo()
@@ -2417,7 +2418,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 
 func (p *PinWindow) adjustZoom(delta float64) {
 	p.setZoom(p.rec.Zoom + delta)
-	p.showHUD(fmt.Sprintf("缩放: %d%%", int(math.Round(p.rec.Zoom*100))))
+	p.showHUD(i18n.Trf("缩放: %d%%", int(math.Round(p.rec.Zoom*100))))
 }
 
 func (p *PinWindow) adjustZoomAround(delta float64, xDIP, yDIP float32) {
@@ -2448,7 +2449,7 @@ func (p *PinWindow) adjustZoomAround(delta float64, xDIP, yDIP float32) {
 		p.liveMirror.update(nw, nh, p.liveBorderInsetPx(), byte(p.rec.Opacity*255), true)
 	}
 	p.repositionCompanionBars()
-	p.showHUD(fmt.Sprintf("缩放: %d%%", int(math.Round(z*100))))
+	p.showHUD(i18n.Trf("缩放: %d%%", int(math.Round(z*100))))
 	p.syncAnnotRecord()
 	p.persistPin("zoom")
 }
@@ -2475,7 +2476,7 @@ func (p *PinWindow) setZoom(z float64) {
 func (p *PinWindow) adjustOpacity(delta float64) {
 	p.rec.Opacity = max(0.10, min(1.0, p.rec.Opacity+delta))
 	p.applyOpacity()
-	p.showHUD(fmt.Sprintf("不透明度: %d%%", int(math.Round(p.rec.Opacity*100))))
+	p.showHUD(i18n.Trf("不透明度: %d%%", int(math.Round(p.rec.Opacity*100))))
 	p.syncAnnotRecord()
 	p.persistPin("adjust_opacity")
 }
@@ -2488,13 +2489,13 @@ func (p *PinWindow) copyPinContent(plainOnly, htmlOnly bool, okMsg string) {
 		if im := p.ExportImage(includeAnnot); im != nil {
 			winclip.SetImageAsync(im, true, onDone)
 		} else {
-			p.reportCopyResult(okMsg, fmt.Errorf("无法导出贴图图像"))
+			p.reportCopyResult(okMsg, i18n.Errorf("无法导出贴图图像"))
 		}
 	case KindDynamic:
 		if im := p.ExportImage(true); im != nil {
 			winclip.SetImageAndFileAsync(im, p.rec.BlobPath, onDone)
 		} else {
-			p.reportCopyResult(okMsg, fmt.Errorf("无法导出动图帧"))
+			p.reportCopyResult(okMsg, i18n.Errorf("无法导出动图帧"))
 		}
 	case KindColor, KindFormula:
 		winclip.SetTextAsync(p.rec.TextBody, winclip.WriteOptions{}, onDone)
@@ -2528,7 +2529,7 @@ func (p *PinWindow) decodeQRAndCopy() {
 			txt := hits[0].Text
 			winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
 				if err == nil && onToast != nil {
-					onToast("已复制条码/二维码: " + txt)
+					onToast(i18n.Tr("已复制条码/二维码: ") + txt)
 				}
 			})
 		}
@@ -2547,7 +2548,7 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 
 	// Topmost item: permanent highlight border toggle (default checked on new pins)
 	isHi := p.highlighted || p.mgr.selectedIDs[p.rec.ID]
-	addCheck(isHi, "高亮边框", "", icons.Rect, func() {
+	addCheck(isHi, i18n.Tr("高亮边框"), "", icons.Rect, func() {
 		if p.highlighted || p.mgr.selectedIDs[p.rec.ID] {
 			p.highlighted = false
 			delete(p.mgr.selectedIDs, p.rec.ID)
@@ -2562,21 +2563,21 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 	case KindColor:
 		for _, e := range colorpick.ColorPinCopyEntries(p.parsedColor) {
 			val := e.Value
-			add("复制 "+e.Label+"  ("+val+")", "", icons.Copy, func() {
+			add(i18n.Tr("复制 ")+e.Label+"  ("+val+")", "", icons.Copy, func() {
 				winclip.SetTextAsync(val, winclip.WriteOptions{}, func(err error) {
-					p.reportCopyResult("已复制 "+val, err)
+					p.reportCopyResult(i18n.Tr("已复制 ")+val, err)
 				})
 			})
 		}
 		sep()
 	case KindFormula:
 		texBody := p.rec.TextBody
-		add("复制为 LaTeX 代码", "Ctrl+C", icons.Copy, func() {
+		add(i18n.Tr("复制为 LaTeX 代码"), "Ctrl+C", icons.Copy, func() {
 			winclip.SetTextAsync(texBody, winclip.WriteOptions{}, func(err error) {
-				p.reportCopyResult("已复制 LaTeX", err)
+				p.reportCopyResult(i18n.Tr("已复制 LaTeX"), err)
 			})
 		})
-		add("复制为 MathML 公式", "", icons.Formula, func() {
+		add(i18n.Tr("复制为 MathML 公式"), "", icons.Formula, func() {
 			go func() {
 				mml, err := native.ConvertMath(texBody, native.MathML, true)
 				if err != nil {
@@ -2584,11 +2585,11 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 					return
 				}
 				winclip.SetTextAsync(mml, winclip.WriteOptions{}, func(err error) {
-					p.reportCopyResult("已复制 MathML", err)
+					p.reportCopyResult(i18n.Tr("已复制 MathML"), err)
 				})
 			}()
 		})
-		add("复制为 Typst", "", icons.Text, func() {
+		add(i18n.Tr("复制为 Typst"), "", icons.Text, func() {
 			go func() {
 				ty, err := native.ConvertMath(texBody, native.MathTypst, true)
 				if err != nil {
@@ -2596,11 +2597,11 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 					return
 				}
 				winclip.SetTextAsync(ty, winclip.WriteOptions{}, func(err error) {
-					p.reportCopyResult("已复制 Typst", err)
+					p.reportCopyResult(i18n.Tr("已复制 Typst"), err)
 				})
 			}()
 		})
-		add("复制为 AsciiMath", "", icons.Text, func() {
+		add(i18n.Tr("复制为 AsciiMath"), "", icons.Text, func() {
 			go func() {
 				am, err := native.ConvertMath(texBody, native.AsciiMath, true)
 				if err != nil {
@@ -2608,11 +2609,11 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 					return
 				}
 				winclip.SetTextAsync(am, winclip.WriteOptions{}, func(err error) {
-					p.reportCopyResult("已复制 AsciiMath", err)
+					p.reportCopyResult(i18n.Tr("已复制 AsciiMath"), err)
 				})
 			}()
 		})
-		add("在 Word 中打开 (OMML)", "", icons.Document, func() {
+		add(i18n.Tr("在 Word 中打开 (OMML)"), "", icons.Document, func() {
 			if omml, err := native.ConvertMath(p.rec.TextBody, native.MathOMML, true); err == nil {
 				if docx, err := BuildDOCXWithOMML(omml); err == nil {
 					if tmp, err := os.CreateTemp("", "snipglyph-formula-*.docx"); err == nil {
@@ -2624,18 +2625,18 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 				}
 			}
 		})
-		add("另存为 SVG", "", icons.Save, func() {
+		add(i18n.Tr("另存为 SVG"), "", icons.Save, func() {
 			svg, err := native.MathToSVG(p.rec.TextBody, true, 36, 0x111111FF)
 			if err != nil {
-				p.showHUD("生成 SVG 失败：" + err.Error())
+				p.showHUD(i18n.Tr("生成 SVG 失败：") + err.Error())
 				return
 			}
 			if path, ok, _ := save.ShowClassicSaveDialog("", "formula.svg"); ok {
 				if err := os.WriteFile(path, []byte(svg), 0o644); err != nil {
 					slog.Error("save formula svg failed", "path", path, "err", err)
-					p.showHUD("保存 SVG 失败：" + err.Error())
+					p.showHUD(i18n.Tr("保存 SVG 失败：") + err.Error())
 				} else {
-					p.showHUD("已保存 SVG")
+					p.showHUD(i18n.Tr("已保存 SVG"))
 				}
 			}
 		})
@@ -2643,51 +2644,51 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 	case KindFile:
 		if len(p.rec.Files) > 0 {
 			first := p.rec.Files[0]
-			add("打开文件", "双击", icons.File, func() { _ = exec.Command("cmd", "/c", "start", "", first).Start() })
+			add(i18n.Tr("打开文件"), i18n.Tr("双击"), icons.File, func() { _ = exec.Command("cmd", "/c", "start", "", first).Start() })
 			filesCopy := append([]string(nil), p.rec.Files...)
-			add("复制所有文件", "Ctrl+C", icons.Copy, func() {
+			add(i18n.Tr("复制所有文件"), "Ctrl+C", icons.Copy, func() {
 				winclip.SetFilesAsync(filesCopy, func(err error) {
-					p.reportCopyResult("已复制文件", err)
+					p.reportCopyResult(i18n.Tr("已复制文件"), err)
 				})
 			})
-			add("复制所有文件路径", "", icons.Clipboard, func() {
+			add(i18n.Tr("复制所有文件路径"), "", icons.Clipboard, func() {
 				winclip.SetTextAsync(strings.Join(filesCopy, "\n"), winclip.WriteOptions{}, func(err error) {
-					p.reportCopyResult("已复制文件路径", err)
+					p.reportCopyResult(i18n.Tr("已复制文件路径"), err)
 				})
 			})
-			add("在资源管理器中显示", "", icons.Folder, func() { save.RevealInExplorer(first) })
+			add(i18n.Tr("在资源管理器中显示"), "", icons.Folder, func() { save.RevealInExplorer(first) })
 			sep()
 		}
 	case KindDynamic:
-		status := fmt.Sprintf("倍速: %.1fx · 帧: %d/%d", p.playSpeed, p.frameIdx+1, max(1, len(p.frames)))
+		status := i18n.Trf("倍速: %.1fx · 帧: %d/%d", p.playSpeed, p.frameIdx+1, max(1, len(p.frames)))
 		items = append(items, widget.MenuItem{Text: status, Disabled: true})
 		ic := icons.Pause
 		if !p.playing {
 			ic = icons.Play
 		}
-		add("播放 / 暂停", "Space", ic, func() { p.playing = !p.playing; p.win.Invalidate() })
-		add("复制动图与当前帧", "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false, "已复制动图与当前帧") })
+		add(i18n.Tr("播放 / 暂停"), "Space", ic, func() { p.playing = !p.playing; p.win.Invalidate() })
+		add(i18n.Tr("复制动图与当前帧"), "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false, i18n.Tr("已复制动图与当前帧")) })
 		sep()
 	case KindWindow:
-		add("冻结转为静态图像贴图", "P", icons.Image, func() { p.freezeLiveWindowToImage() })
+		add(i18n.Tr("冻结转为静态图像贴图"), "P", icons.Image, func() { p.freezeLiveWindowToImage() })
 		sep()
 	default:
-		add("复制内容", "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false, "已复制") })
+		add(i18n.Tr("复制内容"), "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false, i18n.Tr("已复制")) })
 		if p.rec.Kind == KindImage {
-			add("保存图像...", "Ctrl+S", icons.Save, func() {
+			add(i18n.Tr("保存图像..."), "Ctrl+S", icons.Save, func() {
 				if p.mgr.opts.OnOpenSave != nil {
 					go p.mgr.opts.OnOpenSave(p.ExportImage(true))
 				}
 			})
-			addCheck(p.annotating, "贴图标注工具栏", "Space", icons.Pencil, func() { p.setAnnotating(!p.annotating) })
-			add("打开独立标注编辑器...", "", icons.ImageEditor, func() {
+			addCheck(p.annotating, i18n.Tr("贴图标注工具栏"), "Space", icons.Pencil, func() { p.setAnnotating(!p.annotating) })
+			add(i18n.Tr("打开独立标注编辑器..."), "", icons.ImageEditor, func() {
 				_, _ = annotate.OpenImageEditor(annotate.EditorOptions{
-					Title: "标注贴图 · SnipGlyph",
+					Title: i18n.Tr("标注贴图 · SnipGlyph"),
 					Base:  p.baseImg,
 					Doc:   p.doc,
 					OnCopy: func(img *image.NRGBA) {
 						winclip.SetImageAsync(img, true, func(err error) {
-							p.reportCopyResult("已复制标注图像", err)
+							p.reportCopyResult(i18n.Tr("已复制标注图像"), err)
 						})
 					},
 					OnSave: func(img *image.NRGBA) {
@@ -2703,19 +2704,19 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 					OnDocOCR: p.mgr.opts.OnDocOCR,
 				})
 			})
-			add("识别文字 (OCR)", "Shift+C", icons.OCR, func() {
+			add(i18n.Tr("识别文字 (OCR)"), "Shift+C", icons.OCR, func() {
 				if p.mgr.opts.OnOCR != nil {
 					go p.mgr.opts.OnOCR(p.ExportImage(true))
 				}
 			})
-			add("截图翻译", "Ctrl+Q", icons.Translate, func() {
+			add(i18n.Tr("截图翻译"), "Ctrl+Q", icons.Translate, func() {
 				if p.mgr.opts.OnTranslate != nil {
 					go p.mgr.opts.OnTranslate(p.ExportImage(true), "")
 				}
 			})
-			add("送入拼图工作台", "Alt+D", icons.Stitch, func() { p.mgr.openStitchForSelection(p) })
+			add(i18n.Tr("送入拼图工作台"), "Alt+D", icons.Stitch, func() { p.mgr.openStitchForSelection(p) })
 			if p.roiMode {
-				add("应用裁剪并压平标注", "", icons.Crop, func() {
+				add(i18n.Tr("应用裁剪并压平标注"), "", icons.Crop, func() {
 					if cropped := p.ExportImage(true); cropped != nil {
 						p.baseImg = cropped
 						p.doc = annotate.NewDocument()
@@ -2728,8 +2729,8 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 				})
 			}
 		} else if p.rec.Kind == KindText {
-			addCheck(p.rec.IgnoreFmt, "纯文本模式 (忽略格式)", "F", icons.Text, func() { p.rec.IgnoreFmt = !p.rec.IgnoreFmt; p.win.Invalidate() })
-			add("翻译文本", "", icons.Translate, func() {
+			addCheck(p.rec.IgnoreFmt, i18n.Tr("纯文本模式 (忽略格式)"), "F", icons.Text, func() { p.rec.IgnoreFmt = !p.rec.IgnoreFmt; p.win.Invalidate() })
+			add(i18n.Tr("翻译文本"), "", icons.Translate, func() {
 				if p.mgr.opts.OnTranslate != nil {
 					go p.mgr.opts.OnTranslate(nil, p.rec.TextBody)
 				}
@@ -2738,18 +2739,18 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 		sep()
 	}
 
-	addCheck(p.rec.Shadow, "窗口阴影", "W", icons.ShadowEffect, func() { p.handleKeyDown(host.Event{VK: 'W'}) })
-	addCheck(p.rec.TopMost, "窗口置顶", "T", icons.Topmost, func() { p.handleKeyDown(host.Event{VK: 'T'}) })
-	addCheck(p.rec.Locked, "锁定贴图", "L", icons.Lock, func() { p.handleKeyDown(host.Event{VK: 'L'}) })
-	addCheck(p.clickThrough, "鼠标穿透", "Ctrl+Shift+T", icons.Eye, func() { p.SetClickThrough(!p.clickThrough) })
+	addCheck(p.rec.Shadow, i18n.Tr("窗口阴影"), "W", icons.ShadowEffect, func() { p.handleKeyDown(host.Event{VK: 'W'}) })
+	addCheck(p.rec.TopMost, i18n.Tr("窗口置顶"), "T", icons.Topmost, func() { p.handleKeyDown(host.Event{VK: 'T'}) })
+	addCheck(p.rec.Locked, i18n.Tr("锁定贴图"), "L", icons.Lock, func() { p.handleKeyDown(host.Event{VK: 'L'}) })
+	addCheck(p.clickThrough, i18n.Tr("鼠标穿透"), "Ctrl+Shift+T", icons.Eye, func() { p.SetClickThrough(!p.clickThrough) })
 	if p.rec.Kind != KindWindow {
-		addCheck(p.roiMode, "缩略图视口模式", "R", icons.Crop, func() { p.SetThumbnailMode(!p.roiMode) })
+		addCheck(p.roiMode, i18n.Tr("缩略图视口模式"), "R", icons.Crop, func() { p.SetThumbnailMode(!p.roiMode) })
 	}
-	add("隐藏此贴图", "B", icons.EyeOff, func() { p.SetHidden(true) })
-	add("切换贴图分组...", "Ctrl+`", icons.PanelLeft, func() { p.mgr.ShowGroupSwitcherHUD() })
+	add(i18n.Tr("隐藏此贴图"), "B", icons.EyeOff, func() { p.SetHidden(true) })
+	add(i18n.Tr("切换贴图分组..."), "Ctrl+`", icons.PanelLeft, func() { p.mgr.ShowGroupSwitcherHUD() })
 	sep()
-	add("关闭贴图 (可恢复)", "Esc", icons.Close, func() { p.CloseToHistory() })
-	items = append(items, widget.MenuItem{Text: "永久销毁", Shortcut: "Ctrl+D", Icon: icons.Trash, Danger: true, OnClick: func() { p.Destroy() }})
+	add(i18n.Tr("关闭贴图 (可恢复)"), "Esc", icons.Close, func() { p.CloseToHistory() })
+	items = append(items, widget.MenuItem{Text: i18n.Tr("永久销毁"), Shortcut: "Ctrl+D", Icon: icons.Trash, Danger: true, OnClick: func() { p.Destroy() }})
 	return items
 }
 
@@ -2778,9 +2779,9 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		}
 		if !alive || minimized {
 			c.FillRect(c.Bounds(), pal.WindowBg)
-			msg := "源窗口已关闭\n此窗口贴图已失效"
+			msg := i18n.Tr("源窗口已关闭\n此窗口贴图已失效")
 			if alive && minimized {
-				msg = "源窗口已最小化\n还原源窗口后自动恢复"
+				msg = i18n.Tr("源窗口已最小化\n还原源窗口后自动恢复")
 			}
 			c.DrawText(msg, c.Bounds().Inset(12, 12), gfx.TextStyle{
 				Family: th.FontSans, Size: 13, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
@@ -2824,7 +2825,7 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		y := float32(10)
 		for i, fp := range p.rec.Files {
 			if y+26 > h-22 {
-				c.DrawText(fmt.Sprintf("...共 %d 个文件 (双击打开)", len(p.rec.Files)), gfx.Rect{X: 12, Y: h - 22, W: w - 24, H: 18}, gfx.TextStyle{
+				c.DrawText(i18n.Trf("...共 %d 个文件 (双击打开)", len(p.rec.Files)), gfx.Rect{X: 12, Y: h - 22, W: w - 24, H: 18}, gfx.TextStyle{
 					Family: th.FontSans, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
 				}, pal.Ink2)
 				break
@@ -2855,9 +2856,9 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 			topPad = 22
 			c.FillRect(gfx.Rect{X: 0, Y: 0, W: w, H: 22}, pal.Layer)
 			icons.Draw(c, icons.GripDots, gfx.Rect{X: 8, Y: 4, W: 14, H: 14}, pal.Ink3)
-			modeHint := "拖拽栏 · 文本可框选 (按 E 切换整窗拖拽)"
+			modeHint := i18n.Tr("拖拽栏 · 文本可框选 (按 E 切换整窗拖拽)")
 			if !p.textSelect {
-				modeHint = "整窗拖拽模式 (按 E 恢复文本选择)"
+				modeHint = i18n.Tr("整窗拖拽模式 (按 E 恢复文本选择)")
 			}
 			c.DrawText(modeHint, gfx.Rect{X: 26, Y: 0, W: w - 34, H: 22}, gfx.TextStyle{
 				Family: th.FontSans, Size: 10.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
@@ -2992,7 +2993,7 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		pw := min(148, max(44, w-8))
 		tr := gfx.Rect{X: (w - pw) * 0.5, Y: (h - 28) * 0.5, W: pw, H: 28}
 		c.FillRoundedRect(tr, 6, gfx.RGBA(249, 115, 22, 0.93))
-		c.DrawText("已锁定，右键解锁", tr.Inset(4, 0), gfx.TextStyle{
+		c.DrawText(i18n.Tr("已锁定，右键解锁"), tr.Inset(4, 0), gfx.TextStyle{
 			Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, gfx.Hex(0xFFFFFF, 1))
 		keepAnim = true
@@ -3107,7 +3108,7 @@ func (p *PinWindow) freezeLiveWindowToImage() {
 	wb := p.win.BoundsPx()
 	snap := p.liveMirror.snapshot(wb, p.liveBorderInsetPx())
 	if snap == nil || snap.Bounds().Empty() {
-		p.showHUD("源窗口不可用，无法冻结")
+		p.showHUD(i18n.Tr("源窗口不可用，无法冻结"))
 		return
 	}
 	if p.mgr != nil && p.mgr.store != nil {
@@ -3137,7 +3138,7 @@ func (p *PinWindow) freezeLiveWindowToImage() {
 	p.win.SetTheme(th.Dark, host.BackdropMica, th.Palette.WindowBg)
 	p.bmpDirty = true
 	p.win.Invalidate()
-	p.showHUD("已冻结为静态贴图")
+	p.showHUD(i18n.Tr("已冻结为静态贴图"))
 }
 
 func (p *PinWindow) currentDynamicFrameDelay() time.Duration {

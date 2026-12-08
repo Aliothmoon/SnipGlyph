@@ -1,6 +1,7 @@
 package floatball
 
 import (
+	"SnipGlyph/internal/i18n"
 	"image"
 	"path/filepath"
 	"strings"
@@ -33,19 +34,19 @@ type ToolButton struct {
 
 // Config controls all Floating Ball / Toolbar behaviors.
 type Config struct {
-	Enabled             bool         `json:"enabled"`
-	Mode                DisplayMode  `json:"mode"`
-	X                   int          `json:"x"`
-	Y                   int          `json:"y"`
-	IdleOpacity         float64      `json:"idle_opacity"` // 1.0, 0.8, 0.6 (default), 0.5, 0.2
-	IdleDelaySec        int          `json:"idle_delay_sec"`
-	EdgeTuck            bool         `json:"edge_tuck"`
-	HideInFullscreen    bool         `json:"hide_in_fullscreen"`     // Win default true
-	HideDuringCapture   bool         `json:"hide_during_capture"`    // Default true
-	IgnoreProcesses     []string     `json:"ignore_processes"`       // Wildcard `*` process patterns
-	HideUntilDate       string       `json:"hide_until_date"`        // YYYY-MM-DD ("今日不再显示", auto-restores next day!)
-	PermanentlyClosed   bool         `json:"permanently_closed"`
-	Buttons             []ToolButton `json:"buttons"`
+	Enabled           bool         `json:"enabled"`
+	Mode              DisplayMode  `json:"mode"`
+	X                 int          `json:"x"`
+	Y                 int          `json:"y"`
+	IdleOpacity       float64      `json:"idle_opacity"` // 1.0, 0.8, 0.6 (default), 0.5, 0.2
+	IdleDelaySec      int          `json:"idle_delay_sec"`
+	EdgeTuck          bool         `json:"edge_tuck"`
+	HideInFullscreen  bool         `json:"hide_in_fullscreen"`  // Win default true
+	HideDuringCapture bool         `json:"hide_during_capture"` // Default true
+	IgnoreProcesses   []string     `json:"ignore_processes"`    // Wildcard `*` process patterns
+	HideUntilDate     string       `json:"hide_until_date"`     // YYYY-MM-DD ("今日不再显示", auto-restores next day!)
+	PermanentlyClosed bool         `json:"permanently_closed"`
+	Buttons           []ToolButton `json:"buttons"`
 }
 
 // DefaultConfig returns Floating Ball defaults.
@@ -61,14 +62,14 @@ func DefaultConfig() Config {
 		HideInFullscreen:  true,
 		HideDuringCapture: true,
 		Buttons: []ToolButton{
-			{ID: "capture", Label: "截图", Visibility: VisAlwaysShow},
-			{ID: "pin", Label: "贴图", Visibility: VisAlwaysShow},
-			{ID: "longshot", Label: "长图", Visibility: VisAlwaysShow},
-			{ID: "record", Label: "录屏", Visibility: VisAlwaysShow},
-			{ID: "ocr", Label: "文字", Visibility: VisMoreTools},
-			{ID: "translate", Label: "翻译", Visibility: VisMoreTools},
-			{ID: "stitch", Label: "拼图", Visibility: VisMoreTools},
-			{ID: "workspace", Label: "工作台", Visibility: VisMoreTools},
+			{ID: "capture", Label: i18n.Tr("截图"), Visibility: VisAlwaysShow},
+			{ID: "pin", Label: i18n.Tr("贴图"), Visibility: VisAlwaysShow},
+			{ID: "longshot", Label: i18n.Tr("长图"), Visibility: VisAlwaysShow},
+			{ID: "record", Label: i18n.Tr("录屏"), Visibility: VisAlwaysShow},
+			{ID: "ocr", Label: i18n.Tr("文字"), Visibility: VisMoreTools},
+			{ID: "translate", Label: i18n.Tr("翻译"), Visibility: VisMoreTools},
+			{ID: "stitch", Label: i18n.Tr("拼图"), Visibility: VisMoreTools},
+			{ID: "workspace", Label: i18n.Tr("工作台"), Visibility: VisMoreTools},
 		},
 	}
 }

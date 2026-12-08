@@ -23,21 +23,22 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winclip"
 )
 
 // ManagerOptions wires callbacks from the Pin system to App/Workspace services.
 type ManagerOptions struct {
-	StorePath         string
-	MaxHistory        int
-	DefaultOpacity    float64
-	PassthroughOp     float64
-	ZoomStepPct       int
-	FineZoomStepPct   int
-	OpacityStepPct    int
-	RestoreByCreated  bool
-	RestoreOnStartup  bool
+	StorePath              string
+	MaxHistory             int
+	DefaultOpacity         float64
+	PassthroughOp          float64
+	ZoomStepPct            int
+	FineZoomStepPct        int
+	OpacityStepPct         int
+	RestoreByCreated       bool
+	RestoreOnStartup       bool
 	HideSourceOnWin        bool
 	UnpinnedShowsTaskbar   bool
 	AutoShrinkOversized    bool
@@ -45,14 +46,14 @@ type ManagerOptions struct {
 	Shortcuts              *bind.KeyTable
 	Gestures               *bind.GestureTable
 	GroupSortMode          string
-	OnOCR             func(img *image.NRGBA)
-	OnTranslate       func(img *image.NRGBA, text string)
-	OnTableOCR        func(img *image.NRGBA)
-	OnFormulaOCR      func(img *image.NRGBA)
-	OnDocOCR          func(img *image.NRGBA)
-	OnOpenStitch      func(imgs []*image.NRGBA)
-	OnOpenSave        func(img *image.NRGBA)
-	OnToast           func(msg string)
+	OnOCR                  func(img *image.NRGBA)
+	OnTranslate            func(img *image.NRGBA, text string)
+	OnTableOCR             func(img *image.NRGBA)
+	OnFormulaOCR           func(img *image.NRGBA)
+	OnDocOCR               func(img *image.NRGBA)
+	OnOpenStitch           func(imgs []*image.NRGBA)
+	OnOpenSave             func(img *image.NRGBA)
+	OnToast                func(msg string)
 }
 
 // Manager coordinates all live PinWindows, PinGroups, multi-selection, history restore,
@@ -168,7 +169,7 @@ func (m *Manager) PinFromClipboard(ctx context.Context) error {
 		return err
 	}
 	if len(rich.GIF) > 0 && strings.TrimSpace(rich.Text) == "" {
-		title := "GIF 动图"
+		title := i18n.Tr("GIF 动图")
 		if len(rich.Files) == 1 {
 			title = filepath.Base(rich.Files[0])
 		}
@@ -176,7 +177,7 @@ func (m *Manager) PinFromClipboard(ctx context.Context) error {
 	}
 	kind := AutoClassifyClipboard(rich.Text, rich.HTML, rich.Image, rich.Files)
 	if kind == "" {
-		return fmt.Errorf("剪贴板中没有可贴图的内容")
+		return i18n.Errorf("剪贴板中没有可贴图的内容")
 	}
 
 	switch kind {
@@ -188,7 +189,7 @@ func (m *Manager) PinFromClipboard(ctx context.Context) error {
 			}
 		}
 		if img == nil {
-			return fmt.Errorf("无法读取图像")
+			return i18n.Errorf("无法读取图像")
 		}
 		return m.PinImage(img, capture.Rect{}, nil)
 	case KindDynamic:
@@ -462,11 +463,11 @@ func (m *Manager) PinWindowRegion(srcHWND win.HWND, screenCrop capture.Rect) err
 // (for example, a background window minimized to tray in live-keep mode).
 func (m *Manager) PinLiveWindow(srcHWND win.HWND, title string) error {
 	if srcHWND == 0 || !isWindowAlive(srcHWND) {
-		return fmt.Errorf("目标窗口已关闭或不可用")
+		return i18n.Errorf("目标窗口已关闭或不可用")
 	}
 	var wr win.RECT
 	if !win.GetWindowRect(srcHWND, &wr) {
-		return fmt.Errorf("无法获取目标窗口尺寸")
+		return i18n.Errorf("无法获取目标窗口尺寸")
 	}
 	srcW := max(160, int(wr.Right-wr.Left))
 	srcH := max(120, int(wr.Bottom-wr.Top))
@@ -485,20 +486,20 @@ func (m *Manager) PinLiveWindow(srcHWND win.HWND, title string) error {
 	}
 	x, y := m.defaultPos(w, h, capture.Rect{})
 	rec := &PinRecord{
-		ID:          -time.Now().UnixNano(), // transient negative ID (not stored in SQLite)
-		GroupID:     m.ActiveGroupID(),
+		ID:        -time.Now().UnixNano(), // transient negative ID (not stored in SQLite)
+		GroupID:   m.ActiveGroupID(),
 		Kind:      KindWindow,
 		State:     StateOpen,
 		Title:     title,
 		X:         x,
-		Y:           y,
-		Width:       w,
-		Height:      h,
-		Zoom:        1.0,
-		Opacity:     m.opts.DefaultOpacity,
-		TopMost:     true,
-		Shadow:      true,
-		CreatedAt:   time.Now(),
+		Y:         y,
+		Width:     w,
+		Height:    h,
+		Zoom:      1.0,
+		Opacity:   m.opts.DefaultOpacity,
+		TopMost:   true,
+		Shadow:    true,
+		CreatedAt: time.Now(),
 	}
 	var spawnErr error
 	host.Do(func() {
@@ -525,7 +526,7 @@ func (m *Manager) PinSelectedExplorerFiles() error {
 		}
 	}
 	if len(paths) == 0 {
-		return fmt.Errorf("未检测到资源管理器选中的文件")
+		return i18n.Errorf("未检测到资源管理器选中的文件")
 	}
 	return m.PinPathsAuto(paths)
 }
@@ -562,7 +563,7 @@ func (m *Manager) RestoreLastClosed() bool {
 	return true
 }
 
-// SwitchGroup changes the active Pin Group (`Ctrl+\``), hiding old group pins and showing target group's unclosed pins.
+// SwitchGroup changes the active Pin Group (`Ctrl+\“), hiding old group pins and showing target group's unclosed pins.
 func (m *Manager) SwitchGroup(targetGroupID int64) error {
 	if targetGroupID == m.ActiveGroupID() {
 		return nil
@@ -593,7 +594,7 @@ func (m *Manager) SwitchGroup(targetGroupID int64) error {
 	return nil
 }
 
-// CycleNextGroup switches to the next Pin Group in list order (`Ctrl+\``).
+// CycleNextGroup switches to the next Pin Group in list order (`Ctrl+\“).
 func (m *Manager) CycleNextGroup() string {
 	groups, err := m.store.Groups(m.opts.GroupSortMode)
 	if err != nil || len(groups) <= 1 {
@@ -658,7 +659,6 @@ func (m *Manager) HideOrShowAll() {
 }
 
 // IsAllHidden reports whether pins are globally hidden.
-
 
 // HideOrShowExcept hides/restores all pins except keepIDs (`V` key or shake-hide-others).
 func (m *Manager) HideOrShowExcept(keepID int64) {
@@ -817,7 +817,7 @@ func (m *Manager) openStitchForSelection(primary *PinWindow) {
 	}
 }
 
-// ShowGroupSwitcherHUD opens a quick Fluent overlay listing all groups (`Ctrl+\``).
+// ShowGroupSwitcherHUD opens a quick Fluent overlay listing all groups (`Ctrl+\“).
 func (m *Manager) ShowGroupSwitcherHUD() {
 	groups, err := m.store.Groups(m.opts.GroupSortMode)
 	if err != nil || len(groups) == 0 {
@@ -832,7 +832,7 @@ func (m *Manager) ShowGroupSwitcherHUD() {
 		curID := m.ActiveGroupID()
 		var hud *host.Window
 		hud, _ = host.NewWindow(host.WindowConfig{
-			Title:       "切换贴图组",
+			Title:       i18n.Tr("切换贴图组"),
 			WidthDIP:    w,
 			HeightDIP:   h,
 			Frameless:   true,
@@ -861,7 +861,7 @@ func (m *Manager) ShowGroupSwitcherHUD() {
 				if !hud.Transparent() {
 					c.FillRect(c.Bounds(), pal.WindowBg)
 				}
-				c.DrawText("贴图分组 (点击切换)", gfx.Rect{X: 12, Y: 8, W: float32(w - 24), H: 24}, gfx.TextStyle{
+				c.DrawText(i18n.Tr("贴图分组 (点击切换)"), gfx.Rect{X: 12, Y: 8, W: float32(w - 24), H: 24}, gfx.TextStyle{
 					Family: curTh.FontSans, Size: 12.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter,
 				}, pal.Ink2)
 				y := float32(36)

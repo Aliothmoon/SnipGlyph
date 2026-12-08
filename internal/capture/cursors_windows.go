@@ -4,7 +4,7 @@ package capture
 
 import (
 	"context"
-	"fmt"
+
 	"sync"
 	"time"
 	"unsafe"
@@ -16,6 +16,7 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winapi"
 )
 
@@ -313,7 +314,7 @@ func ShowCountdown(ctx context.Context, sec float64) error {
 					pal := th.Palette
 					b := c.Bounds()
 					c.DrawFluentSurface(b, 8, pal.Flyout, pal.Accent, pal.Bevel, th.Dark)
-					txt := fmt.Sprintf("延时截图 %.1fs  (Esc / 点击取消)", rem)
+					txt := i18n.Trf("延时截图 %.1fs  (Esc / 点击取消)", rem)
 					c.DrawText(txt, b, gfx.TextStyle{Family: th.FontSans, Size: 12.5, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
 					return rem > 0
 				},

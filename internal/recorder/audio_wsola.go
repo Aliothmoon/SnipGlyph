@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"fmt"
+
+	"SnipGlyph/internal/i18n"
 	"io"
 	"math"
 	"os"
@@ -62,8 +63,8 @@ type AudioStreamMixer struct {
 	outFrames  int
 
 	// Sliding mixed source cache [cacheBase .. cacheBase + len(cacheStereo)/2)
-	cacheBase   int
-	cacheStereo []float32
+	cacheBase     int
+	cacheStereo   []float32
 	rawSysScratch []byte
 	rawMicScratch []byte
 
@@ -95,14 +96,14 @@ func OpenAudioStreamMixer(sysPath, micPath string, trimStartMs, trimEndMs int64,
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				closeAll()
-				return nil, fmt.Errorf("打开系统音轨失败: %w", err)
+				return nil, i18n.Errorf("打开系统音轨失败: %w", err)
 			}
 		} else {
 			fi, stErr := f.Stat()
 			if stErr != nil {
 				_ = f.Close()
 				closeAll()
-				return nil, fmt.Errorf("读取系统音轨信息失败: %w", stErr)
+				return nil, i18n.Errorf("读取系统音轨信息失败: %w", stErr)
 			}
 			if fi.Size() >= 4 {
 				sysF = f
@@ -118,14 +119,14 @@ func OpenAudioStreamMixer(sysPath, micPath string, trimStartMs, trimEndMs int64,
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				closeAll()
-				return nil, fmt.Errorf("打开麦克风音轨失败: %w", err)
+				return nil, i18n.Errorf("打开麦克风音轨失败: %w", err)
 			}
 		} else {
 			fi, stErr := f.Stat()
 			if stErr != nil {
 				_ = f.Close()
 				closeAll()
-				return nil, fmt.Errorf("读取麦克风音轨信息失败: %w", stErr)
+				return nil, i18n.Errorf("读取麦克风音轨信息失败: %w", stErr)
 			}
 			if fi.Size() >= 4 {
 				micF = f
@@ -263,7 +264,6 @@ func (m *AudioStreamMixer) HasAudio() bool {
 
 // OutputFrames returns the total number of stereo frames that will be emitted.
 
-
 // EmittedHns returns the output timestamp (in 100-ns Media Foundation units) reached so far.
 func (m *AudioStreamMixer) EmittedHns() int64 {
 	if m == nil {
@@ -333,7 +333,7 @@ func (m *AudioStreamMixer) ensureCache(relStart, needFrames int) {
 			buf := m.rawSysScratch[:avail]
 			n, err := m.sysR.ReadAt(buf, byteOff)
 			if err != nil && !errors.Is(err, io.EOF) && m.readErr == nil {
-				m.readErr = fmt.Errorf("读取系统音轨数据失败: %w", err)
+				m.readErr = i18n.Errorf("读取系统音轨数据失败: %w", err)
 			}
 			n &^= 3
 			g := float32(m.sysGain)
@@ -355,7 +355,7 @@ func (m *AudioStreamMixer) ensureCache(relStart, needFrames int) {
 			buf := m.rawMicScratch[:avail]
 			n, err := m.micR.ReadAt(buf, byteOff)
 			if err != nil && !errors.Is(err, io.EOF) && m.readErr == nil {
-				m.readErr = fmt.Errorf("读取麦克风音轨数据失败: %w", err)
+				m.readErr = i18n.Errorf("读取麦克风音轨数据失败: %w", err)
 			}
 			n &^= 3
 			g := float32(m.micGain)

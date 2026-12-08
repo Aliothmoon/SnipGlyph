@@ -29,15 +29,15 @@ const historyRowH = float32(66)
 type historyPage struct {
 	ws *Workspace
 
-	exportBt   widget.Button
-	clearBt    widget.Button
-	copySrcBt  widget.Button
-	copyResBt  widget.Button
-	openTrBt   widget.Button
-	openPopBt  widget.Button
-	delBt      widget.Button
-	srcView    *text.Editor
-	resView    *text.Editor
+	exportBt  widget.Button
+	clearBt   widget.Button
+	copySrcBt widget.Button
+	copyResBt widget.Button
+	openTrBt  widget.Button
+	openPopBt widget.Button
+	delBt     widget.Button
+	srcView   *text.Editor
+	resView   *text.Editor
 
 	scroller   motion.SmoothScroller
 	selBarY    motion.FloatTween
@@ -69,8 +69,8 @@ func newHistoryPage(ws *Workspace) *historyPage {
 	h.exportBt = widget.Button{
 		Kind:    widget.ButtonSubtle,
 		Icon:    icons.Save,
-		Text:    "导出",
-		Tooltip: "导出当前历史记录 (Markdown / JSON)",
+		Text:    i18n.Tr("导出"),
+		Tooltip: i18n.Tr("导出当前历史记录 (Markdown / JSON)"),
 		OnClick: h.exportCurrentEntries,
 	}
 
@@ -367,7 +367,7 @@ func (h *historyPage) statusSummary() (hint, count string, isErr bool) {
 	} else {
 		count = fmt.Sprintf(tr.HistoryTotalCount, h.total)
 	}
-	return "Enter 在翻译页打开 · Del 删除 · Ctrl+F 搜索", count, false
+	return i18n.Tr("Enter 在翻译页打开 · Del 删除 · Ctrl+F 搜索"), count, false
 }
 
 func (h *historyPage) layout(area gfx.Rect) {
@@ -726,9 +726,7 @@ func (h *historyPage) exportCurrentEntries() {
 	defaultName := fmt.Sprintf("snipglyph_history_%s.md", time.Now().Format("20060102_150405"))
 	go func() {
 		outPath, ok, err := save.ShowMediaSaveDialog(
-			hwnd, "", defaultName, "导出翻译与 OCR 历史", "md",
-			"Markdown 文档 (*.md)", "*.md",
-			"JSON 文件 (*.json)", "*.json",
+			hwnd, "", defaultName, i18n.Tr("导出翻译与 OCR 历史"), "md", i18n.Tr("Markdown 文档 (*.md)"), "*.md", i18n.Tr("JSON 文件 (*.json)"), "*.json",
 		)
 		if err != nil || !ok || strings.TrimSpace(outPath) == "" {
 			return
@@ -744,7 +742,7 @@ func (h *historyPage) exportCurrentEntries() {
 		}
 		host.Post(func() {
 			if err != nil {
-				h.statusErr = fmt.Sprintf("导出失败: %v", err)
+				h.statusErr = i18n.Trf("导出失败: %v", err)
 			} else {
 				h.statusErr = ""
 			}

@@ -15,6 +15,7 @@ import (
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winapi"
 )
 
@@ -56,21 +57,21 @@ type fbHit struct {
 func actionIconAndTip(id, fallbackLbl string) (icons.ID, string) {
 	switch id {
 	case "capture":
-		return icons.Camera, "区域截图"
+		return icons.Camera, i18n.Tr("区域截图")
 	case "pin":
-		return icons.Pin, "贴图剪贴板"
+		return icons.Pin, i18n.Tr("贴图剪贴板")
 	case "longshot":
-		return icons.LongShot, "滚动长截图"
+		return icons.LongShot, i18n.Tr("滚动长截图")
 	case "record":
-		return icons.RecordVideo, "区域录屏 / GIF"
+		return icons.RecordVideo, i18n.Tr("区域录屏 / GIF")
 	case "ocr":
-		return icons.OCR, "屏幕文字识别"
+		return icons.OCR, i18n.Tr("屏幕文字识别")
 	case "translate":
-		return icons.Translate, "截图翻译"
+		return icons.Translate, i18n.Tr("截图翻译")
 	case "stitch":
-		return icons.Stitch, "拼图工作台"
+		return icons.Stitch, i18n.Tr("拼图工作台")
 	case "workspace":
-		return icons.PanelLeft, "打开主工作台"
+		return icons.PanelLeft, i18n.Tr("打开主工作台")
 	default:
 		return icons.Sparkles, fallbackLbl
 	}
@@ -668,9 +669,9 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 	if w == nil {
 		return
 	}
-	modeLbl := "切换为常驻工具栏模式"
+	modeLbl := i18n.Tr("切换为常驻工具栏模式")
 	if cfg.Mode == ModeToolbar {
-		modeLbl = "切换为自动收缩悬浮球模式"
+		modeLbl = i18n.Tr("切换为自动收缩悬浮球模式")
 	}
 	items := []widget.MenuItem{
 		{Text: modeLbl, Icon: icons.PanelLeft, OnClick: func() {
@@ -688,7 +689,7 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 			}
 		}},
 		{Separator: true},
-		{Text: "今日不再显示 (次日自动恢复)", Icon: icons.EyeOff, OnClick: func() {
+		{Text: i18n.Tr("今日不再显示 (次日自动恢复)"), Icon: icons.EyeOff, OnClick: func() {
 			c.mu.Lock()
 			c.cfg.HideUntilDate = time.Now().Format("2006-01-02")
 			nc := c.cfg
@@ -698,7 +699,7 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 				c.cb.OnConfigChange(nc)
 			}
 		}},
-		{Text: "关闭悬浮球", Icon: icons.Close, Danger: true, OnClick: func() {
+		{Text: i18n.Tr("关闭悬浮球"), Icon: icons.Close, Danger: true, OnClick: func() {
 			c.mu.Lock()
 			c.cfg.PermanentlyClosed = true
 			c.cfg.Enabled = false
@@ -711,7 +712,7 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 		}},
 	}
 	if IsElevatedAdmin() {
-		items = append([]widget.MenuItem{{Text: "提示: 管理员模式下无法接收文件拖放 (UIPI)", Disabled: true}, {Separator: true}}, items...)
+		items = append([]widget.MenuItem{{Text: i18n.Tr("提示: 管理员模式下无法接收文件拖放 (UIPI)"), Disabled: true}, {Separator: true}}, items...)
 	}
 	b := w.BoundsPx()
 	sc := float32(w.DPI()) / 96.0
@@ -746,7 +747,7 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 
 	if !expanded {
 		// Sleek collapsed 44x44 capsule with crisp camera/capture brand icon
-		c.hits = append(c.hits, fbHit{id: "capture", label: "区域截图 (拖拽移动 · 右键菜单)", rect: gfx.Rect{W: w, H: h}})
+		c.hits = append(c.hits, fbHit{id: "capture", label: i18n.Tr("区域截图 (拖拽移动 · 右键菜单)"), rect: gfx.Rect{W: w, H: h}})
 		c.mu.Unlock()
 		cv.FillCircle(w*0.5, h*0.5, 15, pal.Accent)
 		icons.Draw(cv, icons.Camera, gfx.Rect{X: (w - 17) * 0.5, Y: (h - 17) * 0.5, W: 17, H: 17}, pal.OnAccent)
@@ -755,7 +756,7 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 
 	// Leading Drag Grip (⋮⋮)
 	gripR := gfx.Rect{X: 4, Y: 6, W: 16, H: h - 12}
-	c.hits = append(c.hits, fbHit{id: "grip", label: "拖拽移动悬浮栏 (右键菜单)", rect: gripR})
+	c.hits = append(c.hits, fbHit{id: "grip", label: i18n.Tr("拖拽移动悬浮栏 (右键菜单)"), rect: gripR})
 	icons.Draw(cv, icons.GripDots, gfx.Rect{X: 5, Y: (h - 14) * 0.5, W: 14, H: 14}, pal.Ink3)
 	cv.Line(22.5, 11, 22.5, h-11, pal.Stroke, 1, false)
 
@@ -779,7 +780,7 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 		cv.Line(x+1.5, 11, x+1.5, h-11, pal.Stroke, 1, false)
 		x += 5
 		mr := gfx.Rect{X: x, Y: 5, W: 28, H: h - 10}
-		c.hits = append(c.hits, fbHit{id: "more", label: "更多工具", rect: mr})
+		c.hits = append(c.hits, fbHit{id: "more", label: i18n.Tr("更多工具"), rect: mr})
 		if hot == "more" {
 			cv.FillRoundedRect(mr, 6, pal.HoverStrong)
 		}

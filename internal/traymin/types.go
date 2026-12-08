@@ -4,6 +4,7 @@
 package traymin
 
 import (
+	"SnipGlyph/internal/i18n"
 	"errors"
 	"image"
 	"strings"
@@ -34,9 +35,9 @@ const (
 
 func (m HideMode) Label() string {
 	if m == ModeLiveKeep {
-		return "实时预览保活"
+		return i18n.Tr("实时预览保活")
 	}
-	return "经典隐藏"
+	return i18n.Tr("经典隐藏")
 }
 
 // WindowInfo is an immutable snapshot of one currently minimized-to-tray window for UI display.
@@ -87,15 +88,15 @@ func (p persistedWindow) tabWasDeleted() bool {
 }
 
 var protectedShellClasses = map[string]bool{
-	"progman":                        true,
-	"workerw":                        true,
-	"shell_traywnd":                  true,
-	"shell_secondarytraywnd":         true,
-	"notifyiconoverflowwindow":       true,
-	"dv2controlhost":                 true,
-	"tasklistthumbnailwnd":           true,
-	"multitaskingviewframe":          true,
-	"xamlexplorerhostislandwindow":   true,
+	"progman":                                true,
+	"workerw":                                true,
+	"shell_traywnd":                          true,
+	"shell_secondarytraywnd":                 true,
+	"notifyiconoverflowwindow":               true,
+	"dv2controlhost":                         true,
+	"tasklistthumbnailwnd":                   true,
+	"multitaskingviewframe":                  true,
+	"xamlexplorerhostislandwindow":           true,
 	"windows.ui.input.inputsite.windowclass": true,
 }
 
@@ -161,7 +162,7 @@ func formatTrayTooltip(title, procName string) string {
 	if procName != "" && !strings.Contains(strings.ToLower(s), strings.ToLower(strings.TrimSuffix(procName, ".exe"))) {
 		s = s + " (" + procName + ")"
 	}
-	s += " · 单击还原"
+	s += i18n.Tr(" · 单击还原")
 	runes := []rune(s)
 	if len(runes) > 120 {
 		s = string(runes[:119]) + "…"

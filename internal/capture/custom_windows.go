@@ -15,6 +15,7 @@ import (
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/save"
 )
 
@@ -39,20 +40,24 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 	}
 
 	presetNames := make([]string, 0, len(presets)+1)
-	presetNames = append(presetNames, "自定义参数")
+	presetNames = append(presetNames, i18n.Tr("自定义参数"))
 	for _, p := range presets {
-		presetNames = append(presetNames, fmt.Sprintf("%s (%d×%d)", p.Title, p.Width, p.Height))
+		presetNames = append(presetNames, fmt.Sprintf("%s (%d×%d)", i18n.Tr(p.Title), p.Width, p.Height))
+	}
+	locDelays := make([]string, len(delayLabels))
+	for i, s := range delayLabels {
+		locDelays[i] = i18n.Tr(s)
 	}
 
-	tb := widget.NewTitleBar("自定义截图与延时截图", icons.Camera)
+	tb := widget.NewTitleBar(i18n.Tr("自定义截图与延时截图"), icons.Camera)
 	ddPreset := widget.NewDropdown(presetNames, 0)
-	ddDelay := widget.NewDropdown(delayLabels, 0)
+	ddDelay := widget.NewDropdown(locDelays, 0)
 	togSize := widget.NewToggle(true)
 	togPos := widget.NewToggle(false)
 	togAspect := widget.NewToggle(false)
 
-	edW := text.New(text.Config{Placeholder: "宽"})
-	edH := text.New(text.Config{Placeholder: "高"})
+	edW := text.New(text.Config{Placeholder: i18n.Tr("宽")})
+	edH := text.New(text.Config{Placeholder: i18n.Tr("高")})
 	edX := text.New(text.Config{Placeholder: "X"})
 	edY := text.New(text.Config{Placeholder: "Y"})
 	edW.SetText("1080")
@@ -71,11 +76,11 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 		}
 	}
 
-	btnLast := widget.Button{Kind: widget.ButtonStandard, Text: "上次截图区域", Tooltip: "填入上次截图的尺寸与位置"}
-	btnSwap := widget.Button{Kind: widget.ButtonStandard, Text: "交换宽高", Tooltip: "互换宽度与高度"}
-	btnAddPreset := widget.Button{Kind: widget.ButtonSubtle, Text: "+ 存为预设", Tooltip: "保存当前参数为尺寸预设"}
-	btnCancel := widget.Button{Kind: widget.ButtonStandard, Text: "取消", Tooltip: "关闭对话框  [Esc]"}
-	btnStart := widget.Button{Kind: widget.ButtonPrimary, Text: "开始截图", Tooltip: "立即或按延时开始截图  [Enter]"}
+	btnLast := widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("上次截图区域"), Tooltip: i18n.Tr("填入上次截图的尺寸与位置")}
+	btnSwap := widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("交换宽高"), Tooltip: i18n.Tr("互换宽度与高度")}
+	btnAddPreset := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("+ 存为预设"), Tooltip: i18n.Tr("保存当前参数为尺寸预设")}
+	btnCancel := widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("取消"), Tooltip: i18n.Tr("关闭对话框  [Esc]")}
+	btnStart := widget.Button{Kind: widget.ButtonPrimary, Text: i18n.Tr("开始截图"), Tooltip: i18n.Tr("立即或按延时开始截图  [Enter]")}
 
 	var win *host.Window
 	var tip widget.Tooltip
@@ -153,7 +158,7 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 			return
 		}
 		np := save.SizePreset{
-			Title:      fmt.Sprintf("自定义 %d×%d", w, h),
+			Title:      i18n.Trf("自定义 %d×%d", w, h),
 			HasSize:    togSize.Checked,
 			Width:      w,
 			Height:     h,
@@ -261,7 +266,7 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:       "自定义截图与延时截图",
+		Title:       i18n.Tr("自定义截图与延时截图"),
 		WidthDIP:    440,
 		HeightDIP:   336,
 		Frameless:   true,
@@ -460,12 +465,12 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 			if !togPos.Checked {
 				posCol = pal.Ink3
 			}
-			drawLbl("固定尺寸", pad+48, togSize.Bounds.Y-4, 68, pal.Ink)
+			drawLbl(i18n.Tr("固定尺寸"), pad+48, togSize.Bounds.Y-4, 68, pal.Ink)
 			drawLbl("×", edW.Bounds().Right()+4, edW.Bounds().Y+2, 14, szCol)
-			drawLbl("锁定纵横比", pad+48, togAspect.Bounds.Y-4, 90, szCol)
-			drawLbl("固定位置", pad+48, togPos.Bounds.Y-4, 68, pal.Ink)
+			drawLbl(i18n.Tr("锁定纵横比"), pad+48, togAspect.Bounds.Y-4, 90, szCol)
+			drawLbl(i18n.Tr("固定位置"), pad+48, togPos.Bounds.Y-4, 68, pal.Ink)
 			drawLbl(",", edX.Bounds().Right()+5, edX.Bounds().Y+2, 12, posCol)
-			drawLbl("截图延迟", pad, ddDelay.Bounds.Y+2, 100, pal.Ink)
+			drawLbl(i18n.Tr("截图延迟"), pad, ddDelay.Bounds.Y+2, 100, pal.Ink)
 
 			for _, tg := range []*widget.Toggle{togSize, togPos, togAspect} {
 				if tg.Draw(c, curTh, now) {

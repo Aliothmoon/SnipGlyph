@@ -47,9 +47,9 @@ type settingsPage struct {
 	scroller   motion.SmoothScroller
 
 	// General controls
-	langCodes []i18n.Lang
-	langDD    *widget.Dropdown
-	autoTog   *widget.Toggle
+	langCodes   []i18n.Lang
+	langDD      *widget.Dropdown
+	autoTog     *widget.Toggle
 	histTog     *widget.Toggle
 	clipTog     *widget.Toggle
 	clipLimitEd *text.Editor
@@ -125,10 +125,10 @@ type settingsPage struct {
 	impConfBt   widget.Button
 
 	// Action bar
-	saveBt     widget.Button
-	resetBt    widget.Button
-	statusText string
-	statusErr  bool
+	saveBt            widget.Button
+	resetBt           widget.Button
+	statusText        string
+	statusErr         bool
 	statusOK          bool
 	dirty             bool
 	previewed         bool
@@ -155,9 +155,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		tr.SettingsGeneral,
 		tr.SettingsAppearance,
 		tr.SettingsHotkeys,
-		tr.SettingsTranslate,
-		"截图与贴图",
-		"AI 与迁移",
+		tr.SettingsTranslate, i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"),
 	}, 0, th)
 	p.subTabs.OnSelect = func(int) {
 		p.closeAllDropdowns()
@@ -225,12 +223,12 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		{tr.ActionSelectionTranslate, func(h *config.Hotkeys) *string { return &h.SelectionTranslate }},
 		{tr.ActionInputTranslate, func(h *config.Hotkeys) *string { return &h.InputTranslate }},
 		{tr.ActionClipboardHistory, func(h *config.Hotkeys) *string { return &h.ClipboardHistory }},
-		{"区域截图", func(h *config.Hotkeys) *string { return &h.InteractiveCapture }},
-		{"自定义截图", func(h *config.Hotkeys) *string { return &h.CustomCapture }},
-		{"截图并直接复制", func(h *config.Hotkeys) *string { return &h.CaptureAndCopy }},
-		{"贴图 (剪贴板)", func(h *config.Hotkeys) *string { return &h.PinClipboard }},
-		{"恢复最近关闭贴图", func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }},
-		{"切换贴图分组", func(h *config.Hotkeys) *string { return &h.SwitchPinGroup }},
+		{i18n.Tr("区域截图"), func(h *config.Hotkeys) *string { return &h.InteractiveCapture }},
+		{i18n.Tr("自定义截图"), func(h *config.Hotkeys) *string { return &h.CustomCapture }},
+		{i18n.Tr("截图并直接复制"), func(h *config.Hotkeys) *string { return &h.CaptureAndCopy }},
+		{i18n.Tr("贴图 (剪贴板)"), func(h *config.Hotkeys) *string { return &h.PinClipboard }},
+		{i18n.Tr("恢复最近关闭贴图"), func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }},
+		{i18n.Tr("切换贴图分组"), func(h *config.Hotkeys) *string { return &h.SwitchPinGroup }},
 		{tr.ActionMinimizeToTray, func(h *config.Hotkeys) *string { return &h.MinimizeToTray }},
 		{tr.ActionRestoreAllTray, func(h *config.Hotkeys) *string { return &h.RestoreAllTrayWindows }},
 	}
@@ -351,19 +349,19 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.gamePauseTog = widget.NewToggle(true)
 	p.gamePauseTog.OnChange = func(bool) { markDirty() }
 	p.saveFmtModes = []string{"png", "jpg", "webp", "bmp", "tiff"}
-	p.saveFmtDD = widget.NewDropdown([]string{"PNG (无损)", "JPG", "WebP", "BMP", "TIFF"}, 0)
+	p.saveFmtDD = widget.NewDropdown([]string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}, 0)
 	p.saveFmtDD.OnChange = func(int) { markDirty() }
 	p.recFpsVals = []int{16, 24, 30, 60}
 	p.recFpsDD = widget.NewDropdown([]string{"16 FPS", "24 FPS", "30 FPS", "60 FPS"}, 1)
 	p.recFpsDD.OnChange = func(int) { markDirty() }
 	p.recQualModes = []string{"light", "standard", "original"}
-	p.recQualDD = widget.NewDropdown([]string{"轻量", "标准", "原画"}, 1)
+	p.recQualDD = widget.NewDropdown([]string{i18n.Tr("轻量"), i18n.Tr("标准"), i18n.Tr("原画")}, 1)
 	p.recQualDD.OnChange = func(int) { markDirty() }
 	p.lsEntryModes = []string{"vertical", "horizontal", "manual"}
-	p.lsEntryDD = widget.NewDropdown([]string{"纵向滚动", "横向滚动", "手动拼接"}, 0)
+	p.lsEntryDD = widget.NewDropdown([]string{i18n.Tr("纵向滚动"), i18n.Tr("横向滚动"), i18n.Tr("手动拼接")}, 0)
 	p.lsEntryDD.OnChange = func(int) { markDirty() }
 	p.pinOrderModes = []string{"closed", "created"}
-	p.pinOrderDD = widget.NewDropdown([]string{"按最近关闭", "按创建时间"}, 0)
+	p.pinOrderDD = widget.NewDropdown([]string{i18n.Tr("按最近关闭"), i18n.Tr("按创建时间")}, 0)
 	p.pinOrderDD.OnChange = func(int) { markDirty() }
 	p.ignoreProcEd = text.New(text.Config{
 		Placeholder: "keepass.exe, 1password.exe",
@@ -383,19 +381,19 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 			_ = ws.opts.OnExplorerMenu(on)
 		}
 	}
-	p.hwTestBt = widget.Button{Kind: widget.ButtonStandard, Text: "测试 GPU 录屏加速", OnClick: func() {
+	p.hwTestBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("测试 GPU 录屏加速"), OnClick: func() {
 		if ws.opts.OnTestHWAccel == nil {
 			return
 		}
-		p.hwTestMsg = "测试中..."
+		p.hwTestMsg = i18n.Tr("测试中...")
 		ws.invalidate()
 		go func() {
 			err := ws.opts.OnTestHWAccel()
 			Post(func() {
 				if err == nil {
-					p.hwTestMsg = "GPU 硬件加速可用"
+					p.hwTestMsg = i18n.Tr("GPU 硬件加速可用")
 				} else {
-					p.hwTestMsg = "将自动回退软件编码"
+					p.hwTestMsg = i18n.Tr("将自动回退软件编码")
 				}
 				ws.invalidate()
 			})
@@ -404,14 +402,14 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 
 	// Sub-tab 5: AI Providers & .sgconf Export/Import
 	p.aiProvModes = []string{"openai", "baidu", "youdao"}
-	p.aiProvDD = widget.NewDropdown([]string{"OpenAI 兼容接口", "百度翻译", "有道智云"}, 0)
+	p.aiProvDD = widget.NewDropdown([]string{i18n.Tr("OpenAI 兼容接口"), i18n.Tr("百度翻译"), i18n.Tr("有道智云")}, 0)
 	p.aiProvDD.OnChange = func(int) { markDirty() }
 	p.aiBaseURL = text.New(text.Config{Placeholder: "https://api.openai.com/v1", OnChange: func(string) { markDirty() }})
 	p.aiModel = text.New(text.Config{Placeholder: "gpt-4o-mini", OnChange: func(string) { markDirty() }})
-	p.aiKey = text.New(text.Config{Placeholder: "API Key（本地服务可留空）", Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
-	p.aiAppID = text.New(text.Config{Placeholder: "应用 App ID（有道智云 / 百度）", OnChange: func(string) { markDirty() }})
-	p.aiAppSecret = text.New(text.Config{Placeholder: "应用密钥 App Secret", Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
-	p.expConfBt = widget.Button{Kind: widget.ButtonStandard, Text: "导出 .sgconf", OnClick: func() {
+	p.aiKey = text.New(text.Config{Placeholder: i18n.Tr("API Key（本地服务可留空）"), Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
+	p.aiAppID = text.New(text.Config{Placeholder: i18n.Tr("应用 App ID（有道智云 / 百度）"), OnChange: func(string) { markDirty() }})
+	p.aiAppSecret = text.New(text.Config{Placeholder: i18n.Tr("应用密钥 App Secret"), Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
+	p.expConfBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("导出 .sgconf"), OnClick: func() {
 		cfg, err := p.collect()
 		if err != nil {
 			return
@@ -419,19 +417,19 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		if data, err := config.ExportSparseConfig(cfg); err == nil {
 			if path, ok, _ := save.ShowClassicSaveDialog("", "snipglyph.sgconf"); ok {
 				_ = os.WriteFile(path, data, 0o644)
-				p.statusText = "配置已导出"
+				p.statusText = i18n.Tr("配置已导出")
 				p.statusOK = true
 				ws.invalidate()
 			}
 		}
 	}}
-	p.impConfBt = widget.Button{Kind: widget.ButtonStandard, Text: "导入 .sgconf", OnClick: func() {
-		if path, ok, _ := save.ShowOpenFileDialog("", "导入 .sgconf 配置", "SnipGlyph 配置文件 (*.sgconf;*.json)", "*.sgconf;*.json"); ok {
+	p.impConfBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("导入 .sgconf"), OnClick: func() {
+		if path, ok, _ := save.ShowOpenFileDialog("", i18n.Tr("导入 .sgconf 配置"), i18n.Tr("SnipGlyph 配置文件 (*.sgconf;*.json)"), "*.sgconf;*.json"); ok {
 			if raw, err := os.ReadFile(path); err == nil {
 				if merged, err := config.ImportSparseConfig(p.currentConfig(), raw); err == nil && ws.opts.SaveSettings != nil {
 					_, _ = ws.opts.SaveSettings(merged, p.autoTog.Checked)
 					p.reloadFromConfig()
-					p.statusText = "配置已导入并生效"
+					p.statusText = i18n.Tr("配置已导入并生效")
 					p.statusOK = true
 					ws.invalidate()
 				}
@@ -551,9 +549,7 @@ func (p *settingsPage) reloadLabels() {
 		tr.SettingsGeneral,
 		tr.SettingsAppearance,
 		tr.SettingsHotkeys,
-		tr.SettingsTranslate,
-		"截图与贴图",
-		"AI 与迁移",
+		tr.SettingsTranslate, i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"),
 	}, p.subTabs.Active, th)
 
 	p.langDD.Items = []string{tr.LangAuto, tr.LangZhCN, tr.LangEn}
@@ -575,14 +571,7 @@ func (p *settingsPage) reloadLabels() {
 		tr.ActionScreenshotTranslate,
 		tr.ActionSelectionTranslate,
 		tr.ActionInputTranslate,
-		tr.ActionClipboardHistory,
-		"区域截图",
-		"自定义截图",
-		"截图并直接复制",
-		"贴图 (剪贴板)",
-		"恢复最近关闭贴图",
-		"切换贴图分组",
-		tr.ActionMinimizeToTray,
+		tr.ActionClipboardHistory, i18n.Tr("区域截图"), i18n.Tr("自定义截图"), i18n.Tr("截图并直接复制"), i18n.Tr("贴图 (剪贴板)"), i18n.Tr("恢复最近关闭贴图"), i18n.Tr("切换贴图分组"), tr.ActionMinimizeToTray,
 		tr.ActionRestoreAllTray,
 	}
 	for i := range p.hotkeys {
@@ -1218,8 +1207,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			c.FillRoundedRect(banR, theme.RadiusCard, pal.Danger.WithAlpha(0.12))
 			c.StrokeRoundedRect(banR, theme.RadiusCard, pal.Danger.WithAlpha(0.45), 1)
 			icons.Draw(c, icons.Warning, gfx.Rect{X: banR.X + 12, Y: banR.Y + 10, W: 16, H: 16}, pal.Danger)
-			c.DrawText(fmt.Sprintf("检测到 %d 项快捷键冲突或被其他程序占用，请点击对应项更换", warnCount),
-				gfx.Rect{X: banR.X + 34, Y: banR.Y, W: max(80, banR.W-46), H: banR.H},
+			c.DrawText(i18n.Trf("检测到 %d 项快捷键冲突或被其他程序占用，请点击对应项更换", warnCount), gfx.Rect{X: banR.X + 34, Y: banR.Y, W: max(80, banR.W-46), H: banR.H},
 				gfx.TextStyle{Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true},
 				pal.Danger)
 			y += 44
@@ -1300,23 +1288,23 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			title, desc string
 			tog         *widget.Toggle
 		}{
-			{"自动识别窗口与控件", "截图时自动高亮鼠标指向的窗口或控件", p.uiaTog},
-			{"截图默认包含鼠标光标", "开启后在截图结果中保留鼠标指针", p.incCurTog},
-			{"标注限制在选区内", "关闭后点击选区外可自动扩展截图范围", p.clampAnnTog},
-			{"记住上次使用的标注工具", "下次截图时默认选中上次使用的标注工具", p.remToolTog},
-			{"禁用滚轮调整画笔粗细", "防止标注时误滚滑轮改变线宽或字号", p.noWheelSzTog},
-			{"启动时恢复未关闭的贴图", "自动重新打开上次退出时保留在屏幕上的贴图", p.pinRestTog},
-			{"取消置顶的贴图显示在任务栏", "便于通过任务栏或 Alt+Tab 切换贴图窗口", p.pinTaskTog},
-			{"超大贴图自动缩放适配屏幕", "图片超出当前屏幕 85% 时自动按比例缩小展示", p.autoShrinkTog},
-			{"长截图往回滚动时自动裁剪", "向上回滚时自动去除多余拼接部分", p.lsTrimTog},
-			{"录屏采集系统声音", "通过 WASAPI 环回录制电脑播放的声音", p.recSysAudTog},
-			{"录屏采集麦克风", "同时录制默认麦克风语音输入", p.recMicTog},
-			{"显示桌面悬浮球", "停靠在屏幕边缘，可快速截图或拖入文件贴图", p.fbTog},
-			{"启用全局鼠标手势", "按住 Win 键拖拽鼠标即可快捷贴图、复制或识字", p.gmTog},
-			{"小键盘按键与主键盘通用", "数字小键盘 0-9 和 +/- 等效主键盘快捷键", p.mixNumTog},
-			{"全屏应用或游戏中暂停快捷键与手势", "防止全屏运行游戏或演示时误触", p.gamePauseTog},
-			{"使用 PrintScreen 键截图", "接管系统默认截图键", p.prtscTog},
-			{"添加到文件资源管理器右键菜单", "右键图片或文件即可安全贴到屏幕", p.expMenuTog},
+			{i18n.Tr("自动识别窗口与控件"), i18n.Tr("截图时自动高亮鼠标指向的窗口或控件"), p.uiaTog},
+			{i18n.Tr("截图默认包含鼠标光标"), i18n.Tr("开启后在截图结果中保留鼠标指针"), p.incCurTog},
+			{i18n.Tr("标注限制在选区内"), i18n.Tr("关闭后点击选区外可自动扩展截图范围"), p.clampAnnTog},
+			{i18n.Tr("记住上次使用的标注工具"), i18n.Tr("下次截图时默认选中上次使用的标注工具"), p.remToolTog},
+			{i18n.Tr("禁用滚轮调整画笔粗细"), i18n.Tr("防止标注时误滚滑轮改变线宽或字号"), p.noWheelSzTog},
+			{i18n.Tr("启动时恢复未关闭的贴图"), i18n.Tr("自动重新打开上次退出时保留在屏幕上的贴图"), p.pinRestTog},
+			{i18n.Tr("取消置顶的贴图显示在任务栏"), i18n.Tr("便于通过任务栏或 Alt+Tab 切换贴图窗口"), p.pinTaskTog},
+			{i18n.Tr("超大贴图自动缩放适配屏幕"), i18n.Tr("图片超出当前屏幕 85% 时自动按比例缩小展示"), p.autoShrinkTog},
+			{i18n.Tr("长截图往回滚动时自动裁剪"), i18n.Tr("向上回滚时自动去除多余拼接部分"), p.lsTrimTog},
+			{i18n.Tr("录屏采集系统声音"), i18n.Tr("通过 WASAPI 环回录制电脑播放的声音"), p.recSysAudTog},
+			{i18n.Tr("录屏采集麦克风"), i18n.Tr("同时录制默认麦克风语音输入"), p.recMicTog},
+			{i18n.Tr("显示桌面悬浮球"), i18n.Tr("停靠在屏幕边缘，可快速截图或拖入文件贴图"), p.fbTog},
+			{i18n.Tr("启用全局鼠标手势"), i18n.Tr("按住 Win 键拖拽鼠标即可快捷贴图、复制或识字"), p.gmTog},
+			{i18n.Tr("小键盘按键与主键盘通用"), i18n.Tr("数字小键盘 0-9 和 +/- 等效主键盘快捷键"), p.mixNumTog},
+			{i18n.Tr("全屏应用或游戏中暂停快捷键与手势"), i18n.Tr("防止全屏运行游戏或演示时误触"), p.gamePauseTog},
+			{i18n.Tr("使用 PrintScreen 键截图"), i18n.Tr("接管系统默认截图键"), p.prtscTog},
+			{i18n.Tr("添加到文件资源管理器右键菜单"), i18n.Tr("右键图片或文件即可安全贴到屏幕"), p.expMenuTog},
 		}
 		for _, rw := range rows {
 			drawSettingRow(y, 50, rw.title, rw.desc, 74)
@@ -1329,11 +1317,11 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			title, desc string
 			dd          *widget.Dropdown
 		}{
-			{"默认保存图像格式", "用于快速保存与另存为默认格式", p.saveFmtDD},
-			{"录屏帧率", "高帧率更流畅，文件体积相应增大", p.recFpsDD},
-			{"录屏画质", "控制 MP4 导出码率与清晰度", p.recQualDD},
-			{"长截图入口方向", "进入长截图时的默认滚动拼接模式", p.lsEntryDD},
-			{"贴图恢复顺序", "按 Ctrl+3 恢复已关闭贴图时的弹出顺序", p.pinOrderDD},
+			{i18n.Tr("默认保存图像格式"), i18n.Tr("用于快速保存与另存为默认格式"), p.saveFmtDD},
+			{i18n.Tr("录屏帧率"), i18n.Tr("高帧率更流畅，文件体积相应增大"), p.recFpsDD},
+			{i18n.Tr("录屏画质"), i18n.Tr("控制 MP4 导出码率与清晰度"), p.recQualDD},
+			{i18n.Tr("长截图入口方向"), i18n.Tr("进入长截图时的默认滚动拼接模式"), p.lsEntryDD},
+			{i18n.Tr("贴图恢复顺序"), i18n.Tr("按 Ctrl+3 恢复已关闭贴图时的弹出顺序"), p.pinOrderDD},
 		}
 		for _, rw := range ddRows {
 			drawSettingRow(y, 52, rw.title, rw.desc, 206)
@@ -1342,7 +1330,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			}
 			y += 58
 		}
-		drawSettingRow(y, 54, "进程忽略名单", "逗号分隔进程名（不记录这些程序的剪贴板并忽略全局手势）", 268)
+		drawSettingRow(y, 54, i18n.Tr("进程忽略名单"), i18n.Tr("逗号分隔进程名（不记录这些程序的剪贴板并忽略全局手势）"), 268)
 		if p.ignoreProcEd.Draw(c, th, now) {
 			keep = true
 		}
@@ -1353,7 +1341,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		conflicts := p.shortcutConflicts
 		summary := p.hwTestMsg
 		if len(conflicts) > 0 {
-			cMsg := fmt.Sprintf("检测到 %d 项快捷键冲突", len(conflicts))
+			cMsg := i18n.Trf("检测到 %d 项快捷键冲突", len(conflicts))
 			if summary != "" {
 				summary += " · " + cMsg
 			} else {
@@ -1366,7 +1354,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		}
 
 	case 5: // Pluggable AI Providers & .sgconf Migration
-		drawSettingRow(y, 54, "AI 识别与翻译服务", "用于表格、公式、文档识别、图片翻译及流式翻译", 240)
+		drawSettingRow(y, 54, i18n.Tr("AI 识别与翻译服务"), i18n.Tr("用于表格、公式、文档识别、图片翻译及流式翻译"), 240)
 		if p.aiProvDD.Draw(c, th, now) {
 			keep = true
 		}
@@ -1409,8 +1397,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			keep = true
 		}
 		nd := p.nonDefaultCount
-		c.DrawText(fmt.Sprintf("已修改 %d 项设置（导出不包含密钥）", nd),
-			gfx.Rect{X: p.impConfBt.Bounds.Right() + 12, Y: y + 12, W: max(80, w-316), H: 32},
+		c.DrawText(i18n.Trf("已修改 %d 项设置（导出不包含密钥）", nd), gfx.Rect{X: p.impConfBt.Bounds.Right() + 12, Y: y + 12, W: max(80, w-316), H: 32},
 			gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
 	}
 
@@ -1464,9 +1451,9 @@ func (p *settingsPage) computeHotkeyWarnings() ([]string, int) {
 		key := strings.ToUpper(v)
 		if prev, dup := firstIdx[key]; dup {
 			if warns[prev] == "" {
-				warns[prev] = fmt.Sprintf("与「%s」快捷键冲突", hk.label)
+				warns[prev] = i18n.Trf("与「%s」快捷键冲突", hk.label)
 			}
-			warns[i] = fmt.Sprintf("与「%s」快捷键冲突", p.hotkeys[prev].label)
+			warns[i] = i18n.Trf("与「%s」快捷键冲突", p.hotkeys[prev].label)
 			continue
 		}
 		firstIdx[key] = i

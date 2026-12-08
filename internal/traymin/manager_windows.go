@@ -23,6 +23,7 @@ import (
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winapi"
 )
 
@@ -471,7 +472,7 @@ func (m *Manager) minimizeHWNDOnUI(rawHWND uintptr) error {
 		title = procName
 	}
 	if title == "" {
-		title = fmt.Sprintf("窗口 0x%X", hwnd)
+		title = i18n.Trf("窗口 0x%X", hwnd)
 	}
 
 	hicon, ownedIcon := extractWindowIcon(hwnd, pid, className)
@@ -876,22 +877,22 @@ func (m *Manager) onTrayMsg(_, _, lp uintptr) uintptr {
 		}
 		info := found.info
 		items := []widget.MenuItem{
-			{Text: "还原此窗口", Icon: icons.Restore, Primary: true, OnClick: func() { m.Restore(info.ID) }},
+			{Text: i18n.Tr("还原此窗口"), Icon: icons.Restore, Primary: true, OnClick: func() { m.Restore(info.ID) }},
 		}
 		if m.opts.OnOpenPage != nil {
 			items = append(items, widget.MenuItem{
-				Text: "在工作区预览", Icon: icons.Eye, OnClick: func() { m.opts.OnOpenPage(info.ID) },
+				Text: i18n.Tr("在工作区预览"), Icon: icons.Eye, OnClick: func() { m.opts.OnOpenPage(info.ID) },
 			})
 		}
 		if info.Mode == ModeLiveKeep && m.opts.OnPinLive != nil {
 			items = append(items, widget.MenuItem{
-				Text: "实时画中画监控", Icon: icons.WindowPin, OnClick: func() { m.opts.OnPinLive(info.HWND, info.Title) },
+				Text: i18n.Tr("实时画中画监控"), Icon: icons.WindowPin, OnClick: func() { m.opts.OnPinLive(info.HWND, info.Title) },
 			})
 		}
 		items = append(items,
 			widget.MenuItem{Separator: true},
-			widget.MenuItem{Text: fmt.Sprintf("还原全部窗口 (%d)", total), Icon: icons.Refresh, OnClick: func() { m.RestoreAll() }},
-			widget.MenuItem{Text: "关闭此窗口", Icon: icons.Close, Danger: true, OnClick: func() { m.CloseWindow(info.ID) }},
+			widget.MenuItem{Text: i18n.Trf("还原全部窗口 (%d)", total), Icon: icons.Refresh, OnClick: func() { m.RestoreAll() }},
+			widget.MenuItem{Text: i18n.Tr("关闭此窗口"), Icon: icons.Close, Danger: true, OnClick: func() { m.CloseWindow(info.ID) }},
 		)
 		_ = widget.ShowPopupMenu(host.CursorPos(), items, nil)
 	}

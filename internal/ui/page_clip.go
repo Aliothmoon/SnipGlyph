@@ -54,24 +54,24 @@ type clipPage struct {
 	promptEd *text.Editor
 
 	// Right-side live preview, inline translation & inline editor
-	previewEd    *text.Editor
-	trResultEd   *text.Editor
-	pasteBt      widget.Button
-	pastePlainBt widget.Button
-	copyBt       widget.Button
-	translateBt  widget.Button
-	copyTrBt     widget.Button
-	openTrBt     widget.Button
-	closeTrBt    widget.Button
-	pinItemBt    widget.Button
-	editBt       widget.Button
-	viewImgBt    widget.Button
+	previewEd      *text.Editor
+	trResultEd     *text.Editor
+	pasteBt        widget.Button
+	pastePlainBt   widget.Button
+	copyBt         widget.Button
+	translateBt    widget.Button
+	copyTrBt       widget.Button
+	openTrBt       widget.Button
+	closeTrBt      widget.Button
+	pinItemBt      widget.Button
+	editBt         widget.Button
+	viewImgBt      widget.Button
 	saveEdBt       widget.Button
 	cancelEdBt     widget.Button
 	promptOkBt     widget.Button
 	promptCancelBt widget.Button
-	copyTimer    *time.Timer
-	copyTrTimer  *time.Timer
+	copyTimer      *time.Timer
+	copyTrTimer    *time.Timer
 
 	// Inline clipboard text translation state
 	trOpen    bool
@@ -90,17 +90,17 @@ type clipPage struct {
 	selBarH    motion.FloatTween
 	selBarInit bool
 
-	tabList   []cliphist.Tab
-	tabIdx    int
-	items     []cliphist.Summary
-	rowMeta   []clipRowMeta
-	rowTop    []float32
-	listSeq   uint64
-	detailSeq uint64
-	closed    bool
-	sel     int
-	hot     int
-	hotAct  int // 0=none, 1=pin, 2=translate, 3=edit, 4=delete
+	tabList      []cliphist.Tab
+	tabIdx       int
+	items        []cliphist.Summary
+	rowMeta      []clipRowMeta
+	rowTop       []float32
+	listSeq      uint64
+	detailSeq    uint64
+	closed       bool
+	sel          int
+	hot          int
+	hotAct       int // 0=none, 1=pin, 2=translate, 3=edit, 4=delete
 	query        string
 	filterMode   int // 0=all, 1=text, 2=image, 3=files, 4=links
 	hotFilter    int
@@ -115,14 +115,14 @@ type clipPage struct {
 	loadingMore  bool
 
 	// Full selected item detail for right preview pane
-	detailID    int64
-	detailItem  *cliphist.Item
-	detailBmp   *com.ID2D1Bitmap1
-	detailEpoch uint64
-	detailW      int
-	detailH      int
-	detailOrigW  int
-	detailOrigH  int
+	detailID        int64
+	detailItem      *cliphist.Item
+	detailBmp       *com.ID2D1Bitmap1
+	detailEpoch     uint64
+	detailW         int
+	detailH         int
+	detailOrigW     int
+	detailOrigH     int
 	detailImgR      gfx.Rect
 	detailImgHot    bool
 	detailFrames    []*image.NRGBA
@@ -170,7 +170,7 @@ func newClipPage(ws *Workspace) *clipPage {
 	}
 
 	cp.hotFilter = -1
-	cp.sourceDD = widget.NewDropdown([]string{"全部来源"}, 0)
+	cp.sourceDD = widget.NewDropdown([]string{i18n.Tr("全部来源")}, 0)
 	cp.sourceDD.OnChange = func(idx int) {
 		if idx <= 0 || idx-1 >= len(cp.sources) {
 			cp.sourceFilter = ""
@@ -182,8 +182,8 @@ func newClipPage(ws *Workspace) *clipPage {
 	cp.exportBt = widget.Button{
 		Kind:    widget.ButtonSubtle,
 		Icon:    icons.Save,
-		Text:    "导出",
-		Tooltip: "导出当前剪贴板列表 (Markdown / JSON)",
+		Text:    i18n.Tr("导出"),
+		Tooltip: i18n.Tr("导出当前剪贴板列表 (Markdown / JSON)"),
 		OnClick: cp.exportCurrentList,
 	}
 
@@ -194,11 +194,11 @@ func newClipPage(ws *Workspace) *clipPage {
 	cp.tabs.OnRightClick = func(i int, x, y float32) { cp.openTabMenu(i) }
 
 	cp.promptEd = text.New(text.Config{
-		Placeholder: "输入名称…",
+		Placeholder: i18n.Tr("输入名称…"),
 		OnSubmit:    func(string) { cp.endPrompt(true) },
 		OnEscape:    func() { cp.endPrompt(false) },
 	})
-	cp.promptOkBt = widget.Button{Kind: widget.ButtonPrimary, Text: "确定", OnClick: func() { cp.endPrompt(true) }}
+	cp.promptOkBt = widget.Button{Kind: widget.ButtonPrimary, Text: i18n.Tr("确定"), OnClick: func() { cp.endPrompt(true) }}
 	cp.promptCancelBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Close, Tooltip: tr.SettingsCancel, OnClick: func() { cp.endPrompt(false) }}
 
 	cp.previewEd = text.New(text.Config{
@@ -228,12 +228,12 @@ func newClipPage(ws *Workspace) *clipPage {
 		cp.clearInlineTranslate()
 		ws.invalidate()
 	}}
-	cp.pinItemBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Pin, Text: "置顶", OnClick: func() {
+	cp.pinItemBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Pin, Text: i18n.Tr("置顶"), OnClick: func() {
 		if sel, ok := cp.selected(); ok {
 			cp.togglePinItem(sel.ID, sel.Pinned)
 		}
 	}}
-	cp.viewImgBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Eye, Text: "看图", Tooltip: "打开内置看图器", OnClick: cp.openSelectedInViewer}
+	cp.viewImgBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Eye, Text: i18n.Tr("看图"), Tooltip: i18n.Tr("打开内置看图器"), OnClick: cp.openSelectedInViewer}
 	cp.editBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Edit, Text: tr.WorkspaceEdit, OnClick: func() {
 		if sel, ok := cp.selected(); ok && sel.Kind == cliphist.Text {
 			cp.startEdit(sel.ID)
@@ -451,7 +451,7 @@ func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 			p.sources = sources
 			if p.sourceDD != nil {
 				opts := make([]string, 0, len(sources)+1)
-				opts = append(opts, "全部来源")
+				opts = append(opts, i18n.Tr("全部来源"))
 				selIdx := 0
 				for i, src := range sources {
 					opts = append(opts, src)
@@ -798,9 +798,9 @@ func (p *clipPage) loadFullClipImage(id int64) (*image.NRGBA, string, error) {
 	}
 	if it.Kind == cliphist.Image && len(it.PNG) > 0 {
 		im, decErr := DecodeImageBytes(it.PNG)
-		kindLabel := "剪贴板图片"
+		kindLabel := i18n.Tr("剪贴板图片")
 		if winclip.IsGIFBytes(it.PNG) {
-			kindLabel = "剪贴板 GIF"
+			kindLabel = i18n.Tr("剪贴板 GIF")
 		}
 		title := fmt.Sprintf("%s %d×%d", kindLabel, it.Width, it.Height)
 		if it.Source != "" {
@@ -838,7 +838,7 @@ func (p *clipPage) pinClipItem(targetID int64) {
 	go func() {
 		if raw, err := p.loadFullClipRawBytes(targetID); err == nil && winclip.IsGIFBytes(raw) {
 			if p.ws != nil && p.ws.opts.OnPinGIF != nil {
-				p.ws.opts.OnPinGIF(raw, "剪贴板 GIF")
+				p.ws.opts.OnPinGIF(raw, i18n.Tr("剪贴板 GIF"))
 				return
 			}
 		}
@@ -870,7 +870,7 @@ func (p *clipPage) openItemInViewer(targetID int64) {
 			continue
 		}
 		itemID := s.ID
-		label := fmt.Sprintf("图片 #%d", itemID)
+		label := i18n.Trf("图片 #%d", itemID)
 		if s.Kind == cliphist.Image && s.Width > 0 && s.Height > 0 {
 			label = fmt.Sprintf("%d × %d", s.Width, s.Height)
 			if s.Animated {
@@ -898,7 +898,7 @@ func (p *clipPage) openItemInViewer(targetID int64) {
 	}
 	if len(gallery) == 0 {
 		gallery = []ImageViewerEntry{{
-			Title: fmt.Sprintf("图片 #%d", targetID),
+			Title: i18n.Trf("图片 #%d", targetID),
 			Load: func() (*image.NRGBA, error) {
 				im, _, err := p.loadFullClipImage(targetID)
 				return im, err
@@ -1468,11 +1468,7 @@ func (p *clipPage) deleteTab(i int) {
 	cancel()
 	if err == nil && cnt > 0 && p.ws != nil {
 		tabID := t.ID
-		p.ws.confirm.Open(
-			fmt.Sprintf("删除标签「%s」？", t.Name),
-			fmt.Sprintf("删除「%s」及其中 %d 条记录（包含置顶内容）？此操作不可撤销。", t.Name, cnt),
-			"删除",
-			i18n.Current().SettingsCancel,
+		p.ws.confirm.Open(i18n.Trf("删除标签「%s」？", t.Name), i18n.Trf("删除「%s」及其中 %d 条记录（包含置顶内容）？此操作不可撤销。", t.Name, cnt), i18n.Tr("删除"), i18n.Current().SettingsCancel,
 			true,
 			func() { p.deleteTabConfirmed(tabID) },
 			theme.Current(),
@@ -1539,11 +1535,11 @@ func (p *clipPage) openItemMenu(idx int) {
 	} else if p.isItemPreviewableImage(it) {
 		itemID := it.ID
 		items = append(items,
-			widget.MenuItem{Text: "提取并复制文字", Icon: icons.OCR, OnClick: func() { p.extractAndCopyImageOCR(itemID) }},
-			widget.MenuItem{Text: "查看图片", Icon: icons.Eye, OnClick: func() { p.openItemInViewer(itemID) }},
-			widget.MenuItem{Text: "贴到屏幕", Icon: icons.Pin, OnClick: func() { p.pinClipItem(itemID) }},
-			widget.MenuItem{Text: "发送到图片工作台", Icon: icons.Stitch, OnClick: func() { p.sendItemToWorkbench(itemID) }},
-			widget.MenuItem{Text: "发送到 BBox 坐标工具", Icon: icons.Crop, OnClick: func() { p.sendItemToBBox(itemID) }},
+			widget.MenuItem{Text: i18n.Tr("提取并复制文字"), Icon: icons.OCR, OnClick: func() { p.extractAndCopyImageOCR(itemID) }},
+			widget.MenuItem{Text: i18n.Tr("查看图片"), Icon: icons.Eye, OnClick: func() { p.openItemInViewer(itemID) }},
+			widget.MenuItem{Text: i18n.Tr("贴到屏幕"), Icon: icons.Pin, OnClick: func() { p.pinClipItem(itemID) }},
+			widget.MenuItem{Text: i18n.Tr("发送到图片工作台"), Icon: icons.Stitch, OnClick: func() { p.sendItemToWorkbench(itemID) }},
+			widget.MenuItem{Text: i18n.Tr("发送到 BBox 坐标工具"), Icon: icons.Crop, OnClick: func() { p.sendItemToBBox(itemID) }},
 		)
 	}
 	items = append(items, widget.MenuItem{Separator: true})
@@ -1688,11 +1684,11 @@ func (p *clipPage) layout(area gfx.Rect) {
 			}
 			if sel.Pinned {
 				p.pinItemBt.Icon = icons.PinFilled
-				p.pinItemBt.Text = "已置顶"
+				p.pinItemBt.Text = i18n.Tr("已置顶")
 				p.pinItemBt.Active = true
 			} else {
 				p.pinItemBt.Icon = icons.Pin
-				p.pinItemBt.Text = "置顶"
+				p.pinItemBt.Text = i18n.Tr("置顶")
 				p.pinItemBt.Active = false
 			}
 			placeHdrBtn(&p.pinItemBt)
@@ -2109,7 +2105,7 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	}
 
 	// Compact type filter pills + source-app dropdown + export button
-	filterLabels := [5]string{"全部", "文本", "图片", "文件", "链接"}
+	filterLabels := [5]string{i18n.Tr("全部"), i18n.Tr("文本"), i18n.Tr("图片"), i18n.Tr("文件"), i18n.Tr("链接")}
 	for i, lbl := range filterLabels {
 		r := p.filterPillR[i]
 		if r.Empty() {
@@ -2158,7 +2154,7 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			c.FillRoundedRect(p.allTabsR, 6, bg)
 		}
 		c.StrokeRoundedRect(p.allTabsR, 6, border, 1)
-		c.DrawText("所有标签", p.allTabsR, gfx.TextStyle{
+		c.DrawText(i18n.Tr("所有标签"), p.allTabsR, gfx.TextStyle{
 			Family: th.FontSans, Size: 11.5, Weight: wt, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
 		}, fg)
 	}
@@ -2315,10 +2311,10 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 						borderCol = pal.Accent
 					}
 					c.StrokeRoundedRect(dst, 6, borderCol, 1)
-					badgeText := "点击看大图"
+					badgeText := i18n.Tr("点击看大图")
 					badgeW := float32(88)
 					if len(p.detailFrames) > 1 {
-						badgeText = fmt.Sprintf("GIF %d帧 · 看图", len(p.detailFrames))
+						badgeText = i18n.Trf("GIF %d帧 · 看图", len(p.detailFrames))
 						badgeW = 114
 					}
 					if dst.W >= badgeW+12 && dst.H >= 36 {
@@ -2405,7 +2401,7 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 					meta = fmt.Sprintf("%d×%d · %s", sel.Width, sel.Height, meta)
 				}
 				if sel.Kind == cliphist.Image && strings.TrimSpace(sel.Preview) != "" {
-					meta += " · OCR 已索引"
+					meta += i18n.Tr(" · OCR 已索引")
 				}
 				c.DrawText(meta, gfx.Rect{X: metaLeft, Y: p.prevFoot.Y, W: metaRight - metaLeft, H: 30}, gfx.TextStyle{
 					Family: th.FontMono, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
@@ -2734,7 +2730,7 @@ func (p *clipPage) extractAndCopyImageOCR(id int64) {
 		it, err := store.Get(ctx, id)
 		cancel()
 		if err != nil {
-			notify("读取图片失败: " + err.Error())
+			notify(i18n.Tr("读取图片失败: ") + err.Error())
 			return
 		}
 		// Fast path: reuse already-indexed OCR text for image items.
@@ -2742,32 +2738,32 @@ func (p *clipPage) extractAndCopyImageOCR(id int64) {
 			txt := strings.TrimSpace(it.Text)
 			winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(wErr error) {
 				if wErr != nil {
-					notify("复制文字失败: " + wErr.Error())
+					notify(i18n.Tr("复制文字失败: ") + wErr.Error())
 				} else {
-					notify("已复制图片文字")
+					notify(i18n.Tr("已复制图片文字"))
 				}
 			})
 			return
 		}
 		if recogFn == nil {
-			notify("OCR 服务不可用")
+			notify(i18n.Tr("OCR 服务不可用"))
 			return
 		}
 		img, _, err := p.loadFullClipImage(id)
 		if err != nil || img == nil {
-			notify("解码图片失败")
+			notify(i18n.Tr("解码图片失败"))
 			return
 		}
 		ocrCtx, ocrCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		txt, err := recogFn(ocrCtx, img)
 		ocrCancel()
 		if err != nil {
-			notify("提取文字失败: " + err.Error())
+			notify(i18n.Tr("提取文字失败: ") + err.Error())
 			return
 		}
 		txt = strings.TrimSpace(txt)
 		if txt == "" {
-			notify("图片中未识别到文字")
+			notify(i18n.Tr("图片中未识别到文字"))
 			return
 		}
 		if it.Kind == cliphist.Image {
@@ -2782,9 +2778,9 @@ func (p *clipPage) extractAndCopyImageOCR(id int64) {
 		}
 		winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(wErr error) {
 			if wErr != nil {
-				notify("复制文字失败: " + wErr.Error())
+				notify(i18n.Tr("复制文字失败: ") + wErr.Error())
 			} else {
-				notify("已提取并复制图片文字")
+				notify(i18n.Tr("已提取并复制图片文字"))
 			}
 		})
 	}()
@@ -2830,9 +2826,7 @@ func (p *clipPage) exportCurrentList() {
 	defaultName := fmt.Sprintf("snipglyph_clipboard_%s.md", time.Now().Format("20060102_150405"))
 	go func() {
 		outPath, ok, err := save.ShowMediaSaveDialog(
-			hwnd, "", defaultName, "导出剪贴板历史", "md",
-			"Markdown 文档 (*.md)", "*.md",
-			"JSON 文件 (*.json)", "*.json",
+			hwnd, "", defaultName, i18n.Tr("导出剪贴板历史"), "md", i18n.Tr("Markdown 文档 (*.md)"), "*.md", i18n.Tr("JSON 文件 (*.json)"), "*.json",
 		)
 		if err != nil || !ok || strings.TrimSpace(outPath) == "" {
 			return
@@ -2843,7 +2837,7 @@ func (p *clipPage) exportCurrentList() {
 		if err != nil {
 			host.Post(func() {
 				if !p.closed {
-					p.statusErr = fmt.Sprintf("导出失败: %v", err)
+					p.statusErr = i18n.Trf("导出失败: %v", err)
 					p.ws.invalidate()
 				}
 			})
@@ -2863,7 +2857,7 @@ func (p *clipPage) exportCurrentList() {
 				return
 			}
 			if err != nil {
-				p.statusErr = fmt.Sprintf("导出失败: %v", err)
+				p.statusErr = i18n.Trf("导出失败: %v", err)
 			} else {
 				p.statusErr = ""
 			}

@@ -27,6 +27,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winclip"
 )
@@ -194,24 +195,24 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 	viewerSizeMu.Unlock()
 
 	var (
-		win        *host.Window
-		curImg     *image.NRGBA
-		curTitle   string
-		loading    bool
-		loadSeq    int
-		bmp        *com.ID2D1Bitmap1
-		bmpEpoch   uint64
-		bmpDirty   bool
-		stageR     gfx.Rect
-		dstR       gfx.Rect
-		zoom       = float32(1.0)
-		fitMode    = true
-		panX, panY float32
-		dragging   bool
-		dragLastX  float32
-		dragLastY  float32
-		checkerBg  = true
-		hoverOK    bool
+		win         *host.Window
+		curImg      *image.NRGBA
+		curTitle    string
+		loading     bool
+		loadSeq     int
+		bmp         *com.ID2D1Bitmap1
+		bmpEpoch    uint64
+		bmpDirty    bool
+		stageR      gfx.Rect
+		dstR        gfx.Rect
+		zoom        = float32(1.0)
+		fitMode     = true
+		panX, panY  float32
+		dragging    bool
+		dragLastX   float32
+		dragLastY   float32
+		checkerBg   = true
+		hoverOK     bool
 		hoverPxX    int
 		hoverPxY    int
 		tip         widget.Tooltip
@@ -230,7 +231,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 		}
 	}
 
-	tb := widget.NewTitleBar("看图 · SnipGlyph", icons.Image)
+	tb := widget.NewTitleBar(i18n.Tr("看图 · SnipGlyph"), icons.Image)
 	tb.ShowMin = true
 	tb.ShowMax = true
 
@@ -301,7 +302,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 		if curTitle == "" {
 			curTitle = fmt.Sprintf("%d × %d", im.Bounds().Dx(), im.Bounds().Dy())
 		}
-		tb.Title = "看图 · " + filepath.Base(curTitle)
+		tb.Title = i18n.Tr("看图 · ") + filepath.Base(curTitle)
 		bmpDirty = true
 		hoverOK = false
 		resetFit()
@@ -377,7 +378,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 	}
 
 	openDiskDialog := func() {
-		if p, ok, _ := save.ShowOpenFileDialog("", "打开图片", "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)", "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif"); ok && p != "" {
+		if p, ok, _ := save.ShowOpenFileDialog("", i18n.Tr("打开图片"), i18n.Tr("图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)"), "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif"); ok && p != "" {
 			go func() {
 				var raw []byte
 				var frames []*image.NRGBA
@@ -413,24 +414,24 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 		}
 	}
 
-	btnPrev := widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronLeft, Tooltip: "上一张 (←)"}
-	btnNext := widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronRight, Tooltip: "下一张 (→)"}
-	btnOpen := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Folder, Tooltip: "打开本地图片 (Ctrl+O)"}
-	btnFit := widget.Button{Kind: widget.ButtonSubtle, Text: "适应", Tooltip: "适应窗口 (双击 / 0)"}
-	btn100 := widget.Button{Kind: widget.ButtonSubtle, Text: "1:1", Tooltip: "原始尺寸 100% (1)"}
-	btnZoomOut := widget.Button{Kind: widget.ButtonSubtle, Text: "−", Tooltip: "缩小 (-)"}
-	btnZoomIn := widget.Button{Kind: widget.ButtonSubtle, Text: "+", Tooltip: "放大 (+)"}
-	btnRotL := widget.Button{Kind: widget.ButtonSubtle, Text: "左旋", Tooltip: "逆时针旋转 90° (Shift+R)"}
-	btnRotR := widget.Button{Kind: widget.ButtonSubtle, Text: "右旋", Tooltip: "顺时针旋转 90° (R)"}
-	btnFlipH := widget.Button{Kind: widget.ButtonSubtle, Text: "镜像", Tooltip: "水平镜像翻转 (H)"}
-	btnChecker := widget.Button{Kind: widget.ButtonSubtle, Text: "棋盘", Active: true, Tooltip: "切换透明棋盘格底色 (B)"}
+	btnPrev := widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronLeft, Tooltip: i18n.Tr("上一张 (←)")}
+	btnNext := widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronRight, Tooltip: i18n.Tr("下一张 (→)")}
+	btnOpen := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Folder, Tooltip: i18n.Tr("打开本地图片 (Ctrl+O)")}
+	btnFit := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("适应"), Tooltip: i18n.Tr("适应窗口 (双击 / 0)")}
+	btn100 := widget.Button{Kind: widget.ButtonSubtle, Text: "1:1", Tooltip: i18n.Tr("原始尺寸 100% (1)")}
+	btnZoomOut := widget.Button{Kind: widget.ButtonSubtle, Text: "−", Tooltip: i18n.Tr("缩小 (-)")}
+	btnZoomIn := widget.Button{Kind: widget.ButtonSubtle, Text: "+", Tooltip: i18n.Tr("放大 (+)")}
+	btnRotL := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("左旋"), Tooltip: i18n.Tr("逆时针旋转 90° (Shift+R)")}
+	btnRotR := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("右旋"), Tooltip: i18n.Tr("顺时针旋转 90° (R)")}
+	btnFlipH := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("镜像"), Tooltip: i18n.Tr("水平镜像翻转 (H)")}
+	btnChecker := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("棋盘"), Active: true, Tooltip: i18n.Tr("切换透明棋盘格底色 (B)")}
 
-	btnBench := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Stitch, Text: "工作台", Tooltip: "发送到图片工作台"}
-	btnBBox := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Crop, Text: "BBox", Tooltip: "在 BBox 坐标工具中打开"}
-	btnEdit := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Edit, Text: "标注", Tooltip: "打开标注编辑器"}
-	btnPin := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Pin, Text: "贴图", Tooltip: "贴到屏幕"}
-	btnSave := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Save, Text: "保存", Tooltip: "保存图片 (Ctrl+S)"}
-	btnCopy := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Copy, Text: "复制", Tooltip: "复制图片 (Ctrl+C)"}
+	btnBench := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Stitch, Text: i18n.Tr("工作台"), Tooltip: i18n.Tr("发送到图片工作台")}
+	btnBBox := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Crop, Text: "BBox", Tooltip: i18n.Tr("在 BBox 坐标工具中打开")}
+	btnEdit := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Edit, Text: i18n.Tr("标注"), Tooltip: i18n.Tr("打开标注编辑器")}
+	btnPin := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Pin, Text: i18n.Tr("贴图"), Tooltip: i18n.Tr("贴到屏幕")}
+	btnSave := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Save, Text: i18n.Tr("保存"), Tooltip: i18n.Tr("保存图片 (Ctrl+S)")}
+	btnCopy := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Copy, Text: i18n.Tr("复制"), Tooltip: i18n.Tr("复制图片 (Ctrl+C)")}
 
 	btnPrev.OnClick = func() {
 		if len(gallery) > 1 {
@@ -542,7 +543,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 			raw := curGIFBytes
 			winclip.SetGIFBytesAsync(raw, func(err error) {
 				if err == nil && opts.OnToast != nil {
-					Post(func() { opts.OnToast("GIF 动图已复制到剪贴板") })
+					Post(func() { opts.OnToast(i18n.Tr("GIF 动图已复制到剪贴板")) })
 				}
 			})
 			return
@@ -553,7 +554,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 		im := curImg
 		winclip.SetImageAsync(im, true, func(err error) {
 			if err == nil && opts.OnToast != nil {
-				Post(func() { opts.OnToast("图片已复制到剪贴板") })
+				Post(func() { opts.OnToast(i18n.Tr("图片已复制到剪贴板")) })
 			}
 		})
 	}
@@ -569,7 +570,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 			if path, ok, _ := save.ShowClassicSaveDialog("", defaultName); ok && path != "" {
 				if strings.EqualFold(filepath.Ext(path), ".gif") {
 					if err := os.WriteFile(path, curGIFBytes, 0o644); err == nil && opts.OnToast != nil {
-						opts.OnToast("已保存 GIF 动图")
+						opts.OnToast(i18n.Tr("已保存 GIF 动图"))
 					}
 					return
 				}
@@ -577,7 +578,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 				if data, err := save.Encode(curImg, fmtKind, save.EncodeOptions{Quality: 92}); err == nil {
 					_ = os.WriteFile(path, data, 0o644)
 					if opts.OnToast != nil {
-						opts.OnToast("已保存当前帧图片")
+						opts.OnToast(i18n.Tr("已保存当前帧图片"))
 					}
 				}
 			}
@@ -593,7 +594,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 			if data, err := save.Encode(im, fmtKind, save.EncodeOptions{Quality: 92}); err == nil {
 				_ = os.WriteFile(path, data, 0o644)
 				if opts.OnToast != nil {
-					opts.OnToast("已保存图片")
+					opts.OnToast(i18n.Tr("已保存图片"))
 				}
 			}
 		}
@@ -719,7 +720,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:        "看图 · SnipGlyph",
+		Title:        i18n.Tr("看图 · SnipGlyph"),
 		WidthDIP:     winW,
 		HeightDIP:    winH,
 		MinWidthDIP:  640,
@@ -820,7 +821,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 								if frames, delays, origW, origH, gErr := winclip.DecodeGIFAnimation(rc.GIF, 0); gErr == nil && len(frames) > 0 {
 									rawCopy := rc.GIF
 									first := frames[0]
-									title := fmt.Sprintf("粘贴 GIF %d×%d", origW, origH)
+									title := i18n.Trf("粘贴 GIF %d×%d", origW, origH)
 									if len(rc.Files) == 1 {
 										title = filepath.Base(rc.Files[0])
 									}
@@ -840,7 +841,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 								im := imageToNRGBA(rc.Image)
 								Post(func() {
 									gallery = append(gallery, ImageViewerEntry{
-										Title: fmt.Sprintf("粘贴图片 %d×%d", im.Bounds().Dx(), im.Bounds().Dy()),
+										Title: i18n.Trf("粘贴图片 %d×%d", im.Bounds().Dx(), im.Bounds().Dy()),
 										Load:  func() (*image.NRGBA, error) { return im, nil },
 									})
 									idx = len(gallery) - 1
@@ -987,9 +988,9 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 			c.StrokeRoundedRect(stageR, 8, pal.Stroke, 1)
 
 			if curImg == nil {
-				msg := "拖入图片文件、按 Ctrl+V 粘贴或点击左上角打开图片"
+				msg := i18n.Tr("拖入图片文件、按 Ctrl+V 粘贴或点击左上角打开图片")
 				if loading {
-					msg = "正在解码原始分辨率图片…"
+					msg = i18n.Tr("正在解码原始分辨率图片…")
 				}
 				c.DrawText(msg, stageR.Inset(24, 24), gfx.TextStyle{
 					Family: curTh.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
@@ -1099,7 +1100,7 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 					parts = append(parts, fmt.Sprintf("%d/%d", idx+1, len(gallery)))
 				}
 				if len(animFrames) > 1 {
-					parts = append(parts, fmt.Sprintf("GIF %d/%d帧", animIdx+1, len(animFrames)))
+					parts = append(parts, i18n.Trf("GIF %d/%d帧", animIdx+1, len(animFrames)))
 				}
 				parts = append(parts,
 					fmt.Sprintf("%d × %d px", curImg.Bounds().Dx(), curImg.Bounds().Dy()),

@@ -102,7 +102,7 @@ func (a *App) buildEngines() []string {
 			Proxy:     t.Baidu.Proxy,
 		})
 		a.engines = append(a.engines, &aiTranslateEngine{
-			name:   "有道翻译",
+			name:   i18n.Tr("有道翻译"),
 			client: cli,
 		})
 		a.engineIDs = append(a.engineIDs, "youdao")
@@ -125,13 +125,13 @@ func (a *App) newSession(title string, anchor image.Rectangle, kind history.Kind
 		names[i] = e.Name()
 	}
 	p, err := ui.NewPopup(ui.PopupOptions{
-		Title:       title,
-		Anchor:      anchor,
-		Engines:     names,
-		Engine:      a.defaultEngine,
+		Title:             title,
+		Anchor:            anchor,
+		Engines:           names,
+		Engine:            a.defaultEngine,
 		OnTranslate:       func(text string, engine int) { a.translateWithTarget(s, text, engine, "") },
 		OnTranslateTarget: func(text string, engine int, target translate.Lang) { a.translateWithTarget(s, text, engine, target) },
-		OnOpenMain:  a.openWorkspaceTranslate,
+		OnOpenMain:        a.openWorkspaceTranslate,
 		OnClose: func() {
 			s.closed = true
 			s.seq++

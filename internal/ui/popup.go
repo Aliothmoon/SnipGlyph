@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	popupWidthDIP   = 480
-	popupMinHeight  = 210
-	popupMaxHeight  = 640
+	popupWidthDIP  = 480
+	popupMinHeight = 210
+	popupMaxHeight = 640
 )
 
 // PopupOptions configures a floating OCR / translation window.
@@ -43,20 +43,20 @@ type PopupOptions struct {
 
 // Popup is the Argus-style GPU Mica floating OCR & translation window.
 type Popup struct {
-	opts     PopupOptions
-	win      *host.Window
-	unsub    func()
-	titleBar *widget.TitleBar
-	pinBt    *widget.Button
-	source   *text.Editor
-	result   *text.Editor
-	copySrc  widget.Button
-	copyRes  widget.Button
+	opts        PopupOptions
+	win         *host.Window
+	unsub       func()
+	titleBar    *widget.TitleBar
+	pinBt       *widget.Button
+	source      *text.Editor
+	result      *text.Editor
+	copySrc     widget.Button
+	copyRes     widget.Button
 	translBt    widget.Button
 	targetLangs []translate.Lang
 	targetDD    *widget.Dropdown
 	engineDD    *widget.Dropdown
-	tooltip  widget.Tooltip
+	tooltip     widget.Tooltip
 
 	heightAnim    motion.FloatTween
 	shimmerStart  time.Time
@@ -171,7 +171,7 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 			if tr.Lang == i18n.En {
 				tLabels[i] = "Auto"
 			} else {
-				tLabels[i] = "自动"
+				tLabels[i] = i18n.Tr("自动")
 			}
 		} else {
 			tLabels[i] = l.Name()

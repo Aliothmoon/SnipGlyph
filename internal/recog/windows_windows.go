@@ -23,6 +23,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/pin"
@@ -74,7 +75,7 @@ func newRecogTitleBar(title string, icon icons.ID, winPtr **host.Window, topMost
 	pinBtn := &widget.Button{
 		Kind:    widget.ButtonIcon,
 		Icon:    icons.Topmost,
-		Tooltip: "窗口置顶",
+		Tooltip: i18n.Tr("窗口置顶"),
 		Active:  *topMost,
 	}
 	pinBtn.OnClick = func() {
@@ -137,7 +138,7 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 	var (
 		win       *host.Window
 		topMost   = false
-		tb        = newRecogTitleBar("SnipGlyph 文字与条码识别", icons.OCR, &win, &topMost)
+		tb        = newRecogTitleBar(i18n.Tr("SnipGlyph 文字与条码识别"), icons.OCR, &win, &topMost)
 		imgBmp    *com.ID2D1Bitmap1
 		imgRect   gfx.Rect
 		rightRect gfx.Rect
@@ -161,7 +162,7 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 	wDIP, hDIP := rememberedSize("ocr", 920, 600)
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:        "SnipGlyph 文字与条码识别",
+		Title:        i18n.Tr("SnipGlyph 文字与条码识别"),
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
 		MinWidthDIP:  760,
@@ -190,24 +191,24 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 				widget.DrawPillButton(c, th, r, lbl, icons.None, hot == fmt.Sprintf("%s:%d", id, idx), active, primary, false, false)
 			}
 
-			paraLbl := [3]string{"智能分段", "合并换行", "保留换行"}[opts.ParaMode%3]
-			punctLbl := [3]string{"原标点", "英标点", "中标点"}[opts.Punct%3]
-			vertLbl := [3]string{"横排", "竖排右→左", "竖排左→右"}[opts.VertOrder%3]
+			paraLbl := [3]string{i18n.Tr("智能分段"), i18n.Tr("合并换行"), i18n.Tr("保留换行")}[opts.ParaMode%3]
+			punctLbl := [3]string{i18n.Tr("原标点"), i18n.Tr("英标点"), i18n.Tr("中标点")}[opts.Punct%3]
+			vertLbl := [3]string{i18n.Tr("横排"), i18n.Tr("竖排右→左"), i18n.Tr("竖排左→右")}[opts.VertOrder%3]
 			x := float32(12)
 			addBtn("para", 0, gfx.Rect{X: x, Y: barY, W: 76, H: 28}, paraLbl, true, false)
 			x += 82
-			addBtn("spaces", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, "去空格", opts.StripSpaces, false)
+			addBtn("spaces", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, i18n.Tr("去空格"), opts.StripSpaces, false)
 			x += 70
 			addBtn("punct", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, punctLbl, opts.Punct != PunctKeep, false)
 			x += 70
 			addBtn("vert", 0, gfx.Rect{X: x, Y: barY, W: 82, H: 28}, vertLbl, opts.VertOrder != VertNone, false)
 			x += 88
-			addBtn("wm", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, "去水印", opts.FilterWatermarks, false)
+			addBtn("wm", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, i18n.Tr("去水印"), opts.FilterWatermarks, false)
 			x += 70
-			addBtn("tts", 0, gfx.Rect{X: x, Y: barY, W: 52, H: 28}, "朗读", false, false)
+			addBtn("tts", 0, gfx.Rect{X: x, Y: barY, W: 52, H: 28}, i18n.Tr("朗读"), false, false)
 
-			addBtn("handoff", 0, gfx.Rect{X: w - 188, Y: barY, W: 86, H: 28}, "切入工作台", false, false)
-			addBtn("copy", 0, gfx.Rect{X: w - 96, Y: barY, W: 84, H: 28}, "复制全部", false, true)
+			addBtn("handoff", 0, gfx.Rect{X: w - 188, Y: barY, W: 86, H: 28}, i18n.Tr("切入工作台"), false, false)
+			addBtn("copy", 0, gfx.Rect{X: w - 96, Y: barY, W: 84, H: 28}, i18n.Tr("复制全部"), false, true)
 
 			paneY := barY + 38
 			paneH := max(120, h-paneY-12)
@@ -280,7 +281,7 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 			}
 			c.PopClip()
 			if len(spans) == 0 {
-				c.DrawText("未识别到文字", rightR, gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
+				c.DrawText(i18n.Tr("未识别到文字"), rightR, gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
 			}
 
 			if len(barcodes) > 0 {
@@ -288,10 +289,9 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 				c.FillRoundedRect(barR, 6, pal.Layer)
 				c.StrokeRoundedRect(barR, 6, pal.Stroke, 1)
 				first := barcodes[0]
-				c.DrawText(fmt.Sprintf("条码/二维码 [%s]: %s", first.Format, first.Text),
-					gfx.Rect{X: barR.X + 10, Y: barR.Y, W: barR.W - 110, H: barR.H},
+				c.DrawText(i18n.Trf("条码/二维码 [%s]: %s", first.Format, first.Text), gfx.Rect{X: barR.X + 10, Y: barR.Y, W: barR.W - 110, H: barR.H},
 					gfx.TextStyle{Family: th.FontMono, Size: 11.5, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink)
-				addBtn("copy_bc", 0, gfx.Rect{X: barR.X + barR.W - 92, Y: barR.Y + 4, W: 84, H: 24}, "复制条码", false, false)
+				addBtn("copy_bc", 0, gfx.Rect{X: barR.X + barR.W - 92, Y: barR.Y + 4, W: 84, H: 24}, i18n.Tr("复制条码"), false, false)
 			}
 			return anim
 		},
@@ -342,7 +342,7 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 					}
 					winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
 						if err == nil && cb.OnToast != nil {
-							cb.OnToast("已复制文字")
+							cb.OnToast(i18n.Tr("已复制文字"))
 						}
 					})
 				} else if ev.VK == 0x1B {
@@ -376,7 +376,7 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 							txt := formatted
 							winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
 								if err == nil && cb.OnToast != nil {
-									cb.OnToast("已复制全部识别文字")
+									cb.OnToast(i18n.Tr("已复制全部识别文字"))
 								}
 							})
 						case "copy_bc":
@@ -384,7 +384,7 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 								bc := barcodes[0].Text
 								winclip.SetTextAsync(bc, winclip.WriteOptions{}, func(err error) {
 									if err == nil && cb.OnToast != nil {
-										cb.OnToast("已复制条码内容")
+										cb.OnToast(i18n.Tr("已复制条码内容"))
 									}
 								})
 							}
@@ -454,7 +454,7 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 	var (
 		win       *host.Window
 		topMost   = false
-		tb        = newRecogTitleBar("SnipGlyph 条码与二维码识别", icons.QRCode, &win, &topMost)
+		tb        = newRecogTitleBar(i18n.Tr("SnipGlyph 条码与二维码识别"), icons.QRCode, &win, &topMost)
 		btns      []hitBtn
 		hot       string
 		scrollY   float32
@@ -463,7 +463,7 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 	wDIP, hDIP := rememberedSize("barcode", 560, 400)
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:        "SnipGlyph 条码与二维码识别",
+		Title:        i18n.Tr("SnipGlyph 条码与二维码识别"),
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
 		MinWidthDIP:  420,
@@ -487,7 +487,7 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 			btns = btns[:0]
 
 			hdrY := tb.Height + 6
-			c.DrawText(fmt.Sprintf("共识别到 %d 个条码 / 二维码", len(hitsList)), gfx.Rect{X: 14, Y: hdrY, W: w - 28, H: 22},
+			c.DrawText(i18n.Trf("共识别到 %d 个条码 / 二维码", len(hitsList)), gfx.Rect{X: 14, Y: hdrY, W: w - 28, H: 22},
 				gfx.TextStyle{Family: th.FontSans, Size: 13, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink)
 
 			listTop := hdrY + 28
@@ -511,11 +511,11 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 
 				cpR := gfx.Rect{X: card.X + card.W - 68, Y: card.Y + 19, W: 58, H: 28}
 				btns = append(btns, hitBtn{id: "copy", idx: i, rect: cpR})
-				widget.DrawPillButton(c, th, cpR, "复制", icons.None, hot == fmt.Sprintf("copy:%d", i), false, true, false, false)
+				widget.DrawPillButton(c, th, cpR, i18n.Tr("复制"), icons.None, hot == fmt.Sprintf("copy:%d", i), false, true, false, false)
 				if strings.HasPrefix(hit.Text, "http://") || strings.HasPrefix(hit.Text, "https://") {
 					opR := gfx.Rect{X: card.X + card.W - 132, Y: card.Y + 19, W: 58, H: 28}
 					btns = append(btns, hitBtn{id: "open", idx: i, rect: opR})
-					widget.DrawPillButton(c, th, opR, "打开", icons.None, hot == fmt.Sprintf("open:%d", i), false, false, false, false)
+					widget.DrawPillButton(c, th, opR, i18n.Tr("打开"), icons.None, hot == fmt.Sprintf("open:%d", i), false, false, false, false)
 				}
 			}
 			c.PopClip()
@@ -565,7 +565,7 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 								txt := hitsList[b.idx].Text
 								winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
 									if err == nil && cb.OnToast != nil {
-										cb.OnToast("已复制条码内容")
+										cb.OnToast(i18n.Tr("已复制条码内容"))
 									}
 								})
 							} else if b.id == "open" {
@@ -607,7 +607,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		mu             sync.Mutex
 		win            *host.Window
 		topMost        = false
-		tb             = newRecogTitleBar("SnipGlyph AI 截图与原位翻译", icons.Translate, &win, &topMost)
+		tb             = newRecogTitleBar(i18n.Tr("SnipGlyph AI 截图与原位翻译"), icons.Translate, &win, &topMost)
 		viewMode       = ViewOriginalAndTranslated
 		langIdx        = 0
 		blocks         []ai.TranslateBlock
@@ -636,7 +636,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 	_, resolvedTarget := ai.ResolveTargetLanguage(rawText, primaryLang, fallbackLang)
 	langNames := make([]string, len(ai.SupportedLanguages))
 	for i, l := range ai.SupportedLanguages {
-		langNames[i] = "目标: " + l.Name
+		langNames[i] = i18n.Tr("目标: ") + l.Name
 		if strings.EqualFold(l.Code, resolvedTarget) {
 			langIdx = i
 		}
@@ -646,7 +646,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 	runTranslate := func() {
 		mu.Lock()
 		if client == nil {
-			errMsg = "请先在设置 → AI 服务中配置翻译接口或 API Key"
+			errMsg = i18n.Tr("请先在设置 → AI 服务中配置翻译接口或 API Key")
 			mu.Unlock()
 			if win != nil {
 				win.Invalidate()
@@ -712,7 +712,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 	wDIP, hDIP := rememberedSize("translate", 960, 620)
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:        "SnipGlyph AI 截图与原位翻译",
+		Title:        i18n.Tr("SnipGlyph AI 截图与原位翻译"),
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
 		MinWidthDIP:  780,
@@ -754,23 +754,23 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			}
 
 			lang := ai.SupportedLanguages[li]
-			viewNames := [4]string{"仅文本", "文本与图像", "仅图像", "原图译图"}
+			viewNames := [4]string{i18n.Tr("仅文本"), i18n.Tr("文本与图像"), i18n.Tr("仅图像"), i18n.Tr("原图译图")}
 			vx := float32(156)
 			for i, vn := range viewNames {
 				addBtn("view", i, gfx.Rect{X: vx, Y: barY, W: 76, H: 28}, vn, vm == TranslateViewMode(i), false)
 				vx += 82
 			}
-			addBtn("tts", 0, gfx.Rect{X: vx + 4, Y: barY, W: 54, H: 28}, "朗读", false, false)
-			addBtn("handoff", 0, gfx.Rect{X: w - 188, Y: barY, W: 86, H: 28}, "切入工作台", false, false)
-			addBtn("copy", 0, gfx.Rect{X: w - 96, Y: barY, W: 84, H: 28}, "复制译文", false, true)
+			addBtn("tts", 0, gfx.Rect{X: vx + 4, Y: barY, W: 54, H: 28}, i18n.Tr("朗读"), false, false)
+			addBtn("handoff", 0, gfx.Rect{X: w - 188, Y: barY, W: 86, H: 28}, i18n.Tr("切入工作台"), false, false)
+			addBtn("copy", 0, gfx.Rect{X: w - 96, Y: barY, W: 84, H: 28}, i18n.Tr("复制译文"), false, true)
 
 			body := gfx.Rect{X: 12, Y: barY + 38, W: w - 24, H: max(120, h-(barY+38)-12)}
 			if busy {
 				c.FillRoundedRect(body, 8, pal.Layer)
-				c.DrawText("正在翻译 ("+lang.Name+")...", body, gfx.TextStyle{Family: th.FontSans, Size: 14, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
+				c.DrawText(i18n.Tr("正在翻译 (")+lang.Name+")...", body, gfx.TextStyle{Family: th.FontSans, Size: 14, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
 			} else if eMsg != "" {
 				c.FillRoundedRect(body, 8, pal.Layer)
-				c.DrawText("翻译提示: "+eMsg, body, gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true}, pal.Danger)
+				c.DrawText(i18n.Tr("翻译提示: ")+eMsg, body, gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true}, pal.Danger)
 			} else {
 				if img != nil && origBmp == nil {
 					if bmp, err := win.Surface().NewBitmapFromNRGBA(img.Bounds().Dx(), img.Bounds().Dy(), img.Pix); err == nil {
@@ -916,7 +916,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 								mu.Unlock()
 								onCopied := func(err error) {
 									if err == nil && cb.OnToast != nil {
-										cb.OnToast("已复制译文")
+										cb.OnToast(i18n.Tr("已复制译文"))
 									}
 								}
 								if vm == ViewImageOnly && ti != nil {
@@ -966,10 +966,10 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 		mu        sync.Mutex
 		win       *host.Window
 		topMost   = false
-		tb        = newRecogTitleBar("SnipGlyph 表格识别与编辑", icons.Table, &win, &topMost)
+		tb        = newRecogTitleBar(i18n.Tr("SnipGlyph 表格识别与编辑"), icons.Table, &win, &topMost)
 		model     = NewTableModel(ai.TableResult{})
 		loading   = true
-		status    = "正在识别表格结构..."
+		status    = i18n.Tr("正在识别表格结构...")
 		selR      = 0
 		selC      = 0
 		scrollRow = 0
@@ -977,7 +977,7 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 		sortAsc   = true
 		hits      []hitBtn
 		hot       string
-		cellEd    = text.New(text.Config{Placeholder: "点击单元格并在此直接修改内容..."})
+		cellEd    = text.New(text.Config{Placeholder: i18n.Tr("点击单元格并在此直接修改内容...")})
 		syncingEd = false
 	)
 
@@ -996,7 +996,7 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 	wDIP, hDIP := rememberedSize("table", 940, 600)
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:        "SnipGlyph 表格识别与编辑",
+		Title:        i18n.Tr("SnipGlyph 表格识别与编辑"),
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
 		MinWidthDIP:  780,
@@ -1034,20 +1034,20 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 			}
 
 			x := float32(12)
-			addBtn("add_row", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, "+ 插行", false, false)
+			addBtn("add_row", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, i18n.Tr("+ 插行"), false, false)
 			x += 70
-			addBtn("del_row", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, "- 删行", false, false)
+			addBtn("del_row", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, i18n.Tr("- 删行"), false, false)
 			x += 70
-			addBtn("add_col", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, "+ 插列", false, false)
+			addBtn("add_col", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, i18n.Tr("+ 插列"), false, false)
 			x += 70
-			addBtn("del_col", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, "- 删列", false, false)
+			addBtn("del_col", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, i18n.Tr("- 删列"), false, false)
 			x += 70
-			addBtn("sort", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, "列排序", false, false)
+			addBtn("sort", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, i18n.Tr("列排序"), false, false)
 			x += 70
-			addBtn("freeze", 0, gfx.Rect{X: x, Y: barY, W: 76, H: 28}, "冻结首行", tm.FreezeHeader, false)
-			addBtn("exp_csv", 0, gfx.Rect{X: w - 266, Y: barY, W: 78, H: 28}, "导出 CSV", false, false)
-			addBtn("open_xl", 0, gfx.Rect{X: w - 182, Y: barY, W: 82, H: 28}, "Excel 打开", false, false)
-			addBtn("exp_xlsx", 0, gfx.Rect{X: w - 94, Y: barY, W: 82, H: 28}, "导出 XLSX", false, true)
+			addBtn("freeze", 0, gfx.Rect{X: x, Y: barY, W: 76, H: 28}, i18n.Tr("冻结首行"), tm.FreezeHeader, false)
+			addBtn("exp_csv", 0, gfx.Rect{X: w - 266, Y: barY, W: 78, H: 28}, i18n.Tr("导出 CSV"), false, false)
+			addBtn("open_xl", 0, gfx.Rect{X: w - 182, Y: barY, W: 82, H: 28}, i18n.Tr("Excel 打开"), false, false)
+			addBtn("exp_xlsx", 0, gfx.Rect{X: w - 94, Y: barY, W: 82, H: 28}, i18n.Tr("导出 XLSX"), false, true)
 
 			// Formula/Cell editor bar (fx: [A1] [editor])
 			fxY := barY + 36
@@ -1249,7 +1249,7 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 						case "exp_csv":
 							data, conflict := model.ExportCSV()
 							if conflict {
-								status = "提示: 存在合并单元格，CSV 格式不包含合并样式"
+								status = i18n.Tr("提示: 存在合并单元格，CSV 格式不包含合并样式")
 							}
 							mu.Unlock()
 							if p, ok, _ := save.ShowClassicSaveDialog("", "table.csv"); ok {
@@ -1290,7 +1290,7 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 		if client == nil {
 			mu.Lock()
 			loading = false
-			status = "请先在设置 → AI 服务中配置多模态模型"
+			status = i18n.Tr("请先在设置 → AI 服务中配置多模态模型")
 			mu.Unlock()
 			host.Post(func() {
 				if win != nil && !win.Closed() {
@@ -1305,10 +1305,10 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 		mu.Lock()
 		loading = false
 		if err != nil {
-			status = "识别失败: " + err.Error()
+			status = i18n.Tr("识别失败: ") + err.Error()
 		} else {
 			model = NewTableModel(res)
-			status = fmt.Sprintf("已识别 %d 行 × %d 列 (点击单元格即可编辑，滚轮滚动，Ctrl+- 删行)", model.NumRows(), model.NumCols())
+			status = i18n.Trf("已识别 %d 行 × %d 列 (点击单元格即可编辑，滚轮滚动，Ctrl+- 删行)", model.NumRows(), model.NumCols())
 		}
 		mu.Unlock()
 		host.Post(func() {
@@ -1329,13 +1329,13 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 		mu          sync.Mutex
 		win         *host.Window
 		topMost     = false
-		tb          = newRecogTitleBar("SnipGlyph 公式识别与编辑", icons.Formula, &win, &topMost)
+		tb          = newRecogTitleBar(i18n.Tr("SnipGlyph 公式识别与编辑"), icons.Formula, &win, &topMost)
 		formulas    []ai.FormulaItem
 		activeIdx   = 0
 		delim       = DelimDollar
 		displayMode = true
 		loading     = true
-		status      = "正在识别数学公式..."
+		status      = i18n.Tr("正在识别数学公式...")
 		parseHint   string
 		previewBmp  *com.ID2D1Bitmap1
 		lastDark    = th.Dark
@@ -1348,7 +1348,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 	)
 
 	latexEd := text.New(text.Config{
-		Placeholder: "在此编辑或输入 LaTeX 公式代码，上方实时预览渲染…",
+		Placeholder: i18n.Tr("在此编辑或输入 LaTeX 公式代码，上方实时预览渲染…"),
 		Multiline:   true,
 		Monospace:   true,
 		FontSize:    13,
@@ -1397,7 +1397,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 	wDIP, hDIP := rememberedSize("formula", 940, 560)
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:        "SnipGlyph 公式识别与编辑",
+		Title:        i18n.Tr("SnipGlyph 公式识别与编辑"),
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
 		MinWidthDIP:  780,
@@ -1461,19 +1461,19 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 				addBtn(id, 0, gfx.Rect{X: bx, Y: barY, W: bw, H: 28}, lbl, active, primary)
 				bx += bw + 5
 			}
-			modeLbl := "行间"
+			modeLbl := i18n.Tr("行间")
 			if !disp {
-				modeLbl = "行内"
+				modeLbl = i18n.Tr("行内")
 			}
 			place("mode", 48, modeLbl, disp, false)
-			place("delim", 104, "定界: "+DelimiterLabels[dl%7], true, false)
+			place("delim", 104, i18n.Tr("定界: ")+DelimiterLabels[dl%7], true, false)
 			place("cp_latex", 62, "LaTeX", false, true)
-			place("cp_img", 50, "图像", false, false)
+			place("cp_img", 50, i18n.Tr("图像"), false, false)
 			place("cp_mml", 62, "MathML", false, false)
 			place("cp_omml", 78, "Word OMML", false, false)
 			place("cp_typst", 54, "Typst", false, false)
 			place("cp_am", 74, "AsciiMath", false, false)
-			place("cp_plain", 56, "纯文本", false, false)
+			place("cp_plain", 56, i18n.Tr("纯文本"), false, false)
 
 			rx := w - 12
 			placeRight := func(id string, minW float32, lbl string) {
@@ -1485,13 +1485,13 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 				addBtn(id, 0, gfx.Rect{X: rx, Y: barY, W: bw, H: 28}, lbl, false, false)
 				rx -= 5
 			}
-			placeRight("exp_svg", 64, "存 SVG")
-			placeRight("exp_docx", 70, "存 DOCX")
+			placeRight("exp_svg", 64, i18n.Tr("存 SVG"))
+			placeRight("exp_docx", 70, i18n.Tr("存 DOCX"))
 			if cb.OnPinFormula != nil {
-				placeRight("pin_fml", 52, "贴图")
+				placeRight("pin_fml", 52, i18n.Tr("贴图"))
 			}
 			if cb.OnHandoffToWorkspace != nil {
-				placeRight("to_ws", 68, "转工作台")
+				placeRight("to_ws", 68, i18n.Tr("转工作台"))
 			}
 
 			paneY := barY + 36
@@ -1502,7 +1502,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 
 			c.FillRoundedRect(listR, 8, pal.Layer)
 			c.StrokeRoundedRect(listR, 8, pal.Stroke, 1)
-			addBtn("add_fml", 0, gfx.Rect{X: listR.X + 8, Y: listR.Y + 8, W: listR.W - 16, H: 26}, "+ 新建公式", false, false)
+			addBtn("add_fml", 0, gfx.Rect{X: listR.X + 8, Y: listR.Y + 8, W: listR.W - 16, H: 26}, i18n.Tr("+ 新建公式"), false, false)
 
 			listClip := gfx.Rect{X: listR.X + 2, Y: listR.Y + 40, W: listR.W - 4, H: max(24, listR.H-46)}
 			maxScroll = max(0, float32(len(list))*32-listClip.H)
@@ -1514,7 +1514,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 					continue
 				}
 				rr := gfx.Rect{X: listR.X + 8, Y: ry, W: listR.W - 16, H: 28}
-				addBtn("sel", i, rr, fmt.Sprintf("公式 #%d", i+1), i == idx, false)
+				addBtn("sel", i, rr, i18n.Trf("公式 #%d", i+1), i == idx, false)
 			}
 			c.PopClip()
 
@@ -1524,7 +1524,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 				c.DrawText(st, prevR, gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
 			} else if curLatex == "" {
 				com.Release(&previewBmp)
-				c.DrawText("在下方输入框编辑或粘贴 LaTeX 公式，实时渲染预览", prevR.Inset(16, 16),
+				c.DrawText(i18n.Tr("在下方输入框编辑或粘贴 LaTeX 公式，实时渲染预览"), prevR.Inset(16, 16),
 					gfx.TextStyle{Family: th.FontSans, Size: 12.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink3)
 			} else if native.Available() {
 				if needRender || previewBmp == nil {
@@ -1544,7 +1544,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 						mu.Unlock()
 					} else if rErr != nil {
 						mu.Lock()
-						parseHint = "语法未闭合，暂保留上次有效预览"
+						parseHint = i18n.Tr("语法未闭合，暂保留上次有效预览")
 						pHint = parseHint
 						mu.Unlock()
 					}
@@ -1565,7 +1565,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 			// Editable LaTeX code card
 			c.FillRoundedRect(srcR, 8, pal.Layer)
 			c.StrokeRoundedRect(srcR, 8, pal.Stroke, 1)
-			hdrTxt := fmt.Sprintf("LaTeX 源码编辑  (复制包裹预览: %s)", DelimiterLabels[dl%7])
+			hdrTxt := i18n.Trf("LaTeX 源码编辑  (复制包裹预览: %s)", DelimiterLabels[dl%7])
 			c.DrawText(hdrTxt, gfx.Rect{X: srcR.X + 12, Y: srcR.Y + 4, W: srcR.W - 24, H: 20},
 				gfx.TextStyle{Family: th.FontSans, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink3)
 			latexEd.SetBounds(gfx.Rect{X: srcR.X + 8, Y: srcR.Y + 26, W: max(80, srcR.W-16), H: max(48, srcR.H-34)})
@@ -1647,7 +1647,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 							formulas = append(formulas, ai.FormulaItem{LaTeX: "", Display: disp})
 							activeIdx = len(formulas) - 1
 							dirty = true
-							status = fmt.Sprintf("新建公式 #%d", activeIdx+1)
+							status = i18n.Trf("新建公式 #%d", activeIdx+1)
 							mu.Unlock()
 							syncEditorToActive()
 							latexEd.Focus(win, true, curTh.ReducedMotion)
@@ -1670,14 +1670,14 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 							wrapped := WrapFormula(cur, dl)
 							winclip.SetTextAsync(wrapped, winclip.WriteOptions{}, func(err error) {
 								if err == nil {
-									setStatusAsync("已复制 LaTeX")
+									setStatusAsync(i18n.Tr("已复制 LaTeX"))
 								}
 							})
 						case "cp_plain":
 							plain := LaTeXToPlainText(cur)
 							winclip.SetTextAsync(plain, winclip.WriteOptions{}, func(err error) {
 								if err == nil {
-									setStatusAsync("已复制纯文本公式")
+									setStatusAsync(i18n.Tr("已复制纯文本公式"))
 								}
 							})
 						case "cp_img":
@@ -1691,7 +1691,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 									blitBGRAOver(out, bgra.Pix, bgra.Width, bgra.Height, pad, pad)
 									winclip.SetImageAsync(out, true, func(err error) {
 										if err == nil {
-											setStatusAsync("已复制高清白底公式图片")
+											setStatusAsync(i18n.Tr("已复制高清白底公式图片"))
 										}
 									})
 								}
@@ -1701,7 +1701,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 								if s, err := native.ConvertMath(cur, native.MathML, disp); err == nil {
 									winclip.SetTextAsync(s, winclip.WriteOptions{}, func(err error) {
 										if err == nil {
-											setStatusAsync("已复制 MathML")
+											setStatusAsync(i18n.Tr("已复制 MathML"))
 										}
 									})
 								}
@@ -1711,7 +1711,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 								if s, err := native.ConvertMath(cur, native.AsciiMath, disp); err == nil {
 									winclip.SetTextAsync(s, winclip.WriteOptions{}, func(err error) {
 										if err == nil {
-											setStatusAsync("已复制 AsciiMath")
+											setStatusAsync(i18n.Tr("已复制 AsciiMath"))
 										}
 									})
 								}
@@ -1721,7 +1721,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 								if s, err := native.ConvertMath(cur, native.MathTypst, disp); err == nil {
 									winclip.SetTextAsync(s, winclip.WriteOptions{}, func(err error) {
 										if err == nil {
-											setStatusAsync("已复制 Typst")
+											setStatusAsync(i18n.Tr("已复制 Typst"))
 										}
 									})
 								}
@@ -1731,7 +1731,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 								if s, err := native.ConvertMath(cur, native.MathOMML, disp); err == nil {
 									winclip.SetTextAsync(s, winclip.WriteOptions{}, func(err error) {
 										if err == nil {
-											setStatusAsync("已复制 Word OMML")
+											setStatusAsync(i18n.Tr("已复制 Word OMML"))
 										}
 									})
 								}
@@ -1740,7 +1740,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 							mu.Unlock()
 							if cur != "" && cb.OnPinFormula != nil {
 								cb.OnPinFormula(cur)
-								setStatusAsync("已将公式贴到屏幕")
+								setStatusAsync(i18n.Tr("已将公式贴到屏幕"))
 							}
 							return
 						case "to_ws":
@@ -1755,7 +1755,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 								if docx, err := pin.BuildDOCXWithOMML(omml); err == nil {
 									if p, ok, _ := save.ShowClassicSaveDialog("", "formula.docx"); ok {
 										_ = os.WriteFile(p, docx, 0o644)
-										setStatusAsync("已导出 Word (.docx)")
+										setStatusAsync(i18n.Tr("已导出 Word (.docx)"))
 									}
 								}
 							}
@@ -1765,7 +1765,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 							if svg, err := native.MathToSVG(cur, disp, 36, 0x111111FF); err == nil {
 								if p, ok, _ := save.ShowClassicSaveDialog("", "formula.svg"); ok {
 									_ = os.WriteFile(p, []byte(svg), 0o644)
-									setStatusAsync("已导出矢量 SVG")
+									setStatusAsync(i18n.Tr("已导出矢量 SVG"))
 								}
 							}
 							return
@@ -1797,7 +1797,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 			mu.Lock()
 			loading = false
 			formulas = []ai.FormulaItem{{LaTeX: "", Display: true}}
-			status = "可直接输入或粘贴 LaTeX 公式实时编辑"
+			status = i18n.Tr("可直接输入或粘贴 LaTeX 公式实时编辑")
 			mu.Unlock()
 			host.Post(func() {
 				if win != nil && !win.Closed() {
@@ -1811,7 +1811,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 			mu.Lock()
 			loading = false
 			formulas = []ai.FormulaItem{{LaTeX: "", Display: true}}
-			status = "未配置多模态 AI 服务，可直接在下方手动输入编辑 LaTeX 公式"
+			status = i18n.Tr("未配置多模态 AI 服务，可直接在下方手动输入编辑 LaTeX 公式")
 			mu.Unlock()
 			host.Post(func() {
 				if win != nil && !win.Closed() {
@@ -1828,7 +1828,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 		loading = false
 		if err != nil {
 			formulas = []ai.FormulaItem{{LaTeX: "", Display: true}}
-			status = "识别失败 (" + err.Error() + ")，可在下方手动输入编辑 LaTeX"
+			status = i18n.Tr("识别失败 (") + err.Error() + i18n.Tr(")，可在下方手动输入编辑 LaTeX")
 		} else {
 			if len(list) == 0 {
 				list = []ai.FormulaItem{{LaTeX: "", Display: true}}
@@ -1836,7 +1836,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 			formulas = list
 			activeIdx = 0
 			dirty = true
-			status = fmt.Sprintf("识别到 %d 个公式 · 可直接在下方修改 LaTeX 实时重绘", len(list))
+			status = i18n.Trf("识别到 %d 个公式 · 可直接在下方修改 LaTeX 实时重绘", len(list))
 		}
 		mu.Unlock()
 		host.Post(func() {
@@ -1858,12 +1858,12 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 		mu          sync.Mutex
 		win         *host.Window
 		topMost     = false
-		tb          = newRecogTitleBar("SnipGlyph 文档识别", icons.Document, &win, &topMost)
+		tb          = newRecogTitleBar(i18n.Tr("SnipGlyph 文档识别"), icons.Document, &win, &topMost)
 		markdown    string
 		stripSpaces = false
 		showPreview = true
 		loading     = true
-		status      = "正在识别文档结构与公式..."
+		status      = i18n.Tr("正在识别文档结构与公式...")
 		blitzBmp    *com.ID2D1Bitmap1
 		lastBodyW   int
 		dirty       bool
@@ -1875,7 +1875,7 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 	wDIP, hDIP := rememberedSize("document", 960, 640)
 	var err error
 	win, err = host.NewWindow(host.WindowConfig{
-		Title:        "SnipGlyph 文档识别",
+		Title:        i18n.Tr("SnipGlyph 文档识别"),
 		WidthDIP:     wDIP,
 		HeightDIP:    hDIP,
 		MinWidthDIP:  780,
@@ -1916,15 +1916,15 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 				widget.DrawPillButton(c, th, r, lbl, icons.None, hot == id, active, primary, false, false)
 			}
 
-			addBtn("mode_prev", gfx.Rect{X: 12, Y: barY, W: 76, H: 28}, "渲染预览", prevMode, false)
+			addBtn("mode_prev", gfx.Rect{X: 12, Y: barY, W: 76, H: 28}, i18n.Tr("渲染预览"), prevMode, false)
 			addBtn("mode_md", gfx.Rect{X: 94, Y: barY, W: 84, H: 28}, "Markdown", !prevMode, false)
-			addBtn("strip_sp", gfx.Rect{X: 184, Y: barY, W: 96, H: 28}, "去公式空格", stripSpaces, false)
-			addBtn("copy_md", gfx.Rect{X: 286, Y: barY, W: 64, H: 28}, "复制", false, false)
+			addBtn("strip_sp", gfx.Rect{X: 184, Y: barY, W: 96, H: 28}, i18n.Tr("去公式空格"), stripSpaces, false)
+			addBtn("copy_md", gfx.Rect{X: 286, Y: barY, W: 64, H: 28}, i18n.Tr("复制"), false, false)
 
-			addBtn("exp_md", gfx.Rect{X: w - 332, Y: barY, W: 74, H: 28}, "存 MD", false, false)
-			addBtn("exp_tex", gfx.Rect{X: w - 252, Y: barY, W: 74, H: 28}, "存 LaTeX", false, false)
-			addBtn("exp_pdf", gfx.Rect{X: w - 172, Y: barY, W: 74, H: 28}, "存 PDF", false, false)
-			addBtn("exp_docx", gfx.Rect{X: w - 92, Y: barY, W: 80, H: 28}, "存 Word", false, true)
+			addBtn("exp_md", gfx.Rect{X: w - 332, Y: barY, W: 74, H: 28}, i18n.Tr("存 MD"), false, false)
+			addBtn("exp_tex", gfx.Rect{X: w - 252, Y: barY, W: 74, H: 28}, i18n.Tr("存 LaTeX"), false, false)
+			addBtn("exp_pdf", gfx.Rect{X: w - 172, Y: barY, W: 74, H: 28}, i18n.Tr("存 PDF"), false, false)
+			addBtn("exp_docx", gfx.Rect{X: w - 92, Y: barY, W: 80, H: 28}, i18n.Tr("存 Word"), false, true)
 
 			body := gfx.Rect{X: 12, Y: barY + 38, W: w - 24, H: max(140, h-(barY+38)-28)}
 			c.FillRoundedRect(body, 8, pal.Layer)
@@ -2030,7 +2030,7 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 								dirty = true
 							case "copy_md":
 								winclip.SetTextAsync(md, winclip.WriteOptions{}, nil)
-								status = "已复制 Markdown"
+								status = i18n.Tr("已复制 Markdown")
 							case "exp_md":
 								mu.Unlock()
 								if p, ok, _ := save.ShowClassicSaveDialog("", "document.md"); ok {
@@ -2088,7 +2088,7 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 		if client == nil {
 			mu.Lock()
 			loading = false
-			status = "请先在设置 → AI 服务中配置多模态模型"
+			status = i18n.Tr("请先在设置 → AI 服务中配置多模态模型")
 			mu.Unlock()
 			host.Post(func() {
 				if win != nil && !win.Closed() {
@@ -2103,11 +2103,11 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 		mu.Lock()
 		loading = false
 		if err != nil {
-			status = "识别失败: " + err.Error()
+			status = i18n.Tr("识别失败: ") + err.Error()
 		} else {
 			markdown = res.Markdown
 			dirty = true
-			status = "文档识别完成 (支持滚轮浏览并导出 Word / PDF / LaTeX / Markdown)"
+			status = i18n.Tr("文档识别完成 (支持滚轮浏览并导出 Word / PDF / LaTeX / Markdown)")
 		}
 		mu.Unlock()
 		host.Post(func() {

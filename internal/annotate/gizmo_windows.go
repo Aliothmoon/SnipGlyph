@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/i18n"
 )
 
 // TextEditBuffer manages rune-accurate inline text editing + Windows IME pre-edit composition
@@ -312,7 +313,7 @@ func DrawInlineTextEditorOverlay(
 
 	if buf == nil || (len(buf.Runes) == 0 && buf.IMEComp == "") {
 		phRect := gfx.Rect{X: innerX, Y: innerY, W: max(48*scale, boxDIP.W-4*scale), H: max(lineH, boxDIP.H-2*scale)}
-		cv.DrawText("输入文字", phRect, gfx.TextStyle{
+		cv.DrawText(i18n.Tr("输入文字"), phRect, gfx.TextStyle{
 			Family: "Microsoft YaHei UI",
 			Size:   min(fsVis, max(11*scale, fsVis*0.88)),
 			Weight: 400,

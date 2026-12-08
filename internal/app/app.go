@@ -70,17 +70,17 @@ func (a Action) String() string {
 	case ClipboardHistory:
 		return tr.ActionClipboardHistory
 	case InteractiveCapture:
-		return "交互截图"
+		return i18n.Tr("交互截图")
 	case CustomCapture:
-		return "自定义 / 延时截图"
+		return i18n.Tr("自定义 / 延时截图")
 	case CaptureAndCopy:
-		return "截图并复制"
+		return i18n.Tr("截图并复制")
 	case PinClipboard:
-		return "贴图 (剪贴板)"
+		return i18n.Tr("贴图 (剪贴板)")
 	case RestoreClosedPin:
-		return "恢复贴图"
+		return i18n.Tr("恢复贴图")
 	case SwitchPinGroup:
-		return "切换贴图组"
+		return i18n.Tr("切换贴图组")
 	case MinimizeToTray:
 		return tr.ActionMinimizeToTray
 	case RestoreAllTrayWindows:
@@ -158,8 +158,8 @@ func (a Action) hotkey(h config.Hotkeys) string {
 }
 
 type Options struct {
-	Portable          bool
-	StartInBackground bool
+	Portable            bool
+	StartInBackground   bool
 	ConfigPath          string
 	ConfigDir           string
 	DataDir             string
@@ -184,15 +184,15 @@ type Options struct {
 const ocrIdle = 10 * time.Minute
 
 type App struct {
-	opts   Options
-	cfg    config.Config
-	hk     *hotkey.Manager
+	opts            Options
+	cfg             config.Config
+	hk              *hotkey.Manager
 	tray            *ui.Tray
 	bound           map[Action]hotkey.Hotkey
 	hotkeyConflicts map[Action]string
-	ocr    *ocr.Client
-	ocrDir atomic.Value // string; custom OneOCR dir read off UI thread
-	busy   atomic.Bool  // a screenshot flow is running
+	ocr             *ocr.Client
+	ocrDir          atomic.Value // string; custom OneOCR dir read off UI thread
+	busy            atomic.Bool  // a screenshot flow is running
 
 	grabbing atomic.Bool // a selection is being read
 
@@ -445,20 +445,20 @@ func (a *App) menu() []ui.MenuItem {
 			sub = append(sub,
 				ui.MenuItem{},
 				ui.MenuItem{
-					Text: "在工作区预览",
+					Text: i18n.Tr("在工作区预览"),
 					OnClick: func() {
 						ui.Do(func() { a.openTrayWindowPage(0) })
 					},
 				},
 				ui.MenuItem{
-					Text: "还原全部窗口",
+					Text: i18n.Tr("还原全部窗口"),
 					OnClick: func() {
 						ui.Do(a.runRestoreAllTrayWindows)
 					},
 				},
 			)
 			items = append(items, ui.MenuItem{
-				Text:    fmt.Sprintf("已收纳窗口 (%d)", len(wins)),
+				Text:    i18n.Trf("已收纳窗口 (%d)", len(wins)),
 				Submenu: sub,
 			})
 		}
@@ -467,7 +467,7 @@ func (a *App) menu() []ui.MenuItem {
 		if ca.ShowInTray && ca.Script != "" {
 			code := ca.Script
 			name := ca.Name
-			items = append(items, ui.MenuItem{Text: "脚本: " + name, Shortcut: ca.Hotkey, OnClick: func() {
+			items = append(items, ui.MenuItem{Text: i18n.Tr("脚本: ") + name, Shortcut: ca.Hotkey, OnClick: func() {
 				if a.scriptEng != nil {
 					_, _ = a.scriptEng.ExecInline(code)
 				}
@@ -484,7 +484,6 @@ func (a *App) menu() []ui.MenuItem {
 
 // reload re-reads the settings file, rebinds hotkeys and rebuilds the
 // translation engines. UI thread.
-
 
 // trigger starts an action without waiting for it. Safe to call from any
 // goroutine, including the UI thread.
@@ -573,5 +572,3 @@ func cursorAnchor() image.Rectangle {
 	win.GetCursorPos(&pt)
 	return image.Rect(int(pt.X), int(pt.Y), int(pt.X)+1, int(pt.Y)+1)
 }
-
-

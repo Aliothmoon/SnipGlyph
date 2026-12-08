@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
@@ -53,11 +54,11 @@ type openFileNameW struct {
 func ShowOpenFileDialog(initialDir, title, filterLabel, filterPattern string) (string, bool, error) {
 	buf := make([]uint16, 4096)
 	if filterLabel == "" {
-		filterLabel = "所有文件 (*.*)"
+		filterLabel = i18n.Tr("所有文件 (*.*)")
 		filterPattern = "*.*"
 	}
 	var filter []uint16
-	for _, p := range []string{filterLabel, filterPattern, "所有文件 (*.*)", "*.*"} {
+	for _, p := range []string{filterLabel, filterPattern, i18n.Tr("所有文件 (*.*)"), "*.*"} {
 		u, _ := windows.UTF16FromString(p)
 		filter = append(filter, u...)
 	}
@@ -67,7 +68,7 @@ func ShowOpenFileDialog(initialDir, title, filterLabel, filterPattern string) (s
 		dirPtr, _ = windows.UTF16PtrFromString(initialDir)
 	}
 	if title == "" {
-		title = "选择文件"
+		title = i18n.Tr("选择文件")
 	}
 	titlePtr, _ := windows.UTF16PtrFromString(title)
 	const ofnFileMustExist = 0x00001000
@@ -92,15 +93,7 @@ func ShowOpenFileDialog(initialDir, title, filterLabel, filterPattern string) (s
 
 // ShowClassicSaveDialog opens the native Windows GetSaveFileNameW file picker.
 func ShowClassicSaveDialog(initialDir, defaultFile string) (string, bool, error) {
-	return ShowMediaSaveDialog(0, initialDir, defaultFile, "保存图像", "png",
-		"PNG 图像 (*.png)", "*.png",
-		"JPEG 图像 (*.jpg;*.jpeg)", "*.jpg;*.jpeg",
-		"WebP 图像 (*.webp)", "*.webp",
-		"TIFF 无损图像 (*.tif;*.tiff)", "*.tif;*.tiff",
-		"BMP 位图 (*.bmp)", "*.bmp",
-		"PDF 文档 (*.pdf)", "*.pdf",
-		"所有文件 (*.*)", "*.*",
-	)
+	return ShowMediaSaveDialog(0, initialDir, defaultFile, i18n.Tr("保存图像"), "png", i18n.Tr("PNG 图像 (*.png)"), "*.png", i18n.Tr("JPEG 图像 (*.jpg;*.jpeg)"), "*.jpg;*.jpeg", i18n.Tr("WebP 图像 (*.webp)"), "*.webp", i18n.Tr("TIFF 无损图像 (*.tif;*.tiff)"), "*.tif;*.tiff", i18n.Tr("BMP 位图 (*.bmp)"), "*.bmp", i18n.Tr("PDF 文档 (*.pdf)"), "*.pdf", i18n.Tr("所有文件 (*.*)"), "*.*")
 }
 
 // ShowMediaSaveDialog opens GetSaveFileNameW with explicit owner HWND, custom title,
@@ -112,7 +105,7 @@ func ShowMediaSaveDialog(hwndOwner uintptr, initialDir, defaultFile, title, defa
 		copy(buf, u16)
 	}
 	if len(filterParts) < 2 {
-		filterParts = []string{"所有文件 (*.*)", "*.*"}
+		filterParts = []string{i18n.Tr("所有文件 (*.*)"), "*.*"}
 	}
 	var filter []uint16
 	for _, p := range filterParts {
@@ -126,7 +119,7 @@ func ShowMediaSaveDialog(hwndOwner uintptr, initialDir, defaultFile, title, defa
 		dirPtr, _ = windows.UTF16PtrFromString(initialDir)
 	}
 	if title == "" {
-		title = "保存文件"
+		title = i18n.Tr("保存文件")
 	}
 	titlePtr, _ := windows.UTF16PtrFromString(title)
 	var defExtPtr *uint16
