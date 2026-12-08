@@ -105,15 +105,26 @@ jobs:
               f.write(f"gomodcache={mod}\ngocache={bld}\n")
           '
 
-      - name: Restore Go module & CGO build cache
+      - name: Restore Go module & CGO build cache (PR read-only)
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.go-dirs.outputs.gomodcache }}
+            ${{ steps.go-dirs.outputs.gocache }}
+          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
+
+      - name: Restore & save Go module & CGO build cache (main)
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v4
         with:
           path: |
             ${{ steps.go-dirs.outputs.gomodcache }}
             ${{ steps.go-dirs.outputs.gocache }}
-          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('cmd/**/*.go', 'internal/**/*.go', 'internal/**/*.s') }}
+          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
-            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}-
             go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
 
       - name: Verify Go modules & static analysis (go vet)
