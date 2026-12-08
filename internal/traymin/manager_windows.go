@@ -231,6 +231,10 @@ type managedEntry struct {
 	normalRect   win.RECT
 	wasMaximized bool
 	wasIconic    bool
+	// tabDeleted records that ITaskbarList::DeleteTab was applied. On Windows 11 that
+	// removal is sticky: a later SW_SHOW will NOT bring the taskbar button back, so every
+	// restore path must call AddTab explicitly (even after a live→classic conversion).
+	tabDeleted   bool
 	parkX, parkY int32
 }
 
@@ -350,6 +354,9 @@ func (m *Manager) convertEntryToLive(e *managedEntry) bool {
 		procShowWindow.Call(hwnd, swShowNoActivate)
 	}
 	m.taskbarDeleteTab(hwnd)
+	m.mu.Lock()
+	e.tabDeleted = true
+	m.mu.Unlock()
 
 	var after win.RECT
 	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&after)))
@@ -486,6 +493,7 @@ func (m *Manager) minimizeHWNDOnUI(rawHWND uintptr) error {
 
 	useLive := wantLive && !isUWPFrameClass(className) && wasIconic == 0
 	actualMode := ModeClassicSWHide
+	tabDeleted := false
 	var parkX, parkY int32
 
 	if useLive {
@@ -507,6 +515,7 @@ func (m *Manager) minimizeHWNDOnUI(rawHWND uintptr) error {
 		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&after)))
 		if !RectOverlapsVirtualScreen(int(after.Left), int(after.Top), int(after.Right), int(after.Bottom), vLeft, vTop, vWidth, vHeight) {
 			actualMode = ModeLiveKeep
+			tabDeleted = true
 		} else {
 			// Target refused off-screen move (e.g. elevated UIPI window or custom clamp). Roll back style and try classic SW_HIDE.
 			procSetWindowLongPtrW.Call(hwnd, gwlExStyle, origExStyle)
@@ -545,7 +554,7 @@ func (m *Manager) minimizeHWNDOnUI(rawHWND uintptr) error {
 
 	if !addNotifyIconWithRetry(&nid) {
 		// Roll back hiding so the user NEVER loses a window if Explorer rejected NIM_ADD!
-		m.restoreRawWindow(hwnd, pid, actualMode, origExStyle, origRect, normalRect, wasZoomed != 0, wasIconic != 0)
+		m.restoreRawWindow(hwnd, pid, actualMode, origExStyle, origRect, normalRect, wasZoomed != 0, wasIconic != 0, tabDeleted)
 		if ownedIcon && hicon != 0 {
 			procDestroyIcon.Call(hicon)
 		}
@@ -574,6 +583,7 @@ func (m *Manager) minimizeHWNDOnUI(rawHWND uintptr) error {
 		normalRect:   normalRect,
 		wasMaximized: wasZoomed != 0,
 		wasIconic:    wasIconic != 0,
+		tabDeleted:   tabDeleted,
 		parkX:        parkX,
 		parkY:        parkY,
 	}
@@ -625,7 +635,7 @@ func (m *Manager) restoreOnUI(id uint32, focus bool) bool {
 		procDestroyIcon.Call(e.nid.HIcon)
 	}
 	if isWindowAlive(e.info.HWND) {
-		m.restoreRawWindow(e.info.HWND, e.info.PID, e.info.Mode, e.origExStyle, e.origRect, e.normalRect, e.wasMaximized, e.wasIconic)
+		m.restoreRawWindow(e.info.HWND, e.info.PID, e.info.Mode, e.origExStyle, e.origRect, e.normalRect, e.wasMaximized, e.wasIconic, e.tabDeleted)
 		if focus {
 			procAllowSetForegroundWin.Call(uintptr(e.info.PID))
 			procSetForegroundWindow.Call(e.info.HWND)
@@ -654,7 +664,7 @@ func (m *Manager) RestoreAll() int {
 				procDestroyIcon.Call(e.nid.HIcon)
 			}
 			if isWindowAlive(e.info.HWND) {
-				m.restoreRawWindow(e.info.HWND, e.info.PID, e.info.Mode, e.origExStyle, e.origRect, e.normalRect, e.wasMaximized, e.wasIconic)
+				m.restoreRawWindow(e.info.HWND, e.info.PID, e.info.Mode, e.origExStyle, e.origRect, e.normalRect, e.wasMaximized, e.wasIconic, e.tabDeleted)
 				n++
 			}
 		}
@@ -696,7 +706,7 @@ func (m *Manager) CloseWindow(id uint32) bool {
 		}
 		if isWindowAlive(e.info.HWND) {
 			// Restore normal coordinates first in case the app displays a "Save changes?" prompt on WM_CLOSE!
-			m.restoreRawWindow(e.info.HWND, e.info.PID, e.info.Mode, e.origExStyle, e.origRect, e.normalRect, e.wasMaximized, e.wasIconic)
+			m.restoreRawWindow(e.info.HWND, e.info.PID, e.info.Mode, e.origExStyle, e.origRect, e.normalRect, e.wasMaximized, e.wasIconic, e.tabDeleted)
 			procPostMessageW.Call(e.info.HWND, wmClose, 0, 0)
 		}
 		ok = true
@@ -751,7 +761,7 @@ func (m *Manager) RecoverFromCrash() int {
 			if normR.Right-normR.Left <= 0 || normR.Bottom-normR.Top <= 0 {
 				normR = origR
 			}
-			m.restoreRawWindow(hwnd, rec.PID, rec.Mode, uintptr(rec.OrigExStyle), origR, normR, rec.WasMaximized, rec.WasIconic)
+			m.restoreRawWindow(hwnd, rec.PID, rec.Mode, uintptr(rec.OrigExStyle), origR, normR, rec.WasMaximized, rec.WasIconic, rec.tabWasDeleted())
 			restored++
 		}
 	})
@@ -786,7 +796,7 @@ func (m *Manager) Dispose() {
 	}
 }
 
-func (m *Manager) restoreRawWindow(hwnd uintptr, pid uint32, mode HideMode, origExStyle uintptr, origRect, normalRect win.RECT, wasMaximized, wasIconic bool) {
+func (m *Manager) restoreRawWindow(hwnd uintptr, pid uint32, mode HideMode, origExStyle uintptr, origRect, normalRect win.RECT, wasMaximized, wasIconic, tabDeleted bool) {
 	if mode == ModeLiveKeep {
 		procSetWindowLongPtrW.Call(hwnd, gwlExStyle, origExStyle)
 		if wasMaximized {
@@ -803,10 +813,19 @@ func (m *Manager) restoreRawWindow(hwnd uintptr, pid uint32, mode HideMode, orig
 		m.taskbarAddTab(hwnd)
 		return
 	}
-	if wasIconic {
+	switch {
+	case wasIconic:
 		procShowWindow.Call(hwnd, swRestore)
-	} else {
+	case wasMaximized:
+		// A live→classic conversion un-maximized the window while parking it.
+		procShowWindow.Call(hwnd, swShowMaximized)
+	default:
 		procShowWindow.Call(hwnd, swShow)
+	}
+	if tabDeleted {
+		// Entry was converted from live mode (or a live attempt failed after DeleteTab):
+		// SW_SHOW alone leaves the taskbar button missing on Windows 11.
+		m.taskbarAddTab(hwnd)
 	}
 }
 
@@ -918,6 +937,9 @@ func (m *Manager) pollManagedWindows() {
 		}
 		if e.info.Mode == ModeClassicSWHide && isWindowVisible(hwnd) {
 			// Window made itself visible again (lock screen / app relaunch).
+			if e.tabDeleted {
+				m.taskbarAddTab(hwnd)
+			}
 			removed = append(removed, e)
 			changed = true
 			continue
@@ -1018,6 +1040,7 @@ func (m *Manager) saveStateLocked() {
 			NormBottom:   e.normalRect.Bottom,
 			WasMaximized: e.wasMaximized,
 			WasIconic:    e.wasIconic,
+			TabDeleted:   e.tabDeleted,
 		})
 	}
 	data, err := json.MarshalIndent(st, "", "  ")

@@ -77,6 +77,13 @@ type persistedWindow struct {
 	NormBottom   int32    `json:"norm_bottom"`
 	WasMaximized bool     `json:"was_maximized"`
 	WasIconic    bool     `json:"was_iconic"`
+	TabDeleted   bool     `json:"tab_deleted,omitempty"`
+}
+
+// tabWasDeleted reports whether crash recovery must call ITaskbarList::AddTab.
+// State files written before TabDeleted existed only deleted tabs for live-mode entries.
+func (p persistedWindow) tabWasDeleted() bool {
+	return p.TabDeleted || p.Mode == ModeLiveKeep
 }
 
 var protectedShellClasses = map[string]bool{

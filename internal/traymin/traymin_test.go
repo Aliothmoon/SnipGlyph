@@ -1,6 +1,7 @@
 package traymin
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -70,5 +71,28 @@ func TestFormatTrayTooltip(t *testing.T) {
 	trimmed := formatTrayTooltip(longTitle, "chrome.exe")
 	if len([]rune(trimmed)) > 120 {
 		t.Fatalf("tooltip exceeded safe UTF-16 length: %d runes", len([]rune(trimmed)))
+	}
+}
+
+func TestPersistedWindowTabWasDeleted(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		// Live entry converted to classic: the sticky DeleteTab must still be undone on recovery.
+		{"converted classic", `{"mode":0,"tab_deleted":true}`, true},
+		{"plain classic", `{"mode":0}`, false},
+		// State files written before tab_deleted existed: live mode always called DeleteTab.
+		{"legacy live", `{"mode":1}`, true},
+	}
+	for _, tc := range cases {
+		var p persistedWindow
+		if err := json.Unmarshal([]byte(tc.raw), &p); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := p.tabWasDeleted(); got != tc.want {
+			t.Errorf("%s: tabWasDeleted() = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
