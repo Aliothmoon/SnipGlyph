@@ -18,6 +18,7 @@ import (
 	"github.com/tailscale/win"
 
 	"SnipGlyph/internal/annotate"
+	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
@@ -37,9 +38,13 @@ type ManagerOptions struct {
 	OpacityStepPct    int
 	RestoreByCreated  bool
 	RestoreOnStartup  bool
-	HideSourceOnWin      bool
-	UnpinnedShowsTaskbar bool
-	GroupSortMode     string
+	HideSourceOnWin        bool
+	UnpinnedShowsTaskbar   bool
+	AutoShrinkOversized    bool
+	DisableWheelToolResize bool
+	Shortcuts              *bind.KeyTable
+	Gestures               *bind.GestureTable
+	GroupSortMode          string
 	OnOCR             func(img *image.NRGBA)
 	OnTranslate       func(img *image.NRGBA, text string)
 	OnTableOCR        func(img *image.NRGBA)
@@ -95,6 +100,18 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 }
 
 func (m *Manager) Store() *Store { return m.store }
+
+// UpdateRuntimeConfig updates live shortcut/gesture tables and pin behavior options without restart.
+func (m *Manager) UpdateRuntimeConfig(shortcuts *bind.KeyTable, gestures *bind.GestureTable, autoShrink, disableWheelResize, restoreByCreated, unpinnedTaskbar bool) {
+	m.mu.Lock()
+	m.opts.Shortcuts = shortcuts
+	m.opts.Gestures = gestures
+	m.opts.AutoShrinkOversized = autoShrink
+	m.opts.DisableWheelToolResize = disableWheelResize
+	m.opts.RestoreByCreated = restoreByCreated
+	m.opts.UnpinnedShowsTaskbar = unpinnedTaskbar
+	m.mu.Unlock()
+}
 
 func (m *Manager) ActiveGroupID() int64 {
 	m.mu.Lock()
@@ -203,16 +220,28 @@ func (m *Manager) PinImage(img *image.NRGBA, screenBounds capture.Rect, doc *ann
 	if err != nil {
 		return err
 	}
-	x, y := m.defaultPos(img.Bounds().Dx(), img.Bounds().Dy(), screenBounds)
+	zoom := 1.0
+	wPx, hPx := img.Bounds().Dx(), img.Bounds().Dy()
+	if m.opts.AutoShrinkOversized && screenBounds.Empty() && wPx > 0 && hPx > 0 {
+		mon := capture.MonitorUnderCursorRect()
+		maxW := float64(max(320, mon.Dx())) * 0.85
+		maxH := float64(max(240, mon.Dy())) * 0.85
+		if float64(wPx) > maxW || float64(hPx) > maxH {
+			zoom = max(0.15, min(maxW/float64(wPx), maxH/float64(hPx)))
+		}
+	}
+	dispW := max(1, int(float64(wPx)*zoom))
+	dispH := max(1, int(float64(hPx)*zoom))
+	x, y := m.defaultPos(dispW, dispH, screenBounds)
 	rec := &PinRecord{
 		GroupID:   m.ActiveGroupID(),
 		Kind:      KindImage,
 		State:     StateOpen,
 		X:         x,
 		Y:         y,
-		Width:     img.Bounds().Dx(),
-		Height:    img.Bounds().Dy(),
-		Zoom:      1.0,
+		Width:     wPx,
+		Height:    hPx,
+		Zoom:      zoom,
 		Opacity:   m.opts.DefaultOpacity,
 		TopMost:   true,
 		Shadow:    true,

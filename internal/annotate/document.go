@@ -208,6 +208,17 @@ func (d *Document) Undo() bool {
 	return true
 }
 
+// DiscardLastUndo restores the most recent undo snapshot WITHOUT pushing the aborted draft onto redoStack.
+func (d *Document) DiscardLastUndo() bool {
+	if len(d.undoStack) == 0 {
+		return false
+	}
+	last := d.undoStack[len(d.undoStack)-1]
+	d.undoStack = d.undoStack[:len(d.undoStack)-1]
+	d.applySnapshot(last)
+	return true
+}
+
 // Redo re-applies the last undone snapshot (Ctrl+Y).
 func (d *Document) Redo() bool {
 	if len(d.redoStack) == 0 {

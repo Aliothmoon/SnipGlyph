@@ -1117,6 +1117,9 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			step = -1
 		}
 		if p.annotating && p.annotTool != annotate.ToolNone && !ev.Mods.Ctrl {
+			if p.mgr != nil && p.mgr.opts.DisableWheelToolResize {
+				return
+			}
 			p.annotStroke = max(1, min(36, p.annotStroke+float32(step)))
 			p.showHUD(fmt.Sprintf("画笔粗细: %.0fpx", p.annotStroke))
 			if p.annotBar != nil {
@@ -1124,25 +1127,32 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			}
 			return
 		}
-		if p.rec.Kind == KindText && p.rec.IgnoreFmt && !ev.Mods.Ctrl && !ev.Mods.Shift {
+		if p.rec.Kind == KindText && p.rec.IgnoreFmt && !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt {
 			p.textScroll = max(0, p.textScroll-float32(step)*26)
 			p.win.Invalidate()
 			return
 		}
-		if ev.Mods.Ctrl {
+		if p.gestureMatch("opacity", "wheel", ev.Mods, true, false, false) {
 			p.adjustOpacity(float64(step*p.mgr.opts.OpacityStepPct) / 100.0)
 			return
 		}
-		pct := p.mgr.opts.ZoomStepPct
-		if ev.Mods.Alt || ev.Mods.Shift {
-			pct = p.mgr.opts.FineZoomStepPct
+		if p.gestureMatch("fine_zoom", "wheel", ev.Mods, false, true, false) || (ev.Mods.Alt && !ev.Mods.Ctrl && !ev.Mods.Shift) {
+			p.adjustZoomAround(float64(step*p.mgr.opts.FineZoomStepPct)/100.0, ev.X, ev.Y)
+			return
 		}
-		p.adjustZoomAround(float64(step*pct)/100.0, ev.X, ev.Y)
+		if p.gestureMatch("zoom", "wheel", ev.Mods, false, false, false) {
+			p.adjustZoomAround(float64(step*p.mgr.opts.ZoomStepPct)/100.0, ev.X, ev.Y)
+			return
+		}
 		return
 
 	case host.EventMouseDown:
 		if ev.Button == host.ButtonMiddle {
-			if ev.Mods.Ctrl {
+			if p.gestureMatch("destroy", "middle", ev.Mods, false, true, false) {
+				p.Destroy()
+				return
+			}
+			if p.gestureMatch("reset", "middle", ev.Mods, true, false, false) {
 				if math.Abs(p.rec.Zoom-1.0) > 0.01 || math.Abs(p.rec.Opacity-1.0) > 0.01 {
 					p.prevZoom, p.prevOpacity = p.rec.Zoom, p.rec.Opacity
 					p.setZoom(1.0)
@@ -1156,33 +1166,39 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				}
 				return
 			}
-			if p.rec.Kind == KindImage {
-				p.SetThumbnailMode(!p.roiMode)
-			} else if math.Abs(p.rec.Zoom-1.0) > 0.01 {
-				p.setZoom(1.0)
-				p.showHUD("缩放: 100%")
+			if p.gestureMatch("roi_toggle", "middle", ev.Mods, false, false, false) {
+				if p.rec.Kind == KindImage {
+					p.SetThumbnailMode(!p.roiMode)
+				} else if math.Abs(p.rec.Zoom-1.0) > 0.01 {
+					p.setZoom(1.0)
+					p.showHUD("缩放: 100%")
+				}
 			}
 			return
 		}
 		if ev.Button == host.ButtonRight {
-			if ev.Mods.Alt && p.rec.Kind == KindImage {
+			if p.gestureMatch("copy", "right", ev.Mods, true, false, false) {
+				p.copyPinContent(false, false, "已复制")
+				return
+			}
+			if p.gestureMatch("annot_bar", "right", ev.Mods, false, false, true) && p.rec.Kind == KindImage {
 				p.setAnnotating(!p.annotating)
 				return
 			}
-			if ev.Mods.Shift && p.rec.Kind == KindImage && p.mgr.opts.OnOCR != nil {
+			if ev.Mods.Shift && !ev.Mods.Ctrl && !ev.Mods.Alt && p.rec.Kind == KindImage && p.mgr.opts.OnOCR != nil {
 				go p.mgr.opts.OnOCR(p.ExportImage(true))
 				return
 			}
 			return
 		}
 		if ev.Button == host.ButtonLeft {
-			if ev.Mods.Ctrl {
+			if p.gestureMatch("multi_select", "left", ev.Mods, true, false, false) {
 				p.mgr.toggleSelectPin(p.rec.ID)
 				p.win.Invalidate()
 				return
 			}
 			// Alt+LeftDrag selects Thumbnail ROI region cleanly (never clashes with right-click!)
-			if ev.Mods.Alt && p.rec.Kind == KindImage && !p.annotating && p.baseImg != nil {
+			if p.gestureMatch("roi_select", "leftdrag", ev.Mods, false, false, true) && p.rec.Kind == KindImage && !p.annotating && p.baseImg != nil {
 				p.roiDragging = true
 				p.roiStartX, p.roiStartY = ev.X, ev.Y
 				p.roiCurX, p.roiCurY = ev.X, ev.Y
@@ -1327,7 +1343,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			}
 		}
 		if ev.Button == host.ButtonRight {
-			if ev.Mods.Alt || ev.Mods.Shift {
+			if !p.gestureMatch("context_menu", "right", ev.Mods, false, false, false) {
 				return
 			}
 			// In annotation mode, right-click cancels active stroke -> deselects drawing tool -> closes external toolbar.
@@ -1341,7 +1357,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 					p.annotDraw = false
 					p.annotDraft = nil
 					p.win.ReleaseCapture()
-					_ = p.doc.Undo()
+					_ = p.doc.DiscardLastUndo()
 					p.bmpDirty = true
 					p.win.Invalidate()
 					return
@@ -1376,11 +1392,28 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				_ = exec.Command("cmd", "/c", "start", "", p.rec.Files[idx]).Start()
 				return
 			}
+			if p.gestureMatch("copy_close", "doubleleft", ev.Mods, true, false, false) {
+				p.copyPinContent(false, false, "已复制并关闭")
+				p.CloseToHistory()
+				return
+			}
+			if p.gestureMatch("copy_text", "doubleleft", ev.Mods, false, false, true) {
+				if p.rec.Kind == KindText {
+					p.copyPinContent(true, false, "已复制文本")
+				} else if p.mgr.opts.OnOCR != nil {
+					if im := p.ExportImage(true); im != nil {
+						go p.mgr.opts.OnOCR(im)
+					}
+				}
+				return
+			}
 			if ev.Mods.Shift {
 				p.SetThumbnailMode(!p.roiMode)
 				return
 			}
-			p.CloseToHistory()
+			if p.gestureMatch("close", "doubleleft", ev.Mods, false, false, false) {
+				p.CloseToHistory()
+			}
 		}
 
 	case host.EventChar:
@@ -2032,19 +2065,35 @@ func (p *PinWindow) movePinAnnotation(xDIP, yDIP float32, shift bool) {
 	p.win.Invalidate()
 }
 
+func (p *PinWindow) keyMatch(id string, ev host.Event, fallbackVK uint32, fCtrl, fShift, fAlt bool) bool {
+	if p.mgr != nil && p.mgr.opts.Shortcuts != nil {
+		return p.mgr.opts.Shortcuts.Match(id, ev.VK, ev.Mods.Ctrl, ev.Mods.Shift, ev.Mods.Alt)
+	}
+	return ev.VK == fallbackVK && ev.Mods.Ctrl == fCtrl && ev.Mods.Shift == fShift && ev.Mods.Alt == fAlt
+}
+
+func (p *PinWindow) gestureMatch(id, trigger string, mods host.Modifiers, fCtrl, fShift, fAlt bool) bool {
+	if p.mgr != nil && p.mgr.opts.Gestures != nil {
+		return p.mgr.opts.Gestures.Match(id, trigger, mods.Ctrl, mods.Shift, mods.Alt)
+	}
+	return mods.Ctrl == fCtrl && mods.Shift == fShift && mods.Alt == fAlt
+}
+
 func (p *PinWindow) handleKeyDown(ev host.Event) {
 	vk := ev.VK
 	if p.annotating && p.handlePinAnnotKeyDown(ev) {
 		return
 	}
+
+	// Dynamic Pin (GIF/WebP/APNG) dedicated playback shortcuts
 	if p.rec.Kind == KindDynamic {
-		switch vk {
-		case 0x20:
+		switch {
+		case p.keyMatch("dynpin.play_pause", ev, 0x20, false, false, false):
 			p.playing = !p.playing
 			p.lastTick = time.Now()
 			p.win.Invalidate()
 			return
-		case 0x25:
+		case p.keyMatch("dynpin.prev_frame", ev, 0x25, false, false, false):
 			p.playing = false
 			if len(p.frames) > 0 {
 				p.frameIdx = (p.frameIdx + len(p.frames) - 1) % len(p.frames)
@@ -2052,7 +2101,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 				p.win.Invalidate()
 			}
 			return
-		case 0x27:
+		case p.keyMatch("dynpin.next_frame", ev, 0x27, false, false, false):
 			p.playing = false
 			if len(p.frames) > 0 {
 				p.frameIdx = (p.frameIdx + 1) % len(p.frames)
@@ -2060,82 +2109,145 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 				p.win.Invalidate()
 			}
 			return
-		case 0x26:
+		case p.keyMatch("dynpin.speed_cycle", ev, 'S', false, false, false):
+			speeds := []float64{0.5, 1.0, 1.5, 2.0}
+			next := speeds[0]
+			for i, s := range speeds {
+				if math.Abs(p.playSpeed-s) < 0.05 {
+					next = speeds[(i+1)%len(speeds)]
+					break
+				}
+			}
+			p.playSpeed = next
+			p.showHUD(fmt.Sprintf("倍速 %.1fx", p.playSpeed))
+			return
+		case vk == 0x26 && !ev.Mods.Ctrl:
 			p.playSpeed = min(8.0, p.playSpeed*1.5)
 			p.showHUD(fmt.Sprintf("倍速 %.1fx", p.playSpeed))
 			return
-		case 0x28:
+		case vk == 0x28 && !ev.Mods.Ctrl:
 			p.playSpeed = max(0.1, p.playSpeed*2.0/3.0)
 			p.showHUD(fmt.Sprintf("倍速 %.1fx", p.playSpeed))
 			return
-		case 'R':
+		case vk == 'R' && !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt:
 			p.playSpeed = 1.0
 			p.showHUD("倍速 1.0x")
 			return
 		}
 	}
 
-	switch vk {
-	case 0x1B: // Esc
+	// Rebindable Shared & Pin Window shortcuts
+	switch {
+	case p.keyMatch("pin.destroy_esc", ev, 0x1B, false, true, false):
+		p.Destroy()
+		return
+	case p.keyMatch("pin.close", ev, 0x1B, false, false, false) || p.keyMatch("shared.cancel", ev, 0x1B, false, false, false):
 		if p.annotating {
 			p.setAnnotating(false)
 			return
 		}
-		if ev.Mods.Shift {
-			p.Destroy()
-		} else {
-			p.CloseToHistory()
-		}
-	case 'Z':
-		if ev.Mods.Ctrl {
-			if p.doc.Undo() {
-				p.bmpDirty = true
-				p.win.Invalidate()
-				if p.annotBar != nil {
-					p.annotBar.Invalidate()
-				}
+		p.CloseToHistory()
+		return
+	case p.keyMatch("pin.close_w", ev, 'W', true, false, false):
+		p.CloseToHistory()
+		return
+	case p.keyMatch("pin.destroy", ev, 'D', true, false, false):
+		p.Destroy()
+		return
+	case p.keyMatch("pin.click_through", ev, 'T', true, true, false):
+		p.SetClickThrough(!p.clickThrough)
+		return
+	case p.keyMatch("shared.undo", ev, 'Z', true, false, false):
+		if p.doc.Undo() {
+			p.bmpDirty = true
+			p.win.Invalidate()
+			if p.annotBar != nil {
+				p.annotBar.Invalidate()
 			}
-			return
 		}
-	case 'Y':
-		if ev.Mods.Ctrl {
-			if p.doc.Redo() {
-				p.bmpDirty = true
-				p.win.Invalidate()
-				if p.annotBar != nil {
-					p.annotBar.Invalidate()
-				}
+		return
+	case p.keyMatch("shared.redo", ev, 'Y', true, false, false):
+		if p.doc.Redo() {
+			p.bmpDirty = true
+			p.win.Invalidate()
+			if p.annotBar != nil {
+				p.annotBar.Invalidate()
 			}
-			return
 		}
+		return
+	case p.keyMatch("shared.stitch", ev, 'D', false, false, true):
+		p.mgr.openStitchForSelection(p)
+		return
+	case p.keyMatch("shared.ocr", ev, 'C', false, true, false):
+		if p.mgr.opts.OnOCR != nil {
+			if im := p.ExportImage(true); im != nil {
+				go p.mgr.opts.OnOCR(im)
+			}
+		}
+		return
+	case p.keyMatch("shared.translate", ev, 'Q', true, false, false):
+		if p.mgr.opts.OnTranslate != nil {
+			go p.mgr.opts.OnTranslate(p.ExportImage(true), p.rec.TextBody)
+		}
+		return
+	case p.keyMatch("shared.table", ev, 'Q', false, true, false):
+		if p.mgr.opts.OnTableOCR != nil {
+			if im := p.ExportImage(true); im != nil {
+				go p.mgr.opts.OnTableOCR(im)
+			}
+		}
+		return
+	case p.keyMatch("shared.formula", ev, 'F', false, true, false):
+		if p.mgr.opts.OnFormulaOCR != nil {
+			if im := p.ExportImage(true); im != nil {
+				go p.mgr.opts.OnFormulaOCR(im)
+			}
+		}
+		return
+	case p.keyMatch("shared.document", ev, 'E', false, true, false):
+		if p.mgr.opts.OnDocOCR != nil {
+			if im := p.ExportImage(true); im != nil {
+				go p.mgr.opts.OnDocOCR(im)
+			}
+		}
+		return
+	case p.keyMatch("shared.save", ev, 'S', true, false, false):
+		if p.mgr.opts.OnOpenSave != nil {
+			if im := p.ExportImage(true); im != nil {
+				go p.mgr.opts.OnOpenSave(im)
+			}
+		}
+		return
+	case p.keyMatch("imgpin.copy_orig", ev, 'C', true, true, false):
+		p.copyPinContent(true, false, "已复制原图")
+		return
+	case p.keyMatch("shared.copy", ev, 'C', true, false, false) || (vk == 'C' && ev.Mods.Ctrl && ev.Mods.Alt):
+		p.copyPinContent(ev.Mods.Shift, ev.Mods.Alt, "已复制")
+		return
+	case p.keyMatch("pin.zoom_reset", ev, '0', true, false, false):
+		p.setZoom(1.0)
+		p.showHUD("缩放: 100%")
+		return
+	case p.keyMatch("pin.opacity_up", ev, 0x26, true, false, false):
+		p.adjustOpacity(+0.05)
+		return
+	case p.keyMatch("pin.opacity_down", ev, 0x28, true, false, false):
+		p.adjustOpacity(-0.05)
+		return
+	case p.keyMatch("pin.zoom_in", ev, 0xBB, false, false, false):
+		p.adjustZoom(0.10)
+		return
+	case p.keyMatch("pin.zoom_out", ev, 0xBD, false, false, false):
+		p.adjustZoom(-0.10)
+		return
+	case p.keyMatch("pin.shadow", ev, 'W', false, false, false):
 		p.rec.Shadow = !p.rec.Shadow
 		p.syncWindowChrome()
 		p.syncAnnotRecord()
 		p.persistPin("toggle_shadow")
 		p.win.Invalidate()
-	case 'W':
-		if ev.Mods.Ctrl {
-			p.CloseToHistory()
-			return
-		}
-		p.rec.Shadow = !p.rec.Shadow
-		p.syncWindowChrome()
-		p.syncAnnotRecord()
-		p.persistPin("toggle_shadow_w")
-		p.win.Invalidate()
-	case 'D':
-		if ev.Mods.Ctrl {
-			p.Destroy()
-		} else if ev.Mods.Alt {
-			p.mgr.openStitchForSelection(p)
-		} else if ev.Mods.Shift && p.rec.Kind == KindImage {
-			p.decodeQRAndCopy()
-		}
-	case 'T':
-		if ev.Mods.Ctrl && ev.Mods.Shift {
-			p.SetClickThrough(!p.clickThrough)
-			return
-		}
+		return
+	case p.keyMatch("pin.topmost", ev, 'T', false, false, false):
 		p.rec.TopMost = !p.rec.TopMost
 		p.win.SetTopMost(p.rec.TopMost)
 		p.syncAnnotRecord()
@@ -2145,7 +2257,8 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		} else {
 			p.showHUD("已取消置顶")
 		}
-	case 'L':
+		return
+	case p.keyMatch("pin.lock", ev, 'L', false, false, false):
 		p.rec.Locked = !p.rec.Locked
 		p.syncWindowChrome()
 		p.syncAnnotRecord()
@@ -2155,97 +2268,116 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		} else {
 			p.showHUD("已解锁")
 		}
-	case 'A':
+		return
+	case p.keyMatch("pin.hide", ev, 'B', false, false, false):
+		p.SetHidden(true)
+		return
+	case p.keyMatch("pin.group_move", ev, 'G', false, false, false):
+		if p.mgr != nil {
+			p.mgr.ShowGroupSwitcherHUD()
+		}
+		return
+	case p.keyMatch("pin.roi_mode", ev, 'R', false, false, false):
+		if p.rec.Kind != KindWindow {
+			p.SetThumbnailMode(!p.roiMode)
+		}
+		return
+	case p.keyMatch("imgpin.annotate", ev, 0x20, false, false, false):
+		if p.rec.Kind == KindImage && p.baseImg != nil {
+			p.setAnnotating(!p.annotating)
+		}
+		return
+	case p.keyMatch("imgpin.hide_annot", ev, 'H', false, false, false):
+		p.doc.Hidden = !p.doc.Hidden
+		p.bmpDirty = true
+		p.win.Invalidate()
+		return
+	case p.keyMatch("imgpin.alpha_cycle", ev, 'A', false, false, false):
 		if p.rec.Kind == KindImage {
 			p.rec.AlphaMode = AlphaMode((int(p.rec.AlphaMode) + 1) % 3)
 			p.syncAnnotRecord()
 			p.persistPin("toggle_alpha_mode")
 			p.win.Invalidate()
 		}
-	case 'B':
-		p.SetHidden(true)
-	case 'V':
-		p.mgr.HideOrShowExcept(p.rec.ID)
-	case 'R':
-		if p.rec.Kind != KindWindow {
-			p.SetThumbnailMode(!p.roiMode)
+		return
+	case p.keyMatch("imgpin.qr_decode", ev, 'Q', false, false, false):
+		if p.rec.Kind == KindImage {
+			p.decodeQRAndCopy()
 		}
-	case 'H':
-		p.doc.Hidden = !p.doc.Hidden
-		p.bmpDirty = true
-		p.win.Invalidate()
-	case 'E':
-		p.textSelect = !p.textSelect
-		p.win.Invalidate()
-	case 'F':
-		if ev.Mods.Shift && p.mgr.opts.OnFormulaOCR != nil {
-			if im := p.ExportImage(true); im != nil {
-				go p.mgr.opts.OnFormulaOCR(im)
-			}
-			return
-		}
+		return
+	case p.keyMatch("txtpin.ignore_fmt", ev, 'F', false, false, false):
 		if p.rec.Kind == KindText {
 			p.rec.IgnoreFmt = !p.rec.IgnoreFmt
 			p.syncAnnotRecord()
 			p.persistPin("toggle_ignore_fmt")
 			p.win.Invalidate()
 		}
-	case 'P':
+		return
+	case p.keyMatch("winpin.freeze", ev, 'P', false, false, false):
 		if p.rec.Kind == KindWindow && p.liveMirror != nil {
 			p.freezeLiveWindowToImage()
 		}
-	case 0x20: // Space -> Toggle in-place floating icon annotation bar!
-		if p.rec.Kind == KindImage && p.baseImg != nil {
-			p.setAnnotating(!p.annotating)
+		return
+	case p.keyMatch("imgpin.rot_cw", ev, '1', false, false, false):
+		if p.rec.Kind == KindWindow {
+			p.showHUD("窗口贴图不支持旋转，按 P 冻结为图片后可变换")
+			return
 		}
-	case 'C':
-		if ev.Mods.Ctrl {
-			p.copyPinContent(ev.Mods.Shift, ev.Mods.Alt, "已复制")
-		} else if ev.Mods.Shift && p.mgr.opts.OnOCR != nil {
-			if im := p.ExportImage(true); im != nil {
-				go p.mgr.opts.OnOCR(im)
-			}
+		p.rec.Transform.Rot90 = (p.rec.Transform.Rot90 + 1) % 4
+		p.bmpDirty = true
+		p.showHUD("顺时针旋转 90°")
+		return
+	case p.keyMatch("imgpin.rot_ccw", ev, '2', false, false, false):
+		if p.rec.Kind == KindWindow {
+			p.showHUD("窗口贴图不支持旋转，按 P 冻结为图片后可变换")
+			return
 		}
-	case 'S':
-		if ev.Mods.Ctrl && p.mgr.opts.OnOpenSave != nil {
-			if im := p.ExportImage(true); im != nil {
-				go p.mgr.opts.OnOpenSave(im)
-			}
+		p.rec.Transform.Rot90 = (p.rec.Transform.Rot90 + 3) % 4
+		p.bmpDirty = true
+		p.showHUD("逆时针旋转 90°")
+		return
+	case p.keyMatch("imgpin.flip_h", ev, '3', false, false, false):
+		if p.rec.Kind == KindWindow {
+			p.showHUD("窗口贴图不支持翻转，按 P 冻结为图片后可变换")
+			return
 		}
-	case 'Q':
-		if ev.Mods.Ctrl && p.mgr.opts.OnTranslate != nil {
-			go p.mgr.opts.OnTranslate(p.ExportImage(true), p.rec.TextBody)
-		} else if ev.Mods.Shift && p.mgr.opts.OnTableOCR != nil {
-			if im := p.ExportImage(true); im != nil {
-				go p.mgr.opts.OnTableOCR(im)
-			}
-		} else if p.rec.Kind == KindImage {
-			p.decodeQRAndCopy()
+		p.rec.Transform.FlipH = !p.rec.Transform.FlipH
+		p.bmpDirty = true
+		p.showHUD("水平翻转")
+		return
+	case p.keyMatch("imgpin.flip_v", ev, '4', false, false, false):
+		if p.rec.Kind == KindWindow {
+			p.showHUD("窗口贴图不支持翻转，按 P 冻结为图片后可变换")
+			return
 		}
-	case 0xBB, 0x6B: // '+'
-		p.adjustZoom(0.10)
-	case 0xBD, 0x6D: // '-'
-		p.adjustZoom(-0.10)
+		p.rec.Transform.FlipV = !p.rec.Transform.FlipV
+		p.bmpDirty = true
+		p.showHUD("垂直翻转")
+		return
+	case p.keyMatch("imgpin.reset_xform", ev, '0', false, false, false):
+		p.rec.Transform = TransformState{}
+		p.rec.Opacity = p.mgr.opts.DefaultOpacity
+		p.applyOpacity()
+		p.bmpDirty = true
+		p.win.Invalidate()
+		return
+	}
+
+	// Additional helper keys (grayscale/invert/brightness, opacity [/], solo view V, text select E, arrow nudge)
+	switch vk {
+	case 'V':
+		if !ev.Mods.Ctrl && !ev.Mods.Alt {
+			p.mgr.HideOrShowExcept(p.rec.ID)
+		}
+	case 'E':
+		if !ev.Mods.Ctrl && !ev.Mods.Alt && !ev.Mods.Shift {
+			p.textSelect = !p.textSelect
+			p.win.Invalidate()
+		}
 	case 0xDB: // '['
 		p.adjustOpacity(-0.10)
 	case 0xDD: // ']'
 		p.adjustOpacity(+0.10)
-	case '1':
-		p.rec.Transform.Rot90 = (p.rec.Transform.Rot90 + 1) % 4
-		p.bmpDirty = true
-		p.showHUD("顺时针旋转 90°")
-	case '2':
-		p.rec.Transform.Rot90 = (p.rec.Transform.Rot90 + 3) % 4
-		p.bmpDirty = true
-		p.showHUD("逆时针旋转 90°")
-	case '3':
-		p.rec.Transform.FlipH = !p.rec.Transform.FlipH
-		p.bmpDirty = true
-		p.showHUD("水平翻转")
-	case '4':
-		p.rec.Transform.FlipV = !p.rec.Transform.FlipV
-		p.bmpDirty = true
-		p.showHUD("垂直翻转")
 	case '5':
 		if p.rec.Kind != KindWindow {
 			p.rec.Transform.Grayscale = !p.rec.Transform.Grayscale
@@ -2270,26 +2402,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 			p.bmpDirty = true
 			p.win.Invalidate()
 		}
-	case '0':
-		if ev.Mods.Ctrl {
-			p.setZoom(1.0)
-			p.showHUD("缩放: 100%")
-			return
-		}
-		p.rec.Transform = TransformState{}
-		p.rec.Opacity = p.mgr.opts.DefaultOpacity
-		p.applyOpacity()
-		p.bmpDirty = true
-		p.win.Invalidate()
 	case 0x25, 0x26, 0x27, 0x28:
-		if ev.Mods.Ctrl && (vk == 0x26 || vk == 0x28) {
-			if vk == 0x26 {
-				p.adjustOpacity(+0.05)
-			} else {
-				p.adjustOpacity(-0.05)
-			}
-			return
-		}
 		if !p.rec.Locked {
 			dx, dy := 0, 0
 			switch vk {
@@ -2379,7 +2492,8 @@ func (p *PinWindow) copyPinContent(plainOnly, htmlOnly bool, okMsg string) {
 	onDone := func(err error) { p.reportCopyResult(okMsg, err) }
 	switch p.rec.Kind {
 	case KindImage, KindWindow:
-		if im := p.ExportImage(true); im != nil {
+		includeAnnot := !plainOnly
+		if im := p.ExportImage(includeAnnot); im != nil {
 			winclip.SetImageAsync(im, true, onDone)
 		} else {
 			p.reportCopyResult(okMsg, fmt.Errorf("无法导出贴图图像"))

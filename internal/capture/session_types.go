@@ -11,6 +11,7 @@ import (
 	"github.com/tailscale/win"
 
 	"SnipGlyph/internal/annotate"
+	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/colorpick"
 )
 
@@ -58,6 +59,7 @@ const (
 	ActionWindowPin
 	ActionStitch
 	ActionColorCopy
+	ActionColorPin
 	ActionCoordsCopy
 	ActionQRCopy
 	ActionEdit
@@ -74,8 +76,14 @@ type SessionOptions struct {
 	ShowCursor        bool
 	ShowShortcutHints bool
 	ShowRuleOfThirds  bool
-	AutoExpandOutside bool
-	QRAutoDetect      bool
+	AutoExpandOutside      bool
+	DisableWheelToolResize bool
+	ColorFormatIndex       int
+	InitialTool            annotate.ToolKind
+	OnToolChange           func(annotate.ToolKind)
+	QuickAnnotPaddingPx    int
+	Shortcuts              *bind.KeyTable
+	QRAutoDetect           bool
 	LoupeMode         string // "alt" (default), "always", "never"
 	MagZoom           int    // 1..100 (default 11)
 	ColorFormats      []colorpick.FormatSpec

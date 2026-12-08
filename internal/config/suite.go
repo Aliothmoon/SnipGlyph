@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/hook"
 )
@@ -206,26 +207,22 @@ func DefaultSuiteConfig() SuiteConfig {
 	}
 }
 
-// DefaultPinMouseBindings returns all 18 Pin Window mouse gesture bindings.
+// DefaultPinMouseBindings returns all implemented Pin Window mouse gesture bindings.
 func DefaultPinMouseBindings() []PinMouseBinding {
 	return []PinMouseBinding{
 		{ID: "zoom", Label: "缩放", Gesture: "Wheel"},
 		{ID: "fine_zoom", Label: "精细缩放", Gesture: "Shift+Wheel"},
 		{ID: "opacity", Label: "调整透明度", Gesture: "Ctrl+Wheel"},
-		{ID: "reset", Label: "重置缩放与旋转", Gesture: "Ctrl+Middle"},
+		{ID: "reset", Label: "重置缩放与透明度", Gesture: "Ctrl+Middle"},
 		{ID: "close", Label: "关闭贴图", Gesture: "DoubleLeft"},
 		{ID: "copy_close", Label: "复制并关闭", Gesture: "Ctrl+DoubleLeft"},
 		{ID: "destroy", Label: "销毁贴图", Gesture: "Shift+Middle"},
 		{ID: "copy", Label: "复制内容", Gesture: "Ctrl+Right"},
-		{ID: "copy_text", Label: "复制文本", Gesture: "Alt+DoubleLeft"},
+		{ID: "copy_text", Label: "识别/复制文本", Gesture: "Alt+DoubleLeft"},
 		{ID: "roi_select", Label: "选择缩略图区域", Gesture: "Alt+LeftDrag"},
 		{ID: "roi_toggle", Label: "切换缩略图模式", Gesture: "Middle"},
-		{ID: "roi_move", Label: "移动缩略图区域", Gesture: "Shift+LeftDrag"},
 		{ID: "context_menu", Label: "右键菜单", Gesture: "Right"},
 		{ID: "annot_bar", Label: "切换标注工具栏", Gesture: "Alt+Right"},
-		{ID: "move_zoom", Label: "移动并缩放", Gesture: "Alt+Wheel"},
-		{ID: "ignore_text_move", Label: "忽略文本直接移动", Gesture: "Shift+RightDrag"},
-		{ID: "drag_out", Label: "拖拽导出图片", Gesture: "Ctrl+LeftDrag"},
 		{ID: "multi_select", Label: "多选贴图", Gesture: "Ctrl+Left"},
 	}
 }
@@ -242,8 +239,8 @@ var BuiltInShortcutTabs = []string{
 	"窗口贴图",
 }
 
-// DefaultBuiltInShortcuts returns all 98 rebindable built-in shortcuts across the 8 tabs
-// (34 + 21 + 5 + 17 + 10 + 4 + 3 + 4 = 98 items).
+// DefaultBuiltInShortcuts returns all implemented, rebindable built-in shortcuts across the 8 tabs.
+// Every entry listed here is wired to the unified bind.KeyTable dispatcher at runtime.
 func DefaultBuiltInShortcuts() []BuiltInShortcut {
 	mk := func(tab, id, label, key string) BuiltInShortcut {
 		return BuiltInShortcut{ID: id, Tab: tab, Label: label, Binding: key}
@@ -252,7 +249,7 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 	t4, t5, t6, t7 := BuiltInShortcutTabs[4], BuiltInShortcutTabs[5], BuiltInShortcutTabs[6], BuiltInShortcutTabs[7]
 
 	return []BuiltInShortcut{
-		// Tab 1: 截图与贴图 (34 items)
+		// Tab 1: 截图与贴图
 		mk(t0, "shared.copy", "复制图像", "Ctrl+C"),
 		mk(t0, "shared.save", "保存图像", "Ctrl+S"),
 		mk(t0, "shared.quicksave", "快速保存", "Ctrl+Shift+S"),
@@ -268,30 +265,30 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 		mk(t0, "shared.document", "文档识别", "Shift+E"),
 		mk(t0, "shared.stitch", "打开拼图工作台", "Alt+D"),
 		mk(t0, "shared.print", "打印图像", "Ctrl+P"),
-		mk(t0, "shared.tool_rect", "矩形/几何工具", "1"),
-		mk(t0, "shared.tool_arrow", "箭头工具", "2"),
-		mk(t0, "shared.tool_line", "折线工具", "3"),
-		mk(t0, "shared.tool_pencil", "铅笔工具", "4"),
-		mk(t0, "shared.tool_highlighter", "荧光笔工具", "5"),
-		mk(t0, "shared.tool_text", "文字工具", "6"),
-		mk(t0, "shared.tool_serial", "序号工具", "7"),
-		mk(t0, "shared.tool_mosaic", "马赛克工具", "8"),
-		mk(t0, "shared.tool_automosaic", "自动马赛克", "Alt+8"),
-		mk(t0, "shared.tool_eraser", "橡皮擦工具", "9"),
-		mk(t0, "shared.tool_spotlight", "聚光灯工具", "0"),
-		mk(t0, "shared.tool_magnifier", "放大镜工具", "M"),
-		mk(t0, "shared.tool_watermark", "水印工具", "U"),
+		mk(t0, "shared.tool_rect", "矩形/几何工具", "Shift+1"),
+		mk(t0, "shared.tool_line", "折线工具", "Shift+2"),
+		mk(t0, "shared.tool_arrow", "箭头工具", "Shift+3"),
+		mk(t0, "shared.tool_serial", "序号工具", "Shift+4"),
+		mk(t0, "shared.tool_pencil", "铅笔工具", "Shift+5"),
+		mk(t0, "shared.tool_highlighter", "荧光笔工具", "Shift+6"),
+		mk(t0, "shared.tool_mosaic", "马赛克工具", "Shift+7"),
+		mk(t0, "shared.tool_text", "文字工具", "Shift+8"),
+		mk(t0, "shared.tool_eraser", "橡皮擦工具", "Shift+9"),
+		mk(t0, "shared.tool_spotlight", "聚光灯工具", "Shift+0"),
+		mk(t0, "shared.tool_watermark", "水印工具", "Shift+-"),
+		mk(t0, "shared.tool_magnifier", "放大镜工具", "Shift+="),
+		mk(t0, "shared.tool_automosaic", "自动马赛克", "Shift+["),
 		mk(t0, "shared.color_copy", "取色复制", "C"),
 		mk(t0, "shared.color_fmt", "切换颜色格式", "Shift"),
-		mk(t0, "shared.color_pin", "取色并贴颜色卡", "P"),
-		mk(t0, "shared.color_panel", "自定义取色板", "Alt+C"),
+		mk(t0, "shared.color_pin", "取色并贴颜色卡", "Alt+P"),
+		mk(t0, "shared.color_panel", "切换选色放大镜模式", "K"),
 		mk(t0, "shared.cancel", "退出/取消", "Esc"),
 		mk(t0, "shared.confirm", "确认完成", "Enter"),
 
-		// Tab 2: 截图 (21 items)
+		// Tab 2: 截图
 		mk(t1, "cap.pin", "贴到屏幕", "Ctrl+T"),
 		mk(t1, "cap.longshot", "进入长截图", "L"),
-		mk(t1, "cap.record", "进入录屏", "Ctrl+R"),
+		mk(t1, "cap.record", "进入录屏", "G"),
 		mk(t1, "cap.winpin", "实时窗口贴图", "Alt+W"),
 		mk(t1, "cap.mode_cycle", "切换截图模式", "Ctrl+Tab"),
 		mk(t1, "cap.depth_cycle", "切换 UIA 元素层级", "Tab"),
@@ -308,17 +305,18 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 		mk(t1, "cap.cursor_down", "光标下移 1px", "S"),
 		mk(t1, "cap.cursor_left", "光标左移 1px", "A"),
 		mk(t1, "cap.cursor_right", "光标右移 1px", "D"),
+		mk(t1, "cap.rel_coords", "切换相对坐标显示", "P"),
 		mk(t1, "cap.info_unit", "切换 px/dp 单位", "I"),
 		mk(t1, "cap.image_edit", "打开独立图像编辑窗", "E"),
 
-		// Tab 3: 长截图 (5 items)
+		// Tab 3: 长截图
 		mk(t2, "ls.autoscroll", "开启/停止自动滚动", "A"),
 		mk(t2, "ls.trim_head", "裁剪上方/左侧", "J"),
 		mk(t2, "ls.trim_tail", "裁剪下方/右侧", "K"),
 		mk(t2, "ls.reset", "清空重来", "L"),
 		mk(t2, "ls.edit", "完成后进入编辑", "E"),
 
-		// Tab 4: 贴图窗口 (17 items)
+		// Tab 4: 贴图窗口
 		mk(t3, "pin.close", "关闭贴图(入历史)", "Esc"),
 		mk(t3, "pin.close_w", "关闭贴图(Ctrl+W)", "Ctrl+W"),
 		mk(t3, "pin.destroy", "永久销毁贴图", "Ctrl+D"),
@@ -327,8 +325,7 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 		mk(t3, "pin.topmost", "切换窗口置顶", "T"),
 		mk(t3, "pin.lock", "锁定/解锁贴图", "L"),
 		mk(t3, "pin.shadow", "切换边框阴影", "W"),
-		mk(t3, "pin.title", "编辑标题并显示标题栏", "F2"),
-		mk(t3, "pin.group_move", "新建并移入分组", "G"),
+		mk(t3, "pin.group_move", "切换贴图分组", "G"),
 		mk(t3, "pin.roi_mode", "切换缩略图模式", "R"),
 		mk(t3, "pin.zoom_in", "放大贴图", "+"),
 		mk(t3, "pin.zoom_out", "缩小贴图", "-"),
@@ -337,7 +334,7 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 		mk(t3, "pin.opacity_down", "降低不透明度", "Ctrl+Down"),
 		mk(t3, "pin.click_through", "切换鼠标穿透", "Ctrl+Shift+T"),
 
-		// Tab 5: 图像贴图 (10 items)
+		// Tab 5: 图像贴图
 		mk(t4, "imgpin.annotate", "进入/退出标注", "Space"),
 		mk(t4, "imgpin.hide_annot", "临时隐藏标注", "H"),
 		mk(t4, "imgpin.rot_cw", "顺时针旋转 90°", "1"),
@@ -349,23 +346,46 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 		mk(t4, "imgpin.qr_decode", "识别条码/二维码", "Q"),
 		mk(t4, "imgpin.copy_orig", "复制原始无标注图像", "Ctrl+Shift+C"),
 
-		// Tab 6: 动态贴图 (4 items)
+		// Tab 6: 动态贴图
 		mk(t5, "dynpin.play_pause", "播放 / 暂停", "Space"),
 		mk(t5, "dynpin.prev_frame", "上一帧", "Left"),
 		mk(t5, "dynpin.next_frame", "下一帧", "Right"),
 		mk(t5, "dynpin.speed_cycle", "切换播放倍速", "S"),
 
-		// Tab 7: 文本贴图 (3 items)
+		// Tab 7: 文本贴图
 		mk(t6, "txtpin.ignore_fmt", "忽略/保留富文本格式", "F"),
-		mk(t6, "txtpin.edit_text", "编辑贴图文本", "Enter"),
-		mk(t6, "txtpin.wrap_toggle", "切换自动换行", "Alt+Z"),
 
-		// Tab 8: 窗口贴图 (4 items)
+		// Tab 8: 窗口贴图
 		mk(t7, "winpin.freeze", "冻结转为静态图像贴图", "P"),
-		mk(t7, "winpin.rot_cw", "窗口画面顺时针旋转", "1"),
-		mk(t7, "winpin.flip_h", "窗口画面水平翻转", "3"),
-		mk(t7, "winpin.reset", "重置窗口画面变换", "0"),
 	}
+}
+
+// BuildKeyTable compiles the active BuiltInShortcuts (merged on top of defaults) with MixNumpad support.
+func (s SuiteConfig) BuildKeyTable() *bind.KeyTable {
+	m := make(map[string]string, 96)
+	for _, d := range DefaultBuiltInShortcuts() {
+		m[d.ID] = d.Binding
+	}
+	for _, u := range s.BuiltInShortcuts {
+		if u.ID != "" {
+			m[u.ID] = u.Binding
+		}
+	}
+	return bind.NewKeyTable(m, s.MixNumpad)
+}
+
+// BuildPinGestureTable compiles the active Pin.MouseBindings (merged on top of defaults).
+func (s SuiteConfig) BuildPinGestureTable() *bind.GestureTable {
+	m := make(map[string]string, 16)
+	for _, d := range DefaultPinMouseBindings() {
+		m[d.ID] = d.Gesture
+	}
+	for _, u := range s.Pin.MouseBindings {
+		if u.ID != "" {
+			m[u.ID] = u.Gesture
+		}
+	}
+	return bind.NewGestureTable(m)
 }
 
 // DetectShortcutConflicts checks built-in shortcuts for conflicting bindings inside the same tab

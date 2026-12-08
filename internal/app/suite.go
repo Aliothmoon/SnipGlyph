@@ -44,9 +44,10 @@ type suiteState struct {
 	autoSaver      *save.AutoSaver
 	gestureOverlay *gestureDragOverlay
 
-	recMu     sync.Mutex
-	activeRec *recorder.LiveSession
-	shotMode  capture.CaptureMode
+	recMu         sync.Mutex
+	activeRec     *recorder.LiveSession
+	shotMode      capture.CaptureMode
+	lastAnnotTool annotate.ToolKind
 }
 
 func (a *App) dataDir() string {
@@ -69,9 +70,13 @@ func (a *App) initSuite() {
 		StorePath:        filepath.Join(dd, "pins.db"),
 		MaxHistory:       max(0, a.cfg.Suite.Pin.MaxClosedPerGroup),
 		RestoreByCreated: a.cfg.Suite.Pin.RestoreOrder == "created",
-		RestoreOnStartup: a.cfg.Suite.Pin.RestoreOnStartup,
-		HideSourceOnWin:      a.cfg.Suite.Pin.HideSourceOnWinPin,
-		UnpinnedShowsTaskbar: a.cfg.Suite.Pin.UnpinnedShowsTaskbar,
+		RestoreOnStartup:       a.cfg.Suite.Pin.RestoreOnStartup,
+		HideSourceOnWin:        a.cfg.Suite.Pin.HideSourceOnWinPin,
+		UnpinnedShowsTaskbar:   a.cfg.Suite.Pin.UnpinnedShowsTaskbar,
+		AutoShrinkOversized:    a.cfg.Suite.Pin.AutoShrinkOversized,
+		DisableWheelToolResize: a.cfg.Suite.Capture.DisableWheelToolResize,
+		Shortcuts:              a.cfg.Suite.BuildKeyTable(),
+		Gestures:               a.cfg.Suite.BuildPinGestureTable(),
 		OnOCR:            func(img *image.NRGBA) { go a.openOCRForImage(img) },
 		OnTranslate:      func(img *image.NRGBA, txt string) { go a.openTranslateForImage(img, txt) },
 		OnTableOCR:       func(img *image.NRGBA) { ui.Do(func() { _, _ = recog.OpenTableWindow(img, a.buildAIClient(), a.recogCallbacks()) }) },
@@ -244,6 +249,16 @@ func (a *App) onStartupReady() {
 }
 
 func (a *App) applySuiteConfig() {
+	if a.pinMgr != nil {
+		a.pinMgr.UpdateRuntimeConfig(
+			a.cfg.Suite.BuildKeyTable(),
+			a.cfg.Suite.BuildPinGestureTable(),
+			a.cfg.Suite.Pin.AutoShrinkOversized,
+			a.cfg.Suite.Capture.DisableWheelToolResize,
+			a.cfg.Suite.Pin.RestoreOrder == "created",
+			a.cfg.Suite.Pin.UnpinnedShowsTaskbar,
+		)
+	}
 	if a.trayMin != nil {
 		a.trayMin.SetLivePreviewAndConvert(a.cfg.Suite.TrayMin.LivePreview)
 	}
@@ -287,12 +302,35 @@ func (a *App) defaultCaptureOptions() capture.SessionOptions {
 	if !a.cfg.Suite.Capture.AutoDetectElements {
 		det = capture.DetectNone
 	}
+	eff := capture.EffectNone
+	effInt := 0
+	switch strings.ToLower(strings.TrimSpace(a.cfg.Suite.Capture.DefaultEffect)) {
+	case "shadow":
+		eff = capture.EffectShadow
+		effInt = 18
+	case "border":
+		eff = capture.EffectBorder
+		effInt = 4
+	}
+	var initTool annotate.ToolKind
+	if a.cfg.Suite.Capture.RememberAnnotTool {
+		initTool = a.lastAnnotTool
+	}
 	return capture.SessionOptions{
-		Mode:              a.shotMode,
-		DetectMode:        det,
-		ElementMargin:     a.cfg.Suite.Capture.ElementMarginPx,
-		ShowCursor:        a.cfg.Suite.Capture.IncludeCursor,
-		WatermarkText:     a.cfg.Suite.Capture.WatermarkText,
+		Mode:                   a.shotMode,
+		DetectMode:             det,
+		ElementMargin:          a.cfg.Suite.Capture.ElementMarginPx,
+		ShowCursor:             a.cfg.Suite.Capture.IncludeCursor,
+		AutoExpandOutside:      !a.cfg.Suite.Capture.ClampAnnotToSelection,
+		DisableWheelToolResize: a.cfg.Suite.Capture.DisableWheelToolResize,
+		ColorFormatIndex:       a.cfg.Suite.Capture.ColorFormatIndex,
+		InitialTool:            initTool,
+		OnToolChange: func(t annotate.ToolKind) {
+			a.lastAnnotTool = t
+		},
+		QuickAnnotPaddingPx: a.cfg.Suite.Capture.QuickAnnotPaddingPx,
+		Shortcuts:           a.cfg.Suite.BuildKeyTable(),
+		WatermarkText:       a.cfg.Suite.Capture.WatermarkText,
 		OnWatermarkTextChange: func(txt string) {
 			ui.Post(func() {
 				if a.cfg.Suite.Capture.WatermarkText != txt {
@@ -308,7 +346,9 @@ func (a *App) defaultCaptureOptions() capture.SessionOptions {
 		LoupeMode:         "alt",
 		MagZoom:           11,
 		Effects: capture.EffectOptions{
-			CornerRadius: a.cfg.Suite.Capture.DefaultRoundRadius,
+			CornerRadius:    a.cfg.Suite.Capture.DefaultRoundRadius,
+			Effect:          eff,
+			EffectIntensity: effInt,
 		},
 		AutoMosaicOCR: func(bounds capture.Rect, bgra []byte) []annotate.TextBox {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -479,6 +519,15 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 			winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
 				if err == nil {
 					toast.Show("已复制颜色: "+txt, image.Rectangle{})
+				}
+			})
+		}
+	case capture.ActionColorPin:
+		if res.ColorText != "" && a.pinMgr != nil {
+			col := res.ColorText
+			ui.Do(func() {
+				if err := a.pinMgr.PinColor(col); err != nil {
+					toast.Show("贴色卡失败: "+err.Error(), image.Rectangle{})
 				}
 			})
 		}
@@ -692,6 +741,8 @@ func (a *App) startLongShot(r capture.Rect) {
 	cfg := longshot.DefaultConfig()
 	cfg.AutoTrim = a.cfg.Suite.LongShot.AutoTrim
 	cfg.SingleKeyShortcuts = a.cfg.Suite.LongShot.SingleKeyShortcuts
+	cfg.Shortcuts = a.cfg.Suite.BuildKeyTable()
+	cfg.OnToast = func(msg string) { toast.Show(msg, image.Rectangle{}) }
 	cfg.ExcludeToolbarWDA = a.cfg.Suite.LongShot.ExcludeToolbarWDA
 	switch a.cfg.Suite.LongShot.EntryBehavior {
 	case "horizontal":
@@ -770,7 +821,7 @@ func (a *App) openOCRForImage(img *image.NRGBA) {
 		toast.Show("OCR 识别失败: "+err.Error(), image.Rectangle{})
 		return
 	}
-	if a.cfg.Suite.Capture.DirectCopyOCR {
+	if a.cfg.Suite.Capture.DirectCopyOCR || a.cfg.Suite.Capture.DirectCopySelectedOCR {
 		txt, _ := recog.FormatOCR(res, recog.FormatOptions{ParaMode: recog.ParaSmart, FilterWatermarks: true})
 		winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
 			if err == nil {

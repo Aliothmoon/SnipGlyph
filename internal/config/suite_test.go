@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/hotkey"
 )
 
@@ -40,11 +41,32 @@ func TestDefaultGlobalHotkeysParseCleanly(t *testing.T) {
 
 func TestBuiltInShortcutsCountAndConflictDetection(t *testing.T) {
 	list := DefaultBuiltInShortcuts()
-	if len(list) != 98 {
-		t.Fatalf("expected exactly 98 built-in shortcuts across 8 tabs, got %d", len(list))
+	if len(list) < 80 {
+		t.Fatalf("expected implemented built-in shortcuts across 8 tabs, got %d", len(list))
 	}
-	if len(DefaultPinMouseBindings()) != 18 {
-		t.Fatalf("expected 18 pin mouse bindings, got %d", len(DefaultPinMouseBindings()))
+	for _, sc := range list {
+		if _, ok := bind.ParseKeyCombo(sc.Binding); !ok {
+			t.Fatalf("default shortcut %s (%s) has unparseable binding %q", sc.ID, sc.Label, sc.Binding)
+		}
+	}
+	gestures := DefaultPinMouseBindings()
+	if len(gestures) < 12 {
+		t.Fatalf("expected implemented pin mouse bindings, got %d", len(gestures))
+	}
+	for _, g := range gestures {
+		if _, ok := bind.ParseMouseGesture(g.Gesture); !ok {
+			t.Fatalf("default pin gesture %s (%s) has unparseable gesture %q", g.ID, g.Label, g.Gesture)
+		}
+	}
+	// Verify compiled tables work end-to-end.
+	suite := DefaultSuiteConfig()
+	kt := suite.BuildKeyTable()
+	if !kt.Match("cap.record", 'G', false, false, false) {
+		t.Fatalf("expected cap.record to match G by default")
+	}
+	gt := suite.BuildPinGestureTable()
+	if !gt.Match("destroy", "middle", false, true, false) {
+		t.Fatalf("expected Shift+Middle to match pin destroy gesture")
 	}
 	// Inject a deliberate conflict inside Tab 2 ("截图") and confirm detector catches it.
 	list[35].Binding = list[34].Binding

@@ -3,6 +3,8 @@ package longshot
 import (
 	"bufio"
 	"errors"
+
+	"SnipGlyph/internal/bind"
 	"fmt"
 	"image"
 	"image/color"
@@ -64,6 +66,8 @@ type Config struct {
 	AutoTrim           bool // Reverse scroll automatically trims excess tail (free in SnipGlyph)
 	UltraLongThreshold int  // Defaults to UltraLongThresholdPx (29,000)
 	SingleKeyShortcuts bool // Enable A/J/K/L/E single-key shortcuts
+	Shortcuts          *bind.KeyTable
+	OnToast            func(msg string)
 	ExcludeToolbarWDA  bool // SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) on own HUD
 	ScrollbarMarginPx  int  // Pixels ignored along scrollbar edge during matching (default 18)
 	MinConfidence      float64

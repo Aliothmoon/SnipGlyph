@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/annotate"
+	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/colorpick"
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/motion"
@@ -144,8 +145,9 @@ type interactiveSession struct {
 	lockAspect bool
 	aspectVal  float64
 	relCoords  bool
-	showGrid   bool
-	qrEnabled  bool
+	showGrid        bool
+	quickPadApplied bool
+	qrEnabled       bool
 
 	// Effects
 	cornerRadius int
@@ -340,10 +342,14 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		fmts = colorpick.DefaultFormats()
 	}
 	firstColorIdx := 0
-	for i, cf := range fmts {
-		if cf.Enabled {
-			firstColorIdx = i
-			break
+	if opts.ColorFormatIndex >= 0 && opts.ColorFormatIndex < len(fmts) && fmts[opts.ColorFormatIndex].Enabled {
+		firstColorIdx = opts.ColorFormatIndex
+	} else {
+		for i, cf := range fmts {
+			if cf.Enabled {
+				firstColorIdx = i
+				break
+			}
 		}
 	}
 
@@ -469,6 +475,9 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 	s.initD2D()
 
 	// Seed initial fixed rect if supplied (e.g. from Custom Screenshot / Alt+1).
+	if opts.InitialTool != annotate.ToolNone && !opts.SelectOnly {
+		s.activeTool = opts.InitialTool
+	}
 	if !opts.InitialRect.Empty() {
 		r := opts.InitialRect.Add(-vs.Left, -vs.Top).Intersect(Rect{0, 0, f.w, f.h})
 		if !r.Empty() {
@@ -1391,7 +1400,7 @@ func (s *interactiveSession) onRButtonUp(x, y int) {
 		}
 		s.drawingAnn = false
 		s.draftItem = nil
-		s.doc.Undo()
+		s.doc.DiscardLastUndo()
 		win.ReleaseCapture()
 		s.annDirty = true
 		s.invalidateAll()
@@ -1839,6 +1848,9 @@ func (s *interactiveSession) onWheel(delta int16) {
 	ctrl := keyDown(win.VK_CONTROL)
 
 	if s.stage == stageAnnotating && s.activeTool != annotate.ToolNone {
+		if s.opts.DisableWheelToolResize && !ctrl {
+			return
+		}
 		if ctrl {
 			if sel := s.doc.Selected(); sel != nil {
 				sel.Opacity = clampF32Local(sel.Opacity+float32(step)*0.1, 0.1, 1.0)
@@ -1982,8 +1994,22 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 		return false
 	}
 
-	switch vk {
-	case win.VK_ESCAPE:
+	match := func(id string, fallbackVK uint32, fCtrl, fShift, fAlt bool) bool {
+		if s.opts.Shortcuts != nil {
+			return s.opts.Shortcuts.Match(id, vk, ctrl, shift, alt)
+		}
+		nvk := bind.NormalizeVK(vk, true)
+		if nvk != fallbackVK {
+			return false
+		}
+		if fallbackVK == win.VK_SHIFT {
+			return ctrl == fCtrl && alt == fAlt
+		}
+		return ctrl == fCtrl && shift == fShift && alt == fAlt
+	}
+
+	// Cancel / Escape (highest priority: closes popup menus -> color pick -> active stroke -> selection -> cancel)
+	if match("shared.cancel", win.VK_ESCAPE, false, false, false) {
 		if s.openSlotMenu >= 0 || s.moreMenuOpen {
 			s.openSlotMenu = -1
 			s.moreMenuOpen = false
@@ -2003,7 +2029,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			}
 			s.drawingAnn = false
 			s.draftItem = nil
-			s.doc.Undo()
+			s.doc.DiscardLastUndo()
 			win.ReleaseCapture()
 			s.annDirty = true
 			s.invalidateAll()
@@ -2016,7 +2042,9 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 		}
 		s.cancel()
 		return true
-	case win.VK_RETURN:
+	}
+
+	if match("shared.confirm", win.VK_RETURN, false, false, false) {
 		if s.activeTool == annotate.ToolBrokenLine && s.linePolyMode && s.drawingAnn {
 			s.finishActivePolyline()
 			return true
@@ -2025,6 +2053,10 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			s.finishWith(ActionCopy)
 		}
 		return true
+	}
+
+	// Fixed non-rebindable UI helpers
+	switch vk {
 	case win.VK_SPACE:
 		if !isRepeat && !s.dragging && !s.pressed {
 			s.showHUD = !s.showHUD
@@ -2042,21 +2074,60 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			s.finishWith(ActionPin)
 		}
 		return true
-	case win.VK_F5:
+	case win.VK_MENU:
+		s.invalidateAll()
+		return true
+	case win.VK_OEM_3: // Backtick ` -> toggle cursor inclusion
+		s.showCursor = !s.showCursor
+		if s.showCursor {
+			s.showToast("包含鼠标光标: 开")
+		} else {
+			s.showToast("包含鼠标光标: 关")
+		}
+		s.annDirty = true
+		s.invalidateAll()
+		return true
+	}
+
+	// Selection nudge (supports Shift/Ctrl modifiers with arrow keys, plus rebindable single keys)
+	if vk == win.VK_LEFT || vk == win.VK_RIGHT || vk == win.VK_UP || vk == win.VK_DOWN {
+		s.nudgeSelection(vk, ctrl, shift)
+		return true
+	}
+	if match("cap.nudge_up", win.VK_UP, false, false, false) {
+		s.nudgeSelection(win.VK_UP, false, false)
+		return true
+	}
+	if match("cap.nudge_down", win.VK_DOWN, false, false, false) {
+		s.nudgeSelection(win.VK_DOWN, false, false)
+		return true
+	}
+	if match("cap.nudge_left", win.VK_LEFT, false, false, false) {
+		s.nudgeSelection(win.VK_LEFT, false, false)
+		return true
+	}
+	if match("cap.nudge_right", win.VK_RIGHT, false, false, false) {
+		s.nudgeSelection(win.VK_RIGHT, false, false)
+		return true
+	}
+
+	// Rebindable Tab / Mode / Refresh / Delete / Color Format shortcuts
+	if match("cap.refresh", win.VK_F5, false, false, false) {
 		s.refreshScreenFrame()
 		return true
-	case win.VK_TAB:
-		if ctrl {
-			s.modeSwitcherOn = true
-			if shift {
-				s.mode = CaptureMode((int(s.mode) + 3) % 4)
-			} else {
-				s.mode = CaptureMode((int(s.mode) + 1) % 4)
-			}
-			s.showToast("模式: " + s.mode.Label())
-			s.invalidateAll()
-			return true
+	}
+	if match("cap.mode_cycle", win.VK_TAB, true, false, false) || (vk == win.VK_TAB && ctrl && shift) {
+		s.modeSwitcherOn = true
+		if shift {
+			s.mode = CaptureMode((int(s.mode) + 3) % 4)
+		} else {
+			s.mode = CaptureMode((int(s.mode) + 1) % 4)
 		}
+		s.showToast("模式: " + s.mode.Label())
+		s.invalidateAll()
+		return true
+	}
+	if match("cap.depth_cycle", win.VK_TAB, false, false, false) {
 		if s.stage == stageAnnotating && s.activeTool == annotate.ToolGeometry {
 			if s.geoShape == annotate.ShapeRect {
 				s.geoShape = annotate.ShapeEllipse
@@ -2077,7 +2148,8 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			s.hover(s.mouseX, s.mouseY)
 		}
 		return true
-	case win.VK_DELETE, win.VK_BACK:
+	}
+	if match("shared.delete_annot", win.VK_DELETE, false, false, false) || vk == win.VK_BACK {
 		if s.doc.DeleteSelected() {
 			s.serialNext = max(1, s.doc.NextSerialNumber(s.serialFmt))
 			s.hotGizmoPart = annotate.GizmoNone
@@ -2085,263 +2157,248 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			s.invalidateAll()
 			return true
 		}
-	case win.VK_SHIFT:
+	}
+	if match("shared.color_fmt", win.VK_SHIFT, false, true, false) {
 		if s.shouldShowLoupe() && !isRepeat {
 			s.cycleColorFormat()
 			s.invalidateAll()
 			return true
 		}
-	case win.VK_MENU:
+	}
+
+	// Rebindable Core Actions (most specific modifier combinations first)
+	switch {
+	case match("shared.quicksave", 'S', true, true, false):
+		if !s.sel.Empty() {
+			s.finishWith(ActionQuickSave)
+		}
+		return true
+	case match("shared.save", 'S', true, false, false):
+		if !s.sel.Empty() {
+			s.finishWith(ActionSave)
+		}
+		return true
+	case match("shared.copy", 'C', true, false, false):
+		if !s.sel.Empty() {
+			s.finishWith(ActionCopy)
+		}
+		return true
+	case match("shared.ocr", 'C', false, true, false):
+		if !s.sel.Empty() {
+			s.finishWith(ActionOCR)
+		}
+		return true
+	case match("shared.translate", 'Q', true, false, false):
+		if !s.sel.Empty() {
+			s.finishWith(ActionTranslate)
+		}
+		return true
+	case match("shared.table", 'Q', false, true, false):
+		if !s.sel.Empty() {
+			s.finishWith(ActionTableOCR)
+		}
+		return true
+	case match("shared.formula", 'F', false, true, false):
+		if !s.sel.Empty() {
+			s.finishWith(ActionFormulaOCR)
+		}
+		return true
+	case match("shared.document", 'E', false, true, false):
+		if !s.sel.Empty() {
+			s.finishWith(ActionDocOCR)
+		}
+		return true
+	case match("shared.reedit", 'E', true, false, false):
+		if s.doc.EditMode == annotate.ReEditEnabled {
+			s.doc.EditMode = annotate.ReEditDisabled
+			s.showToast("标注二次编辑: 关")
+		} else {
+			s.doc.EditMode = annotate.ReEditEnabled
+			s.showToast("标注二次编辑: 开")
+		}
 		s.invalidateAll()
 		return true
-	case win.VK_OEM_3: // Backtick ` -> toggle cursor inclusion
-		s.showCursor = !s.showCursor
-		if s.showCursor {
-			s.showToast("包含鼠标光标: 开")
-		} else {
-			s.showToast("包含鼠标光标: 关")
+	case match("shared.stitch", 'D', false, false, true):
+		if !s.sel.Empty() {
+			s.finishWith(ActionStitch)
 		}
+		return true
+	case match("shared.print", 'P', true, false, false):
+		if !s.sel.Empty() {
+			s.finishWith(ActionPrint)
+		}
+		return true
+	case match("shared.clear_annot", 'Z', true, true, false):
+		s.doc.ClearAllUndoable()
 		s.annDirty = true
 		s.invalidateAll()
 		return true
-	case win.VK_LEFT, win.VK_RIGHT, win.VK_UP, win.VK_DOWN:
-		s.nudgeSelection(vk, ctrl, shift)
+	case match("shared.undo", 'Z', true, false, false):
+		if s.doc.Undo() {
+			s.annDirty = true
+			s.invalidateAll()
+		}
 		return true
-	}
-
-	switch vk {
-	case 'A':
-		if ctrl {
-			s.selectMonitorOrAll()
+	case match("shared.redo", 'Y', true, false, false):
+		if s.doc.Redo() {
+			s.annDirty = true
+			s.invalidateAll()
+		}
+		return true
+	case match("cap.pin", 'T', true, false, false):
+		if !s.sel.Empty() {
+			s.finishWith(ActionPin)
+		}
+		return true
+	case match("cap.winpin", 'W', false, false, true):
+		if !s.sel.Empty() {
+			s.finishWith(ActionWindowPin)
+		}
+		return true
+	case match("cap.select_screen", 'A', true, false, false):
+		s.selectMonitorOrAll()
+		return true
+	case match("shared.color_pin", 'P', false, false, true):
+		col := s.colorUnderCursor()
+		s.outColor = s.formatColor(col)
+		s.finishWith(ActionColorPin)
+		return true
+	case match("shared.color_panel", 'K', false, false, false):
+		s.toggleColorPickMode()
+		return true
+	case match("cap.info_unit", 'I', false, false, false):
+		s.useDP = !s.useDP
+		if s.useDP {
+			s.showToast("尺寸单位: dp")
+		} else {
+			s.showToast("尺寸单位: px")
+		}
+		s.invalidateAll()
+		return true
+	case match("cap.rel_coords", 'P', false, false, false):
+		s.relCoords = !s.relCoords
+		s.invalidateAll()
+		return true
+	case match("cap.hist_prev", win.VK_OEM_COMMA, false, false, false):
+		s.stepShotHistory(-1)
+		return true
+	case match("cap.hist_next", win.VK_OEM_PERIOD, false, false, false):
+		s.stepShotHistory(1)
+		return true
+	case match("cap.hist_rect", 'R', false, false, false) || (vk == 'R' && !ctrl && !alt && shift):
+		if s.stage != stageAnnotating {
+			s.stepRectHistory(!shift)
 			return true
 		}
-		if !alt && !shift && (s.stage == stagePreSelect || s.colorPickMode || s.shouldShowLoupe()) {
-			s.nudgeCursor(-1, 0)
+	case match("cap.longshot", 'L', false, false, false):
+		if !s.sel.Empty() && s.stage != stageAnnotating {
+			s.finishWith(ActionLongShot)
 			return true
 		}
-	case 'W':
-		if alt {
-			if !s.sel.Empty() {
-				s.finishWith(ActionWindowPin)
-			}
+	case match("cap.record", 'G', false, false, false):
+		if !s.sel.Empty() && s.stage != stageAnnotating {
+			s.finishWith(ActionRecord)
 			return true
 		}
-		if ctrl {
-			s.cancel()
+	case match("cap.image_edit", 'E', false, false, false):
+		if !s.sel.Empty() && s.stage == stageAdjusting {
+			s.finishWith(ActionEdit)
 			return true
 		}
-		if !shift && (s.stage == stagePreSelect || s.colorPickMode || s.shouldShowLoupe()) {
-			s.nudgeCursor(0, -1)
-			return true
-		}
-	case 'S':
-		if ctrl && shift {
-			if !s.sel.Empty() {
-				s.finishWith(ActionQuickSave)
-			}
-			return true
-		}
-		if ctrl {
-			if !s.sel.Empty() {
-				s.finishWith(ActionSave)
-			}
-			return true
-		}
-		if !alt && !shift && (s.stage == stagePreSelect || s.colorPickMode || s.shouldShowLoupe()) {
-			s.nudgeCursor(0, 1)
-			return true
-		}
-	case 'D':
-		if alt {
-			if !s.sel.Empty() {
-				s.finishWith(ActionStitch)
-			}
-			return true
-		}
-		if !ctrl && !shift && (s.stage == stagePreSelect || s.colorPickMode || s.shouldShowLoupe()) {
-			s.nudgeCursor(1, 0)
-			return true
-		}
-	case 'C':
-		if ctrl && !shift && !alt {
-			if !s.sel.Empty() {
-				s.finishWith(ActionCopy)
-			}
-			return true
-		}
-		if shift && !ctrl {
-			if !s.sel.Empty() {
-				s.finishWith(ActionOCR)
-			}
-			return true
-		}
+	case match("shared.color_copy", 'C', false, false, false):
 		if s.shouldShowLoupe() {
 			col := s.colorUnderCursor()
 			s.outColor = s.formatColor(col)
 			s.finishWith(ActionColorCopy)
 			return true
 		}
-		if alt {
-			s.outCoords = s.currentCoordsString()
-			s.finishWith(ActionCoordsCopy)
-			return true
-		}
-		col := s.colorUnderCursor()
 		if s.stage == stageAnnotating && s.activeTool != annotate.ToolNone {
+			col := s.colorUnderCursor()
 			s.applyPickedColor(col)
 			s.showToast("已吸取颜色: " + s.formatColor(col))
 			s.invalidateAll()
 			return true
 		}
-	case 'K':
-		if !ctrl && !alt {
-			s.toggleColorPickMode()
-			return true
+	}
+
+	// 13 Rebindable Annotation Tool Shortcuts
+	if !s.sel.Empty() {
+		toolBindings := []struct {
+			id   string
+			tool annotate.ToolKind
+			vk   uint32
+		}{
+			{"shared.tool_rect", annotate.ToolGeometry, '1'},
+			{"shared.tool_line", annotate.ToolBrokenLine, '2'},
+			{"shared.tool_arrow", annotate.ToolArrow, '3'},
+			{"shared.tool_serial", annotate.ToolSerial, '4'},
+			{"shared.tool_pencil", annotate.ToolPencil, '5'},
+			{"shared.tool_highlighter", annotate.ToolHighlighter, '6'},
+			{"shared.tool_mosaic", annotate.ToolMosaic, '7'},
+			{"shared.tool_text", annotate.ToolText, '8'},
+			{"shared.tool_eraser", annotate.ToolEraser, '9'},
+			{"shared.tool_spotlight", annotate.ToolSpotlight, '0'},
+			{"shared.tool_watermark", annotate.ToolWatermark, win.VK_OEM_MINUS},
+			{"shared.tool_magnifier", annotate.ToolMagnifier, win.VK_OEM_PLUS},
+			{"shared.tool_automosaic", annotate.ToolAutoMosaic, win.VK_OEM_4},
 		}
-	case 'P':
-		if ctrl {
-			if !s.sel.Empty() {
-				s.finishWith(ActionPrint)
+		for _, tb := range toolBindings {
+			if match(tb.id, tb.vk, false, true, false) {
+				s.selectTool(tb.tool)
+				return true
 			}
+		}
+	}
+
+	// Cursor 1px WASD nudging + misc helpers (Ctrl+W cancel, Alt+C coords, Q QR toggle, Z/X serial)
+	if s.stage == stagePreSelect || s.colorPickMode || s.shouldShowLoupe() {
+		switch {
+		case match("cap.cursor_up", 'W', false, false, false):
+			s.nudgeCursor(0, -1)
+			return true
+		case match("cap.cursor_down", 'S', false, false, false):
+			s.nudgeCursor(0, 1)
+			return true
+		case match("cap.cursor_left", 'A', false, false, false):
+			s.nudgeCursor(-1, 0)
+			return true
+		case match("cap.cursor_right", 'D', false, false, false):
+			s.nudgeCursor(1, 0)
 			return true
 		}
-		s.relCoords = !s.relCoords
-		s.invalidateAll()
-		return true
-	case 'T':
-		if ctrl && !s.sel.Empty() {
-			s.finishWith(ActionPin)
+	}
+
+	switch vk {
+	case 'W':
+		if ctrl {
+			s.cancel()
+			return true
+		}
+	case 'C':
+		if alt && !ctrl && !shift {
+			s.outCoords = s.currentCoordsString()
+			s.finishWith(ActionCoordsCopy)
 			return true
 		}
 	case 'Q':
-		if ctrl && !s.sel.Empty() {
-			s.finishWith(ActionTranslate)
-			return true
-		}
-		if shift && !s.sel.Empty() {
-			s.finishWith(ActionTableOCR)
-			return true
-		}
-		s.qrEnabled = !s.qrEnabled
-		if s.qrEnabled {
-			s.triggerAsyncQR()
-		}
-		s.invalidateAll()
-		return true
-	case 'E':
-		if shift && !s.sel.Empty() {
-			s.finishWith(ActionDocOCR)
-			return true
-		}
-		if ctrl {
-			if s.doc.EditMode == annotate.ReEditEnabled {
-				s.doc.EditMode = annotate.ReEditDisabled
-				s.showToast("标注二次编辑: 关")
-			} else {
-				s.doc.EditMode = annotate.ReEditEnabled
-				s.showToast("标注二次编辑: 开")
+		if !ctrl && !shift && !alt {
+			s.qrEnabled = !s.qrEnabled
+			if s.qrEnabled {
+				s.triggerAsyncQR()
 			}
 			s.invalidateAll()
-			return true
-		}
-		if !alt && !s.sel.Empty() && s.stage == stageAdjusting {
-			s.finishWith(ActionEdit)
-			return true
-		}
-	case 'F':
-		if shift && !s.sel.Empty() {
-			s.finishWith(ActionFormulaOCR)
-			return true
-		}
-	case 'L':
-		if !ctrl && !alt && !s.sel.Empty() && s.stage != stageAnnotating {
-			s.finishWith(ActionLongShot)
-			return true
-		}
-	case 'G':
-		if !ctrl && !alt && !s.sel.Empty() && s.stage != stageAnnotating {
-			s.finishWith(ActionRecord)
 			return true
 		}
 	case 'Z':
-		if ctrl && shift {
-			s.doc.ClearAllUndoable()
-			s.annDirty = true
-			s.invalidateAll()
-			return true
-		}
-		if ctrl {
-			if s.doc.Undo() {
-				s.annDirty = true
-				s.invalidateAll()
-			}
-			return true
-		}
-		if s.activeTool == annotate.ToolSerial {
+		if !ctrl && !shift && !alt && s.activeTool == annotate.ToolSerial {
 			s.serialNext++
 			s.invalidateAll()
 			return true
 		}
 	case 'X':
-		if s.activeTool == annotate.ToolSerial && s.serialNext > 0 {
+		if !ctrl && !shift && !alt && s.activeTool == annotate.ToolSerial && s.serialNext > 0 {
 			s.serialNext--
 			s.invalidateAll()
-			return true
-		}
-	case 'Y':
-		if ctrl {
-			if s.doc.Redo() {
-				s.annDirty = true
-				s.invalidateAll()
-			}
-			return true
-		}
-	case 'R':
-		if !ctrl && !alt && s.stage != stageAnnotating {
-			s.stepRectHistory(!shift)
-			return true
-		}
-	case win.VK_OEM_COMMA:
-		s.stepShotHistory(-1)
-		return true
-	case win.VK_OEM_PERIOD:
-		s.stepShotHistory(1)
-		return true
-	}
-
-	// Shift+1..0, -, =, [ -> All 13 Annotation Tool Shortcuts!
-	if shift && !ctrl && !alt && !s.sel.Empty() {
-		var tool annotate.ToolKind
-		switch vk {
-		case '1':
-			tool = annotate.ToolGeometry
-		case '2':
-			tool = annotate.ToolBrokenLine
-		case '3':
-			tool = annotate.ToolArrow
-		case '4':
-			tool = annotate.ToolSerial
-		case '5':
-			tool = annotate.ToolPencil
-		case '6':
-			tool = annotate.ToolHighlighter
-		case '7':
-			tool = annotate.ToolMosaic
-		case '8':
-			tool = annotate.ToolText
-		case '9':
-			tool = annotate.ToolEraser
-		case '0':
-			tool = annotate.ToolSpotlight
-		case win.VK_OEM_MINUS:
-			tool = annotate.ToolWatermark
-		case win.VK_OEM_PLUS:
-			tool = annotate.ToolMagnifier
-		case win.VK_OEM_4:
-			tool = annotate.ToolAutoMosaic
-		}
-		if tool != annotate.ToolNone {
-			s.selectTool(tool)
 			return true
 		}
 	}
@@ -2382,6 +2439,13 @@ func (s *interactiveSession) selectTool(tool annotate.ToolKind) {
 	s.colorPickMode = false
 	s.activeTool = tool
 	s.stage = stageAnnotating
+	if s.opts.OnToolChange != nil {
+		s.opts.OnToolChange(tool)
+	}
+	if s.opts.QuickAnnotPaddingPx > 0 && !s.quickPadApplied && !s.sel.Empty() {
+		s.quickPadApplied = true
+		s.setSel(s.sel.Outset(s.opts.QuickAnnotPaddingPx).Intersect(Rect{0, 0, s.f.w, s.f.h}), false)
+	}
 	s.doc.SelectedID = 0
 	if tool == annotate.ToolSerial {
 		s.serialNext = max(1, s.doc.NextSerialNumber(s.serialFmt))

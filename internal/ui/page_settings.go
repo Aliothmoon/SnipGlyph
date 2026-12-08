@@ -82,18 +82,36 @@ type settingsPage struct {
 	testing    bool
 
 	// Sub-tab 4: Capture / Pin / Recorder / FloatBall / GlobalMouse
-	uiaTog       *widget.Toggle
-	incCurTog    *widget.Toggle
-	pinRestTog   *widget.Toggle
-	pinTaskTog   *widget.Toggle
-	lsTrimTog    *widget.Toggle
-	fbTog        *widget.Toggle
-	gmTog        *widget.Toggle
-	gamePauseTog *widget.Toggle
-	prtscTog     *widget.Toggle
-	expMenuTog   *widget.Toggle
-	hwTestBt     widget.Button
-	hwTestMsg    string
+	uiaTog        *widget.Toggle
+	incCurTog     *widget.Toggle
+	clampAnnTog   *widget.Toggle
+	remToolTog    *widget.Toggle
+	noWheelSzTog  *widget.Toggle
+	pinRestTog    *widget.Toggle
+	pinTaskTog    *widget.Toggle
+	autoShrinkTog *widget.Toggle
+	lsTrimTog     *widget.Toggle
+	recSysAudTog  *widget.Toggle
+	recMicTog     *widget.Toggle
+	fbTog         *widget.Toggle
+	gmTog         *widget.Toggle
+	mixNumTog     *widget.Toggle
+	gamePauseTog  *widget.Toggle
+	prtscTog      *widget.Toggle
+	expMenuTog    *widget.Toggle
+	saveFmtModes  []string
+	saveFmtDD     *widget.Dropdown
+	recFpsVals    []int
+	recFpsDD      *widget.Dropdown
+	recQualModes  []string
+	recQualDD     *widget.Dropdown
+	lsEntryModes  []string
+	lsEntryDD     *widget.Dropdown
+	pinOrderModes []string
+	pinOrderDD    *widget.Dropdown
+	ignoreProcEd  *text.Editor
+	hwTestBt      widget.Button
+	hwTestMsg     string
 
 	// Sub-tab 5: Pluggable AI Providers & .sgconf Migration
 	aiProvModes []string
@@ -101,6 +119,8 @@ type settingsPage struct {
 	aiBaseURL   *text.Editor
 	aiModel     *text.Editor
 	aiKey       *text.Editor
+	aiAppID     *text.Editor
+	aiAppSecret *text.Editor
 	expConfBt   widget.Button
 	impConfBt   widget.Button
 
@@ -304,18 +324,51 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.uiaTog.OnChange = func(bool) { markDirty() }
 	p.incCurTog = widget.NewToggle(false)
 	p.incCurTog.OnChange = func(bool) { markDirty() }
+	p.clampAnnTog = widget.NewToggle(true)
+	p.clampAnnTog.OnChange = func(bool) { markDirty() }
+	p.remToolTog = widget.NewToggle(false)
+	p.remToolTog.OnChange = func(bool) { markDirty() }
+	p.noWheelSzTog = widget.NewToggle(false)
+	p.noWheelSzTog.OnChange = func(bool) { markDirty() }
 	p.pinRestTog = widget.NewToggle(true)
 	p.pinRestTog.OnChange = func(bool) { markDirty() }
 	p.pinTaskTog = widget.NewToggle(true)
 	p.pinTaskTog.OnChange = func(bool) { markDirty() }
+	p.autoShrinkTog = widget.NewToggle(true)
+	p.autoShrinkTog.OnChange = func(bool) { markDirty() }
 	p.lsTrimTog = widget.NewToggle(true)
 	p.lsTrimTog.OnChange = func(bool) { markDirty() }
+	p.recSysAudTog = widget.NewToggle(true)
+	p.recSysAudTog.OnChange = func(bool) { markDirty() }
+	p.recMicTog = widget.NewToggle(true)
+	p.recMicTog.OnChange = func(bool) { markDirty() }
 	p.fbTog = widget.NewToggle(false)
 	p.fbTog.OnChange = func(bool) { markDirty() }
 	p.gmTog = widget.NewToggle(true)
 	p.gmTog.OnChange = func(bool) { markDirty() }
+	p.mixNumTog = widget.NewToggle(true)
+	p.mixNumTog.OnChange = func(bool) { markDirty() }
 	p.gamePauseTog = widget.NewToggle(true)
 	p.gamePauseTog.OnChange = func(bool) { markDirty() }
+	p.saveFmtModes = []string{"png", "jpg", "webp", "bmp", "tiff"}
+	p.saveFmtDD = widget.NewDropdown([]string{"PNG (无损)", "JPG", "WebP", "BMP", "TIFF"}, 0)
+	p.saveFmtDD.OnChange = func(int) { markDirty() }
+	p.recFpsVals = []int{16, 24, 30, 60}
+	p.recFpsDD = widget.NewDropdown([]string{"16 FPS", "24 FPS", "30 FPS", "60 FPS"}, 1)
+	p.recFpsDD.OnChange = func(int) { markDirty() }
+	p.recQualModes = []string{"light", "standard", "original"}
+	p.recQualDD = widget.NewDropdown([]string{"轻量", "标准", "原画"}, 1)
+	p.recQualDD.OnChange = func(int) { markDirty() }
+	p.lsEntryModes = []string{"vertical", "horizontal", "manual"}
+	p.lsEntryDD = widget.NewDropdown([]string{"纵向滚动", "横向滚动", "手动拼接"}, 0)
+	p.lsEntryDD.OnChange = func(int) { markDirty() }
+	p.pinOrderModes = []string{"closed", "created"}
+	p.pinOrderDD = widget.NewDropdown([]string{"按最近关闭", "按创建时间"}, 0)
+	p.pinOrderDD.OnChange = func(int) { markDirty() }
+	p.ignoreProcEd = text.New(text.Config{
+		Placeholder: "keepass.exe, 1password.exe",
+		OnChange:    func(string) { markDirty() },
+	})
 	p.prtscTog = widget.NewToggle(false)
 	p.prtscTog.OnChange = func(on bool) {
 		markDirty()
@@ -356,6 +409,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.aiBaseURL = text.New(text.Config{Placeholder: "https://api.openai.com/v1", OnChange: func(string) { markDirty() }})
 	p.aiModel = text.New(text.Config{Placeholder: "gpt-4o-mini", OnChange: func(string) { markDirty() }})
 	p.aiKey = text.New(text.Config{Placeholder: "API Key（本地服务可留空）", Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
+	p.aiAppID = text.New(text.Config{Placeholder: "应用 App ID（有道智云 / 百度）", OnChange: func(string) { markDirty() }})
+	p.aiAppSecret = text.New(text.Config{Placeholder: "应用密钥 App Secret", Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
 	p.expConfBt = widget.Button{Kind: widget.ButtonStandard, Text: "导出 .sgconf", OnClick: func() {
 		cfg, err := p.collect()
 		if err != nil {
@@ -456,18 +511,37 @@ func (p *settingsPage) reloadFromConfig() {
 
 	p.uiaTog.SetChecked(cfg.Suite.Capture.AutoDetectElements, instant)
 	p.incCurTog.SetChecked(cfg.Suite.Capture.IncludeCursor, instant)
+	p.clampAnnTog.SetChecked(cfg.Suite.Capture.ClampAnnotToSelection, instant)
+	p.remToolTog.SetChecked(cfg.Suite.Capture.RememberAnnotTool, instant)
+	p.noWheelSzTog.SetChecked(cfg.Suite.Capture.DisableWheelToolResize, instant)
 	p.pinRestTog.SetChecked(cfg.Suite.Pin.RestoreOnStartup, instant)
 	p.pinTaskTog.SetChecked(cfg.Suite.Pin.UnpinnedShowsTaskbar, instant)
+	p.autoShrinkTog.SetChecked(cfg.Suite.Pin.AutoShrinkOversized, instant)
 	p.lsTrimTog.SetChecked(cfg.Suite.LongShot.AutoTrim, instant)
+	p.recSysAudTog.SetChecked(cfg.Suite.Recorder.RecordSystemAudio, instant)
+	p.recMicTog.SetChecked(cfg.Suite.Recorder.RecordMic, instant)
 	p.fbTog.SetChecked(cfg.Suite.FloatBall.Enabled, instant)
 	p.gmTog.SetChecked(cfg.Suite.GlobalMouse.Enabled, instant)
+	p.mixNumTog.SetChecked(cfg.Suite.MixNumpad, instant)
 	p.gamePauseTog.SetChecked(cfg.Suite.PauseInFullscreenGame, instant)
 	p.prtscTog.SetChecked(cfg.Suite.PrtScTakeover, instant)
 	p.expMenuTog.SetChecked(cfg.Suite.ExplorerContextMenu, instant)
+	p.saveFmtDD.Selected = max(0, slices.Index(p.saveFmtModes, strings.ToLower(cfg.Suite.Save.DefaultFormat)))
+	fpsIdx := slices.Index(p.recFpsVals, cfg.Suite.Recorder.FPS)
+	if fpsIdx < 0 {
+		fpsIdx = 1
+	}
+	p.recFpsDD.Selected = fpsIdx
+	p.recQualDD.Selected = max(0, slices.Index(p.recQualModes, cfg.Suite.Recorder.Quality))
+	p.lsEntryDD.Selected = max(0, slices.Index(p.lsEntryModes, cfg.Suite.LongShot.EntryBehavior))
+	p.pinOrderDD.Selected = max(0, slices.Index(p.pinOrderModes, cfg.Suite.Pin.RestoreOrder))
+	p.ignoreProcEd.SetText(strings.Join(cfg.Suite.ProcessIgnoreList, ", "))
 	p.aiProvDD.Selected = max(0, slices.Index(p.aiProvModes, cfg.Suite.AI.Provider))
 	p.aiBaseURL.SetText(cfg.Suite.AI.BaseURL)
 	p.aiModel.SetText(cfg.Suite.AI.Model)
 	p.aiKey.SetText(string(cfg.Suite.AI.APIKey))
+	p.aiAppID.SetText(cfg.Suite.AI.AppID)
+	p.aiAppSecret.SetText(string(cfg.Suite.AI.AppSecret))
 }
 
 func (p *settingsPage) reloadLabels() {
@@ -592,20 +666,41 @@ func (p *settingsPage) collect() (config.Config, error) {
 	}
 	cfg.Suite.Capture.AutoDetectElements = p.uiaTog.Checked
 	cfg.Suite.Capture.IncludeCursor = p.incCurTog.Checked
+	cfg.Suite.Capture.ClampAnnotToSelection = p.clampAnnTog.Checked
+	cfg.Suite.Capture.RememberAnnotTool = p.remToolTog.Checked
+	cfg.Suite.Capture.DisableWheelToolResize = p.noWheelSzTog.Checked
 	cfg.Suite.Pin.RestoreOnStartup = p.pinRestTog.Checked
 	cfg.Suite.Pin.UnpinnedShowsTaskbar = p.pinTaskTog.Checked
+	cfg.Suite.Pin.AutoShrinkOversized = p.autoShrinkTog.Checked
+	cfg.Suite.Pin.RestoreOrder = p.pinOrderModes[max(0, min(p.pinOrderDD.Selected, len(p.pinOrderModes)-1))]
 	cfg.Suite.LongShot.AutoTrim = p.lsTrimTog.Checked
+	cfg.Suite.LongShot.EntryBehavior = p.lsEntryModes[max(0, min(p.lsEntryDD.Selected, len(p.lsEntryModes)-1))]
+	cfg.Suite.Save.DefaultFormat = p.saveFmtModes[max(0, min(p.saveFmtDD.Selected, len(p.saveFmtModes)-1))]
+	cfg.Suite.Recorder.FPS = p.recFpsVals[max(0, min(p.recFpsDD.Selected, len(p.recFpsVals)-1))]
+	cfg.Suite.Recorder.Quality = p.recQualModes[max(0, min(p.recQualDD.Selected, len(p.recQualModes)-1))]
+	cfg.Suite.Recorder.RecordSystemAudio = p.recSysAudTog.Checked
+	cfg.Suite.Recorder.RecordMic = p.recMicTog.Checked
 	cfg.Suite.FloatBall.Enabled = p.fbTog.Checked
 	cfg.Suite.FloatBall.PermanentlyClosed = !p.fbTog.Checked
 	cfg.Suite.GlobalMouse.Enabled = p.gmTog.Checked
 	cfg.Suite.GlobalMouse.PauseInFullscreenGame = p.gamePauseTog.Checked
+	cfg.Suite.MixNumpad = p.mixNumTog.Checked
 	cfg.Suite.PauseInFullscreenGame = p.gamePauseTog.Checked
 	cfg.Suite.PrtScTakeover = p.prtscTog.Checked
 	cfg.Suite.ExplorerContextMenu = p.expMenuTog.Checked
+	var ignoreList []string
+	for _, part := range strings.Split(p.ignoreProcEd.Text(), ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			ignoreList = append(ignoreList, s)
+		}
+	}
+	cfg.Suite.ProcessIgnoreList = ignoreList
 	cfg.Suite.AI.Provider = p.aiProvModes[max(0, min(p.aiProvDD.Selected, len(p.aiProvModes)-1))]
 	cfg.Suite.AI.BaseURL = strings.TrimSpace(p.aiBaseURL.Text())
 	cfg.Suite.AI.Model = strings.TrimSpace(p.aiModel.Text())
 	cfg.Suite.AI.APIKey = config.Secret(strings.TrimSpace(p.aiKey.Text()))
+	cfg.Suite.AI.AppID = strings.TrimSpace(p.aiAppID.Text())
+	cfg.Suite.AI.AppSecret = config.Secret(strings.TrimSpace(p.aiAppSecret.Text()))
 	return cfg, nil
 }
 
@@ -708,7 +803,20 @@ func (p *settingsPage) runTestBaidu() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.themeDD, p.backdropDD, p.accentDD, p.animDD, p.targetDD, p.proxyDD, p.aiProvDD}
+	return []*widget.Dropdown{p.langDD, p.themeDD, p.backdropDD, p.accentDD, p.animDD, p.targetDD, p.proxyDD, p.saveFmtDD, p.recFpsDD, p.recQualDD, p.lsEntryDD, p.pinOrderDD, p.aiProvDD}
+}
+
+func (p *settingsPage) allSuiteToggles() []*widget.Toggle {
+	return []*widget.Toggle{
+		p.uiaTog, p.incCurTog, p.clampAnnTog, p.remToolTog, p.noWheelSzTog,
+		p.pinRestTog, p.pinTaskTog, p.autoShrinkTog, p.lsTrimTog,
+		p.recSysAudTog, p.recMicTog, p.fbTog, p.gmTog, p.mixNumTog,
+		p.gamePauseTog, p.prtscTog, p.expMenuTog,
+	}
+}
+
+func (p *settingsPage) allEditors() []*text.Editor {
+	return []*text.Editor{p.clipLimitEd, p.baiduID, p.baiduKey, p.proxyURL, p.ignoreProcEd, p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret}
 }
 
 func (p *settingsPage) closeAllDropdowns() {
@@ -729,13 +837,9 @@ func (p *settingsPage) stopAllHotkeyRec() {
 
 func (p *settingsPage) close() {
 	p.stopAllHotkeyRec()
-	p.clipLimitEd.Close()
-	p.baiduID.Close()
-	p.baiduKey.Close()
-	p.proxyURL.Close()
-	p.aiBaseURL.Close()
-	p.aiModel.Close()
-	p.aiKey.Close()
+	for _, ed := range p.allEditors() {
+		ed.Close()
+	}
 }
 
 func (p *settingsPage) statusSummary() (hint, count string, isErr bool) {
@@ -765,22 +869,18 @@ func (p *settingsPage) layoutControls() {
 		dd.Bounds = gfx.Rect{}
 	}
 	p.autoTog.Bounds, p.histTog.Bounds, p.clipTog.Bounds, p.trayLiveTog.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
-	p.clipLimitEd.SetBounds(gfx.Rect{})
 	for _, hk := range p.hotkeys {
 		hk.box.Bounds = gfx.Rect{}
 	}
-	p.baiduID.SetBounds(gfx.Rect{})
-	p.baiduKey.SetBounds(gfx.Rect{})
-	p.proxyURL.SetBounds(gfx.Rect{})
+	for _, ed := range p.allEditors() {
+		ed.SetBounds(gfx.Rect{})
+	}
 	p.applyKeyBt.Bounds = gfx.Rect{}
 	p.testBt.Bounds = gfx.Rect{}
-	for _, tg := range []*widget.Toggle{p.uiaTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog} {
+	for _, tg := range p.allSuiteToggles() {
 		tg.Bounds = gfx.Rect{}
 	}
 	p.hwTestBt.Bounds, p.expConfBt.Bounds, p.impConfBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
-	p.aiBaseURL.SetBounds(gfx.Rect{})
-	p.aiModel.SetBounds(gfx.Rect{})
-	p.aiKey.SetBounds(gfx.Rect{})
 
 	r := p.contentRect
 	x := r.X + 2
@@ -840,23 +940,36 @@ func (p *settingsPage) layoutControls() {
 		p.scroller.SetBounds(320, r.H)
 
 	case 4: // Capture / Pin / FloatBall / GlobalMouse / Recorder
-		togs := []*widget.Toggle{p.uiaTog, p.incCurTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog}
+		togs := p.allSuiteToggles()
 		for _, tg := range togs {
 			tg.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 15, W: 44, H: 22}
 			y += 56
 		}
+		dds := []*widget.Dropdown{p.saveFmtDD, p.recFpsDD, p.recQualDD, p.lsEntryDD, p.pinOrderDD}
+		for _, dd := range dds {
+			dd.Bounds = gfx.Rect{X: x + w - 180 - 16, Y: y + 11, W: 180, H: 32}
+			y += 58
+		}
+		p.ignoreProcEd.SetBounds(gfx.Rect{X: x + w - 240 - 16, Y: y + 11, W: 240, H: 32})
+		y += 60
 		p.hwTestBt.Bounds = gfx.Rect{X: x + 16, Y: y + 10, W: 156, H: 32}
-		p.scroller.SetBounds(float32(len(togs)*56+76), r.H)
+		p.scroller.SetBounds(float32(len(togs)*56+len(dds)*58+60+76), r.H)
 
 	case 5: // Pluggable AI Providers & .sgconf Migration
 		p.aiProvDD.Bounds = gfx.Rect{X: x + w - 220 - 16, Y: y + 11, W: 220, H: 32}
 		y += 62
 		inputX := x + 112
 		inputW := max(140, w-128)
-		p.aiBaseURL.SetBounds(gfx.Rect{X: inputX, Y: y + 12, W: inputW, H: 32})
-		p.aiModel.SetBounds(gfx.Rect{X: inputX, Y: y + 54, W: inputW, H: 32})
-		p.aiKey.SetBounds(gfx.Rect{X: inputX, Y: y + 96, W: inputW, H: 32})
-		y += 156
+		if p.aiProvDD.Selected == 0 {
+			p.aiBaseURL.SetBounds(gfx.Rect{X: inputX, Y: y + 12, W: inputW, H: 32})
+			p.aiModel.SetBounds(gfx.Rect{X: inputX, Y: y + 54, W: inputW, H: 32})
+			p.aiKey.SetBounds(gfx.Rect{X: inputX, Y: y + 96, W: inputW, H: 32})
+			y += 156
+		} else {
+			p.aiAppID.SetBounds(gfx.Rect{X: inputX, Y: y + 12, W: inputW, H: 32})
+			p.aiAppSecret.SetBounds(gfx.Rect{X: inputX, Y: y + 54, W: inputW, H: 32})
+			y += 116
+		}
 		p.expConfBt.Bounds = gfx.Rect{X: x + 16, Y: y + 12, W: 132, H: 32}
 		p.impConfBt.Bounds = gfx.Rect{X: x + 158, Y: y + 12, W: 132, H: 32}
 		p.scroller.SetBounds(300, r.H)
@@ -892,7 +1005,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 	dirty := false
 
 	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
-		for _, ed := range []*text.Editor{p.clipLimitEd, p.baiduID, p.baiduKey, p.proxyURL, p.aiBaseURL, p.aiModel, p.aiKey} {
+		for _, ed := range p.allEditors() {
 			if !ed.Bounds().Contains(ev.X, ev.Y) {
 				ed.Focus(p.ws.win, false, th.ReducedMotion)
 			}
@@ -926,7 +1039,8 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		}
 	}
 
-	for _, tog := range []*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.trayLiveTog, p.uiaTog, p.incCurTog, p.pinRestTog, p.pinTaskTog, p.lsTrimTog, p.fbTog, p.gmTog, p.gamePauseTog, p.prtscTog, p.expMenuTog} {
+	allTogs := append([]*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.trayLiveTog}, p.allSuiteToggles()...)
+	for _, tog := range allTogs {
 		if c, d := tog.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -942,7 +1056,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		}
 	}
 
-	for _, ed := range []*text.Editor{p.clipLimitEd, p.baiduID, p.baiduKey, p.proxyURL, p.aiBaseURL, p.aiModel, p.aiKey} {
+	for _, ed := range p.allEditors() {
 		if c, d := ed.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -1188,14 +1302,21 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		}{
 			{"自动识别窗口与控件", "截图时自动高亮鼠标指向的窗口或控件", p.uiaTog},
 			{"截图默认包含鼠标光标", "开启后在截图结果中保留鼠标指针", p.incCurTog},
+			{"标注限制在选区内", "关闭后点击选区外可自动扩展截图范围", p.clampAnnTog},
+			{"记住上次使用的标注工具", "下次截图时默认选中上次使用的标注工具", p.remToolTog},
+			{"禁用滚轮调整画笔粗细", "防止标注时误滚滑轮改变线宽或字号", p.noWheelSzTog},
 			{"启动时恢复未关闭的贴图", "自动重新打开上次退出时保留在屏幕上的贴图", p.pinRestTog},
 			{"取消置顶的贴图显示在任务栏", "便于通过任务栏或 Alt+Tab 切换贴图窗口", p.pinTaskTog},
+			{"超大贴图自动缩放适配屏幕", "图片超出当前屏幕 85% 时自动按比例缩小展示", p.autoShrinkTog},
 			{"长截图往回滚动时自动裁剪", "向上回滚时自动去除多余拼接部分", p.lsTrimTog},
+			{"录屏采集系统声音", "通过 WASAPI 环回录制电脑播放的声音", p.recSysAudTog},
+			{"录屏采集麦克风", "同时录制默认麦克风语音输入", p.recMicTog},
 			{"显示桌面悬浮球", "停靠在屏幕边缘，可快速截图或拖入文件贴图", p.fbTog},
 			{"启用全局鼠标手势", "按住 Win 键拖拽鼠标即可快捷贴图、复制或识字", p.gmTog},
+			{"小键盘按键与主键盘通用", "数字小键盘 0-9 和 +/- 等效主键盘快捷键", p.mixNumTog},
 			{"全屏应用或游戏中暂停快捷键与手势", "防止全屏运行游戏或演示时误触", p.gamePauseTog},
 			{"使用 PrintScreen 键截图", "接管系统默认截图键", p.prtscTog},
-			{"添加到文件资源管理器右键菜单", "右键图片或文件即可贴到屏幕", p.expMenuTog},
+			{"添加到文件资源管理器右键菜单", "右键图片或文件即可安全贴到屏幕", p.expMenuTog},
 		}
 		for _, rw := range rows {
 			drawSettingRow(y, 50, rw.title, rw.desc, 74)
@@ -1204,6 +1325,28 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			}
 			y += 56
 		}
+		ddRows := []struct {
+			title, desc string
+			dd          *widget.Dropdown
+		}{
+			{"默认保存图像格式", "用于快速保存与另存为默认格式", p.saveFmtDD},
+			{"录屏帧率", "高帧率更流畅，文件体积相应增大", p.recFpsDD},
+			{"录屏画质", "控制 MP4 导出码率与清晰度", p.recQualDD},
+			{"长截图入口方向", "进入长截图时的默认滚动拼接模式", p.lsEntryDD},
+			{"贴图恢复顺序", "按 Ctrl+3 恢复已关闭贴图时的弹出顺序", p.pinOrderDD},
+		}
+		for _, rw := range ddRows {
+			drawSettingRow(y, 52, rw.title, rw.desc, 206)
+			if rw.dd.Draw(c, th, now) {
+				keep = true
+			}
+			y += 58
+		}
+		drawSettingRow(y, 54, "进程忽略名单", "逗号分隔进程名（不记录这些程序的剪贴板并忽略全局手势）", 268)
+		if p.ignoreProcEd.Draw(c, th, now) {
+			keep = true
+		}
+		y += 60
 		if p.hwTestBt.Draw(c, th, now) {
 			keep = true
 		}
@@ -1223,27 +1366,41 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		}
 
 	case 5: // Pluggable AI Providers & .sgconf Migration
-		drawSettingRow(y, 54, "AI 识别与翻译服务", "用于表格、公式、文档识别与图片翻译", 240)
+		drawSettingRow(y, 54, "AI 识别与翻译服务", "用于表格、公式、文档识别、图片翻译及流式翻译", 240)
 		if p.aiProvDD.Draw(c, th, now) {
 			keep = true
 		}
 		y += 62
-		cardR := gfx.Rect{X: x, Y: y, W: w, H: 146}
-		c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
 		lblStyle := gfx.TextStyle{Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter}
-		c.DrawText("Base URL", gfx.Rect{X: x + 16, Y: y + 12, W: 90, H: 32}, lblStyle, pal.Ink2)
-		if p.aiBaseURL.Draw(c, th, now) {
-			keep = true
+		if p.aiProvDD.Selected == 0 {
+			cardR := gfx.Rect{X: x, Y: y, W: w, H: 146}
+			c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
+			c.DrawText("Base URL", gfx.Rect{X: x + 16, Y: y + 12, W: 90, H: 32}, lblStyle, pal.Ink2)
+			if p.aiBaseURL.Draw(c, th, now) {
+				keep = true
+			}
+			c.DrawText("Model", gfx.Rect{X: x + 16, Y: y + 54, W: 90, H: 32}, lblStyle, pal.Ink2)
+			if p.aiModel.Draw(c, th, now) {
+				keep = true
+			}
+			c.DrawText("API Key", gfx.Rect{X: x + 16, Y: y + 96, W: 90, H: 32}, lblStyle, pal.Ink2)
+			if p.aiKey.Draw(c, th, now) {
+				keep = true
+			}
+			y += 156
+		} else {
+			cardR := gfx.Rect{X: x, Y: y, W: w, H: 104}
+			c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
+			c.DrawText("App ID", gfx.Rect{X: x + 16, Y: y + 12, W: 90, H: 32}, lblStyle, pal.Ink2)
+			if p.aiAppID.Draw(c, th, now) {
+				keep = true
+			}
+			c.DrawText("App Secret", gfx.Rect{X: x + 16, Y: y + 54, W: 90, H: 32}, lblStyle, pal.Ink2)
+			if p.aiAppSecret.Draw(c, th, now) {
+				keep = true
+			}
+			y += 116
 		}
-		c.DrawText("Model", gfx.Rect{X: x + 16, Y: y + 54, W: 90, H: 32}, lblStyle, pal.Ink2)
-		if p.aiModel.Draw(c, th, now) {
-			keep = true
-		}
-		c.DrawText("API Key", gfx.Rect{X: x + 16, Y: y + 96, W: 90, H: 32}, lblStyle, pal.Ink2)
-		if p.aiKey.Draw(c, th, now) {
-			keep = true
-		}
-		y += 156
 		drawSettingRow(y, 56, "", "", 0)
 		if p.expConfBt.Draw(c, th, now) {
 			keep = true

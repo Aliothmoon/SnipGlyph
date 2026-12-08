@@ -598,45 +598,63 @@ func (s *Session) handleControlEvent(ev host.Event) {
 			}
 		}
 	case host.EventKeyDown:
-		ctrl := ev.Mods.Ctrl
-		shift := ev.Mods.Shift
-		switch ev.VK {
-		case 0x1B: // Esc
-			s.finish(ActionCancel)
-		case 'C':
-			if ctrl && !s.stitcher.IsUltraLong() {
-				s.finish(ActionCopy)
-			} else if shift && !s.stitcher.IsUltraLong() {
-				s.finish(ActionOCR)
-			}
-		case 'T':
-			if ctrl && !s.stitcher.IsUltraLong() {
-				s.finish(ActionPin)
-			}
-		case 'S':
-			if ctrl && shift {
-				s.finish(ActionQuickSave)
-			} else if ctrl {
-				s.finish(ActionSave)
-			}
-		default:
-			if !s.cfg.SingleKeyShortcuts || ctrl {
-				return
-			}
-			switch ev.VK {
-			case 'A':
-				s.invokeButton("auto")
-			case 'J':
-				s.invokeButton("trim_head")
-			case 'K':
-				s.invokeButton("trim_tail")
-			case 'L':
-				s.invokeButton("reset")
-			case 'E':
-				if !s.stitcher.IsUltraLong() {
-					s.finish(ActionEdit)
-				}
-			}
+		s.handleKeyDown(ev)
+	}
+}
+
+func (s *Session) keyMatch(id string, ev host.Event, fallbackVK uint32, fCtrl, fShift, fAlt bool) bool {
+	if s.cfg.Shortcuts != nil {
+		return s.cfg.Shortcuts.Match(id, ev.VK, ev.Mods.Ctrl, ev.Mods.Shift, ev.Mods.Alt)
+	}
+	return ev.VK == fallbackVK && ev.Mods.Ctrl == fCtrl && ev.Mods.Shift == fShift && ev.Mods.Alt == fAlt
+}
+
+func (s *Session) notifyUltraLongUnsupported(action string) {
+	if s.cfg.OnToast != nil {
+		s.cfg.OnToast("超长截图暂不支持" + action + "，请使用保存 (Ctrl+S) 或快速保存 (Ctrl+Shift+S)")
+	}
+}
+
+func (s *Session) handleKeyDown(ev host.Event) {
+	ultra := s.stitcher.IsUltraLong()
+	switch {
+	case s.keyMatch("shared.cancel", ev, 0x1B, false, false, false):
+		s.finish(ActionCancel)
+	case s.keyMatch("shared.quicksave", ev, 'S', true, true, false):
+		s.finish(ActionQuickSave)
+	case s.keyMatch("shared.save", ev, 'S', true, false, false):
+		s.finish(ActionSave)
+	case s.keyMatch("shared.copy", ev, 'C', true, false, false):
+		if ultra {
+			s.notifyUltraLongUnsupported("复制到剪贴板")
+		} else {
+			s.finish(ActionCopy)
+		}
+	case s.keyMatch("shared.ocr", ev, 'C', false, true, false):
+		if ultra {
+			s.notifyUltraLongUnsupported("文字识别")
+		} else {
+			s.finish(ActionOCR)
+		}
+	case s.keyMatch("cap.pin", ev, 'T', true, false, false):
+		if ultra {
+			s.notifyUltraLongUnsupported("贴图")
+		} else {
+			s.finish(ActionPin)
+		}
+	case s.cfg.SingleKeyShortcuts && s.keyMatch("ls.autoscroll", ev, 'A', false, false, false):
+		s.invokeButton("auto")
+	case s.cfg.SingleKeyShortcuts && s.keyMatch("ls.trim_head", ev, 'J', false, false, false):
+		s.invokeButton("trim_head")
+	case s.cfg.SingleKeyShortcuts && s.keyMatch("ls.trim_tail", ev, 'K', false, false, false):
+		s.invokeButton("trim_tail")
+	case s.cfg.SingleKeyShortcuts && s.keyMatch("ls.reset", ev, 'L', false, false, false):
+		s.invokeButton("reset")
+	case s.cfg.SingleKeyShortcuts && s.keyMatch("ls.edit", ev, 'E', false, false, false):
+		if ultra {
+			s.notifyUltraLongUnsupported("进入编辑")
+		} else {
+			s.finish(ActionEdit)
 		}
 	}
 }
