@@ -352,6 +352,31 @@ func (c *Collection) Snapshot() ([]Entry, int) {
 	return cp, c.index
 }
 
+// SliceRange copies entries in [start, end) into dst (reusing its backing array) and returns
+// (slice, activeIndex, totalLen) under a single RLock with zero per-frame allocations.
+func (c *Collection) SliceRange(start, end int, dst []Entry) ([]Entry, int, int) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	n := len(c.entries)
+	if start < 0 {
+		start = 0
+	}
+	if end > n {
+		end = n
+	}
+	if start >= end {
+		return dst[:0], c.index, n
+	}
+	need := end - start
+	if cap(dst) < need {
+		dst = make([]Entry, need)
+	} else {
+		dst = dst[:need]
+	}
+	copy(dst, c.entries[start:end])
+	return dst, c.index, n
+}
+
 // Move advances active index by delta with wrap-around (returns false if len <= 1).
 func (c *Collection) Move(delta int) (Entry, int, bool) {
 	c.mu.Lock()

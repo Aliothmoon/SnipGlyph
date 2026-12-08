@@ -75,18 +75,19 @@ const (
 
 // BatchItem represents one queued image file in the batch output panel.
 type BatchItem struct {
-	ID        int64
-	Path      string
-	RootDir   string // Non-empty when added from a directory walk; used to preserve subtree in PolicyOutputDir
-	OrigSize  int64
-	Width     int
-	Height    int
-	Format    string
-	Status    ItemStatus
-	OutPath   string
-	OutSize   int64
-	ElapsedMs int64
-	Err       string
+	ID         int64
+	Path       string
+	RootDir    string // Non-empty when added from a directory walk; used to preserve subtree in PolicyOutputDir
+	OrigSize   int64
+	Width      int
+	Height     int
+	Format     string
+	Status     ItemStatus
+	OutPath    string
+	BackupPath string // Set during PolicySafeReplace so inline Before/After compare reads the original backup
+	OutSize    int64
+	ElapsedMs  int64
+	Err        string
 }
 
 // BatchStats aggregates live KPI metrics for the header progress bar.
@@ -126,40 +127,34 @@ func targetFormatFor(srcPath string, cfg BatchConfig) save.Format {
 		return cfg.ExportOpts.Format
 	}
 	switch strings.ToLower(filepath.Ext(srcPath)) {
-	case ".png":
-		return save.FormatPNG
-	case ".jpg", ".jpeg":
-		return save.FormatJPG
-	case ".webp":
-		return save.FormatWebP
-	case ".qoi":
-		return save.FormatQOI
-	case ".tif", ".tiff":
-		return save.FormatTIFF
-	case ".bmp":
-		return save.FormatBMP
-	default:
-		// Modern/exotic inputs (AVIF/JXL/HEIC/TGA/ICO) default to WebP or PNG lossless when keeping format.
-		if cfg.ExportOpts.Format != "" {
-			return cfg.ExportOpts.Format
-		}
-		return save.FormatPNG
+	case ".png", ".jpg", ".jpeg", ".webp", ".qoi", ".tif", ".tiff", ".bmp":
+		return save.FormatFromExt(srcPath)
 	}
+	// Modern/exotic inputs (AVIF/JXL/HEIC/TGA/ICO) default to configured format or PNG lossless.
+	if cfg.ExportOpts.Format != "" {
+		return cfg.ExportOpts.Format
+	}
+	return save.FormatPNG
 }
 
 // BatchEngine runs concurrent bounded batch image compression with pause/resume/cancel
 // and session-scoped atomic rollback for Safe Replace operations.
 type BatchEngine struct {
-	mu       sync.Mutex
-	nextID   int64
-	items    []BatchItem
-	pathSet  map[string]bool
-	running  bool
-	paused   atomic.Bool
-	pauseMu  sync.Mutex
-	pauseCnd *sync.Cond
-	cancelFn context.CancelFunc
-	wg       sync.WaitGroup
+	mu         sync.Mutex
+	version    atomic.Uint64
+	nextID     int64
+	items      []BatchItem
+	pathSet    map[string]bool
+	running    bool
+	undoing    bool
+	closed     bool
+	paused     atomic.Bool
+	pauseMu    sync.Mutex
+	pauseCnd   *sync.Cond
+	cancelFn   context.CancelFunc
+	runDone    chan struct{}
+	undoDone   chan struct{}
+	claimedOut map[string]struct{}
 
 	backupDir string
 	undoStack []undoEntry
@@ -175,14 +170,39 @@ func NewBatchEngine() *BatchEngine {
 	return e
 }
 
-// Close cancels any active batch run and cleans up temporary session rollback backups.
+// Version returns a monotonic counter bumped on every queue/state mutation (for zero-clone UI caching).
+func (e *BatchEngine) Version() uint64 {
+	if e == nil {
+		return 0
+	}
+	return e.version.Load()
+}
+
+// Close cancels any active batch run, waits for in-flight workers/undo to finish, and removes session backups.
 func (e *BatchEngine) Close() {
-	e.Cancel()
-	e.wg.Wait()
+	e.mu.Lock()
+	e.closed = true
+	cancel := e.cancelFn
+	rDone := e.runDone
+	uDone := e.undoDone
+	e.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	e.Resume()
+	if rDone != nil {
+		<-rDone
+	}
+	if uDone != nil {
+		<-uDone
+	}
+
 	e.mu.Lock()
 	bdir := e.backupDir
 	e.backupDir = ""
 	e.undoStack = nil
+	e.version.Add(1)
 	e.mu.Unlock()
 	if bdir != "" {
 		_ = os.RemoveAll(bdir)
@@ -251,6 +271,9 @@ func (e *BatchEngine) AddPaths(paths []string) int {
 		e.items = append(e.items, it)
 		added++
 	}
+	if added > 0 {
+		e.version.Add(1)
+	}
 	e.mu.Unlock()
 	return added
 }
@@ -259,13 +282,14 @@ func (e *BatchEngine) AddPaths(paths []string) int {
 func (e *BatchEngine) Remove(id int64) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.running {
+	if e.running || e.undoing {
 		return false
 	}
 	for i, it := range e.items {
 		if it.ID == id {
 			delete(e.pathSet, strings.ToLower(filepath.Clean(it.Path)))
 			e.items = append(e.items[:i], e.items[i+1:]...)
+			e.version.Add(1)
 			return true
 		}
 	}
@@ -276,11 +300,12 @@ func (e *BatchEngine) Remove(id int64) bool {
 func (e *BatchEngine) Clear() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.running {
+	if e.running || e.undoing {
 		return false
 	}
 	e.items = nil
 	e.pathSet = make(map[string]bool)
+	e.version.Add(1)
 	return true
 }
 
@@ -288,16 +313,18 @@ func (e *BatchEngine) Clear() bool {
 func (e *BatchEngine) ResetForRerun() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.running {
+	if e.running || e.undoing {
 		return
 	}
 	for i := range e.items {
 		e.items[i].Status = StatusPending
 		e.items[i].OutPath = ""
+		e.items[i].BackupPath = ""
 		e.items[i].OutSize = 0
 		e.items[i].ElapsedMs = 0
 		e.items[i].Err = ""
 	}
+	e.version.Add(1)
 }
 
 // Items returns a snapshot copy of all batch items.
@@ -332,6 +359,7 @@ func (e *BatchEngine) Stats() BatchStats {
 		Paused:    e.paused.Load(),
 		UndoCount: len(e.undoStack),
 	}
+	var doneOrig, doneOut int64
 	for _, it := range e.items {
 		s.OrigBytes += it.OrigSize
 		switch it.Status {
@@ -339,10 +367,14 @@ func (e *BatchEngine) Stats() BatchStats {
 			s.Done++
 			s.Completed++
 			s.OutBytes += it.OutSize
+			doneOrig += it.OrigSize
+			doneOut += it.OutSize
 		case StatusSkippedLarger:
 			s.Skipped++
 			s.Completed++
 			s.OutBytes += it.OrigSize
+			doneOrig += it.OrigSize
+			doneOut += it.OrigSize
 		case StatusError:
 			s.Failed++
 			s.Completed++
@@ -351,22 +383,9 @@ func (e *BatchEngine) Stats() BatchStats {
 			s.OutBytes += it.OrigSize
 		}
 	}
-	if s.Completed > 0 {
-		var doneOrig int64
-		var doneOut int64
-		for _, it := range e.items {
-			if it.Status == StatusDone {
-				doneOrig += it.OrigSize
-				doneOut += it.OutSize
-			} else if it.Status == StatusSkippedLarger {
-				doneOrig += it.OrigSize
-				doneOut += it.OrigSize
-			}
-		}
-		if doneOrig > 0 {
-			s.SavedBytes = doneOrig - doneOut
-			s.SavedPct = float64(s.SavedBytes) / float64(doneOrig) * 100.0
-		}
+	if doneOrig > 0 {
+		s.SavedBytes = doneOrig - doneOut
+		s.SavedPct = float64(s.SavedBytes) / float64(doneOrig) * 100.0
 	}
 	return s
 }
@@ -375,7 +394,11 @@ func (e *BatchEngine) Stats() BatchStats {
 // onChange is invoked (throttled/per item transition) whenever UI state should refresh.
 func (e *BatchEngine) Start(cfg BatchConfig, onChange func()) error {
 	e.mu.Lock()
-	if e.running {
+	if e.closed {
+		e.mu.Unlock()
+		return errors.New("batch engine closed")
+	}
+	if e.running || e.undoing {
 		e.mu.Unlock()
 		return errors.New("batch already running")
 	}
@@ -395,6 +418,7 @@ func (e *BatchEngine) Start(cfg BatchConfig, onChange func()) error {
 		for i := range e.items {
 			e.items[i].Status = StatusPending
 			e.items[i].OutPath = ""
+			e.items[i].BackupPath = ""
 			e.items[i].OutSize = 0
 			e.items[i].ElapsedMs = 0
 			e.items[i].Err = ""
@@ -407,14 +431,18 @@ func (e *BatchEngine) Start(cfg BatchConfig, onChange func()) error {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	e.cancelFn = cancel
+	e.runDone = done
+	e.claimedOut = make(map[string]struct{}, len(indices))
 	e.running = true
 	e.paused.Store(false)
+	e.version.Add(1)
 	e.mu.Unlock()
 
 	workers := cfg.Concurrency
 	if workers <= 0 {
-		workers = min(8, max(1, runtime.NumCPU()))
+		workers = min(16, max(1, runtime.NumCPU()))
 	}
 	if workers > len(indices) {
 		workers = len(indices)
@@ -438,9 +466,18 @@ func (e *BatchEngine) Start(cfg BatchConfig, onChange func()) error {
 	}
 	notify()
 
-	e.wg.Add(1)
 	go func() {
-		defer e.wg.Done()
+		defer func() {
+			e.mu.Lock()
+			e.running = false
+			e.cancelFn = nil
+			e.claimedOut = nil
+			e.paused.Store(false)
+			e.version.Add(1)
+			e.mu.Unlock()
+			close(done)
+			notify()
+		}()
 		var wwg sync.WaitGroup
 		for w := 0; w < workers; w++ {
 			wwg.Add(1)
@@ -462,24 +499,24 @@ func (e *BatchEngine) Start(cfg BatchConfig, onChange func()) error {
 			}()
 		}
 		wwg.Wait()
-		e.mu.Lock()
-		e.running = false
-		e.cancelFn = nil
-		e.paused.Store(false)
-		e.mu.Unlock()
-		notify()
 	}()
 	return nil
 }
 
 // Wait blocks until the current batch run completes.
 func (e *BatchEngine) Wait() {
-	e.wg.Wait()
+	e.mu.Lock()
+	done := e.runDone
+	e.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 // Pause suspends dispatching new items until Resume or Cancel is called.
 func (e *BatchEngine) Pause() {
 	e.paused.Store(true)
+	e.version.Add(1)
 }
 
 // Resume resumes a paused batch run.
@@ -488,6 +525,7 @@ func (e *BatchEngine) Resume() {
 	e.paused.Store(false)
 	e.pauseCnd.Broadcast()
 	e.pauseMu.Unlock()
+	e.version.Add(1)
 }
 
 // Cancel stops the active batch run cleanly.
@@ -515,10 +553,36 @@ func (e *BatchEngine) waitIfPaused(ctx context.Context) bool {
 
 func (e *BatchEngine) markCanceled(idx int) {
 	e.mu.Lock()
-	if idx >= 0 && idx < len(e.items) && e.items[idx].Status == StatusPending {
+	if idx >= 0 && idx < len(e.items) && (e.items[idx].Status == StatusPending || e.items[idx].Status == StatusRunning) {
 		e.items[idx].Status = StatusCanceled
+		e.version.Add(1)
 	}
 	e.mu.Unlock()
+}
+
+func (e *BatchEngine) claimUniqueOutPath(cand string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.claimedOut == nil {
+		e.claimedOut = make(map[string]struct{})
+	}
+	clean := filepath.Clean(cand)
+	key := strings.ToLower(clean)
+	if _, exists := e.claimedOut[key]; !exists {
+		e.claimedOut[key] = struct{}{}
+		return clean
+	}
+	ext := filepath.Ext(clean)
+	base := strings.TrimSuffix(clean, ext)
+	for i := 1; i < 10000; i++ {
+		alt := fmt.Sprintf("%s_%d%s", base, i, ext)
+		altKey := strings.ToLower(alt)
+		if _, exists := e.claimedOut[altKey]; !exists {
+			e.claimedOut[altKey] = struct{}{}
+			return alt
+		}
+	}
+	return clean
 }
 
 func (e *BatchEngine) ensureBackupDir() (string, error) {
@@ -569,6 +633,7 @@ func (e *BatchEngine) processOne(ctx context.Context, idx int, cfg BatchConfig, 
 	}
 	e.items[idx].Status = StatusRunning
 	e.items[idx].Err = ""
+	e.version.Add(1)
 	it := e.items[idx]
 	e.mu.Unlock()
 	notify()
@@ -659,6 +724,7 @@ func (e *BatchEngine) processOne(ctx context.Context, idx int, cfg BatchConfig, 
 		e.items[idx].OutSize = origSize
 		e.items[idx].Status = StatusSkippedLarger
 		e.items[idx].ElapsedMs = time.Since(start).Milliseconds()
+		e.version.Add(1)
 		e.mu.Unlock()
 		notify()
 		return
@@ -669,7 +735,9 @@ func (e *BatchEngine) processOne(ctx context.Context, idx int, cfg BatchConfig, 
 		e.finishErr(idx, err, start, notify)
 		return
 	}
+	outPath = e.claimUniqueOutPath(outPath)
 
+	var bakPath string
 	if cfg.OutputPolicy == PolicySafeReplace {
 		// Save a verbatim session backup copy BEFORE atomic overwrite so 1-click UndoAll works instantly.
 		bdir, berr := e.ensureBackupDir()
@@ -679,7 +747,7 @@ func (e *BatchEngine) processOne(ctx context.Context, idx int, cfg BatchConfig, 
 		}
 		var rnd [6]byte
 		_, _ = rand.Read(rnd[:])
-		bakPath := filepath.Join(bdir, fmt.Sprintf("%s_%s", hex.EncodeToString(rnd[:]), filepath.Base(it.Path)))
+		bakPath = filepath.Join(bdir, fmt.Sprintf("%s_%s", hex.EncodeToString(rnd[:]), filepath.Base(it.Path)))
 		if werr := os.WriteFile(bakPath, raw, 0o644); werr != nil {
 			e.finishErr(idx, werr, start, notify)
 			return
@@ -719,10 +787,12 @@ func (e *BatchEngine) processOne(ctx context.Context, idx int, cfg BatchConfig, 
 		e.items[idx].Height = imgH
 	}
 	e.items[idx].OutPath = outPath
+	e.items[idx].BackupPath = bakPath
 	e.items[idx].OutSize = outSize
 	e.items[idx].Status = StatusDone
 	e.items[idx].ElapsedMs = time.Since(start).Milliseconds()
 	e.lastOut = filepath.Dir(outPath)
+	e.version.Add(1)
 	e.mu.Unlock()
 	notify()
 }
@@ -733,6 +803,7 @@ func (e *BatchEngine) finishErr(idx int, err error, start time.Time, notify func
 		e.items[idx].Status = StatusError
 		e.items[idx].Err = err.Error()
 		e.items[idx].ElapsedMs = time.Since(start).Milliseconds()
+		e.version.Add(1)
 	}
 	e.mu.Unlock()
 	notify()
@@ -741,13 +812,41 @@ func (e *BatchEngine) finishErr(idx int, err error, start time.Time, notify func
 // UndoAll restores every file overwritten during PolicySafeReplace in reverse order.
 func (e *BatchEngine) UndoAll() (int, error) {
 	e.mu.Lock()
-	if e.running {
+	if e.closed {
+		e.mu.Unlock()
+		return 0, errors.New("batch engine closed")
+	}
+	if e.running || e.undoing {
 		e.mu.Unlock()
 		return 0, errors.New("cannot undo while batch is running")
 	}
 	entries := append([]undoEntry(nil), e.undoStack...)
 	e.undoStack = nil
+	if len(entries) == 0 {
+		e.mu.Unlock()
+		return 0, nil
+	}
+	done := make(chan struct{})
+	e.undoing = true
+	e.undoDone = done
+	e.version.Add(1)
 	e.mu.Unlock()
+
+	var failed []undoEntry
+	defer func() {
+		e.mu.Lock()
+		if len(failed) > 0 {
+			// Re-retain any failed entries in original chronological order so backups aren't lost.
+			for i, j := 0, len(failed)-1; i < j; i, j = i+1, j-1 {
+				failed[i], failed[j] = failed[j], failed[i]
+			}
+			e.undoStack = append(failed, e.undoStack...)
+		}
+		e.undoing = false
+		e.version.Add(1)
+		e.mu.Unlock()
+		close(done)
+	}()
 
 	restored := 0
 	var firstErr error
@@ -758,12 +857,14 @@ func (e *BatchEngine) UndoAll() (int, error) {
 			if firstErr == nil {
 				firstErr = err
 			}
+			failed = append(failed, ent)
 			continue
 		}
 		if err := save.WriteFileAtomic(ent.origPath, origBytes, false); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
+			failed = append(failed, ent)
 			continue
 		}
 		// If replace converted extension (e.g. png -> webp), remove the converted output file.

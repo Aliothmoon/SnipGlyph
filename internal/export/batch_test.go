@@ -164,3 +164,44 @@ func TestBatchSafeReplaceAndUndoAll(t *testing.T) {
 		t.Fatalf("UndoAll did not restore exact original bytes (%d vs %d)", len(afterUndo), len(origBytes))
 	}
 }
+
+func TestBatchOutputDirDuplicateBasenameNoClobber(t *testing.T) {
+	dir := t.TempDir()
+	dirA := filepath.Join(dir, "a")
+	dirB := filepath.Join(dir, "b")
+	outDir := filepath.Join(dir, "out")
+	_ = os.MkdirAll(dirA, 0o755)
+	_ = os.MkdirAll(dirB, 0o755)
+	p1 := filepath.Join(dirA, "same.png")
+	p2 := filepath.Join(dirB, "same.png")
+	writeSamplePNG(t, p1, 120, 80, 1)
+	writeSamplePNG(t, p2, 120, 80, 2)
+
+	eng := NewBatchEngine()
+	defer eng.Close()
+	if n := eng.AddPaths([]string{p1, p2}); n != 2 {
+		t.Fatalf("expected 2 queued items, got %d", n)
+	}
+	cfg := DefaultBatchConfig()
+	cfg.OutputPolicy = PolicyOutputDir
+	cfg.OutputDir = outDir
+	cfg.SkipIfLarger = false
+	cfg.Concurrency = 2
+	if err := eng.Start(cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+
+	items := eng.Items()
+	if len(items) != 2 || items[0].Status != StatusDone || items[1].Status != StatusDone {
+		t.Fatalf("expected both items done, got %+v", items)
+	}
+	if items[0].OutPath == items[1].OutPath {
+		t.Fatalf("duplicate basename outputs collided on %q", items[0].OutPath)
+	}
+	for _, it := range items {
+		if st, err := os.Stat(it.OutPath); err != nil || st.Size() == 0 {
+			t.Fatalf("missing output %q: err=%v", it.OutPath, err)
+		}
+	}
+}

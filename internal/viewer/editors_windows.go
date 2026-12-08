@@ -8,10 +8,26 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/winapi"
 )
+
+var procSHOpenWithDialog = winapi.Shell32.NewProc("SHOpenWithDialog")
+
+type openAsInfo struct {
+	File  *uint16
+	Class *uint16
+	Flags uint32
+}
+
+const oaifExec = 0x00000004
 
 // ExternalEditor represents one discovered or configured external image editor slot.
 type ExternalEditor struct {
@@ -150,6 +166,22 @@ func DiscoverExternalEditors(custom []string) []ExternalEditor {
 	return out
 }
 
+func pruneStaleTempFiles(dir, prefix string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasPrefix(ent.Name(), prefix) {
+			continue
+		}
+		if info, err := ent.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, ent.Name()))
+		}
+	}
+}
+
 // LaunchExternalEditor opens filePath (or a temporary PNG of fallbackImg when in-memory) in ed.
 func LaunchExternalEditor(ed ExternalEditor, filePath string, fallbackImg *image.NRGBA) error {
 	target := strings.TrimSpace(filePath)
@@ -157,6 +189,7 @@ func LaunchExternalEditor(ed ExternalEditor, filePath string, fallbackImg *image
 		if fallbackImg == nil {
 			return fmt.Errorf("no image to open")
 		}
+		pruneStaleTempFiles(os.TempDir(), "snipglyph-edit-", 2*time.Hour)
 		tmp, err := os.CreateTemp("", "snipglyph-edit-*.png")
 		if err != nil {
 			return err
@@ -173,15 +206,37 @@ func LaunchExternalEditor(ed ExternalEditor, filePath string, fallbackImg *image
 			return err
 		}
 		target = tmpPath
+	} else if abs, err := filepath.Abs(target); err == nil {
+		target = abs
 	}
-	return exec.Command(ed.Path, target).Start()
+	cmd := exec.Command(ed.Path, target)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
-// OpenWithSystemDialog opens the Windows "Open With..." shell dialog for filePath.
+// OpenWithSystemDialog opens the native Windows "Open With..." shell dialog via SHOpenWithDialog
+// (avoids rundll32 argument-quoting bugs on paths with spaces).
 func OpenWithSystemDialog(filePath string) error {
 	abs, err := filepath.Abs(strings.TrimSpace(filePath))
 	if err != nil {
 		return err
 	}
-	return exec.Command("rundll32.exe", "shell32.dll,OpenAs_RunDLL", abs).Start()
+	fp, err := windows.UTF16PtrFromString(abs)
+	if err != nil {
+		return err
+	}
+	info := openAsInfo{
+		File:  fp,
+		Flags: oaifExec,
+	}
+	hr, _, _ := procSHOpenWithDialog.Call(0, uintptr(unsafe.Pointer(&info)))
+	runtime.KeepAlive(&info)
+	runtime.KeepAlive(fp)
+	if int32(hr) < 0 {
+		return fmt.Errorf("SHOpenWithDialog failed: 0x%08X", uint32(hr))
+	}
+	return nil
 }

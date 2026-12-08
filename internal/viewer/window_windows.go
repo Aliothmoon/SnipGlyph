@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/imgcodec"
@@ -39,6 +41,23 @@ const (
 	filmGap     float32 = 6
 	exifDrawerW float32 = 340
 )
+
+type infoDrawerCache struct {
+	valid     bool
+	loadGen   uint64
+	width     float32
+	title     string
+	fileSize  int64
+	rot90     int
+	flipH     bool
+	flipV     bool
+	genPrompt string
+	basic     []infoKVItem
+	exif      []infoKVItem
+	basicH    []float32
+	exifH     []float32
+	promptH   float32
+}
 
 // Window is SnipGlyph's unified GPU-accelerated Fluent 2 Image Viewer window.
 type Window struct {
@@ -207,11 +226,27 @@ type Window struct {
 	showAdjust       bool
 	showClipBlinkies bool
 	curHist          imgview.Histogram
+	histGen          uint64
+	histCacheGen     uint64
+	histCacheAdj     imgview.AdjustParams
+	histCacheDark    bool
+	histDisp         imgview.Histogram
+	histStatTxt      string
+	histBmp          *com.ID2D1Bitmap1
+	histBmpEpoch     uint64
 	adjPanel         adjustPanelState
+
+	// Companion click-through exit bar + reusable per-frame caches (zero GC churn)
+	clickThroughBar *host.Window
+	filmVisBuf      []imglist.Entry
+	gridVisBuf      []imglist.Entry
+	thumbReadyCb    func()
+	infoCache       infoDrawerCache
 
 	// P1-6 Quick File Triage + Session Undo Stack
 	triageActive   bool
 	triageCopyMode bool
+	triagePickBusy bool
 	triageFolders  []string
 	triageCardRect gfx.Rect
 	triageModeRect gfx.Rect
@@ -219,6 +254,9 @@ type Window struct {
 	triageAddRect  gfx.Rect
 	triagePickRect gfx.Rect
 	undoStack      []viewerUndoEntry
+	undoMu         sync.Mutex
+	undoWG         sync.WaitGroup
+	undoClosed     bool
 	undoBackupDir  string
 	infoScroll     motion.SmoothScroller
 	infoBodyRect   gfx.Rect
@@ -271,6 +309,13 @@ func newViewerWindow(mgr *Manager, settings Settings, keys *bind.KeyTable, cb Ca
 		if !v.closed && v.win != nil {
 			v.win.Invalidate()
 		}
+	}
+	v.thumbReadyCb = func() {
+		host.Post(func() {
+			if !v.closed && v.win != nil {
+				v.win.Invalidate()
+			}
+		})
 	}
 	v.initButtons()
 
@@ -1572,12 +1617,12 @@ func (v *Window) drawFilmstrip(c *gfx.Canvas, th *theme.Theme) {
 	c.FillRect(fr, th.Palette.Layer)
 	c.Line(fr.X, fr.Y, fr.Right(), fr.Y, th.Palette.Stroke, 1, false)
 
-	entries, activeIdx := v.col.Snapshot()
-	if len(entries) == 0 {
+	totalLen := v.col.Len()
+	if totalLen == 0 {
 		return
 	}
 	step := filmThumbW + filmGap
-	totalW := float32(len(entries))*step + filmGap
+	totalW := float32(totalLen)*step + filmGap
 	maxScroll := max(0, totalW-fr.W)
 	if v.filmScrollX < 0 {
 		v.filmScrollX = 0
@@ -1590,10 +1635,16 @@ func (v *Window) drawFilmstrip(c *gfx.Canvas, th *theme.Theme) {
 	defer c.PopClip()
 
 	firstVis := max(0, int((v.filmScrollX-filmGap)/step)-1)
-	lastVis := min(len(entries)-1, int((v.filmScrollX+fr.W)/step)+1)
+	lastVis := min(totalLen-1, int((v.filmScrollX+fr.W)/step)+1)
+	vis, activeIdx, _ := v.col.SliceRange(firstVis, lastVis+1, v.filmVisBuf)
+	v.filmVisBuf = vis
 	ty := fr.Y + (fr.H-filmThumbH)*0.5
 
 	for i := firstVis; i <= lastVis; i++ {
+		rel := i - firstVis
+		if rel < 0 || rel >= len(vis) {
+			break
+		}
 		tx := fr.X + filmGap + float32(i)*step - v.filmScrollX
 		tile := gfx.Rect{X: tx, Y: ty, W: filmThumbW, H: filmThumbH}
 		bg := th.Palette.Control
@@ -1602,13 +1653,7 @@ func (v *Window) drawFilmstrip(c *gfx.Canvas, th *theme.Theme) {
 		}
 		c.FillRoundedRect(tile, 6, bg)
 
-		bmp := v.thumbs.GetOrRequest(v.win.Surface(), entries[i], func() {
-			host.Post(func() {
-				if !v.closed && v.win != nil {
-					v.win.Invalidate()
-				}
-			})
-		})
+		bmp := v.thumbs.GetOrRequest(v.win.Surface(), vis[rel], v.thumbReadyCb)
 		if bmp != nil {
 			sz := bmp.GetPixelSize()
 			bw, bh := float32(max(1, int(sz.Width))), float32(max(1, int(sz.Height)))
@@ -2052,22 +2097,53 @@ func (v *Window) drawInfoDrawer(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 	valW := max(80, w-keyW-8)
 	valStyle := gfx.TextStyle{Family: th.FontSans, Size: 12, Wrap: true, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear}
 
-	drawSection := func(title string, items []infoKVItem) {
+	curGen := v.loadGen.Load()
+	ic := &v.infoCache
+	if !ic.valid || ic.loadGen != curGen || ic.width != w || ic.title != v.curEntry.Title ||
+		ic.fileSize != v.curMeta.FileSize || ic.rot90 != v.xform.Rot90 ||
+		ic.flipH != v.xform.FlipH || ic.flipV != v.xform.FlipV || ic.genPrompt != v.curMeta.GenPrompt {
+		basic, exifItems := v.collectDetailSections()
+		measureRows := func(items []infoKVItem) []float32 {
+			hs := make([]float32, len(items))
+			for i, it := range items {
+				h := float32(22)
+				if it.wrap {
+					_, mh := c.Device().MeasureText(it.val, valStyle, valW-16, 120)
+					h = max(22, mh+6)
+				}
+				hs[i] = h
+			}
+			return hs
+		}
+		ic.basic = basic
+		ic.exif = exifItems
+		ic.basicH = measureRows(basic)
+		ic.exifH = measureRows(exifItems)
+		ic.promptH = 0
+		if v.curMeta.GenPrompt != "" {
+			promptStyle := gfx.TextStyle{Family: th.FontSans, Size: 11.5, Wrap: true, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear}
+			_, ic.promptH = c.Device().MeasureText(v.curMeta.GenPrompt, promptStyle, w-18, 1200)
+		}
+		ic.valid = true
+		ic.loadGen = curGen
+		ic.width = w
+		ic.title = v.curEntry.Title
+		ic.fileSize = v.curMeta.FileSize
+		ic.rot90 = v.xform.Rot90
+		ic.flipH = v.xform.FlipH
+		ic.flipV = v.xform.FlipV
+		ic.genPrompt = v.curMeta.GenPrompt
+	}
+
+	drawSection := func(title string, items []infoKVItem, rowH []float32) {
 		if len(items) == 0 {
 			return
 		}
 		drawTxt(c, th, title, gfx.Rect{X: x, Y: y, W: w, H: 20}, 12, 600, th.Palette.Accent, gfx.AlignLeading, gfx.VAlignCenter, false)
 		y += 24
 		cardTop := y
-		rowH := make([]float32, len(items))
 		totalH := float32(10)
-		for i, it := range items {
-			h := float32(22)
-			if it.wrap {
-				_, mh := c.Device().MeasureText(it.val, valStyle, valW-16, 120)
-				h = max(22, mh+6)
-			}
-			rowH[i] = h
+		for _, h := range rowH {
 			totalH += h + 2
 		}
 		totalH += 6
@@ -2086,8 +2162,8 @@ func (v *Window) drawInfoDrawer(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 		y = cardTop + totalH + 14
 	}
 
-	basic, exifItems := v.collectDetailSections()
-	drawSection(i18n.Tr("基本属性"), basic)
+	basic, exifItems, exifH := ic.basic, ic.exif, ic.exifH
+	drawSection(i18n.Tr("基本属性"), basic, ic.basicH)
 
 	// 5-Swatch Dominant Color Palette (click any swatch to copy #RRGGBB)
 	v.paletteRects = v.paletteRects[:0]
@@ -2117,11 +2193,11 @@ func (v *Window) drawInfoDrawer(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 	if v.curHist.Samples > 0 {
 		drawTxt(c, th, i18n.Tr("RGB / 亮度直方图"), gfx.Rect{X: x, Y: y, W: w, H: 20}, 12, 600, th.Palette.Accent, gfx.AlignLeading, gfx.VAlignCenter, false)
 		y += 24
-		drawHistogramCard(c, th, gfx.Rect{X: x, Y: y, W: w, H: 96}, v.curHist, v.showClipBlinkies)
+		v.drawHistogramCardCached(c, th, gfx.Rect{X: x, Y: y, W: w, H: 96}, v.showClipBlinkies)
 		y += 108
 	}
 
-	drawSection(i18n.Tr("拍摄信息 / EXIF"), exifItems)
+	drawSection(i18n.Tr("拍摄信息 / EXIF"), exifItems, exifH)
 
 	// AI Generation Prompt (SD WebUI / ComfyUI / NovelAI)
 	v.copyPromptBt.Bounds = gfx.Rect{}
@@ -2133,8 +2209,7 @@ func (v *Window) drawInfoDrawer(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 		}
 		y += 32
 		promptStyle := gfx.TextStyle{Family: th.FontSans, Size: 11.5, Wrap: true, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear}
-		_, ph := c.Device().MeasureText(v.curMeta.GenPrompt, promptStyle, w-18, 1200)
-		boxH := max(54, ph+16)
+		boxH := max(54, v.infoCache.promptH+16)
 		box := gfx.Rect{X: x, Y: y, W: w, H: boxH}
 		c.DrawFluentSurface(box, theme.RadiusCard, th.Palette.Control, th.Palette.Stroke, th.Palette.Bevel, th.Dark)
 		c.DrawText(v.curMeta.GenPrompt, box.Inset(9, 8), promptStyle, th.Palette.Ink2)
@@ -2337,6 +2412,12 @@ func (v *Window) onEvent(ev host.Event) {
 			}
 		}
 	}
+	// Direct OLE Drag-Out handle in toolbar (must intercept BEFORE v.toolBtns swallows left MouseDown!)
+	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && !v.btnDragOut.Bounds.Empty() && v.btnDragOut.Bounds.Contains(ev.X, ev.Y) {
+		v.actionStartDragOut()
+		return
+	}
+
 	// Dispatch across all toolbar + drawer buttons on MouseMove so stale hover states always clear cleanly.
 	tbConsumed := false
 	tbDirty := false
@@ -2370,12 +2451,6 @@ func (v *Window) onEvent(ev host.Event) {
 		v.win.Invalidate()
 	}
 	if tbConsumed {
-		return
-	}
-
-	// Direct OLE Drag-Out handle in toolbar
-	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && !v.btnDragOut.Bounds.Empty() && v.btnDragOut.Bounds.Contains(ev.X, ev.Y) {
-		v.actionStartDragOut()
 		return
 	}
 
@@ -2797,7 +2872,7 @@ func (v *Window) handleMouseDown(ev host.Event) {
 			return
 		}
 		if v.animCopyRect.Contains(ev.X, ev.Y) {
-			v.actionCopyImage()
+			v.actionCopyCurrentFrame()
 			return
 		}
 		if v.animExtractRect.Contains(ev.X, ev.Y) {
@@ -2974,7 +3049,8 @@ func (v *Window) currentBakedNRGBA() *image.NRGBA {
 }
 
 func (v *Window) actionCopyImage() {
-	if v.imgSurf.Anim() != nil && len(v.curRawBytes) > 0 && winclip.IsGIFBytes(v.curRawBytes) && v.xform.Rot90 == 0 && !v.xform.FlipH && !v.xform.FlipV {
+	if v.imgSurf.Anim() != nil && len(v.curRawBytes) > 0 && winclip.IsGIFBytes(v.curRawBytes) &&
+		v.xform.Rot90 == 0 && !v.xform.FlipH && !v.xform.FlipV && v.xform.Channel == imgview.ChannelRGBA && v.xform.Adjust.IsZero() {
 		winclip.SetGIFBytesAsync(v.curRawBytes, func(err error) {
 			if err == nil {
 				v.toast(i18n.Tr("已复制动态 GIF"))
@@ -2982,6 +3058,10 @@ func (v *Window) actionCopyImage() {
 		})
 		return
 	}
+	v.actionCopyCurrentFrame()
+}
+
+func (v *Window) actionCopyCurrentFrame() {
 	img := v.currentBakedNRGBA()
 	if img == nil {
 		return
@@ -3116,7 +3196,9 @@ func (v *Window) actionSave() {
 			src.SourceSize = v.curEntry.Size
 		}
 		// Pass raw source bytes ONLY when image pixels are completely unedited (enables zero-decode oxipng fast path).
-		if v.curEntry.Path != "" && v.xform.Rot90 == 0 && !v.xform.FlipH && !v.xform.FlipV && v.xform.Channel == imgview.ChannelRGBA && src.SourceSize > 0 && src.SourceSize <= 32<<20 {
+		if v.curEntry.Path != "" && v.xform.Rot90 == 0 && !v.xform.FlipH && !v.xform.FlipV &&
+			v.xform.Channel == imgview.ChannelRGBA && v.xform.Adjust.IsZero() &&
+			v.xform.EXIFOrient == 1 && v.imgSurf.Anim() == nil && src.SourceSize > 0 && src.SourceSize <= 32<<20 {
 			if raw, err := os.ReadFile(v.curEntry.Path); err == nil {
 				src.SourceBytes = raw
 			}
@@ -3128,8 +3210,10 @@ func (v *Window) actionSave() {
 		v.cb.OnSave(img)
 		return
 	}
+	initDir := v.col.Dir()
+	initTitle := v.curEntry.Title
 	go func() {
-		if p, ok, _ := save.ShowClassicSaveDialog(v.col.Dir(), v.curEntry.Title); ok && p != "" {
+		if p, ok, _ := save.ShowClassicSaveDialog(initDir, initTitle); ok && p != "" {
 			fmtOut := save.FormatFromExt(filepath.Ext(p))
 			if _, err := save.WriteImage(p, img, fmtOut, save.EncodeOptions{Quality: 92}, save.ConflictOverwrite); err != nil {
 				v.toast(i18n.Tr("保存失败：") + err.Error())
@@ -3185,12 +3269,15 @@ func (v *Window) actionDelete(permanent bool) {
 		return
 	}
 	p := v.curEntry.Path
-	idx := v.col.Index()
+	key := v.curEntry.Key
 	doDel := func() {
-		key := v.curEntry.Key
 		v.preloader.Invalidate(key)
 		v.thumbs.Invalidate(key)
+		if !v.beginUndoOp() {
+			return
+		}
 		go func() {
+			defer v.endUndoOp()
 			var err error
 			var bakPath string
 			if permanent {
@@ -3218,7 +3305,7 @@ func (v *Window) actionDelete(permanent bool) {
 					}
 					v.toast(i18n.Tr("已移至回收站 (Ctrl+Z 可撤销)：") + filepath.Base(p))
 				}
-				v.col.RemoveAt(idx)
+				v.col.RemoveByPath(p)
 				v.loadCurrentEntry(true)
 			})
 		}()
@@ -3319,7 +3406,8 @@ func (v *Window) commitRename() {
 }
 
 func (v *Window) actionPin() {
-	if v.imgSurf.Anim() != nil && len(v.curRawBytes) > 0 && winclip.IsGIFBytes(v.curRawBytes) && v.cb.OnPinGIF != nil && v.xform.Rot90 == 0 && !v.xform.FlipH && !v.xform.FlipV {
+	if v.imgSurf.Anim() != nil && len(v.curRawBytes) > 0 && winclip.IsGIFBytes(v.curRawBytes) && v.cb.OnPinGIF != nil &&
+		v.xform.Rot90 == 0 && !v.xform.FlipH && !v.xform.FlipV && v.xform.Channel == imgview.ChannelRGBA && v.xform.Adjust.IsZero() {
 		v.cb.OnPinGIF(v.curRawBytes, v.curEntry.Title)
 		return
 	}
@@ -3472,7 +3560,7 @@ func (v *Window) showContextMenu() {
 		items = append(items, widget.MenuItem{
 			Text: i18n.Tr("动图帧操作"),
 			Submenu: []widget.MenuItem{
-				{Text: i18n.Tr("复制当前帧"), OnClick: func() { v.actionCopyImage() }},
+				{Text: i18n.Tr("复制当前帧"), OnClick: func() { v.actionCopyCurrentFrame() }},
 				{Text: i18n.Tr("导出当前帧…"), OnClick: func() { v.actionSave() }},
 				{Text: i18n.Tr("导出全部帧到文件夹…"), OnClick: func() { v.actionExtractAllFrames() }},
 			},
@@ -3537,9 +3625,11 @@ func (v *Window) cleanup() {
 		v.settleTimer = nil
 	}
 	v.stopWatcher()
+	v.closeClickThroughBar()
+	com.Release(&v.histBmp)
 	v.preloader.Clear()
 	v.thumbs.Close()
-	v.exitCompareMode()
+	v.closeCompareResources()
 	v.cleanupUndoDir()
 	v.imgSurf.Close()
 	v.checker.Close()

@@ -10,8 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
@@ -239,18 +242,82 @@ func (v *Window) actionAdjustOpacity(deltaPct int) {
 }
 
 func (v *Window) actionToggleClickThrough() {
-	v.clickThrough = !v.clickThrough
+	v.setClickThrough(!v.clickThrough)
+}
+
+func (v *Window) setClickThrough(on bool) {
+	if v.clickThrough == on {
+		return
+	}
+	v.clickThrough = on
 	if v.clickThrough && !v.topMost {
 		v.topMost = true
 		v.win.SetTopMost(true)
 	}
 	v.win.SetClickThrough(v.clickThrough)
 	if v.clickThrough {
-		v.toast(i18n.Tr("已开启鼠标穿透模式"))
+		v.openClickThroughBar()
+		v.toast(i18n.Tr("已开启鼠标穿透模式（点击顶部悬浮条可退出）"))
 	} else {
+		v.closeClickThroughBar()
 		v.toast(i18n.Tr("已关闭鼠标穿透模式"))
 	}
 	v.win.Invalidate()
+}
+
+func (v *Window) openClickThroughBar() {
+	v.closeClickThroughBar()
+	if v.win == nil || v.win.Closed() {
+		return
+	}
+	th := theme.Current()
+	var mb *host.Window
+	exitBtn := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Eye, Text: i18n.Tr("退出穿透")}
+	exitBtn.OnClick = func() {
+		if !v.closed {
+			v.setClickThrough(false)
+		}
+	}
+
+	mb, _ = host.NewWindow(host.WindowConfig{
+		Title:       i18n.Tr("穿透控制"),
+		WidthDIP:    112,
+		HeightDIP:   30,
+		Frameless:   true,
+		PopupStyle:  true,
+		ToolWindow:  true,
+		OwnedHidden: true,
+		TopMost:     true,
+		NoActivate:  true,
+		Backdrop:    host.BackdropAcrylic,
+		Dark:        th.Dark,
+		Round:       host.RoundSmall,
+		OnEvent: func(ev host.Event) {
+			if c, d := exitBtn.HandleEvent(mb, ev, theme.Current()); c || d {
+				mb.Invalidate()
+			}
+		},
+		OnRender: func(c *gfx.Canvas, now time.Time) bool {
+			exitBtn.Bounds = gfx.Rect{X: 3, Y: 3, W: c.Width() - 6, H: c.Height() - 6}
+			return exitBtn.Draw(c, theme.Current(), now)
+		},
+	})
+	if mb != nil {
+		host.SetExcludedFromCapture(mb.HWND(), true)
+		v.clickThroughBar = mb
+		wb := v.win.BoundsPx()
+		dpi := float32(v.win.DPI())
+		bw := int(math.Round(112.0 * float64(dpi) / 96.0))
+		mb.SetPosition(wb.Min.X+(wb.Dx()-bw)/2, wb.Min.Y+8)
+		mb.FadeShow(false, th.ReducedMotion)
+	}
+}
+
+func (v *Window) closeClickThroughBar() {
+	if v.clickThroughBar != nil && !v.clickThroughBar.Closed() {
+		v.clickThroughBar.Close()
+	}
+	v.clickThroughBar = nil
 }
 
 func (v *Window) actionCopyEncoded(mode string) {
@@ -365,17 +432,45 @@ func (v *Window) cachedEditors() []ExternalEditor {
 func (v *Window) refreshDominantPaletteAsync(gen uint64, dec *imgcodec.DecodedImage) {
 	v.paletteColors = nil
 	v.paletteRects = nil
-	if dec == nil || dec.Width <= 0 || dec.Height <= 0 || !native.Available() {
+	if dec == nil || dec.Width <= 0 || dec.Height <= 0 || len(dec.PremulBGRA) < dec.Height*dec.Stride || !native.Available() {
 		return
 	}
-	nrgba := dec.ToNRGBA()
-	if nrgba == nil {
-		return
-	}
-	w, h := nrgba.Bounds().Dx(), nrgba.Bounds().Dy()
-	pix := append([]byte(nil), nrgba.Pix...)
+	// Subsample directly from immutable PremulBGRA inside a background goroutine (<=80 KB, 0 ms UI stall!).
 	go func() {
-		pal, err := native.DominantPaletteRGBA(pix, w, h, 5)
+		w, h := dec.Width, dec.Height
+		total := w * h
+		step := 1
+		if total > 20_000 {
+			step = int(math.Sqrt(float64(total) / 20_000.0))
+			if step < 1 {
+				step = 1
+			}
+		}
+		est := ((w + step - 1) / step) * ((h + step - 1) / step)
+		rgba := make([]byte, 0, est*4)
+		for y := 0; y < h; y += step {
+			row := dec.PremulBGRA[y*dec.Stride : y*dec.Stride+w*4]
+			for x := 0; x < w; x += step {
+				o := x * 4
+				a := row[o+3]
+				if a < 32 {
+					continue
+				}
+				b, g, r := row[o], row[o+1], row[o+2]
+				if a < 255 {
+					ia := uint32(a)
+					r = uint8(min(255, int(uint32(r)*255/ia)))
+					g = uint8(min(255, int(uint32(g)*255/ia)))
+					b = uint8(min(255, int(uint32(b)*255/ia)))
+				}
+				rgba = append(rgba, r, g, b, 255)
+			}
+		}
+		count := len(rgba) / 4
+		if count == 0 {
+			return
+		}
+		pal, err := native.DominantPaletteRGBA(rgba, count, 1, 5)
 		if err != nil || len(pal) == 0 {
 			return
 		}

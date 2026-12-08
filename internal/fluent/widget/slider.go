@@ -25,6 +25,10 @@ type Slider struct {
 	ValueWidth  float32  // Optional trailing value readout column width (0 = auto 40 DIP when FormatValue != nil)
 	FormatValue func(float32) string
 	OnChange    func(val float32)
+
+	cachedVal   float32
+	cachedText  string
+	cachedReady bool
 	OnCommit    func(val float32) // Fired when drag finishes or wheel adjusts
 
 	hovered   bool
@@ -271,7 +275,12 @@ func (s *Slider) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			VAlign:  gfx.VAlignCenter,
 			Tabular: true,
 		}
-		c.DrawText(s.FormatValue(s.Value), vr, st, pal.Ink.MulAlpha(alpha))
+		if !s.cachedReady || s.cachedVal != s.Value {
+			s.cachedVal = s.Value
+			s.cachedText = s.FormatValue(s.Value)
+			s.cachedReady = true
+		}
+		c.DrawText(s.cachedText, vr, st, pal.Ink.MulAlpha(alpha))
 	}
 
 	return keep

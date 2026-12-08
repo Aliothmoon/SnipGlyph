@@ -1396,6 +1396,8 @@ var enDict = map[string]string{
 	"条码识别功能未连接": "Barcode scan not wired",
 	"窗口不透明度 %d%%": "Window opacity %d%%",
 	"已开启鼠标穿透模式": "Click-through mode enabled",
+	"已开启鼠标穿透模式（点击顶部悬浮条可退出）": "Click-through enabled (click top floating pill to exit)",
+	"已拖出 %d 个文件": "Dragged %d file(s)",
 	"已关闭鼠标穿透模式": "Click-through mode disabled",
 	"已复制 Base64 编码": "Base64 copied",
 	"已复制 Markdown 图片链接": "Markdown image link copied",

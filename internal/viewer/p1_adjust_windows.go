@@ -39,6 +39,8 @@ type adjustPanelState struct {
 	btnCopy     widget.Button
 	btnExport   widget.Button
 	btnClose    widget.Button
+	allSliders  []*widget.Slider
+	allButtons  []*widget.Button
 }
 
 func (v *Window) ensureAdjustPanel() {
@@ -99,6 +101,8 @@ func (v *Window) ensureAdjustPanel() {
 	}}
 	ap.btnCopy = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Copy, Text: i18n.Tr("复制"), OnClick: func() { v.actionCopyImage() }}
 	ap.btnExport = widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Save, Text: i18n.Tr("导出…"), OnClick: func() { v.actionSave() }}
+	ap.allSliders = []*widget.Slider{ap.slExposure, ap.slContrast, ap.slHigh, ap.slShadow, ap.slSat, ap.slTemp, ap.slTint, ap.slSharpen}
+	ap.allButtons = []*widget.Button{&ap.btnClose, &ap.btnAuto, &ap.btnReset, &ap.btnCopy, &ap.btnExport}
 }
 
 func (v *Window) syncAdjustSliders() {
@@ -137,6 +141,7 @@ func (v *Window) toggleAdjustPanel() {
 
 func (v *Window) refreshHistogramAsync(gen uint64, dec *imgcodec.DecodedImage) {
 	v.curHist = imgview.Histogram{}
+	v.histGen++
 	if dec == nil || dec.Width <= 0 || dec.Height <= 0 {
 		return
 	}
@@ -147,6 +152,7 @@ func (v *Window) refreshHistogramAsync(gen uint64, dec *imgcodec.DecodedImage) {
 				return
 			}
 			v.curHist = h
+			v.histGen++
 			v.win.Invalidate()
 		})
 	}()
@@ -172,8 +178,102 @@ func (v *Window) adjustDrawerRect() gfx.Rect {
 }
 
 // drawHistogramCard renders a 256-bin RGB + Luma GPU histogram card cleanly inside Info or Adjust drawers.
-func drawHistogramCard(c *gfx.Canvas, th *theme.Theme, card gfx.Rect, h imgview.Histogram, showClipHighlight bool) {
+// liveHistogram returns the cached adjustment-transformed histogram (updates in <2µs on slider drag).
+func (v *Window) liveHistogram() imgview.Histogram {
+	if v.curHist.Samples == 0 {
+		return imgview.Histogram{}
+	}
+	if v.histCacheGen != v.histGen || v.histCacheAdj != v.xform.Adjust {
+		v.histDisp = imgview.TransformHistogram(v.curHist, v.xform.Adjust)
+		v.histStatTxt = fmt.Sprintf("L %.0f  ·  %s %.1f%%  ·  %s %.1f%%",
+			v.histDisp.MeanLuma, i18n.Tr("暗溢"), v.histDisp.ShadowClipPct, i18n.Tr("亮溢"), v.histDisp.HighClipPct)
+		v.histCacheGen = v.histGen
+		v.histCacheAdj = v.xform.Adjust
+		com.Release(&v.histBmp)
+	}
+	return v.histDisp
+}
+
+// buildHistogramBitmap rasterizes the 128-bin RGB+Luma histogram once into a 256x96 premul BGRA bitmap
+// (replaces 512 per-frame D2D1 FillRect calls with a single DrawBitmap call!).
+func (v *Window) ensureHistogramBitmap(surf *gfx.Surface, h imgview.Histogram, dark bool) *com.ID2D1Bitmap1 {
+	if surf == nil || h.Samples == 0 || h.MaxCount == 0 {
+		return nil
+	}
+	ep := surf.Device().Epoch()
+	if v.histBmp != nil && v.histBmpEpoch == ep && v.histCacheDark == dark {
+		return v.histBmp
+	}
+	com.Release(&v.histBmp)
+
+	const bw, bh = 256, 96
+	pix := make([]byte, bw*bh*4)
+	maxC := float64(h.MaxCount) * 2.0
+	if maxC < 1 {
+		maxC = 1
+	}
+	var lR, lG, lB, lA float32
+	if dark {
+		lR, lG, lB, lA = 240, 244, 250, 0.42
+	} else {
+		lR, lG, lB, lA = 40, 48, 60, 0.35
+	}
+	blend := func(off int, cr, cg, cb, ca float32) {
+		inv := 1.0 - ca
+		b := float32(pix[off])*inv + cb*ca
+		g := float32(pix[off+1])*inv + cg*ca
+		r := float32(pix[off+2])*inv + cr*ca
+		a := float32(pix[off+3])*inv + 255.0*ca
+		pix[off] = uint8(min(float32(255), b))
+		pix[off+1] = uint8(min(float32(255), g))
+		pix[off+2] = uint8(min(float32(255), r))
+		pix[off+3] = uint8(min(float32(255), a))
+	}
+	for i := 0; i < 128; i++ {
+		rH := int(min(1.0, float64(h.R[i*2]+h.R[i*2+1])/maxC) * float64(bh))
+		gH := int(min(1.0, float64(h.G[i*2]+h.G[i*2+1])/maxC) * float64(bh))
+		bH := int(min(1.0, float64(h.B[i*2]+h.B[i*2+1])/maxC) * float64(bh))
+		lH := int(min(1.0, float64(h.Luma[i*2]+h.Luma[i*2+1])/maxC) * float64(bh))
+		top := bh - max(max(rH, gH), max(bH, lH))
+		if top < 0 {
+			top = 0
+		}
+		x0 := i * 2
+		for y := top; y < bh; y++ {
+			rowFromBot := bh - y
+			o0 := (y*bw + x0) * 4
+			if rowFromBot <= rH {
+				blend(o0, 239, 68, 68, 0.34)
+			}
+			if rowFromBot <= gH {
+				blend(o0, 34, 197, 94, 0.34)
+			}
+			if rowFromBot <= bH {
+				blend(o0, 59, 130, 246, 0.38)
+			}
+			if rowFromBot <= lH {
+				blend(o0, lR, lG, lB, lA)
+			}
+			// Duplicate into second pixel of the 2px-wide bin column
+			pix[o0+4] = pix[o0]
+			pix[o0+5] = pix[o0+1]
+			pix[o0+6] = pix[o0+2]
+			pix[o0+7] = pix[o0+3]
+		}
+	}
+	bmp, err := surf.NewBitmapFromPremulBGRA(bw, bh, pix)
+	if err != nil {
+		return nil
+	}
+	v.histBmp = bmp
+	v.histBmpEpoch = ep
+	v.histCacheDark = dark
+	return v.histBmp
+}
+
+func (v *Window) drawHistogramCardCached(c *gfx.Canvas, th *theme.Theme, card gfx.Rect, showClipHighlight bool) {
 	c.DrawFluentSurface(card, theme.RadiusCard, th.Palette.Control, th.Palette.Stroke, th.Palette.Bevel, th.Dark)
+	h := v.liveHistogram()
 	if h.Samples == 0 || h.MaxCount == 0 {
 		drawTxt(c, th, i18n.Tr("直方图计算中…"), card, 11, 400, th.Palette.Ink3, gfx.AlignCenter, gfx.VAlignCenter, false)
 		return
@@ -185,40 +285,10 @@ func drawHistogramCard(c *gfx.Canvas, th *theme.Theme, card gfx.Rect, h imgview.
 	}
 	c.FillRoundedRect(plot, 5, bg)
 
-	// Draw 128 grouped bins (2 values/bin) for razor-sharp, super fast GPU vector bars
-	const bins = 128
-	bw := plot.W / float32(bins)
-	maxC := float64(h.MaxCount) * 2.0
-	if maxC < 1 {
-		maxC = 1
-	}
-	for i := 0; i < bins; i++ {
-		bx := plot.X + float32(i)*bw
-		rVal := float64(h.R[i*2] + h.R[i*2+1])
-		gVal := float64(h.G[i*2] + h.G[i*2+1])
-		bVal := float64(h.B[i*2] + h.B[i*2+1])
-		lVal := float64(h.Luma[i*2] + h.Luma[i*2+1])
-
-		drawBar := func(val float64, col gfx.Color) {
-			if val <= 0 {
-				return
-			}
-			bh := float32(min(1.0, val/maxC)) * plot.H
-			if bh >= 1 {
-				c.FillRect(gfx.Rect{X: bx, Y: plot.Bottom() - bh, W: max(1, bw), H: bh}, col)
-			}
-		}
-		drawBar(rVal, gfx.RGBA(239, 68, 68, 0.34))
-		drawBar(gVal, gfx.RGBA(34, 197, 94, 0.34))
-		drawBar(bVal, gfx.RGBA(59, 130, 246, 0.38))
-		lCol := gfx.RGBA(240, 244, 250, 0.42)
-		if !th.Dark {
-			lCol = gfx.RGBA(40, 48, 60, 0.35)
-		}
-		drawBar(lVal, lCol)
+	if bmp := v.ensureHistogramBitmap(v.win.Surface(), h, th.Dark); bmp != nil {
+		c.DrawBitmap(bmp, plot, 1.0, true)
 	}
 
-	// Highlight clipping bars when Blinkies mode is active
 	if showClipHighlight {
 		if h.ShadowClipPct > 0.2 {
 			c.FillRect(gfx.Rect{X: plot.X, Y: plot.Y, W: 3, H: plot.H}, gfx.RGB(59, 130, 246))
@@ -228,10 +298,8 @@ func drawHistogramCard(c *gfx.Canvas, th *theme.Theme, card gfx.Rect, h imgview.
 		}
 	}
 
-	// Bottom clip / luma readout
 	statR := gfx.Rect{X: card.X + 8, Y: card.Bottom() - 20, W: card.W - 16, H: 18}
-	statTxt := fmt.Sprintf("L %.0f  ·  %s %.1f%%  ·  %s %.1f%%", h.MeanLuma, i18n.Tr("暗溢"), h.ShadowClipPct, i18n.Tr("亮溢"), h.HighClipPct)
-	c.DrawText(statTxt, statR, gfx.TextStyle{
+	c.DrawText(v.histStatTxt, statR, gfx.TextStyle{
 		Family: th.FontMono, Size: 10, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
 	}, th.Palette.Ink2)
 }
@@ -268,9 +336,9 @@ func (v *Window) drawAdjustDrawer(c *gfx.Canvas, th *theme.Theme, now time.Time)
 	y := bodyR.Y + 12 - ap.scroll.Offset()
 	startY := y
 
-	// Live RGB + Luminance Histogram Card
+	// Live RGB + Luminance Histogram Card (cached GPU bitmap + real-time slider transform)
 	histR := gfx.Rect{X: x, Y: y, W: w, H: 112}
-	drawHistogramCard(c, th, histR, v.curHist, v.showClipBlinkies)
+	v.drawHistogramCardCached(c, th, histR, v.showClipBlinkies)
 	y += 120
 
 	// Clipping Blinkies toggle
@@ -349,7 +417,7 @@ func (v *Window) handleAdjustPanelEvent(ev host.Event, th *theme.Theme) (consume
 	v.ensureAdjustPanel()
 	ap := &v.adjPanel
 
-	sliders := []*widget.Slider{ap.slExposure, ap.slContrast, ap.slHigh, ap.slShadow, ap.slSat, ap.slTemp, ap.slTint, ap.slSharpen}
+	sliders := ap.allSliders
 	// If any slider is actively dragging, always route pointer events to it first even outside drawer!
 	for _, sl := range sliders {
 		if sl.Dragging() {
@@ -373,7 +441,7 @@ func (v *Window) handleAdjustPanelEvent(ev host.Event, th *theme.Theme) (consume
 	if !dr.Contains(ev.X, ev.Y) && ev.Kind != host.EventMouseLeave {
 		return false, false
 	}
-	for _, b := range []*widget.Button{&ap.btnClose, &ap.btnAuto, &ap.btnReset, &ap.btnCopy, &ap.btnExport} {
+	for _, b := range ap.allButtons {
 		if c, d := b.HandleEvent(v.win, ev, th); c || d {
 			return c, d
 		}
@@ -397,13 +465,14 @@ func (v *Window) drawClipBlinkiesOverlay(c *gfx.Canvas, st gfx.Rect, th *theme.T
 	if !v.showClipBlinkies || v.curHist.Samples == 0 {
 		return
 	}
-	if v.curHist.HighClipPct < 0.2 && v.curHist.ShadowClipPct < 0.2 {
+	h := v.liveHistogram()
+	if h.HighClipPct < 0.2 && h.ShadowClipPct < 0.2 {
 		return
 	}
 	r := gfx.Rect{X: st.X + 12, Y: st.Y + 12, W: 224, H: 24}
 	c.FillRoundedRect(r, 6, gfx.RGBA(18, 20, 24, 0.85))
 	c.StrokeRoundedRect(r, 6, gfx.RGB(239, 68, 68), 1)
-	txt := fmt.Sprintf("%s %.1f%%  ·  %s %.1f%%", i18n.Tr("高光溢出"), v.curHist.HighClipPct, i18n.Tr("暗部溢出"), v.curHist.ShadowClipPct)
+	txt := fmt.Sprintf("%s %.1f%%  ·  %s %.1f%%", i18n.Tr("高光溢出"), h.HighClipPct, i18n.Tr("暗部溢出"), h.ShadowClipPct)
 	c.DrawText(txt, r, gfx.TextStyle{
 		Family: th.FontMono, Size: 10.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
 	}, gfx.RGB(255, 220, 220))

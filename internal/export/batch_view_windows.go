@@ -101,6 +101,22 @@ type BatchView struct {
 	btnCancel  widget.Button
 	btnStart   widget.Button
 
+	// Cached engine snapshot (avoids cloning []BatchItem every frame / mousemove)
+	cachedVer     uint64
+	cachedReady   bool
+	cachedStats   BatchStats
+	cachedItems   []BatchItem
+	closed        bool
+	pickerBusy    bool
+	lastOwnerHWND uintptr
+
+	// Pre-allocated widget slices (zero per-frame/per-event slice allocations)
+	allSliders []*widget.Slider
+	allSegs    []*widget.SegmentedControl
+	allToggles []*widget.Toggle
+	allButtons []*widget.Button
+	topBtns    []*widget.Button
+
 	// Conditional layout positions for inspector labels
 	secY struct {
 		targetY, fmtY, qualY, effortY, alphaY, skipY, policyY, suffixY, outDirY, safeNoteY, metaY, srgbY float32
@@ -166,21 +182,118 @@ func NewBatchView(opts BatchViewOptions, invalidate func()) *BatchView {
 	v.btnCancel = widget.Button{Kind: widget.ButtonDanger, Icon: icons.Stop, Text: i18n.Tr("停止")}
 	v.btnStart = widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Play, Text: i18n.Tr("开始压缩")}
 
+	v.allSliders = []*widget.Slider{v.slQuality, v.slEffort}
+	v.allSegs = []*widget.SegmentedControl{v.segTarget, v.segMode, v.segPolicy, v.segMeta}
+	v.allToggles = []*widget.Toggle{v.togOptAlpha, v.togSkipLarge, v.togSRGB}
+	v.topBtns = []*widget.Button{&v.btnAddFiles, &v.btnAddFolder, &v.btnClear}
+	v.allButtons = make([]*widget.Button, 0, 9+len(v.presetBtns))
+	v.allButtons = append(v.allButtons,
+		&v.btnAddFiles, &v.btnAddFolder, &v.btnClear,
+		&v.btnPickOut, &v.btnOpenOut, &v.btnUndo, &v.btnPause, &v.btnCancel, &v.btnStart,
+	)
+	v.allButtons = append(v.allButtons, v.presetBtns...)
+
 	v.wireHandlers()
+	v.wirePickerHandlers()
 	return v
+}
+
+func (v *BatchView) wirePickerHandlers() {
+	v.btnAddFiles.OnClick = func() {
+		if v.pickerBusy {
+			return
+		}
+		v.pickerBusy = true
+		owner := v.lastOwnerHWND
+		go func() {
+			paths, ok, _ := save.ShowOpenMultiFilesDialog(owner, "", i18n.Tr("选择要压缩的图片"), [][2]string{
+				{i18n.Tr("图片文件"), "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff;*.qoi;*.avif;*.jxl;*.heic"},
+				{i18n.Tr("所有文件 (*.*)"), "*.*"},
+			})
+			if ok && len(paths) > 0 {
+				v.AddPaths(paths)
+			}
+			host.Post(func() {
+				v.pickerBusy = false
+				if !v.closed && v.invalidate != nil {
+					v.invalidate()
+				}
+			})
+		}()
+	}
+	v.btnAddFolder.OnClick = func() {
+		if v.pickerBusy {
+			return
+		}
+		v.pickerBusy = true
+		owner := v.lastOwnerHWND
+		go func() {
+			dir, ok, _ := save.ShowFolderPickerDialog(owner, "", i18n.Tr("选择图片文件夹"))
+			if ok && dir != "" {
+				n := v.AddPaths([]string{dir})
+				if n > 0 {
+					v.toast(i18n.Trf("已导入 %d 张图片", n))
+				}
+			}
+			host.Post(func() {
+				v.pickerBusy = false
+				if !v.closed && v.invalidate != nil {
+					v.invalidate()
+				}
+			})
+		}()
+	}
+	v.btnPickOut.OnClick = func() {
+		if v.pickerBusy {
+			return
+		}
+		v.pickerBusy = true
+		owner := v.lastOwnerHWND
+		initDir := v.cfg.OutputDir
+		go func() {
+			dir, ok, _ := save.ShowFolderPickerDialog(owner, initDir, i18n.Tr("选择输出目录"))
+			host.Post(func() {
+				v.pickerBusy = false
+				if v.closed {
+					return
+				}
+				if ok && dir != "" {
+					v.cfg.OutputDir = dir
+					if v.invalidate != nil {
+						v.invalidate()
+					}
+				}
+			})
+		}()
+	}
+}
+
+func (v *BatchView) syncSnapshot() (BatchStats, []BatchItem) {
+	ver := v.engine.Version()
+	if !v.cachedReady || ver != v.cachedVer {
+		v.cachedStats = v.engine.Stats()
+		v.cachedItems = v.engine.Items()
+		v.cachedVer = ver
+		v.cachedReady = true
+	}
+	return v.cachedStats, v.cachedItems
 }
 
 // Release frees GPU resources and cleans up session rollback backups.
 func (v *BatchView) Release() {
+	v.drawerMu.Lock()
+	v.closed = true
+	v.drawerGen++
+	v.drawerMu.Unlock()
 	v.splitView.Close()
 	v.engine.Close()
 }
 
-// AddPaths queues files/folders into the batch engine and triggers repaint.
+// AddPaths queues files/folders into the batch engine and triggers a thread-safe UI repaint.
 func (v *BatchView) AddPaths(paths []string) int {
 	n := v.engine.AddPaths(paths)
-	if n > 0 && v.invalidate != nil {
-		v.invalidate()
+	if n > 0 {
+		v.triggerInvalidate()
 	}
 	return n
 }
@@ -397,17 +510,28 @@ func (v *BatchView) openInlineCompare(it BatchItem) {
 	myGen := v.drawerGen
 	v.drawerMu.Unlock()
 
-	origPath, outPath := it.Path, it.OutPath
+	// For PolicySafeReplace, it.Path was already overwritten in place; read the session backup as Before.
+	origPath := it.Path
+	if it.BackupPath != "" {
+		origPath = it.BackupPath
+	}
+	outPath := it.OutPath
 	go func() {
 		bImg, _ := imgcodec.DecodeFile(context.Background(), origPath, imgcodec.DecodeOptions{})
 		aImg, _ := imgcodec.DecodeFile(context.Background(), outPath, imgcodec.DecodeOptions{})
 		v.drawerMu.Lock()
-		latest := v.drawerGen == myGen
+		latest := !v.closed && v.drawerGen == myGen
 		v.drawerMu.Unlock()
 		if !latest {
 			return
 		}
 		host.Post(func() {
+			v.drawerMu.Lock()
+			stillValid := !v.closed && v.drawerGen == myGen
+			v.drawerMu.Unlock()
+			if !stillValid {
+				return
+			}
 			v.splitView.Encoding = false
 			if bImg != nil {
 				v.splitView.SetBefore(bImg)
@@ -424,7 +548,7 @@ func (v *BatchView) openInlineCompare(it BatchItem) {
 
 func (v *BatchView) layout(r gfx.Rect) {
 	v.lastBounds = r
-	st := v.engine.Stats()
+	st, _ := v.syncSnapshot()
 	const pad = float32(14)
 	const topH = float32(44)
 	const footH = float32(48)
@@ -609,58 +733,11 @@ func (v *BatchView) layout(r gfx.Rect) {
 func (v *BatchView) HandleEvent(win *host.Window, ev host.Event, bounds gfx.Rect) (consumed, dirty bool) {
 	th := theme.Current()
 	now := time.Now()
+	if win != nil {
+		v.lastOwnerHWND = win.HWND()
+	}
+	_, items := v.syncSnapshot()
 	v.layout(bounds)
-
-	// Wire HWND-dependent native pickers lazily on click
-	v.btnAddFiles.OnClick = func() {
-		owner := uintptr(0)
-		if win != nil {
-			owner = win.HWND()
-		}
-		go func() {
-			paths, ok, _ := save.ShowOpenMultiFilesDialog(owner, "", i18n.Tr("选择要压缩的图片"), [][2]string{
-				{i18n.Tr("图片文件"), "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff;*.qoi;*.avif;*.jxl;*.heic"},
-				{i18n.Tr("所有文件 (*.*)"), "*.*"},
-			})
-			if ok && len(paths) > 0 {
-				v.AddPaths(paths)
-				v.triggerInvalidate()
-			}
-		}()
-	}
-	v.btnAddFolder.OnClick = func() {
-		owner := uintptr(0)
-		if win != nil {
-			owner = win.HWND()
-		}
-		go func() {
-			dir, ok, _ := save.ShowFolderPickerDialog(owner, "", i18n.Tr("选择图片文件夹"))
-			if ok && dir != "" {
-				n := v.AddPaths([]string{dir})
-				if n > 0 {
-					v.toast(i18n.Trf("已导入 %d 张图片", n))
-				}
-				v.triggerInvalidate()
-			}
-		}()
-	}
-	v.btnPickOut.OnClick = func() {
-		owner := uintptr(0)
-		if win != nil {
-			owner = win.HWND()
-		}
-		go func() {
-			dir, ok, _ := save.ShowFolderPickerDialog(owner, v.cfg.OutputDir, i18n.Tr("选择输出目录"))
-			if ok && dir != "" {
-				host.Post(func() {
-					v.cfg.OutputDir = dir
-					if v.invalidate != nil {
-						v.invalidate()
-					}
-				})
-			}
-		}()
-	}
 
 	// 1) Open dropdown overlay takes priority
 	winH := float32(bounds.Bottom())
@@ -692,7 +769,7 @@ func (v *BatchView) HandleEvent(win *host.Window, ev host.Event, bounds gfx.Rect
 			return true, true
 		}
 		if v.inspRect.Contains(ev.X, ev.Y) {
-			for _, sl := range []*widget.Slider{v.slQuality, v.slEffort} {
+			for _, sl := range v.allSliders {
 				if !sl.Bounds.Empty() && sl.Bounds.Contains(ev.X, ev.Y) {
 					return sl.HandleEvent(win, ev, th)
 				}
@@ -729,21 +806,21 @@ func (v *BatchView) HandleEvent(win *host.Window, ev host.Event, bounds gfx.Rect
 	}
 
 	// 5) Sliders, segmented controls, toggles, dropdowns
-	for _, sl := range []*widget.Slider{v.slQuality, v.slEffort} {
+	for _, sl := range v.allSliders {
 		if !sl.Bounds.Empty() {
 			if c, d := sl.HandleEvent(win, ev, th); c || d {
 				return c, d
 			}
 		}
 	}
-	for _, seg := range []*widget.SegmentedControl{v.segTarget, v.segMode, v.segPolicy, v.segMeta} {
+	for _, seg := range v.allSegs {
 		if !seg.Bounds.Empty() {
 			if c, d := seg.HandleEvent(win, ev, th); c || d {
 				return c, d
 			}
 		}
 	}
-	for _, tog := range []*widget.Toggle{v.togOptAlpha, v.togSkipLarge, v.togSRGB} {
+	for _, tog := range v.allToggles {
 		if !tog.Bounds.Empty() {
 			if c, d := tog.HandleEvent(win, ev, th); c || d {
 				return c, d
@@ -757,12 +834,7 @@ func (v *BatchView) HandleEvent(win *host.Window, ev host.Event, bounds gfx.Rect
 	}
 
 	// 6) Buttons
-	btns := []*widget.Button{
-		&v.btnAddFiles, &v.btnAddFolder, &v.btnClear,
-		&v.btnPickOut, &v.btnOpenOut, &v.btnUndo, &v.btnPause, &v.btnCancel, &v.btnStart,
-	}
-	btns = append(btns, v.presetBtns...)
-	for _, b := range btns {
+	for _, b := range v.allButtons {
 		if b.Bounds.Empty() {
 			continue
 		}
@@ -779,7 +851,6 @@ func (v *BatchView) HandleEvent(win *host.Window, ev host.Event, bounds gfx.Rect
 	case host.EventMouseMove:
 		if bodyR.Contains(ev.X, ev.Y) {
 			idx := int((ev.Y - bodyR.Y + v.listScroller.Offset()) / rowH)
-			items := v.engine.Items()
 			if idx < 0 || idx >= len(items) {
 				idx = -1
 			}
@@ -794,7 +865,6 @@ func (v *BatchView) HandleEvent(win *host.Window, ev host.Event, bounds gfx.Rect
 	case host.EventMouseDown:
 		if ev.Button == host.ButtonLeft && bodyR.Contains(ev.X, ev.Y) {
 			idx := int((ev.Y - bodyR.Y + v.listScroller.Offset()) / rowH)
-			items := v.engine.Items()
 			if idx >= 0 && idx < len(items) {
 				it := items[idx]
 				v.selectedID = it.ID
@@ -826,12 +896,11 @@ func (v *BatchView) Render(c *gfx.Canvas, surf *gfx.Surface, bounds gfx.Rect, no
 	_, animL := v.listScroller.Update(now)
 	_, animI := v.inspScroller.Update(now)
 	anim := animL || animI
+	st, items := v.syncSnapshot()
 	v.layout(bounds)
 
-	st := v.engine.Stats()
-
 	// Top bar buttons
-	for _, b := range []*widget.Button{&v.btnAddFiles, &v.btnAddFolder, &v.btnClear} {
+	for _, b := range v.topBtns {
 		if b.Draw(c, th, now) {
 			anim = true
 		}
@@ -891,7 +960,6 @@ func (v *BatchView) Render(c *gfx.Canvas, surf *gfx.Surface, bounds gfx.Rect, no
 	c.DrawText(i18n.Tr("状态"), gfx.Rect{X: colStatX, Y: hdrR.Y, W: colStatW, H: headerH}, hdrRSt, pal.Ink2)
 
 	bodyR := gfx.Rect{X: v.listRect.X + 1, Y: hdrR.Bottom(), W: v.listRect.W - 2, H: max(0, v.listRect.H-headerH-1)}
-	items := v.engine.Items()
 	if len(items) == 0 {
 		c.DrawText(i18n.Tr("将图片或整个文件夹拖放到此处\n支持 PNG / WebP / JPEG / TIFF / BMP / QOI 批量压缩与转换"), bodyR, gfx.TextStyle{
 			Family: th.FontSans, Size: 13, Weight: com.DWRITE_FONT_WEIGHT_REGULAR, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,

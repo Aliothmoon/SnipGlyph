@@ -230,16 +230,22 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 	var prevMu sync.Mutex
 	var prevGen uint64
 	var prevTimer *time.Timer
+	var prevRunning bool
+	var prevPending bool
+	var prevPendingGen uint64
+	var prevPendingOpts ExportOptions
 	var cachedOpts ExportOptions
 	var cachedRes ExportResult
 	var hasCached bool
 	var prevErr string
+	var browseBusy bool
 
 	var win *host.Window
 	var tip widget.Tooltip
 	var scroller motion.SmoothScroller
 	splitView := NewSplitCompareView()
-	splitView.SetBefore(imgcodec.FromNRGBA(src.Image))
+	beforeDec := imgcodec.FromNRGBA(src.Image)
+	splitView.SetBefore(beforeDec)
 
 	tb := widget.NewTitleBar(i18n.Tr("导出与压缩 · SnipGlyph"), icons.Save)
 	pinBtn := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Pin, Active: topMost, Tooltip: i18n.Tr("置顶窗口")}
@@ -345,8 +351,10 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 	btnCancel := widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("取消")}
 	btnSave := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Save, Text: i18n.Tr("保存")}
 
-	// Compute baseline unoptimized PNG size once in background if original file size isn't known.
-	if baselineBytes <= 0 {
+	startBaselineCalc := func() {
+		if baselineBytes > 0 {
+			return
+		}
 		go func() {
 			var buf bytes.Buffer
 			enc := png.Encoder{CompressionLevel: png.DefaultCompression}
@@ -387,6 +395,109 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 		return o
 	}
 
+	var launchPreviewWorker func()
+	launchPreviewWorker = func() {
+		go func() {
+			for {
+				prevMu.Lock()
+				if !prevPending {
+					prevRunning = false
+					prevMu.Unlock()
+					return
+				}
+				myGen := prevPendingGen
+				optsSnap := prevPendingOpts
+				prevPending = false
+				prevMu.Unlock()
+
+				host.Post(func() {
+					prevMu.Lock()
+					stillCur := prevGen == myGen
+					prevMu.Unlock()
+					if stillCur && win != nil && !win.Closed() {
+						splitView.Encoding = true
+						win.Invalidate()
+					}
+				})
+
+				res, err := Export(src, optsSnap)
+				var decodedAfter *imgcodec.DecodedImage
+				if err == nil && len(res.Data) > 0 {
+					isBitExact := res.Width == origW && res.Height == origH && !optsSnap.ConvertSRGB &&
+						((res.Format == FormatPNG && !optsSnap.PNGQuantize && optsSnap.Lossless) ||
+							(res.Format == FormatWebP && optsSnap.Lossless && !optsSnap.NearLossless) ||
+							res.Format == FormatQOI || res.Format == FormatTIFF)
+					if isBitExact && beforeDec != nil {
+						// Bit-exact lossless & unresized: reuse original decoded raster without redundant decode!
+						decodedAfter = beforeDec
+					} else if res.Format == FormatPDF {
+						if res.Width != origW || res.Height != origH {
+							if rz, rerr := resizeRGBABest(imgToContiguousRGBA(src.Image), origW, origH, res.Width, res.Height, optsSnap.ResizeFilter); rerr == nil {
+								decodedAfter = imgcodec.FromNRGBA(rgbaToNRGBA(rz, res.Width, res.Height))
+							}
+						}
+						if decodedAfter == nil {
+							decodedAfter = beforeDec
+						}
+					} else {
+						dec, derr := imgcodec.DecodeBytes(context.Background(), res.Data, "."+string(res.Format), imgcodec.DecodeOptions{})
+						if derr == nil && dec != nil {
+							decodedAfter = dec
+						}
+					}
+				}
+
+				prevMu.Lock()
+				isLatest := prevGen == myGen
+				if isLatest {
+					if err != nil {
+						prevErr = err.Error()
+						hasCached = false
+					} else {
+						prevErr = ""
+						cachedOpts = optsSnap
+						cachedRes = res
+						hasCached = true
+					}
+				}
+				prevMu.Unlock()
+
+				if isLatest {
+					host.Post(func() {
+						prevMu.Lock()
+						stillLatest := prevGen == myGen
+						prevMu.Unlock()
+						if stillLatest && win != nil && !win.Closed() {
+							splitView.Encoding = false
+							if decodedAfter != nil {
+								splitView.SetAfter(decodedAfter)
+							}
+							win.Invalidate()
+						}
+					})
+				}
+			}
+		}()
+	}
+
+	enqueuePreview := func(myGen uint64, optsSnap ExportOptions) {
+		prevMu.Lock()
+		if prevGen != myGen {
+			prevMu.Unlock()
+			return
+		}
+		prevPending = true
+		prevPendingGen = myGen
+		prevPendingOpts = optsSnap
+		if !prevRunning {
+			prevRunning = true
+			prevMu.Unlock()
+			launchPreviewWorker()
+			return
+		}
+		prevMu.Unlock()
+	}
+
 	schedulePreview := func(immediate bool) {
 		prevMu.Lock()
 		prevGen++
@@ -398,72 +509,13 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 		optsSnap := snapshotExportOpts()
 		prevMu.Unlock()
 
-		runJob := func() {
-			host.Post(func() {
-				if win != nil && !win.Closed() {
-					splitView.Encoding = true
-					win.Invalidate()
-				}
-			})
-			res, err := Export(src, optsSnap)
-			var decodedAfter *imgcodec.DecodedImage
-			if err == nil && len(res.Data) > 0 {
-				if res.Format == FormatPDF {
-					// Decode resized preview raster for PDF since PDF isn't raster-decoded directly.
-					if res.Width != origW || res.Height != origH {
-						if rz, rerr := resizeRGBABest(imgToContiguousRGBA(src.Image), origW, origH, res.Width, res.Height, optsSnap.ResizeFilter); rerr == nil {
-							decodedAfter = imgcodec.FromNRGBA(rgbaToNRGBA(rz, res.Width, res.Height))
-						}
-					}
-					if decodedAfter == nil {
-						decodedAfter = imgcodec.FromNRGBA(src.Image)
-					}
-				} else {
-					dec, derr := imgcodec.DecodeBytes(context.Background(), res.Data, "."+string(res.Format), imgcodec.DecodeOptions{})
-					if derr == nil && dec != nil {
-						decodedAfter = dec
-					}
-				}
-			}
-			prevMu.Lock()
-			isLatest := prevGen == myGen
-			if isLatest {
-				if err != nil {
-					prevErr = err.Error()
-					hasCached = false
-				} else {
-					prevErr = ""
-					cachedOpts = optsSnap
-					cachedRes = res
-					hasCached = true
-				}
-			}
-			prevMu.Unlock()
-			if isLatest {
-				host.Post(func() {
-					if win != nil && !win.Closed() {
-						splitView.Encoding = false
-						if decodedAfter != nil {
-							splitView.SetAfter(decodedAfter)
-						}
-						win.Invalidate()
-					}
-				})
-			}
-		}
-
 		if immediate {
-			go runJob()
+			enqueuePreview(myGen, optsSnap)
 			return
 		}
 		prevMu.Lock()
 		prevTimer = time.AfterFunc(140*time.Millisecond, func() {
-			prevMu.Lock()
-			stillLatest := prevGen == myGen
-			prevMu.Unlock()
-			if stillLatest {
-				runJob()
-			}
+			enqueuePreview(myGen, optsSnap)
 		})
 		prevMu.Unlock()
 	}
@@ -583,13 +635,19 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 
 	// Wire real native COM folder picker (FOS_PICKFOLDERS)
 	btnBrowse.OnClick = func() {
+		if browseBusy || win == nil || win.Closed() {
+			return
+		}
+		browseBusy = true
 		owner := win.HWND()
+		initDir := curDir
 		go func() {
-			picked, ok, err := ShowFolderPickerDialog(owner, curDir, i18n.Tr("选择保存文件夹"))
-			if err != nil || !ok || picked == "" {
-				return
-			}
+			picked, ok, err := ShowFolderPickerDialog(owner, initDir, i18n.Tr("选择保存文件夹"))
 			host.Post(func() {
+				browseBusy = false
+				if err != nil || !ok || picked == "" {
+					return
+				}
 				if win != nil && !win.Closed() {
 					curDir = picked
 					for _, ob := range tabBtns {
@@ -1025,8 +1083,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 		commitExportToPath(target, opts.Conflict, formats[ddFmt.Selected])
 	}
 
-	// Kick off initial preview encode immediately!
-	schedulePreview(true)
+	// Initial baseline + preview jobs start right after host.NewWindow succeeds.
 
 	// Layout state variables computed every frame (supports smooth scrolling in right inspector).
 	var panelRect gfx.Rect
@@ -1784,8 +1841,12 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 		},
 	})
 	if err != nil {
+		splitView.Close()
 		return nil, err
 	}
+
+	startBaselineCalc()
+	schedulePreview(true)
 
 	tip.OnWake = func() {
 		if win != nil && !win.Closed() {

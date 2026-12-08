@@ -33,7 +33,26 @@ type viewerUndoEntry struct {
 	backupPath string // for delete restore
 }
 
+func (v *Window) beginUndoOp() bool {
+	v.undoMu.Lock()
+	defer v.undoMu.Unlock()
+	if v.undoClosed {
+		return false
+	}
+	v.undoWG.Add(1)
+	return true
+}
+
+func (v *Window) endUndoOp() {
+	v.undoWG.Done()
+}
+
 func (v *Window) ensureUndoDir() (string, error) {
+	v.undoMu.Lock()
+	defer v.undoMu.Unlock()
+	if v.undoClosed {
+		return "", os.ErrClosed
+	}
 	if v.undoBackupDir != "" {
 		return v.undoBackupDir, nil
 	}
@@ -46,11 +65,19 @@ func (v *Window) ensureUndoDir() (string, error) {
 }
 
 func (v *Window) cleanupUndoDir() {
-	if v.undoBackupDir != "" {
-		_ = os.RemoveAll(v.undoBackupDir)
-		v.undoBackupDir = ""
-	}
+	v.undoMu.Lock()
+	v.undoClosed = true
+	dir := v.undoBackupDir
+	v.undoBackupDir = ""
+	v.undoMu.Unlock()
 	v.undoStack = nil
+	if dir != "" {
+		// Wait for in-flight backup/undo goroutines off the UI thread before removing backups.
+		go func() {
+			v.undoWG.Wait()
+			_ = os.RemoveAll(dir)
+		}()
+	}
 }
 
 func (v *Window) pushUndo(e viewerUndoEntry) {
@@ -93,7 +120,11 @@ func (v *Window) actionUndo() {
 	ent := v.undoStack[len(v.undoStack)-1]
 	v.undoStack = v.undoStack[:len(v.undoStack)-1]
 
+	if !v.beginUndoOp() {
+		return
+	}
 	go func() {
+		defer v.endUndoOp()
 		var err error
 		var label string
 		switch ent.kind {
@@ -252,7 +283,11 @@ func (v *Window) actionDeleteSelected() {
 	if len(paths) == 0 {
 		return
 	}
+	if !v.beginUndoOp() {
+		return
+	}
 	go func() {
+		defer v.endUndoOp()
 		var ops []viewerUndoEntry
 		var deleted []string
 		for _, p := range paths {
@@ -262,6 +297,8 @@ func (v *Window) actionDeleteSelected() {
 				if bak != "" {
 					ops = append(ops, viewerUndoEntry{kind: undoDelete, origPath: p, backupPath: bak})
 				}
+			} else if bak != "" {
+				_ = os.Remove(bak)
 			}
 		}
 		host.Post(func() {
@@ -399,28 +436,41 @@ func (v *Window) handleTriageEvent(ev host.Event) bool {
 			}
 		}
 		if v.triageAddRect.Contains(ev.X, ev.Y) {
+			if v.triagePickBusy {
+				return true
+			}
+			v.triagePickBusy = true
 			owner := v.win.HWND()
 			go func() {
 				dir, ok, _ := save.ShowFolderPickerDialog(owner, "", i18n.Tr("添加收藏分拣文件夹"))
-				if ok && dir != "" {
-					host.Post(func() {
-						v.triageFolders = append(v.favoriteFoldersList(), dir)
-						v.win.Invalidate()
-					})
-				}
+				host.Post(func() {
+					v.triagePickBusy = false
+					if v.closed || !ok || dir == "" {
+						return
+					}
+					v.triageFolders = append(v.favoriteFoldersList(), dir)
+					v.win.Invalidate()
+				})
 			}()
 			return true
 		}
 		if v.triagePickRect.Contains(ev.X, ev.Y) {
+			if v.triagePickBusy {
+				return true
+			}
+			v.triagePickBusy = true
 			owner := v.win.HWND()
 			copyMode := v.triageCopyMode
+			initDir := v.col.Dir()
 			go func() {
-				dir, ok, _ := save.ShowFolderPickerDialog(owner, v.col.Dir(), i18n.Tr("选择目标文件夹"))
-				if ok && dir != "" {
-					host.Post(func() {
-						v.actionTriageToDir(dir, copyMode)
-					})
-				}
+				dir, ok, _ := save.ShowFolderPickerDialog(owner, initDir, i18n.Tr("选择目标文件夹"))
+				host.Post(func() {
+					v.triagePickBusy = false
+					if v.closed || !ok || dir == "" {
+						return
+					}
+					v.actionTriageToDir(dir, copyMode)
+				})
 			}()
 			return true
 		}

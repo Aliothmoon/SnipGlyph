@@ -369,6 +369,9 @@ func (v *Window) handleCropEvent(ev host.Event) bool {
 	case host.EventMouseMove:
 		v.hoverX, v.hoverY = ev.X, ev.Y
 		if v.cropDrag == cropDragNone {
+			if !st.Contains(ev.X, ev.Y) {
+				return false
+			}
 			switch v.hitCropHandle(scr, ev.X, ev.Y) {
 			case cropDragMove:
 				v.win.SetCursor(host.CursorSizeAll)
@@ -422,16 +425,58 @@ func (v *Window) handleCropEvent(ev host.Event) bool {
 			r.W = min(maxW-r.X, max(minSz, r.W+dx))
 		}
 
-		// Enforce locked aspect ratio if selected
+		// Enforce locked aspect ratio cleanly per dragged edge/corner so N/S/NW/NE anchor properly.
 		if v.cropDrag != cropDragMove && v.cropAspectIdx > 0 && v.cropAspectIdx < len(cropAspectSpecs) {
 			ratio := cropAspectSpecs[v.cropAspectIdx].ratio
 			if ratio > 0 {
-				nh := r.W / ratio
-				if r.Y+nh > maxH {
-					nh = maxH - r.Y
-					r.W = nh * ratio
+				switch v.cropDrag {
+				case cropDragN, cropDragS:
+					// Vertical edge drag drives height; adjust width symmetrically around horizontal center.
+					cx := r.X + r.W*0.5
+					nw := max(minSz, r.H*ratio)
+					if nw > maxW {
+						nw = maxW
+						nh := max(minSz, nw/ratio)
+						if v.cropDrag == cropDragN {
+							r.Y = r.Bottom() - nh
+						}
+						r.H = nh
+					}
+					nx := cx - nw*0.5
+					if nx < 0 {
+						nx = 0
+					} else if nx+nw > maxW {
+						nx = maxW - nw
+					}
+					r.X = nx
+					r.W = nw
+				case cropDragNW, cropDragNE:
+					// Top corner drag anchors bottom edge (r.Bottom()).
+					bottom := r.Bottom()
+					right := r.Right()
+					nh := max(minSz, r.W/ratio)
+					if nh > bottom {
+						nh = bottom
+						r.W = max(minSz, nh*ratio)
+						if v.cropDrag == cropDragNW {
+							r.X = right - r.W
+						}
+					}
+					r.Y = bottom - nh
+					r.H = nh
+				default:
+					// SW, SE, W, E anchor top edge (r.Y).
+					right := r.Right()
+					nh := max(minSz, r.W/ratio)
+					if r.Y+nh > maxH {
+						nh = maxH - r.Y
+						r.W = max(minSz, nh*ratio)
+						if v.cropDrag == cropDragSW || v.cropDrag == cropDragW {
+							r.X = right - r.W
+						}
+					}
+					r.H = max(minSz, nh)
 				}
-				r.H = max(minSz, nh)
 			}
 		}
 		v.cropRect = r

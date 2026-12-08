@@ -17,9 +17,13 @@ const animRingSize = 4
 // Frames are pre-decoded off the UI thread into a bounded 4-frame ring buffer and uploaded into
 // a single persistent ID2D1Bitmap1 via CopyFromMemory.
 type AnimPlayer struct {
-	mu       sync.Mutex
-	stream   imgcodec.AnimStream
-	playing  bool
+	mu         sync.Mutex
+	stream     imgcodec.AnimStream
+	width      int
+	height     int
+	frameCount int
+	format     string
+	playing    bool
 	speed    float64
 	curFrame imgcodec.AnimFrame
 	hasFrame bool
@@ -42,6 +46,10 @@ type AnimPlayer struct {
 func NewAnimPlayer(stream imgcodec.AnimStream) *AnimPlayer {
 	p := &AnimPlayer{
 		stream:      stream,
+		width:       stream.Width(),
+		height:      stream.Height(),
+		frameCount:  stream.FrameCount(),
+		format:      stream.Format(),
 		playing:     true,
 		speed:       1.0,
 		queue:       make(chan imgcodec.AnimFrame, animRingSize),
@@ -275,33 +283,33 @@ func (p *AnimPlayer) FrameIndex() int {
 }
 
 func (p *AnimPlayer) FrameCount() int {
-	if p == nil || p.stream == nil {
+	if p == nil {
 		return 0
 	}
-	return p.stream.FrameCount()
+	return p.frameCount
 }
 
 func (p *AnimPlayer) Width() int {
-	if p == nil || p.stream == nil {
+	if p == nil {
 		return 0
 	}
-	return p.stream.Width()
+	return p.width
 }
 
 func (p *AnimPlayer) Height() int {
-	if p == nil || p.stream == nil {
+	if p == nil {
 		return 0
 	}
-	return p.stream.Height()
+	return p.height
 }
 
 // Seek jumps directly to frame index idx (clamped to [0, FrameCount-1]) without changing play/pause state.
 // Rapid consecutive calls (e.g. timeline dragging) coalesce cleanly so the decode worker always jumps to the latest frame.
 func (p *AnimPlayer) Seek(idx int) {
-	if p == nil || p.stream == nil {
+	if p == nil {
 		return
 	}
-	n := p.stream.FrameCount()
+	n := p.frameCount
 	if n <= 1 {
 		return
 	}
@@ -321,10 +329,10 @@ func (p *AnimPlayer) Seek(idx int) {
 
 // Step pauses playback and seeks forward or backward by delta frames.
 func (p *AnimPlayer) Step(delta int) {
-	if p == nil || p.stream == nil {
+	if p == nil {
 		return
 	}
-	n := p.stream.FrameCount()
+	n := p.frameCount
 	if n <= 1 {
 		return
 	}
@@ -361,9 +369,9 @@ func (p *AnimPlayer) CurrentDecoded() *imgcodec.DecodedImage {
 			Width:      p.curFrame.Width,
 			Height:     p.curFrame.Height,
 			Kind:       imgcodec.MediaAnimated,
-			FrameCount: p.stream.FrameCount(),
+			FrameCount:  p.frameCount,
 			Orientation: 1,
-			Format:     p.stream.Format(),
+			Format:      p.format,
 			HasAlpha:   true,
 		},
 	}
@@ -384,9 +392,12 @@ func (p *AnimPlayer) Close() {
 	p.mu.Unlock()
 
 	p.wg.Wait()
-	if p.stream != nil {
-		p.stream.Close()
-		p.stream = nil
+	p.mu.Lock()
+	st := p.stream
+	p.stream = nil
+	p.mu.Unlock()
+	if st != nil {
+		st.Close()
 	}
 	com.Release(&p.gpuBmp)
 }

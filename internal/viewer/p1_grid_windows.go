@@ -75,14 +75,14 @@ func (v *Window) gridHitIndex(st gfx.Rect, x, y float32, n int) int {
 
 func (v *Window) drawGridView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme, now time.Time) bool {
 	_, keep := v.gridScroll.Update(now)
-	entries, activeIdx := v.col.Snapshot()
-	if len(entries) == 0 {
+	totalLen := v.col.Len()
+	if totalLen == 0 {
 		drawTxt(c, th, i18n.Tr("当前目录没有可显示的图片"), st, 14, 400, th.Palette.Ink3, gfx.AlignCenter, gfx.VAlignCenter, false)
 		return keep
 	}
 
 	cols, cellW, cellH, pad, gap := v.gridMetrics(st)
-	rows := (len(entries) + cols - 1) / cols
+	rows := (totalLen + cols - 1) / cols
 	extraBottom := float32(20)
 	if len(v.selectedKeys) > 0 {
 		extraBottom = 72
@@ -94,14 +94,19 @@ func (v *Window) drawGridView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme, now t
 	off := v.gridScroll.Offset()
 	firstRow := max(0, int((off-pad)/(cellH+gap)))
 	lastRow := min(rows-1, int((off+st.H)/(cellH+gap))+1)
+	firstIdx := firstRow * cols
+	lastIdx := min(totalLen, (lastRow+1)*cols)
+	vis, activeIdx, _ := v.col.SliceRange(firstIdx, lastIdx, v.gridVisBuf)
+	v.gridVisBuf = vis
 
 	for row := firstRow; row <= lastRow; row++ {
 		for col := 0; col < cols; col++ {
 			idx := row*cols + col
-			if idx >= len(entries) {
+			rel := idx - firstIdx
+			if idx >= totalLen || rel < 0 || rel >= len(vis) {
 				break
 			}
-			ent := entries[idx]
+			ent := vis[rel]
 			cx := st.X + pad + float32(col)*(cellW+gap)
 			cy := st.Y + pad + float32(row)*(cellH+gap) - off
 			card := gfx.Rect{X: cx, Y: cy, W: cellW, H: cellH}
@@ -119,13 +124,7 @@ func (v *Window) drawGridView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme, now t
 			c.FillRoundedRect(card, 8, bg)
 
 			thumbBox := gfx.Rect{X: card.X + 6, Y: card.Y + 6, W: card.W - 12, H: card.H - 32}
-			bmp := v.thumbs.GetOrRequest(v.win.Surface(), ent, func() {
-				host.Post(func() {
-					if !v.closed && v.win != nil {
-						v.win.Invalidate()
-					}
-				})
-			})
+			bmp := v.thumbs.GetOrRequest(v.win.Surface(), ent, v.thumbReadyCb)
 			if bmp != nil {
 				sz := bmp.GetPixelSize()
 				bw, bh := float32(max(1, int(sz.Width))), float32(max(1, int(sz.Height)))
@@ -220,14 +219,15 @@ func (v *Window) handleGridEvent(ev host.Event) bool {
 		return false
 	}
 	st := v.stageRect()
-	entries, activeIdx := v.col.Snapshot()
+	totalLen := v.col.Len()
+	activeIdx := v.col.Index()
 
 	switch ev.Kind {
 	case host.EventKeyDown:
 		switch ev.VK {
 		case 0x1B:
 			if len(v.selectedKeys) > 0 {
-				v.selectedKeys = make(map[string]bool)
+				clear(v.selectedKeys)
 				v.win.Invalidate()
 				return true
 			}
@@ -235,11 +235,12 @@ func (v *Window) handleGridEvent(ev host.Event) bool {
 			return true
 		case 0x0D:
 			v.gridMode = false
+			clear(v.selectedKeys)
 			v.loadCurrentEntry(true)
 			return true
 		case 0x20:
-			if activeIdx >= 0 && activeIdx < len(entries) {
-				k := entries[activeIdx].Key
+			if ent, ok := v.col.At(activeIdx); ok {
+				k := ent.Key
 				if v.selectedKeys[k] {
 					delete(v.selectedKeys, k)
 				} else {
@@ -250,6 +251,7 @@ func (v *Window) handleGridEvent(ev host.Event) bool {
 			return true
 		case 'A':
 			if ev.Mods.Ctrl {
+				entries, _ := v.col.Snapshot()
 				for _, e := range entries {
 					v.selectedKeys[e.Key] = true
 				}
@@ -287,7 +289,14 @@ func (v *Window) handleGridEvent(ev host.Event) bool {
 
 	case host.EventMouseMove:
 		v.hoverX, v.hoverY = ev.X, ev.Y
-		idx := v.gridHitIndex(st, ev.X, ev.Y, len(entries))
+		if !st.Contains(ev.X, ev.Y) {
+			if v.gridHoverIdx != -1 {
+				v.gridHoverIdx = -1
+				v.win.Invalidate()
+			}
+			return false
+		}
+		idx := v.gridHitIndex(st, ev.X, ev.Y, totalLen)
 		if idx != v.gridHoverIdx {
 			v.gridHoverIdx = idx
 			v.win.Invalidate()
@@ -325,19 +334,24 @@ func (v *Window) handleGridEvent(ev host.Event) bool {
 				return true
 			}
 		}
-		idx := v.gridHitIndex(st, ev.X, ev.Y, len(entries))
+		idx := v.gridHitIndex(st, ev.X, ev.Y, totalLen)
 		if idx >= 0 {
-			ent := entries[idx]
+			ent, ok := v.col.At(idx)
+			if !ok {
+				return true
+			}
 			if ev.Mods.Ctrl {
 				if v.selectedKeys[ent.Key] {
 					delete(v.selectedKeys, ent.Key)
 				} else {
 					v.selectedKeys[ent.Key] = true
 				}
-			} else if ev.Mods.Shift && v.gridLastClickIdx >= 0 && v.gridLastClickIdx < len(entries) {
+			} else if ev.Mods.Shift && v.gridLastClickIdx >= 0 && v.gridLastClickIdx < totalLen {
 				lo, hi := min(v.gridLastClickIdx, idx), max(v.gridLastClickIdx, idx)
 				for j := lo; j <= hi; j++ {
-					v.selectedKeys[entries[j].Key] = true
+					if e2, ok2 := v.col.At(j); ok2 {
+						v.selectedKeys[e2.Key] = true
+					}
 				}
 			} else {
 				v.selectedKeys = map[string]bool{ent.Key: true}
@@ -350,10 +364,11 @@ func (v *Window) handleGridEvent(ev host.Event) bool {
 
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft {
-			idx := v.gridHitIndex(st, ev.X, ev.Y, len(entries))
+			idx := v.gridHitIndex(st, ev.X, ev.Y, totalLen)
 			if idx >= 0 {
 				v.col.SetIndex(idx)
 				v.gridMode = false
+				clear(v.selectedKeys)
 				v.loadCurrentEntry(true)
 				return true
 			}

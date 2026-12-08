@@ -102,6 +102,7 @@ func fetchShellCachedThumb(path string, dim int) *imgcodec.DecodedImage {
 		uintptr(unsafe.Pointer(&iidIShellItemImageFactory)),
 		uintptr(unsafe.Pointer(&factory)),
 	)
+	runtime.KeepAlive(wp)
 	if com.HRESULT(hr).Failed() || factory == 0 {
 		return nil
 	}
@@ -143,6 +144,8 @@ func fetchShellCachedThumb(path string, dim int) *imgcodec.DecodedImage {
 	}
 	pix := make([]byte, w*h*4)
 	lines, _, _ := procGetDIBits.Call(hdc, hbmp, 0, uintptr(h), uintptr(unsafe.Pointer(&pix[0])), uintptr(unsafe.Pointer(&bih)), 0)
+	runtime.KeepAlive(&bih)
+	runtime.KeepAlive(pix)
 	if lines == 0 {
 		return nil
 	}
@@ -197,6 +200,7 @@ type ThumbCache struct {
 	clock      uint64
 	items      map[string]*thumbItem
 	pending    map[string]bool
+	staleBmps  []*com.ID2D1Bitmap1 // Evicted GPU bitmaps queued for UI-thread-only D2D1 release
 	sem        chan struct{}
 	closed     bool
 }
@@ -227,6 +231,9 @@ func (tc *ThumbCache) GetOrRequest(surf *gfx.Surface, ent Entry, onReady func())
 	if tc.closed {
 		tc.mu.Unlock()
 		return nil
+	}
+	if surf != nil && len(tc.staleBmps) > 0 {
+		tc.drainStaleBmpsLocked()
 	}
 	if it, ok := tc.items[ent.Key]; ok {
 		tc.clock++
@@ -304,11 +311,22 @@ func (tc *ThumbCache) GetOrRequest(surf *gfx.Surface, ent Entry, onReady func())
 	return nil
 }
 
+func (tc *ThumbCache) drainStaleBmpsLocked() {
+	for i := range tc.staleBmps {
+		com.Release(&tc.staleBmps[i])
+	}
+	tc.staleBmps = tc.staleBmps[:0]
+}
+
+// Invalidate drops a cached thumbnail. Any associated D2D1 bitmap is queued for UI-thread release.
 func (tc *ThumbCache) Invalidate(key string) {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
 	if it, ok := tc.items[key]; ok {
-		com.Release(&it.bmp)
+		if it.bmp != nil {
+			tc.staleBmps = append(tc.staleBmps, it.bmp)
+			it.bmp = nil
+		}
 		delete(tc.items, key)
 	}
 }
@@ -326,7 +344,11 @@ func (tc *ThumbCache) evictLocked() {
 		if victim == "" {
 			break
 		}
-		com.Release(&tc.items[victim].bmp)
+		// Never call com.Release off the UI thread (D2D1_FACTORY_TYPE_SINGLE_THREADED).
+		if bmp := tc.items[victim].bmp; bmp != nil {
+			tc.staleBmps = append(tc.staleBmps, bmp)
+			tc.items[victim].bmp = nil
+		}
 		delete(tc.items, victim)
 	}
 }
@@ -339,6 +361,7 @@ func (tc *ThumbCache) Close() {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
 	tc.closed = true
+	tc.drainStaleBmpsLocked()
 	for k, it := range tc.items {
 		com.Release(&it.bmp)
 		delete(tc.items, k)

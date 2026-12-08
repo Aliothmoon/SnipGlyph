@@ -72,6 +72,9 @@ func ShowFileProperties(hwnd uintptr, path string) error {
 		Show: 5, // SW_SHOW
 	}
 	r1, _, lastErr := winapi.ShellExecuteExW.Call(uintptr(unsafe.Pointer(&sei)))
+	runtime.KeepAlive(&sei)
+	runtime.KeepAlive(verb)
+	runtime.KeepAlive(filePtr)
 	if r1 == 0 {
 		return fmt.Errorf("ShellExecuteExW(properties): %w", lastErr)
 	}
@@ -137,7 +140,9 @@ func SetDesktopWallpaperPos(path string, pos WallpaperPosition) error {
 			// IDesktopWallpaper::SetPosition (slot 10)
 			_ = com.CallHR(dwPtr, 10, uintptr(pos))
 			// IDesktopWallpaper::SetWallpaper (slot 3): (monitorID=NULL -> all monitors, wallpaper)
-			if shr := com.CallHR(dwPtr, 3, 0, uintptr(unsafe.Pointer(wp))); !shr.Failed() {
+			shr := com.CallHR(dwPtr, 3, 0, uintptr(unsafe.Pointer(wp)))
+			runtime.KeepAlive(wp)
+			if !shr.Failed() {
 				resCh <- nil
 				return
 			}
@@ -149,6 +154,7 @@ func SetDesktopWallpaperPos(path string, pos WallpaperPosition) error {
 			uintptr(unsafe.Pointer(wp)),
 			spifUpdateIniFile|spifSendChange,
 		)
+		runtime.KeepAlive(wp)
 		if r2 == 0 {
 			resCh <- fmt.Errorf("SystemParametersInfoW(wallpaper): %w", lastErr)
 			return
@@ -159,6 +165,8 @@ func SetDesktopWallpaperPos(path string, pos WallpaperPosition) error {
 }
 
 // CopyOrCutFilesToClipboard writes CF_HDROP + Preferred DropEffect (COPY=1 or MOVE=2) to the Windows clipboard.
+// IMPORTANT: Must be called from a background goroutine (never synchronously on the UI thread),
+// because winclip calls LockOSThread/UnlockOSThread.
 func CopyOrCutFilesToClipboard(paths []string, cut bool) error {
 	if len(paths) == 0 {
 		return errors.New("no files")

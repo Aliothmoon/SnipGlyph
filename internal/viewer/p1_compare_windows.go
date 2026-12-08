@@ -102,8 +102,13 @@ func (v *Window) toggleCompareMode() {
 				v.compareSlots[idx].loaded = true
 				if idx == 0 {
 					st := v.stageRect()
+					fitW := st.W * 0.5
+					fitH := st.H
+					if len(v.compareSlots) >= 3 {
+						fitH = st.H * 0.5
+					}
 					v.camera.Mode = imgview.ZoomFit
-					v.camera.ResetForImage(float32(dec.Width), float32(dec.Height), st.W*0.5, st.H, float32(v.win.DPI()))
+					v.camera.ResetForImage(float32(dec.Width), float32(dec.Height), fitW, fitH, float32(v.win.DPI()))
 				}
 				if v.compareSub == compareDiffHeat && len(v.compareSlots) >= 2 && v.compareSlots[0].loaded && v.compareSlots[1].loaded {
 					v.rebuildCompareDiffHeatmapAsync(gen)
@@ -115,10 +120,8 @@ func (v *Window) toggleCompareMode() {
 	v.win.Invalidate()
 }
 
-func (v *Window) exitCompareMode() {
-	if !v.compareMode {
-		return
-	}
+// closeCompareResources releases compare GPU bitmaps without touching v.win (safe in WM_DESTROY cleanup).
+func (v *Window) closeCompareResources() {
 	v.compareGen.Add(1)
 	for i := range v.compareSlots {
 		v.compareSlots[i].surf.Close()
@@ -129,9 +132,40 @@ func (v *Window) exitCompareMode() {
 	v.compareMode = false
 	v.compareWipeDrag = false
 	v.compareAltSlot = -1
+}
+
+func (v *Window) exitCompareMode() {
+	if !v.compareMode {
+		return
+	}
+	v.closeCompareResources()
 	v.resetCamera()
 	v.win.Invalidate()
 }
+
+// compareHeatLUT precomputes the 256-entry BGRA heatmap palette (1 KB in L1 cache, zero float math per pixel).
+var compareHeatLUT = func() [256][4]uint8 {
+	var lut [256][4]uint8
+	for mag := 0; mag < 256; mag++ {
+		t := min(1.0, float64(mag)*6.0/255.0)
+		var rr, gg, bb uint8
+		switch {
+		case t <= 0.001:
+			rr, gg, bb = 16, 20, 34
+		case t < 0.35:
+			u := t / 0.35
+			rr, gg, bb = 16, uint8(40+u*180), uint8(120+u*135)
+		case t < 0.70:
+			u := (t - 0.35) / 0.35
+			rr, gg, bb = uint8(16+u*239), uint8(220+u*25), uint8(255*(1-u))
+		default:
+			u := (t - 0.70) / 0.30
+			rr, gg, bb = 255, uint8(245*(1-u)), uint8(20*(1-u))
+		}
+		lut[mag] = [4]uint8{bb, gg, rr, 255}
+	}
+	return lut
+}()
 
 func (v *Window) rebuildCompareDiffHeatmapAsync(gen uint64) {
 	if len(v.compareSlots) < 2 {
@@ -142,66 +176,71 @@ func (v *Window) rebuildCompareDiffHeatmapAsync(gen uint64) {
 	if d0 == nil || d1 == nil {
 		return
 	}
-	a := d0.ToNRGBA()
-	b := d1.ToNRGBA()
-	if a == nil || b == nil {
-		return
-	}
+	// Run all pixel conversions & diff computation off the UI thread (0 ms UI stall!).
 	go func() {
-		w := min(a.Bounds().Dx(), b.Bounds().Dx())
-		h := min(a.Bounds().Dy(), b.Bounds().Dy())
+		var pixA, pixB []byte
+		var strideA, strideB, w, h int
+		if !d0.Meta.HasAlpha && !d1.Meta.HasAlpha && len(d0.PremulBGRA) >= d0.Height*d0.Stride && len(d1.PremulBGRA) >= d1.Height*d1.Stride {
+			// Opaque fast path: PremulBGRA holds exact B,G,R bytes — skip both ToNRGBA() copies (saves 16-66 MB)!
+			w = min(d0.Width, d1.Width)
+			h = min(d0.Height, d1.Height)
+			pixA, strideA = d0.PremulBGRA, d0.Stride
+			pixB, strideB = d1.PremulBGRA, d1.Stride
+		} else {
+			a := d0.ToNRGBA()
+			b := d1.ToNRGBA()
+			if a == nil || b == nil {
+				return
+			}
+			w = min(a.Bounds().Dx(), b.Bounds().Dx())
+			h = min(a.Bounds().Dy(), b.Bounds().Dy())
+			pixA, strideA = a.Pix, a.Stride
+			pixB, strideB = b.Pix, b.Stride
+		}
 		if w <= 0 || h <= 0 {
 			return
 		}
 		heat := make([]byte, w*h*4)
-		var mseSum float64
+		var sqSum uint64
 		var diffPx int64
 		totalPx := int64(w) * int64(h)
+		rowBytes := w * 4
 		for y := 0; y < h; y++ {
-			rowA := a.Pix[y*a.Stride : y*a.Stride+w*4]
-			rowB := b.Pix[y*b.Stride : y*b.Stride+w*4]
-			for x := 0; x < w; x++ {
-				o := x * 4
-				dr := int(rowA[o]) - int(rowB[o])
-				dg := int(rowA[o+1]) - int(rowB[o+1])
-				db := int(rowA[o+2]) - int(rowB[o+2])
-				if dr < 0 {
-					dr = -dr
+			rowA := pixA[y*strideA : y*strideA+rowBytes]
+			rowB := pixB[y*strideB : y*strideB+rowBytes]
+			hRow := heat[y*rowBytes : y*rowBytes+rowBytes]
+			for o := 0; o < rowBytes; o += 4 {
+				d0c := int(rowA[o]) - int(rowB[o])
+				d1c := int(rowA[o+1]) - int(rowB[o+1])
+				d2c := int(rowA[o+2]) - int(rowB[o+2])
+				sqSum += uint64(d0c*d0c + d1c*d1c + d2c*d2c)
+				if d0c < 0 {
+					d0c = -d0c
 				}
-				if dg < 0 {
-					dg = -dg
+				if d1c < 0 {
+					d1c = -d1c
 				}
-				if db < 0 {
-					db = -db
+				if d2c < 0 {
+					d2c = -d2c
 				}
-				mseSum += float64(dr*dr+dg*dg+db*db) / 3.0
-				mag := max(dr, max(dg, db))
+				mag := d0c
+				if d1c > mag {
+					mag = d1c
+				}
+				if d2c > mag {
+					mag = d2c
+				}
 				if mag > 0 {
 					diffPx++
 				}
-				t := min(1.0, float64(mag)*6.0/255.0)
-				var rr, gg, bb uint8
-				switch {
-				case t <= 0.001:
-					rr, gg, bb = 16, 20, 34
-				case t < 0.35:
-					u := t / 0.35
-					rr, gg, bb = 16, uint8(40+u*180), uint8(120+u*135)
-				case t < 0.70:
-					u := (t - 0.35) / 0.35
-					rr, gg, bb = uint8(16+u*239), uint8(220+u*25), uint8(255*(1-u))
-				default:
-					u := (t - 0.70) / 0.30
-					rr, gg, bb = 255, uint8(245*(1-u)), uint8(20*(1-u))
-				}
-				ho := (y*w + x) * 4
-				heat[ho] = bb
-				heat[ho+1] = gg
-				heat[ho+2] = rr
-				heat[ho+3] = 255
+				c := compareHeatLUT[mag]
+				hRow[o] = c[0]
+				hRow[o+1] = c[1]
+				hRow[o+2] = c[2]
+				hRow[o+3] = 255
 			}
 		}
-		mse := mseSum / float64(max(int64(1), totalPx))
+		mse := float64(sqSum) / float64(3*max(int64(1), totalPx))
 		psnrStr := "∞ dB"
 		if mse > 0.0001 {
 			psnr := 10.0 * math.Log10(255.0*255.0/mse)
@@ -212,7 +251,7 @@ func (v *Window) rebuildCompareDiffHeatmapAsync(gen uint64) {
 		dec := &imgcodec.DecodedImage{
 			Width:      w,
 			Height:     h,
-			Stride:     w * 4,
+			Stride:     rowBytes,
 			PremulBGRA: heat,
 		}
 		host.Post(func() {
@@ -264,7 +303,13 @@ func (v *Window) drawCompareView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme) {
 		Interacting:      v.interacting,
 		ColorManagement:  v.settings.ColorManagement,
 	}
-	xf := imgview.Transform{EXIFOrient: 1}
+	slotTransform := func(s *compareSlot) imgview.Transform {
+		orient := uint8(1)
+		if dec := s.surf.Decoded(); dec != nil && dec.Meta.Orientation >= 1 && dec.Meta.Orientation <= 8 {
+			orient = dec.Meta.Orientation
+		}
+		return imgview.Transform{EXIFOrient: orient}
+	}
 
 	switch v.compareSub {
 	case compareSideBySide:
@@ -279,7 +324,7 @@ func (v *Window) drawCompareView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme) {
 				cam := v.camera
 				cam.PanX += slot.offX
 				cam.PanY += slot.offY
-				slot.surf.Draw(c, v.win.Surface(), pr, &cam, xf, ro)
+				slot.surf.Draw(c, v.win.Surface(), pr, &cam, slotTransform(slot), ro)
 			} else if slot.loadErr != "" {
 				drawTxt(c, th, slot.loadErr, pr, 12, 400, th.Palette.Danger, gfx.AlignCenter, gfx.VAlignCenter, true)
 			} else {
@@ -306,7 +351,7 @@ func (v *Window) drawCompareView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme) {
 			cam0 := v.camera
 			cam0.PanX += v.compareSlots[0].offX
 			cam0.PanY += v.compareSlots[0].offY
-			v.compareSlots[0].surf.Draw(c, v.win.Surface(), st, &cam0, xf, ro)
+			v.compareSlots[0].surf.Draw(c, v.win.Surface(), st, &cam0, slotTransform(&v.compareSlots[0]), ro)
 			c.PopClip()
 		}
 		if v.compareSlots[1].loaded {
@@ -314,7 +359,7 @@ func (v *Window) drawCompareView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme) {
 			cam1 := v.camera
 			cam1.PanX += v.compareSlots[1].offX
 			cam1.PanY += v.compareSlots[1].offY
-			v.compareSlots[1].surf.Draw(c, v.win.Surface(), st, &cam1, xf, ro)
+			v.compareSlots[1].surf.Draw(c, v.win.Surface(), st, &cam1, slotTransform(&v.compareSlots[1]), ro)
 			c.PopClip()
 		}
 		c.Line(sx, st.Y, sx, st.Bottom(), gfx.RGBA(0, 0, 0, 0.6), 3.0, false)
@@ -327,7 +372,7 @@ func (v *Window) drawCompareView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme) {
 	case compareDiffHeat:
 		rw, _ := v.compareDiffSurf.RawSize()
 		if rw > 0 {
-			v.compareDiffSurf.Draw(c, v.win.Surface(), st, &v.camera, xf, ro)
+			v.compareDiffSurf.Draw(c, v.win.Surface(), st, &v.camera, imgview.Transform{EXIFOrient: 1}, ro)
 		} else {
 			drawTxt(c, th, i18n.Tr("正在计算像素差异热力图…"), st, 13, 400, th.Palette.Ink2, gfx.AlignCenter, gfx.VAlignCenter, false)
 		}

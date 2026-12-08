@@ -76,6 +76,7 @@ func RecycleFile(path string) error {
 			uintptr(unsafe.Pointer(&iidIShellItem)),
 			uintptr(unsafe.Pointer(&item)),
 		)
+		runtime.KeepAlive(wp)
 		if com.HRESULT(r1).Failed() || item == 0 {
 			resCh <- com.HRESULT(r1).Err("SHCreateItemFromParsingName")
 			return
@@ -157,15 +158,30 @@ func WriteFileAtomic(dst string, data []byte, backupToRecycleBin bool) error {
 		return err
 	}
 
+	var bakPath string
 	if backupToRecycleBin {
 		if _, statErr := os.Stat(clean); statErr == nil {
-			// Best-effort move of prior file to Recycle Bin before atomic rename.
-			_ = RecycleFile(clean)
+			// Move prior file to a sibling temp path first so a rename failure never causes data loss.
+			var bakRnd [6]byte
+			_, _ = rand.Read(bakRnd[:])
+			cand := filepath.Join(dir, fmt.Sprintf(".%s.%s.sgbak", filepath.Base(clean), hex.EncodeToString(bakRnd[:])))
+			if rerr := os.Rename(clean, cand); rerr == nil {
+				bakPath = cand
+			}
 		}
 	}
 	if err := os.Rename(tmpPath, clean); err != nil {
 		_ = os.Remove(tmpPath)
+		if bakPath != "" {
+			_ = os.Rename(bakPath, clean)
+		}
 		return err
+	}
+	if bakPath != "" {
+		// Recycle the replaced sibling backup now that clean is safely in place.
+		if err := RecycleFile(bakPath); err != nil {
+			_ = os.Remove(bakPath)
+		}
 	}
 	return nil
 }
@@ -211,6 +227,7 @@ func setDialogFolder(dlgPtr unsafe.Pointer, initialDir string) {
 		uintptr(unsafe.Pointer(&iidIShellItem)),
 		uintptr(unsafe.Pointer(&folderItem)),
 	)
+	runtime.KeepAlive(wp)
 	if !com.HRESULT(r1).Failed() && folderItem != 0 {
 		defer com.Call(unsafe.Add(unsafe.Pointer(nil), folderItem), 2)
 		// IFileDialog::SetFolder (slot 12)
@@ -218,12 +235,17 @@ func setDialogFolder(dlgPtr unsafe.Pointer, initialDir string) {
 	}
 }
 
-// ShowFolderPickerDialog opens the native Vista+ COM IFileOpenDialog configured with FOS_PICKFOLDERS.
-func ShowFolderPickerDialog(hwndOwner uintptr, initialDir, title string) (string, bool, error) {
+func runFileOpenDialog(
+	hwndOwner uintptr,
+	initialDir, title string,
+	extraFlags uint32,
+	filters [][2]string,
+	extract func(dlgPtr unsafe.Pointer) ([]string, error),
+) ([]string, bool, error) {
 	type res struct {
-		path string
-		ok   bool
-		err  error
+		paths []string
+		ok    bool
+		err   error
 	}
 	ch := make(chan res, 1)
 	go func() {
@@ -252,86 +274,13 @@ func ShowFolderPickerDialog(hwndOwner uintptr, initialDir, title string) (string
 
 		var curOpts uint32
 		com.CallHR(dlgPtr, 10, uintptr(unsafe.Pointer(&curOpts))) // GetOptions (slot 10)
-		newOpts := curOpts | fosPickFolders | fosForceFileSystem | fosPathMustExist | fosNoChangeDir
+		newOpts := curOpts | extraFlags
 		com.CallHR(dlgPtr, 9, uintptr(newOpts)) // SetOptions (slot 9)
 
 		if title != "" {
 			if tp, err := windows.UTF16PtrFromString(title); err == nil {
 				com.CallHR(dlgPtr, 17, uintptr(unsafe.Pointer(tp))) // SetTitle (slot 17)
-			}
-		}
-		setDialogFolder(dlgPtr, initialDir)
-
-		// IModalWindow::Show (slot 3)
-		showHR := com.CallHR(dlgPtr, 3, hwndOwner)
-		if showHR == hresultCancelled {
-			ch <- res{ok: false}
-			return
-		}
-		if showHR.Failed() {
-			ch <- res{err: showHR.Err("IFileOpenDialog.Show")}
-			return
-		}
-
-		var item uintptr
-		// IFileDialog::GetResult (slot 20)
-		if ghr := com.CallHR(dlgPtr, 20, uintptr(unsafe.Pointer(&item))); ghr.Failed() || item == 0 {
-			ch <- res{err: ghr.Err("IFileOpenDialog.GetResult")}
-			return
-		}
-		defer com.Call(unsafe.Add(unsafe.Pointer(nil), item), 2)
-
-		p, err := shellItemPath(item)
-		if err != nil {
-			ch <- res{err: err}
-			return
-		}
-		ch <- res{path: p, ok: true}
-	}()
-	out := <-ch
-	return out.path, out.ok, out.err
-}
-
-// ShowOpenMultiFilesDialog opens the native Vista+ COM IFileOpenDialog with multi-file selection.
-func ShowOpenMultiFilesDialog(hwndOwner uintptr, initialDir, title string, filters [][2]string) ([]string, bool, error) {
-	type res struct {
-		paths []string
-		ok    bool
-		err   error
-	}
-	ch := make(chan res, 1)
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-
-		hr, _, _ := winapi.CoInitializeEx.Call(0, 2)
-		if int32(hr) >= 0 {
-			defer winapi.CoUninitialize.Call()
-		}
-
-		var dlg uintptr
-		r1, _, _ := winapi.CoCreateInstance.Call(
-			uintptr(unsafe.Pointer(&clsidFileOpenDialog)),
-			0,
-			1,
-			uintptr(unsafe.Pointer(&iidIFileOpenDialog)),
-			uintptr(unsafe.Pointer(&dlg)),
-		)
-		if com.HRESULT(r1).Failed() || dlg == 0 {
-			ch <- res{err: com.HRESULT(r1).Err("CoCreateInstance(IFileOpenDialog)")}
-			return
-		}
-		dlgPtr := unsafe.Add(unsafe.Pointer(nil), dlg)
-		defer com.Call(dlgPtr, 2)
-
-		var curOpts uint32
-		com.CallHR(dlgPtr, 10, uintptr(unsafe.Pointer(&curOpts)))
-		newOpts := curOpts | fosAllowMultiSelect | fosForceFileSystem | fosFileMustExist | fosNoChangeDir
-		com.CallHR(dlgPtr, 9, uintptr(newOpts))
-
-		if title != "" {
-			if tp, err := windows.UTF16PtrFromString(title); err == nil {
-				com.CallHR(dlgPtr, 17, uintptr(unsafe.Pointer(tp)))
+				runtime.KeepAlive(tp)
 			}
 		}
 		if len(filters) > 0 {
@@ -354,6 +303,7 @@ func ShowOpenMultiFilesDialog(hwndOwner uintptr, initialDir, title string, filte
 		}
 		setDialogFolder(dlgPtr, initialDir)
 
+		// IModalWindow::Show (slot 3)
 		showHR := com.CallHR(dlgPtr, 3, hwndOwner)
 		if showHR == hresultCancelled {
 			ch <- res{ok: false}
@@ -364,11 +314,47 @@ func ShowOpenMultiFilesDialog(hwndOwner uintptr, initialDir, title string, filte
 			return
 		}
 
+		paths, err := extract(dlgPtr)
+		if err != nil {
+			ch <- res{err: err}
+			return
+		}
+		ch <- res{paths: paths, ok: len(paths) > 0}
+	}()
+	out := <-ch
+	return out.paths, out.ok, out.err
+}
+
+// ShowFolderPickerDialog opens the native Vista+ COM IFileOpenDialog configured with FOS_PICKFOLDERS.
+func ShowFolderPickerDialog(hwndOwner uintptr, initialDir, title string) (string, bool, error) {
+	flags := uint32(fosPickFolders | fosForceFileSystem | fosPathMustExist | fosNoChangeDir)
+	paths, ok, err := runFileOpenDialog(hwndOwner, initialDir, title, flags, nil, func(dlgPtr unsafe.Pointer) ([]string, error) {
+		var item uintptr
+		// IFileDialog::GetResult (slot 20)
+		if ghr := com.CallHR(dlgPtr, 20, uintptr(unsafe.Pointer(&item))); ghr.Failed() || item == 0 {
+			return nil, ghr.Err("IFileOpenDialog.GetResult")
+		}
+		defer com.Call(unsafe.Add(unsafe.Pointer(nil), item), 2)
+		p, perr := shellItemPath(item)
+		if perr != nil {
+			return nil, perr
+		}
+		return []string{p}, nil
+	})
+	if !ok || err != nil || len(paths) == 0 {
+		return "", false, err
+	}
+	return paths[0], true, nil
+}
+
+// ShowOpenMultiFilesDialog opens the native Vista+ COM IFileOpenDialog with multi-file selection.
+func ShowOpenMultiFilesDialog(hwndOwner uintptr, initialDir, title string, filters [][2]string) ([]string, bool, error) {
+	flags := uint32(fosAllowMultiSelect | fosForceFileSystem | fosFileMustExist | fosNoChangeDir)
+	return runFileOpenDialog(hwndOwner, initialDir, title, flags, filters, func(dlgPtr unsafe.Pointer) ([]string, error) {
 		var arr uintptr
 		// IFileOpenDialog::GetResults (slot 27)
 		if ghr := com.CallHR(dlgPtr, 27, uintptr(unsafe.Pointer(&arr))); ghr.Failed() || arr == 0 {
-			ch <- res{err: ghr.Err("IFileOpenDialog.GetResults")}
-			return
+			return nil, ghr.Err("IFileOpenDialog.GetResults")
 		}
 		arrPtr := unsafe.Add(unsafe.Pointer(nil), arr)
 		defer com.Call(arrPtr, 2)
@@ -376,8 +362,7 @@ func ShowOpenMultiFilesDialog(hwndOwner uintptr, initialDir, title string, filte
 		var count uint32
 		// IShellItemArray::GetCount (slot 7)
 		if chr := com.CallHR(arrPtr, 7, uintptr(unsafe.Pointer(&count))); chr.Failed() {
-			ch <- res{err: chr.Err("IShellItemArray.GetCount")}
-			return
+			return nil, chr.Err("IShellItemArray.GetCount")
 		}
 		paths := make([]string, 0, count)
 		for i := uint32(0); i < count; i++ {
@@ -391,8 +376,6 @@ func ShowOpenMultiFilesDialog(hwndOwner uintptr, initialDir, title string, filte
 				}
 			}
 		}
-		ch <- res{paths: paths, ok: len(paths) > 0}
-	}()
-	out := <-ch
-	return out.paths, out.ok, out.err
+		return paths, nil
+	})
 }
