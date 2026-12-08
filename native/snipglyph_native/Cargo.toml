@@ -44,7 +44,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
@@ -54,14 +54,23 @@ panic = "unwind"
 [profile.release.package.vello_cpu]
 opt-level = 3
 
+[profile.release.package.anyrender_vello_cpu]
+opt-level = 3
+
 [profile.release.package.resvg]
 opt-level = 3
 
 [profile.release.package.tiny-skia]
 opt-level = 3
 
-[profile.release.package.rxing]
+[profile.release.package.tiny-skia-path]
 opt-level = 3
 
 [profile.release.package.image-webp]
+opt-level = 3
+
+[profile.release.package.gif]
+opt-level = 3
+
+[profile.release.package.png]
 opt-level = 3

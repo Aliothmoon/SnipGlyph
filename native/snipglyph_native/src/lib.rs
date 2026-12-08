@@ -4,17 +4,67 @@ mod html;
 mod math;
 mod svg;
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
+use std::sync::Once;
 
 pub const SG_OK: i32 = 0;
 pub const SG_ERR_INVALID_ARG: i32 = -1;
 pub const SG_ERR_FAILED: i32 = -2;
 pub const SG_ERR_PANIC: i32 = -99;
 
+static PANIC_HOOK_ONCE: Once = Once::new();
+
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+    static LAST_PANIC_DETAIL: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Installs a non-stderr panic hook (safe in `-H=windowsgui` processes where stderr is closed)
+/// that records exact file:line:column and panic payload into thread-local storage.
+pub(crate) fn install_panic_hook() {
+    PANIC_HOOK_ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "unknown".to_string());
+            let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unknown panic payload".to_string()
+            };
+            let formatted = format!("rust panic at {loc}: {payload}");
+            LAST_PANIC_DETAIL.with(|slot| {
+                *slot.borrow_mut() = formatted;
+            });
+        }));
+    });
+}
+
+pub(crate) fn clear_panic_detail() {
+    LAST_PANIC_DETAIL.with(|slot| slot.borrow_mut().clear());
+}
+
+pub(crate) fn take_panic_message(payload: &(dyn Any + Send)) -> String {
+    let from_hook = LAST_PANIC_DETAIL.with(|slot| {
+        let mut b = slot.borrow_mut();
+        std::mem::take(&mut *b)
+    });
+    if !from_hook.is_empty() {
+        return from_hook;
+    }
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        format!("rust panic: {s}")
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        format!("rust panic: {s}")
+    } else {
+        "rust panic: unknown payload".to_string()
+    }
 }
 
 fn set_last_error(msg: String) {
@@ -25,6 +75,7 @@ fn set_last_error(msg: String) {
 
 fn clear_last_error() {
     LAST_ERROR.with(|slot| slot.borrow_mut().clear());
+    clear_panic_detail();
 }
 
 /// Allocates a boxed byte slice and hands ownership to the caller (released via `sg_free`).
@@ -66,6 +117,7 @@ unsafe fn read_bytes<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], String>
 }
 
 fn run_ffi<F: FnOnce() -> Result<(), String>>(f: F) -> i32 {
+    install_panic_hook();
     clear_last_error();
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => SG_OK,
@@ -74,14 +126,7 @@ fn run_ffi<F: FnOnce() -> Result<(), String>>(f: F) -> i32 {
             SG_ERR_FAILED
         }
         Err(payload) => {
-            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
-                format!("rust panic: {s}")
-            } else if let Some(s) = payload.downcast_ref::<String>() {
-                format!("rust panic: {s}")
-            } else {
-                "rust panic: unknown payload".to_string()
-            };
-            set_last_error(msg);
+            set_last_error(take_panic_message(payload.as_ref()));
             SG_ERR_PANIC
         }
     }

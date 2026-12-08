@@ -87,7 +87,26 @@ static HTML_WORKER: LazyLock<mpsc::Sender<HtmlCmd>> = LazyLock::new(|| {
     tx
 });
 
+fn run_session_op<T>(
+    sessions: &mut HashMap<u64, HtmlSession>,
+    handle: Option<u64>,
+    f: impl FnOnce(&mut HashMap<u64, HtmlSession>) -> Result<T, String>,
+) -> Result<T, String> {
+    crate::clear_panic_detail();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(sessions))) {
+        Ok(res) => res,
+        Err(payload) => {
+            if let Some(h) = handle {
+                // Evict potentially inconsistent DOM session so subsequent documents remain clean.
+                sessions.remove(&h);
+            }
+            Err(crate::take_panic_message(payload.as_ref()))
+        }
+    }
+}
+
 fn worker_loop(rx: mpsc::Receiver<HtmlCmd>) {
+    crate::install_panic_hook();
     let mut sessions: HashMap<u64, HtmlSession> = HashMap::new();
     while let Ok(cmd) = rx.recv() {
         match cmd {
@@ -99,19 +118,24 @@ fn worker_loop(rx: mpsc::Receiver<HtmlCmd>) {
                 dark_mode,
                 reply,
             } => {
-                let res = create_local(
-                    &mut sessions,
-                    &content,
-                    is_markdown,
-                    max_width_px,
-                    dpi_scale_x100,
-                    dark_mode,
-                );
+                let res = run_session_op(&mut sessions, None, |s| {
+                    create_local(
+                        s,
+                        &content,
+                        is_markdown,
+                        max_width_px,
+                        dpi_scale_x100,
+                        dark_mode,
+                    )
+                });
                 let _ = reply.send(res);
             }
             HtmlCmd::Destroy { handle, reply } => {
-                sessions.remove(&handle);
-                let _ = reply.send(Ok(()));
+                let res = run_session_op(&mut sessions, Some(handle), |s| {
+                    s.remove(&handle);
+                    Ok(())
+                });
+                let _ = reply.send(res);
             }
             HtmlCmd::Measure {
                 handle,
@@ -119,7 +143,9 @@ fn worker_loop(rx: mpsc::Receiver<HtmlCmd>) {
                 dpi_scale_x100,
                 reply,
             } => {
-                let res = measure_local(&mut sessions, handle, max_width_px, dpi_scale_x100);
+                let res = run_session_op(&mut sessions, Some(handle), |s| {
+                    measure_local(s, handle, max_width_px, dpi_scale_x100)
+                });
                 let _ = reply.send(res);
             }
             HtmlCmd::RenderBgra {
@@ -129,7 +155,9 @@ fn worker_loop(rx: mpsc::Receiver<HtmlCmd>) {
                 scroll_y_px,
                 reply,
             } => {
-                let res = render_bgra_local(&mut sessions, handle, width_px, height_px, scroll_y_px);
+                let res = run_session_op(&mut sessions, Some(handle), |s| {
+                    render_bgra_local(s, handle, width_px, height_px, scroll_y_px)
+                });
                 let _ = reply.send(res);
             }
             HtmlCmd::Pointer {
@@ -141,29 +169,25 @@ fn worker_loop(rx: mpsc::Receiver<HtmlCmd>) {
                 mods_mask,
                 reply,
             } => {
-                let res = pointer_local(
-                    &mut sessions,
-                    handle,
-                    kind,
-                    x_px,
-                    y_px,
-                    buttons_mask,
-                    mods_mask,
-                );
+                let res = run_session_op(&mut sessions, Some(handle), |s| {
+                    pointer_local(s, handle, kind, x_px, y_px, buttons_mask, mods_mask)
+                });
                 let _ = reply.send(res);
             }
             HtmlCmd::GetSelectedText { handle, reply } => {
-                let res = sessions
-                    .get(&handle)
-                    .map(|s| s.doc.get_selected_text().unwrap_or_default())
-                    .ok_or_else(|| "invalid html handle".to_string());
+                let res = run_session_op(&mut sessions, Some(handle), |s| {
+                    s.get(&handle)
+                        .map(|sess| sess.doc.get_selected_text().unwrap_or_default())
+                        .ok_or_else(|| "invalid html handle".to_string())
+                });
                 let _ = reply.send(res);
             }
             HtmlCmd::GetPlainText { handle, reply } => {
-                let res = sessions
-                    .get(&handle)
-                    .map(|s| s.plain_text.clone())
-                    .ok_or_else(|| "invalid html handle".to_string());
+                let res = run_session_op(&mut sessions, Some(handle), |s| {
+                    s.get(&handle)
+                        .map(|sess| sess.plain_text.clone())
+                        .ok_or_else(|| "invalid html handle".to_string())
+                });
                 let _ = reply.send(res);
             }
         }

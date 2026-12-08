@@ -2,7 +2,12 @@ package native
 
 import (
 	"bytes"
+	"image"
+	"image/draw"
+	"image/gif"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -153,5 +158,153 @@ func TestSVGAndCodecsFFI(t *testing.T) {
 	}
 	if len(hits) != 0 {
 		t.Fatalf("expected 0 hits on plain circle, got %d", len(hits))
+	}
+}
+
+func TestConcurrentFFIThreadLocalErrors(t *testing.T) {
+	requireNative(t)
+
+	const workers = 16
+	const iters = 40
+	errCh := make(chan string, workers)
+	var wg sync.WaitGroup
+
+	for g := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range iters {
+				runtime.Gosched()
+				switch (id + i) % 3 {
+				case 0:
+					_, err := NewGIFEncoder(0, 0, 0)
+					if err == nil || !strings.Contains(err.Error(), "invalid gif dimensions") {
+						errCh <- "gif_begin error mismatch: " + fmtErr(err)
+						return
+					}
+				case 1:
+					_, err := SVGToBGRA([]byte("<<<not valid svg>>>"), 32, 32, 1.0)
+					if err == nil || !strings.Contains(err.Error(), "svg") {
+						errCh <- "svg_to_bgra error mismatch: " + fmtErr(err)
+						return
+					}
+				case 2:
+					_, err := ConvertMath(`x^2`, MathFormat(999), false)
+					if err == nil || strings.Contains(err.Error(), "code=") {
+						errCh <- "math_convert lost thread-local error: " + fmtErr(err)
+						return
+					}
+				}
+			}
+		}(g)
+	}
+
+	wg.Wait()
+	close(errCh)
+	for msg := range errCh {
+		t.Fatal(msg)
+	}
+}
+
+func fmtErr(err error) string {
+	if err == nil {
+		return "<nil>"
+	}
+	return err.Error()
+}
+
+func TestGIFDeltaAndDuplicateFrameCompression(t *testing.T) {
+	requireNative(t)
+
+	const w, h = 96, 96
+	makeBase := func() []byte {
+		buf := make([]byte, w*h*4)
+		for y := range h {
+			for x := range w {
+				i := (y*w + x) * 4
+				buf[i] = byte((x * 255) / w)   // B
+				buf[i+1] = byte((y * 255) / h) // G
+				buf[i+2] = byte((x + y) & 0xFF)
+				buf[i+3] = 255
+			}
+		}
+		return buf
+	}
+	paintBox := func(buf []byte, bx, by, bw, bh int, b, g, r byte) {
+		for y := by; y < by+bh && y < h; y++ {
+			for x := bx; x < bx+bw && x < w; x++ {
+				i := (y*w + x) * 4
+				buf[i] = b
+				buf[i+1] = g
+				buf[i+2] = r
+				buf[i+3] = 255
+			}
+		}
+	}
+
+	enc, err := NewGIFEncoder(w, h, 0)
+	if err != nil {
+		t.Fatalf("NewGIFEncoder: %v", err)
+	}
+
+	// 4 identical keyframes -> merged into 1 frame with delay 20.
+	base := makeBase()
+	for range 4 {
+		if err := enc.AddFrameBGRA(base, 5, 10); err != nil {
+			t.Fatalf("AddFrameBGRA base: %v", err)
+		}
+	}
+
+	// 4 frames with a moving badge containing both bright accent and pure black (tests >256-color transparency guard).
+	f1 := append([]byte(nil), base...)
+	paintBox(f1, 16, 16, 20, 20, 247, 133, 4)
+	paintBox(f1, 20, 20, 8, 8, 0, 0, 0)
+	for range 4 {
+		if err := enc.AddFrameBGRA(f1, 5, 10); err != nil {
+			t.Fatalf("AddFrameBGRA f1: %v", err)
+		}
+	}
+
+	// 4 frames with badge moved to bottom-right.
+	f2 := append([]byte(nil), base...)
+	paintBox(f2, 56, 56, 20, 20, 40, 220, 60)
+	for range 4 {
+		if err := enc.AddFrameBGRA(f2, 5, 10); err != nil {
+			t.Fatalf("AddFrameBGRA f2: %v", err)
+		}
+	}
+
+	gifBytes, err := enc.Finish()
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	decoded, err := gif.DecodeAll(bytes.NewReader(gifBytes))
+	if err != nil {
+		t.Fatalf("gif.DecodeAll: %v", err)
+	}
+	if len(decoded.Image) != 3 {
+		t.Fatalf("expected 3 merged delta frames, got %d", len(decoded.Image))
+	}
+	totalDelay := 0
+	for _, d := range decoded.Delay {
+		totalDelay += d
+	}
+	if totalDelay != 60 {
+		t.Fatalf("expected total delay 60cs, got %d", totalDelay)
+	}
+	// Sub-frames 1 and 2 must use cropped dirty bounding boxes smaller than full 96x96.
+	if b := decoded.Image[1].Bounds(); b.Dx() != 20 || b.Dy() != 20 {
+		t.Fatalf("expected frame 1 dirty rect 20x20, got %v", b)
+	}
+
+	// Composite frames 0..1 and verify opaque black inner square (22,22) was NOT turned transparent!
+	canvas := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for idx := 0; idx <= 1; idx++ {
+		draw.Draw(canvas, decoded.Image[idx].Bounds(), decoded.Image[idx], decoded.Image[idx].Bounds().Min, draw.Over)
+	}
+	px := canvas.NRGBAAt(22, 22)
+	if px.R > 20 || px.G > 20 || px.B > 20 {
+		t.Fatalf("opaque black square corrupted by transparency collision: got %+v", px)
 	}
 }

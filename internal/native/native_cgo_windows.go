@@ -135,6 +135,21 @@ func errFrom(op string, code C.int32_t) error {
 	return fmt.Errorf("native %s: %s", op, msg)
 }
 
+// callFFI pins the calling goroutine to its OS thread across the Rust FFI invocation
+// and any subsequent sg_last_error lookup so thread-local error messages are never
+// lost or mixed across OS thread migrations. Nested LockOSThread calls are reference-
+// counted by the Go runtime, preserving any outer UI-thread lock.
+func callFFI(op string, fn func() C.int32_t) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	r := fn()
+	if r != 0 {
+		return errFrom(op, r)
+	}
+	return nil
+}
+
 func cSlicePtrLen(b []byte) (*C.uint8_t, C.size_t) {
 	if len(b) == 0 {
 		return nil, 0
@@ -177,17 +192,20 @@ func MathToSVG(latex string, displayMode bool, fontSizePx uint32, colorRGBA uint
 	p, n := cStrPtrLen(latex)
 	var outPtr *C.uint8_t
 	var outLen C.size_t
-	r := C.sg_math_to_svg(
-		p, n,
-		cBoolU32(displayMode),
-		C.uint32_t(fontSizePx),
-		C.uint32_t(colorRGBA),
-		&outPtr,
-		&outLen,
-	)
-	runtime.KeepAlive(latex)
-	if r != 0 {
-		return "", errFrom("math_to_svg", r)
+	err := callFFI("math_to_svg", func() C.int32_t {
+		r := C.sg_math_to_svg(
+			p, n,
+			cBoolU32(displayMode),
+			C.uint32_t(fontSizePx),
+			C.uint32_t(colorRGBA),
+			&outPtr,
+			&outLen,
+		)
+		runtime.KeepAlive(latex)
+		return r
+	})
+	if err != nil {
+		return "", err
 	}
 	return string(takeBytes(outPtr, outLen)), nil
 }
@@ -205,20 +223,23 @@ func MathToBGRA(latex string, displayMode bool, fontSizePx uint32, dpiScale floa
 	if scaleX100 == 0 {
 		scaleX100 = 100
 	}
-	r := C.sg_math_to_bgra(
-		p, n,
-		cBoolU32(displayMode),
-		C.uint32_t(fontSizePx),
-		C.uint32_t(scaleX100),
-		C.uint32_t(colorRGBA),
-		&outW,
-		&outH,
-		&outPtr,
-		&outLen,
-	)
-	runtime.KeepAlive(latex)
-	if r != 0 {
-		return BGRAImage{}, errFrom("math_to_bgra", r)
+	err := callFFI("math_to_bgra", func() C.int32_t {
+		r := C.sg_math_to_bgra(
+			p, n,
+			cBoolU32(displayMode),
+			C.uint32_t(fontSizePx),
+			C.uint32_t(scaleX100),
+			C.uint32_t(colorRGBA),
+			&outW,
+			&outH,
+			&outPtr,
+			&outLen,
+		)
+		runtime.KeepAlive(latex)
+		return r
+	})
+	if err != nil {
+		return BGRAImage{}, err
 	}
 	return BGRAImage{
 		Width:  int(outW),
@@ -235,16 +256,19 @@ func ConvertMath(latex string, target MathFormat, displayMode bool) (string, err
 	p, n := cStrPtrLen(latex)
 	var outPtr *C.uint8_t
 	var outLen C.size_t
-	r := C.sg_math_convert(
-		p, n,
-		C.uint32_t(target),
-		cBoolU32(displayMode),
-		&outPtr,
-		&outLen,
-	)
-	runtime.KeepAlive(latex)
-	if r != 0 {
-		return "", errFrom("math_convert", r)
+	err := callFFI("math_convert", func() C.int32_t {
+		r := C.sg_math_convert(
+			p, n,
+			C.uint32_t(target),
+			cBoolU32(displayMode),
+			&outPtr,
+			&outLen,
+		)
+		runtime.KeepAlive(latex)
+		return r
+	})
+	if err != nil {
+		return "", err
 	}
 	return string(takeBytes(outPtr, outLen)), nil
 }
@@ -259,16 +283,19 @@ func MarkdownToHTML(md string, renderMathSVG, darkMode bool) (string, error) {
 	p, n := cStrPtrLen(md)
 	var outPtr *C.uint8_t
 	var outLen C.size_t
-	r := C.sg_markdown_to_html(
-		p, n,
-		cBoolU32(renderMathSVG),
-		cBoolU32(darkMode),
-		&outPtr,
-		&outLen,
-	)
-	runtime.KeepAlive(md)
-	if r != 0 {
-		return "", errFrom("markdown_to_html", r)
+	err := callFFI("markdown_to_html", func() C.int32_t {
+		r := C.sg_markdown_to_html(
+			p, n,
+			cBoolU32(renderMathSVG),
+			cBoolU32(darkMode),
+			&outPtr,
+			&outLen,
+		)
+		runtime.KeepAlive(md)
+		return r
+	})
+	if err != nil {
+		return "", err
 	}
 	return string(takeBytes(outPtr, outLen)), nil
 }
@@ -289,17 +316,20 @@ func NewHTMLSession(content string, isMarkdown bool, maxWidthPx uint32, dpiScale
 		scaleX100 = 100
 	}
 	var handle C.uint64_t
-	r := C.sg_html_create(
-		p, n,
-		cBoolU32(isMarkdown),
-		C.uint32_t(maxWidthPx),
-		C.uint32_t(scaleX100),
-		cBoolU32(darkMode),
-		&handle,
-	)
-	runtime.KeepAlive(content)
-	if r != 0 {
-		return nil, errFrom("html_create", r)
+	err := callFFI("html_create", func() C.int32_t {
+		r := C.sg_html_create(
+			p, n,
+			cBoolU32(isMarkdown),
+			C.uint32_t(maxWidthPx),
+			C.uint32_t(scaleX100),
+			cBoolU32(darkMode),
+			&handle,
+		)
+		runtime.KeepAlive(content)
+		return r
+	})
+	if err != nil {
+		return nil, err
 	}
 	return &HTMLSession{handle: uint64(handle)}, nil
 }
@@ -311,11 +341,9 @@ func (s *HTMLSession) Close() error {
 	}
 	h := s.handle
 	s.handle = 0
-	r := C.sg_html_destroy(C.uint64_t(h))
-	if r != 0 {
-		return errFrom("html_destroy", r)
-	}
-	return nil
+	return callFFI("html_destroy", func() C.int32_t {
+		return C.sg_html_destroy(C.uint64_t(h))
+	})
 }
 
 // Measure computes the document's laid-out physical pixel dimensions for maxWidthPx.
@@ -328,15 +356,17 @@ func (s *HTMLSession) Measure(maxWidthPx uint32, dpiScale float32) (widthPx, hei
 		scaleX100 = 100
 	}
 	var w, h C.uint32_t
-	r := C.sg_html_measure(
-		C.uint64_t(s.handle),
-		C.uint32_t(maxWidthPx),
-		C.uint32_t(scaleX100),
-		&w,
-		&h,
-	)
-	if r != 0 {
-		return 0, 0, errFrom("html_measure", r)
+	hnd := s.handle
+	if err := callFFI("html_measure", func() C.int32_t {
+		return C.sg_html_measure(
+			C.uint64_t(hnd),
+			C.uint32_t(maxWidthPx),
+			C.uint32_t(scaleX100),
+			&w,
+			&h,
+		)
+	}); err != nil {
+		return 0, 0, err
 	}
 	return int(w), int(h), nil
 }
@@ -349,18 +379,20 @@ func (s *HTMLSession) RenderBGRA(widthPx, heightPx uint32, scrollYPx int32) (BGR
 	var outW, outH C.uint32_t
 	var outPtr *C.uint8_t
 	var outLen C.size_t
-	r := C.sg_html_render_bgra(
-		C.uint64_t(s.handle),
-		C.uint32_t(widthPx),
-		C.uint32_t(heightPx),
-		C.int32_t(scrollYPx),
-		&outW,
-		&outH,
-		&outPtr,
-		&outLen,
-	)
-	if r != 0 {
-		return BGRAImage{}, errFrom("html_render_bgra", r)
+	hnd := s.handle
+	if err := callFFI("html_render_bgra", func() C.int32_t {
+		return C.sg_html_render_bgra(
+			C.uint64_t(hnd),
+			C.uint32_t(widthPx),
+			C.uint32_t(heightPx),
+			C.int32_t(scrollYPx),
+			&outW,
+			&outH,
+			&outPtr,
+			&outLen,
+		)
+	}); err != nil {
+		return BGRAImage{}, err
 	}
 	return BGRAImage{
 		Width:  int(outW),
@@ -374,18 +406,17 @@ func (s *HTMLSession) Pointer(kind PointerKind, xPx, yPx int32, buttonsMask, mod
 	if s == nil || s.handle == 0 {
 		return errors.New("closed html session")
 	}
-	r := C.sg_html_pointer(
-		C.uint64_t(s.handle),
-		C.uint32_t(kind),
-		C.int32_t(xPx),
-		C.int32_t(yPx),
-		C.uint32_t(buttonsMask),
-		C.uint32_t(modsMask),
-	)
-	if r != 0 {
-		return errFrom("html_pointer", r)
-	}
-	return nil
+	hnd := s.handle
+	return callFFI("html_pointer", func() C.int32_t {
+		return C.sg_html_pointer(
+			C.uint64_t(hnd),
+			C.uint32_t(kind),
+			C.int32_t(xPx),
+			C.int32_t(yPx),
+			C.uint32_t(buttonsMask),
+			C.uint32_t(modsMask),
+		)
+	})
 }
 
 // SelectedText returns the currently selected text in the Blitz DOM.
@@ -395,9 +426,11 @@ func (s *HTMLSession) SelectedText() (string, error) {
 	}
 	var outPtr *C.uint8_t
 	var outLen C.size_t
-	r := C.sg_html_get_selected_text(C.uint64_t(s.handle), &outPtr, &outLen)
-	if r != 0 {
-		return "", errFrom("html_get_selected_text", r)
+	hnd := s.handle
+	if err := callFFI("html_get_selected_text", func() C.int32_t {
+		return C.sg_html_get_selected_text(C.uint64_t(hnd), &outPtr, &outLen)
+	}); err != nil {
+		return "", err
 	}
 	return string(takeBytes(outPtr, outLen)), nil
 }
@@ -409,9 +442,11 @@ func (s *HTMLSession) PlainText() (string, error) {
 	}
 	var outPtr *C.uint8_t
 	var outLen C.size_t
-	r := C.sg_html_get_plain_text(C.uint64_t(s.handle), &outPtr, &outLen)
-	if r != 0 {
-		return "", errFrom("html_get_plain_text", r)
+	hnd := s.handle
+	if err := callFFI("html_get_plain_text", func() C.int32_t {
+		return C.sg_html_get_plain_text(C.uint64_t(hnd), &outPtr, &outLen)
+	}); err != nil {
+		return "", err
 	}
 	return string(takeBytes(outPtr, outLen)), nil
 }
@@ -431,19 +466,22 @@ func SVGToBGRA(svg []byte, targetW, targetH uint32, scale float32) (BGRAImage, e
 	var outW, outH C.uint32_t
 	var outPtr *C.uint8_t
 	var outLen C.size_t
-	r := C.sg_svg_to_bgra(
-		p, n,
-		C.uint32_t(targetW),
-		C.uint32_t(targetH),
-		C.uint32_t(scaleX100),
-		&outW,
-		&outH,
-		&outPtr,
-		&outLen,
-	)
-	runtime.KeepAlive(svg)
-	if r != 0 {
-		return BGRAImage{}, errFrom("svg_to_bgra", r)
+	err := callFFI("svg_to_bgra", func() C.int32_t {
+		r := C.sg_svg_to_bgra(
+			p, n,
+			C.uint32_t(targetW),
+			C.uint32_t(targetH),
+			C.uint32_t(scaleX100),
+			&outW,
+			&outH,
+			&outPtr,
+			&outLen,
+		)
+		runtime.KeepAlive(svg)
+		return r
+	})
+	if err != nil {
+		return BGRAImage{}, err
 	}
 	return BGRAImage{
 		Width:  int(outW),
@@ -465,17 +503,20 @@ func DecodeBarcodesBGRA(bgra []byte, width, height int, qrOnly bool) ([]BarcodeH
 	p, _ := cSlicePtrLen(bgra)
 	var outPtr *C.uint8_t
 	var outLen C.size_t
-	r := C.sg_barcode_decode_bgra(
-		p,
-		C.uint32_t(width),
-		C.uint32_t(height),
-		cBoolU32(qrOnly),
-		&outPtr,
-		&outLen,
-	)
-	runtime.KeepAlive(bgra)
-	if r != 0 {
-		return nil, errFrom("barcode_decode_bgra", r)
+	err := callFFI("barcode_decode_bgra", func() C.int32_t {
+		r := C.sg_barcode_decode_bgra(
+			p,
+			C.uint32_t(width),
+			C.uint32_t(height),
+			cBoolU32(qrOnly),
+			&outPtr,
+			&outLen,
+		)
+		runtime.KeepAlive(bgra)
+		return r
+	})
+	if err != nil {
+		return nil, err
 	}
 	raw := takeBytes(outPtr, outLen)
 	var hits []BarcodeHit
@@ -505,19 +546,22 @@ func EncodeWebPBGRA(bgra []byte, width, height int, quality int, exif []byte) ([
 	}
 	var outPtr *C.uint8_t
 	var outLen C.size_t
-	r := C.sg_encode_webp_bgra(
-		p,
-		C.uint32_t(width),
-		C.uint32_t(height),
-		C.uint32_t(quality),
-		ep, en,
-		&outPtr,
-		&outLen,
-	)
-	runtime.KeepAlive(bgra)
-	runtime.KeepAlive(exif)
-	if r != 0 {
-		return nil, errFrom("encode_webp_bgra", r)
+	err := callFFI("encode_webp_bgra", func() C.int32_t {
+		r := C.sg_encode_webp_bgra(
+			p,
+			C.uint32_t(width),
+			C.uint32_t(height),
+			C.uint32_t(quality),
+			ep, en,
+			&outPtr,
+			&outLen,
+		)
+		runtime.KeepAlive(bgra)
+		runtime.KeepAlive(exif)
+		return r
+	})
+	if err != nil {
+		return nil, err
 	}
 	return takeBytes(outPtr, outLen), nil
 }
@@ -533,14 +577,15 @@ func NewGIFEncoder(width, height int, repeatCount uint32) (*GIFEncoder, error) {
 		return nil, err
 	}
 	var handle C.uint64_t
-	r := C.sg_gif_begin(
-		C.uint32_t(width),
-		C.uint32_t(height),
-		C.uint32_t(repeatCount),
-		&handle,
-	)
-	if r != 0 {
-		return nil, errFrom("gif_begin", r)
+	if err := callFFI("gif_begin", func() C.int32_t {
+		return C.sg_gif_begin(
+			C.uint32_t(width),
+			C.uint32_t(height),
+			C.uint32_t(repeatCount),
+			&handle,
+		)
+	}); err != nil {
+		return nil, err
 	}
 	return &GIFEncoder{handle: uint64(handle)}, nil
 }
@@ -551,17 +596,17 @@ func (g *GIFEncoder) AddFrameBGRA(bgra []byte, delayCS, speed uint32) error {
 		return errors.New("closed gif encoder")
 	}
 	p, n := cSlicePtrLen(bgra)
-	r := C.sg_gif_add_frame_bgra(
-		C.uint64_t(g.handle),
-		p, n,
-		C.uint32_t(delayCS),
-		C.uint32_t(speed),
-	)
-	runtime.KeepAlive(bgra)
-	if r != 0 {
-		return errFrom("gif_add_frame_bgra", r)
-	}
-	return nil
+	hnd := g.handle
+	return callFFI("gif_add_frame_bgra", func() C.int32_t {
+		r := C.sg_gif_add_frame_bgra(
+			C.uint64_t(hnd),
+			p, n,
+			C.uint32_t(delayCS),
+			C.uint32_t(speed),
+		)
+		runtime.KeepAlive(bgra)
+		return r
+	})
 }
 
 // Finish flushes and returns the complete GIF file bytes.
@@ -573,9 +618,10 @@ func (g *GIFEncoder) Finish() ([]byte, error) {
 	g.handle = 0
 	var outPtr *C.uint8_t
 	var outLen C.size_t
-	r := C.sg_gif_finish(C.uint64_t(h), &outPtr, &outLen)
-	if r != 0 {
-		return nil, errFrom("gif_finish", r)
+	if err := callFFI("gif_finish", func() C.int32_t {
+		return C.sg_gif_finish(C.uint64_t(h), &outPtr, &outLen)
+	}); err != nil {
+		return nil, err
 	}
 	return takeBytes(outPtr, outLen), nil
 }
