@@ -4,7 +4,7 @@
 
 # SnipGlyph
 
-**A lightweight, pure-Go Windows tray utility for offline OCR, translation, and clipboard history.**
+**A fast, single-executable Windows 10/11 GPU tray suite for capture, annotation, pinning, scrolling screenshots, screen recording, image stitching, offline OCR, AI translation, clipboard history, and minimize-to-tray.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Aliothmoon/SnipGlyph/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Aliothmoon/SnipGlyph/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Aliothmoon/SnipGlyph?style=flat-square&color=2563eb)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
@@ -19,23 +19,32 @@
 
 ## Highlights
 
-- **Single binary, zero runtime bloat** — Pure Go (`CGO_ENABLED=0`), native Win32/Walk UI, stays quiet in the system tray.
-- **Offline OneOCR in an isolated worker** — Runs OCR in a child process that unloads after 10 minutes idle, keeping tray memory tiny and crashes isolated.
-- **Instant clipboard history** — SQLite-backed with full-text search, custom tabs, pinning, inline editing, images, and file paths; ignores private entries from password managers.
-- **Bilingual & portable** — Automatically follows your Windows UI language (`English` / `简体中文`) with live switching in Settings, and supports full portable mode.
+- **Single binary, GPU Fluent UI, zero external runtime DLLs** — Go 1.27+ statically linked with a Rust native core (`libsnipglyph_native.a`), custom **Direct3D 11 / DirectComposition / Direct2D / DirectWrite** Mica & Acrylic UI, and **AVX2 / SSSE3 SIMD** pixel pipelines.
+- **All-in-one visual capture suite** — Interactive capture with smart window snapping, rich vector/raster annotations, floating pin windows (image, animated GIF, text, HTML, live DWM PiP), vertical & horizontal scrolling screenshots, MP4/GIF/WebP screen recorder, and multi-image stitch workbench.
+- **Offline OneOCR + AI recognition & streaming translation** — Isolated OneOCR child worker (auto-unloads after idle), table / formula (LaTeX, Typst, MathML, OMML) / BBox inspection, plus **OpenAI-compatible LLM (SSE streaming & local Ollama/LM Studio)**, **Baidu**, and **Youdao** translation with per-engine proxy routing.
+- **Searchable clipboard history with screenshot OCR indexing** — Vertically partitioned SQLite + FTS5 store (20,000 configurable cap), first-screen lazy paging, background OneOCR indexing so you can search screenshots by text inside them, type/link/source-app/cross-tab filters, animated GIF playback, and Markdown/JSON export.
+- **Minimize any window to tray (Traymond-style)** — Hide any window to the system tray with `Win+Shift+Z`, restore on single click, and preview live background content via DWM inside the workspace.
+- **Bilingual & portable** — Follows Windows UI language (`English` / `简体中文`) with live switching in Settings, plus zero-AppData portable mode and hardened single-user named-pipe IPC scripting.
 
 ## Features & Default Hotkeys
 
 | Feature | Description | Default Hotkey |
 |---|---|---|
-| **Screenshot OCR** | Capture a region or window, edit text, copy, or translate | `Win+Alt+Shift+C` |
+| **Interactive Capture** | Capture region or window with smart snapping, effects, annotations, longshot, and quick recording | `Ctrl+F1` |
+| **Custom Capture** | Capture with saved preset geometry and actions | `Alt+1` |
+| **Capture & Copy** | Capture directly to clipboard | `Ctrl+Alt+1` |
+| **Pin Clipboard** | Pin clipboard image, animated GIF, text, or HTML onto the desktop | `F3` |
+| **Restore Closed Pin** | Reopen the most recently closed pin window | `Ctrl+3` |
+| **Switch Pin Group** | Cycle between pin window groups | `Ctrl+` `` ` `` |
+| **Clipboard History** | Searchable tabbed panel with OCR image search, filters, GIF playback, and export | `Alt+V` |
+| **Minimize Window to Tray** | Minimize active window to the system tray with live DWM preview | `Win+Shift+Z` |
+| **Screenshot OCR** | Capture a region/window, edit recognized text, copy, or translate | `Win+Alt+Shift+C` |
 | **Silent OCR** | Recognize text and copy directly to clipboard with a lightweight toast | `Win+Alt+C` |
 | **Screenshot Translate** | Capture a region and translate immediately | `Win+Alt+S` |
-| **Selection Translate** | Translate selected text in the active app (UI Automation first, Ctrl+C fallback) | `Win+Alt+X` |
-| **Input Translate** | Open a quick popup prefilled with clipboard text | `Win+Alt+I` |
-| **Clipboard History** | Searchable, tabbed panel for text, rich text, images, and files | `Alt+V` |
+| **Selection Translate** | Translate selected text in the active app (UI Automation first, `Ctrl+C` fallback) | `Win+Alt+X` |
+| **Input Translate** | Open a quick streaming translation popup prefilled with clipboard text | `Win+Alt+I` |
 
-All hotkeys, UI language, Baidu Translate credentials, proxy settings (System / Direct / Custom HTTP or SOCKS5), history switches, and Windows startup can be configured in **Tray → Settings** and take effect immediately without restarting.
+All hotkeys, rebindable built-in capture/pin shortcuts & mouse gestures, UI language, appearance (Light/Dark, Mica/Acrylic, Accent), AI/translation engines, proxy settings (System / Direct / Custom HTTP or SOCKS5), save templates, recorder FPS/audio/quality, process ignore lists, and Windows startup can be configured in **Tray → Settings** and take effect immediately without restarting.
 
 ## Quick Start
 
@@ -43,7 +52,7 @@ All hotkeys, UI language, Baidu Translate credentials, proxy settings (System / 
    - **Standard**: `snipglyph-v*-windows-amd64.exe` (stores settings in `%APPDATA%\SnipGlyph` and data in `%LOCALAPPDATA%\SnipGlyph`)
    - **Portable**: `snipglyph-v*-windows-amd64-portable.zip` (extract and run; keeps everything inside `data\`)
 2. Run `snipglyph.exe`. Since the binary is unsigned, Windows SmartScreen may show a prompt on first launch — click **More info → Run anyway**.
-3. Click the tray icon to open **Settings** to customize hotkeys, language, or translation API keys.
+3. Click the tray icon to open the unified workspace (**Clipboard**, **Translate**, **Formula**, **BBox**, **Image Workbench**, **Tray Windows**, **History**, **Settings**).
 
 ## OneOCR Setup
 
@@ -81,8 +90,9 @@ SnipGlyph/
 ├── oneocr/                 # Optional local OneOCR files
 └── data/
     ├── config.json         # Settings (API keys encrypted with Windows DPAPI)
+    ├── clipboard.db        # Clipboard history + image OCR index (SQLite FTS5)
     ├── history.db          # OCR & translation history (SQLite FTS5)
-    ├── clipboard.db        # Clipboard history (SQLite FTS5)
+    ├── pins.db             # Persisted pin windows & annotations (SQLite)
     ├── logs/snipglyph.log  # Size-capped rotating log
     └── cache/oneocr/       # Staging cache (used only when loading from MSIX)
 ```
@@ -97,8 +107,8 @@ SnipGlyph/
 
 | Key | Action |
 |---|---|
-| Type directly | Filter current tab (space-separated terms) |
-| `↑` `↓` / `PgUp` `PgDn` / `Ctrl+Home` `End` | Navigate items |
+| Type directly | Filter current tab or all tabs (space-separated terms, matches screenshot OCR text too) |
+| `↑` `↓` / `PgUp` `PgDn` / `Ctrl+Home` `End` | Navigate items (lazy-loads beyond the first 100 items on scroll) |
 | `Enter` / Double-click | Paste into the previously active window |
 | `Shift+Enter` | Paste as plain text (strips HTML / RTF) |
 | `Ctrl+C` | Copy to clipboard without pasting |
@@ -106,7 +116,7 @@ SnipGlyph/
 | `F2` | Edit text item (`Ctrl+S` to save, `Esc` to cancel) |
 | `Del` (`Shift+Del` while searching) | Delete item |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch tabs |
-| Right-click | Move/copy between tabs, or add/rename/delete tabs |
+| Right-click | Extract & copy OCR text from images, pin, send to Image Workbench, move/copy across tabs, or manage tabs |
 
 </details>
 
@@ -119,10 +129,10 @@ Requires Python 3.9+, Go 1.27+, Rust stable (`x86_64-pc-windows-gnu` target + `l
 python build.py
 
 # Force rebuild Rust static archive & package release bundles + SHA256SUMS
-python build.py --rebuild-native --version v0.3.0 --package-release v0.3.0
+python build.py --rebuild-native --version v0.4.0 --package-release v0.4.0
 
-# Run unit tests
-go test -count=1 ./...
+# Run unit & property tests
+go test -count=1 ./internal/...
 ```
 
 If you modify `winres/winres.json` or `winres/icon.png`, regenerate the embedded Windows resources first:
