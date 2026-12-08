@@ -50,3 +50,39 @@ func TestToggleAndDropdownState(t *testing.T) {
 	}
 	_, _, _, _ = dlg.presence.Sample(time.Now().Add(time.Second))
 }
+
+func TestSliderSegmentedAndProgressBar(t *testing.T) {
+	th := theme.Resolve(theme.DefaultSettings())
+
+	sl := NewSlider(0, 100, 5, 50)
+	sl.Bounds = gfx.Rect{X: 0, Y: 0, W: 218, H: 24} // track: 9..209 (200 DIP wide)
+	var changed, committed float32
+	sl.OnChange = func(v float32) { changed = v }
+	sl.OnCommit = func(v float32) { committed = v }
+
+	sl.HandleEvent(nil, host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: 159, Y: 12}, th) // 75%
+	sl.HandleEvent(nil, host.Event{Kind: host.EventMouseUp, Button: host.ButtonLeft, X: 159, Y: 12}, th)
+	if sl.Value != 75 || changed != 75 || committed != 75 {
+		t.Fatalf("slider click = (val=%v, ch=%v, cm=%v), want 75", sl.Value, changed, committed)
+	}
+	sl.HandleEvent(nil, host.Event{Kind: host.EventMouseWheel, WheelDelta: 120, X: 100, Y: 12}, th)
+	if sl.Value != 80 {
+		t.Fatalf("slider wheel = %v, want 80", sl.Value)
+	}
+
+	seg := NewSegmentedControl([]string{"对比", "结果", "原图"}, 0)
+	seg.Bounds = gfx.Rect{X: 0, Y: 0, W: 186, H: 28}
+	gotIdx := -1
+	seg.OnChange = func(i int) { gotIdx = i }
+	seg.HandleEvent(nil, host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: 150, Y: 14}, th)
+	if seg.Selected != 2 || gotIdx != 2 {
+		t.Fatalf("segmented click = (%d, %d), want (2, 2)", seg.Selected, gotIdx)
+	}
+
+	pb := NewProgressBar()
+	pb.Bounds = gfx.Rect{X: 0, Y: 0, W: 200, H: 8}
+	pb.Progress = 0.5
+	if pb.Indeterminate {
+		t.Fatal("expected determinate by default")
+	}
+}

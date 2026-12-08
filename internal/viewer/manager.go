@@ -9,6 +9,7 @@ import (
 	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/imgcodec"
 	"SnipGlyph/internal/imglist"
+	"SnipGlyph/internal/save"
 )
 
 // Settings holds runtime-configurable Image Viewer preferences (mapped from config.ViewerSettings).
@@ -71,6 +72,8 @@ type Callbacks struct {
 	OnTranslate      func(img *image.NRGBA)
 	OnEdit           func(img *image.NRGBA)
 	OnSave           func(img *image.NRGBA)
+	OnSaveSource     func(src save.ExportSource)
+	OnOpenBatch      func(paths []string)
 	OnOpenBench      func(img *image.NRGBA, name string)
 	OnOpenBBox       func(img *image.NRGBA, name string)
 	OnOpenSettings   func()

@@ -5,3 +5,6 @@ dist/
 .idea/
 docs/PLAN.md
 native/snipglyph_native/target/
+
+__pycache__/
+*.pyc

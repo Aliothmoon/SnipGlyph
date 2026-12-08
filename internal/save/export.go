@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -666,4 +668,50 @@ func FormatDelta(origBytes, outBytes int64) (pct float64, label string, bloated 
 	}
 	deltaStr := strings.TrimSpace(fmt.Sprintf("%s%.1f%%", sign, diff))
 	return diff, fmt.Sprintf("%s → %s  %s", FormatBytes(origBytes), FormatBytes(outBytes), deltaStr), bloated
+}
+
+// WriteBytes persists pre-encoded image bytes to targetPath using atomic write + conflict policy.
+func WriteBytes(targetPath string, data []byte, conflict ConflictPolicy, backupToRecycleBin bool) (string, error) {
+	if len(data) == 0 {
+		return "", errors.New("empty output bytes")
+	}
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		return "", err
+	}
+	if conflict == ConflictOverwrite {
+		if err := WriteFileAtomic(targetPath, data, backupToRecycleBin); err != nil {
+			return "", err
+		}
+		return targetPath, nil
+	}
+	ext := filepath.Ext(targetPath)
+	stem := strings.TrimSuffix(targetPath, ext)
+	for i := 0; i < 100000; i++ {
+		cand := targetPath
+		if i > 0 {
+			cand = fmt.Sprintf("%s_%d%s", stem, i, ext)
+		}
+		f, openErr := os.OpenFile(cand, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrExist) {
+				continue
+			}
+			return "", openErr
+		}
+		_, wErr := f.Write(data)
+		sErr := f.Sync()
+		cErr := f.Close()
+		if wErr != nil {
+			_ = os.Remove(cand)
+			return "", wErr
+		}
+		if sErr != nil {
+			return "", sErr
+		}
+		if cErr != nil {
+			return "", cErr
+		}
+		return cand, nil
+	}
+	return "", fmt.Errorf("exhausted conflict suffix candidates for %s", targetPath)
 }

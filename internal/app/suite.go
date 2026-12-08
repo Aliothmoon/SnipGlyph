@@ -170,6 +170,7 @@ func (a *App) initSuite() {
 			OnTranslate:    func(img *image.NRGBA) { go a.openTranslateForImage(img, "") },
 			OnEdit:         func(img *image.NRGBA) { a.openImageEditor(img, nil) },
 			OnSave:         func(img *image.NRGBA) { a.openModernSave(img) },
+			OnSaveSource:   func(src save.ExportSource) { a.openModernSaveSource(src) },
 			OnOpenBench:    func(img *image.NRGBA, _ string) { a.openStitchImages(img) },
 			OnOpenBBox: func(img *image.NRGBA, name string) {
 				if a.ensureWorkspace() == nil && a.workspace != nil {
@@ -891,10 +892,25 @@ func (a *App) openModernSave(img *image.NRGBA) {
 	if img == nil {
 		return
 	}
-	_, _ = save.OpenModernSaveDialog(save.ModernSaveOptions{
-		Image:            img,
-		Meta:             save.Meta{Now: time.Now(), Width: img.Bounds().Dx(), Height: img.Bounds().Dy()},
-		InitialDir:       a.cfg.Suite.Save.DefaultDir,
+	a.openModernSaveSource(save.ExportSource{
+		Image:      img,
+		InitialDir: a.cfg.Suite.Save.DefaultDir,
+		Meta:       save.Meta{Now: time.Now(), Width: img.Bounds().Dx(), Height: img.Bounds().Dy()},
+	})
+}
+
+func (a *App) openModernSaveSource(src save.ExportSource) {
+	if src.Image == nil {
+		return
+	}
+	initDir := src.InitialDir
+	if initDir == "" {
+		initDir = a.cfg.Suite.Save.DefaultDir
+	}
+	_, _ = save.OpenExportStudio(src, save.ModernSaveOptions{
+		Image:            src.Image,
+		Meta:             src.Meta,
+		InitialDir:       initDir,
 		FilenameTemplate: a.cfg.Suite.Save.NameTemplate,
 		Quality:          a.cfg.Suite.Save.Quality,
 		WriteEXIF:        a.cfg.Suite.Save.WriteEXIF,

@@ -18,6 +18,7 @@ import (
 	"SnipGlyph/internal/netx"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/recorder"
+	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/stitch"
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/translate"
@@ -103,7 +104,22 @@ func (a *App) ensureWorkspace() error {
 				go func() { _ = a.pinMgr.PinDynamicBytes(".gif", title, gifBytes) }()
 			}
 		},
-		OnStitchSave:      func(img *image.NRGBA, _ stitch.ExportCapabilities) string { a.openModernSave(img); return "" },
+		OnStitchSave: func(img *image.NRGBA, caps stitch.ExportCapabilities) string {
+			if img == nil {
+				return ""
+			}
+			var sc save.ExportCapabilities
+			if !caps.CanJPG {
+				sc.AllowedFormats = []save.Format{save.FormatPNG, save.FormatWebP, save.FormatQOI, save.FormatTIFF, save.FormatBMP, save.FormatPDF}
+			}
+			a.openModernSaveSource(save.ExportSource{
+				Image:      img,
+				InitialDir: a.cfg.Suite.Save.DefaultDir,
+				Meta:       save.Meta{Now: time.Now(), Width: img.Bounds().Dx(), Height: img.Bounds().Dy()},
+				Caps:       sc,
+			})
+			return ""
+		},
 		OnTestHWAccel:     recorder.TestHardwareAccel,
 		OnPrtScTakeover:         hook.SetPrtScTakeover,
 		OnExplorerMenu:          func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },

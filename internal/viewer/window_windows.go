@@ -2763,6 +2763,31 @@ func (v *Window) actionSave() {
 	if img == nil {
 		return
 	}
+	if v.cb.OnSaveSource != nil {
+		src := save.ExportSource{
+			Image:      img,
+			SourcePath: v.curEntry.Path,
+			SourceSize: v.curMeta.FileSize,
+			ICCProfile: v.curMeta.ICCProfile,
+			InitialDir: v.col.Dir(),
+			Meta: save.Meta{
+				Now:    time.Now(),
+				Width:  img.Bounds().Dx(),
+				Height: img.Bounds().Dy(),
+			},
+		}
+		if src.SourceSize <= 0 && v.curEntry.Size > 0 {
+			src.SourceSize = v.curEntry.Size
+		}
+		// Pass raw source bytes ONLY when image pixels are completely unedited (enables zero-decode oxipng fast path).
+		if v.curEntry.Path != "" && v.xform.Rot90 == 0 && !v.xform.FlipH && !v.xform.FlipV && v.xform.Channel == imgview.ChannelRGBA && src.SourceSize > 0 && src.SourceSize <= 32<<20 {
+			if raw, err := os.ReadFile(v.curEntry.Path); err == nil {
+				src.SourceBytes = raw
+			}
+		}
+		v.cb.OnSaveSource(src)
+		return
+	}
 	if v.cb.OnSave != nil {
 		v.cb.OnSave(img)
 		return
