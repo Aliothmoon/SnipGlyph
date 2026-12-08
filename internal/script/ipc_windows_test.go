@@ -58,7 +58,24 @@ func TestHardenedIPCServerPinFilesAndAntiSquat(t *testing.T) {
 	}
 	sddl := sa.SecurityDescriptor.String()
 	sid := tu.User.Sid.String()
-	if !strings.Contains(sddl, "D:P") || !strings.Contains(sddl, sid) {
+	if !sddlAllowsCurrentUserOnly(sddl, sid) {
 		t.Fatalf("expected protected current-user-only DACL containing %s, got SDDL %s", sid, sddl)
 	}
+}
+
+// sddlAllowsCurrentUserOnly checks that an SDDL string has a protected DACL ("D:P")
+// granting Generic All ("GA") exclusively to the current user's SID, accounting for
+// Windows's canonical SDDL alias "LA" for the built-in Local Administrator (RID -500).
+func sddlAllowsCurrentUserOnly(sddl, sid string) bool {
+	if !strings.Contains(sddl, "D:P") {
+		return false
+	}
+	wantACE := "(A;;GA;;;" + sid + ")"
+	if strings.Contains(sddl, wantACE) {
+		return true
+	}
+	if strings.HasSuffix(sid, "-500") && strings.Contains(sddl, "(A;;GA;;;LA)") {
+		return true
+	}
+	return false
 }
