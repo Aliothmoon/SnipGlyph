@@ -532,28 +532,56 @@ func (p *bboxPage) layout(area gfx.Rect) {
 	y := area.Y
 	p.row1R = gfx.Rect{X: area.X, Y: y, W: area.W, H: 30}
 	x := area.X
-	p.openBt.Bounds = gfx.Rect{X: x, Y: y, W: 94, H: 28}
-	x += 100
-	p.pasteBt.Bounds = gfx.Rect{X: x, Y: y, W: 94, H: 28}
-	x += 100
-	p.shotBt.Bounds = gfx.Rect{X: x, Y: y, W: 94, H: 28}
-	x += 100
+	placeRow1 := func(b *widget.Button) {
+		bw := uiBtnWidth(b)
+		b.Bounds = gfx.Rect{X: x, Y: y, W: bw, H: 28}
+		x += bw + 6
+	}
 	p.viewBt.Disabled = p.img == nil
-	p.viewBt.Bounds = gfx.Rect{X: x, Y: y, W: 72, H: 28}
+	placeRow1(&p.openBt)
+	placeRow1(&p.pasteBt)
+	placeRow1(&p.shotBt)
+	placeRow1(&p.viewBt)
 	y += 36
 
+	const labelColW float32 = 138
 	p.row2R = gfx.Rect{X: area.X, Y: y, W: area.W, H: 30}
-	p.xyEd.SetBounds(gfx.Rect{X: area.X + 114, Y: y, W: 184, H: 28})
-	p.markPtBt.Bounds = gfx.Rect{X: area.X + 304, Y: y, W: 80, H: 28}
-	p.copyXYBt.Bounds = gfx.Rect{X: area.X + 390, Y: y, W: 82, H: 28}
+	x2 := area.X + labelColW
+	p.xyEd.SetBounds(gfx.Rect{X: x2, Y: y, W: 180, H: 28})
+	x2 += 186
+	wMarkPt := uiBtnWidth(&p.markPtBt)
+	p.markPtBt.Bounds = gfx.Rect{X: x2, Y: y, W: wMarkPt, H: 28}
+	x2 += wMarkPt + 6
+	wCopyXY := uiBtnWidth(&p.copyXYBt)
+	p.copyXYBt.Bounds = gfx.Rect{X: x2, Y: y, W: wCopyXY, H: 28}
 	y += 36
 
 	p.row3R = gfx.Rect{X: area.X, Y: y, W: area.W, H: 30}
-	p.xywhEd.SetBounds(gfx.Rect{X: area.X + 114, Y: y, W: 220, H: 28})
-	p.markBoxBt.Bounds = gfx.Rect{X: area.X + 340, Y: y, W: 80, H: 28}
-	p.clearBt.Bounds = gfx.Rect{X: area.X + 426, Y: y, W: 88, H: 28}
-	p.copyXYWHBt.Bounds = gfx.Rect{X: area.X + 520, Y: y, W: 92, H: 28}
-	p.copyXYXYBt.Bounds = gfx.Rect{X: area.X + 618, Y: y, W: 92, H: 28}
+	x3 := area.X + labelColW
+	wMarkBox := uiBtnWidth(&p.markBoxBt)
+	wClear := uiBtnWidth(&p.clearBt)
+	wCopyXYWH := uiBtnWidth(&p.copyXYWHBt)
+	wCopyXYXY := uiBtnWidth(&p.copyXYXYBt)
+	btnsTotal := wMarkBox + wClear + wCopyXYWH + wCopyXYXY + 24
+	edW := min(230, max(130, area.W-labelColW-btnsTotal-8))
+	p.xywhEd.SetBounds(gfx.Rect{X: x3, Y: y, W: edW, H: 28})
+	x3 += edW + 6
+	for _, pair := range []struct {
+		bt *widget.Button
+		w  float32
+	}{
+		{&p.markBoxBt, wMarkBox},
+		{&p.clearBt, wClear},
+		{&p.copyXYWHBt, wCopyXYWH},
+		{&p.copyXYXYBt, wCopyXYXY},
+	} {
+		if x3+pair.w > area.Right() {
+			pair.bt.Bounds = gfx.Rect{}
+			continue
+		}
+		pair.bt.Bounds = gfx.Rect{X: x3, Y: y, W: pair.w, H: 28}
+		x3 += pair.w + 6
+	}
 	y += 36
 
 	p.canvasCard = gfx.Rect{X: area.X, Y: y, W: area.W, H: max(120, area.Bottom()-y)}
@@ -726,7 +754,7 @@ func (p *bboxPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	}, pal.Accent)
 
 	// Row 2 label + live status / validation error readout
-	c.DrawText("XY (x, y)", gfx.Rect{X: p.row2R.X + 2, Y: p.row2R.Y, W: 108, H: 28}, gfx.TextStyle{
+	c.DrawText("XY (x, y)", gfx.Rect{X: p.row2R.X + 2, Y: p.row2R.Y, W: 130, H: 28}, gfx.TextStyle{
 		Family: th.FontMono, Size: 12, VAlign: gfx.VAlignCenter,
 	}, pal.Ink2)
 	statusX := p.copyXYBt.Bounds.Right() + 14
@@ -743,7 +771,7 @@ func (p *bboxPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	}
 
 	// Row 3 label
-	c.DrawText("XYWH (x,y,w,h)", gfx.Rect{X: p.row3R.X + 2, Y: p.row3R.Y, W: 110, H: 28}, gfx.TextStyle{
+	c.DrawText("XYWH (x, y, w, h)", gfx.Rect{X: p.row3R.X + 2, Y: p.row3R.Y, W: 134, H: 28}, gfx.TextStyle{
 		Family: th.FontMono, Size: 12, VAlign: gfx.VAlignCenter,
 	}, pal.Ink2)
 

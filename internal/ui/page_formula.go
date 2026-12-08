@@ -628,22 +628,69 @@ func (p *formulaPage) allButtons() []*widget.Button {
 	}
 }
 
+// uiBtnWidth computes a comfortable, never-truncating DIP width for a Fluent widget.Button
+// using DirectWrite text measurement when the GPU device is initialized.
+func uiBtnWidth(b *widget.Button) float32 {
+	if b == nil {
+		return 0
+	}
+	if b.Text == "" {
+		return 30
+	}
+	th := theme.Current()
+	weight := uint32(com.DWRITE_FONT_WEIGHT_REGULAR)
+	if b.Kind == widget.ButtonPrimary || b.Kind == widget.ButtonDanger {
+		weight = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+	} else if b.Kind == widget.ButtonLink {
+		weight = com.DWRITE_FONT_WEIGHT_MEDIUM
+	}
+	var tw float32
+	if dev := host.Device(); dev != nil {
+		tw, _ = dev.MeasureText(b.Text, gfx.TextStyle{
+			Family: th.FontSans,
+			Size:   theme.BaseFontSize,
+			Weight: weight,
+		}, 4096, 32)
+	} else {
+		for _, r := range b.Text {
+			if r > 127 {
+				tw += 14
+			} else {
+				tw += 8.2
+			}
+		}
+	}
+	w := float32(math.Ceil(float64(tw))) + 20
+	if b.Icon != icons.None {
+		w += 20
+	}
+	return max(48, w)
+}
+
 func (p *formulaPage) layout(area gfx.Rect) {
 	y := area.Y
 	p.topBarR = gfx.Rect{X: area.X, Y: y, W: area.W, H: 32}
 
 	x := area.X
-	p.shotBt.Bounds = gfx.Rect{X: x, Y: y, W: 108, H: 30}
-	x += 114
-	p.pasteBt.Bounds = gfx.Rect{X: x, Y: y, W: 118, H: 30}
-	x += 124
-	p.openBt.Bounds = gfx.Rect{X: x, Y: y, W: 88, H: 30}
-	x += 94
-	p.modeBt.Bounds = gfx.Rect{X: x, Y: y, W: 72, H: 30}
-	x += 78
-	p.delimBt.Bounds = gfx.Rect{X: x, Y: y, W: 116, H: 30}
-	x += 122
-	p.clearBt.Bounds = gfx.Rect{X: x, Y: y + 1, W: 28, H: 28}
+	placeTop := func(b *widget.Button) {
+		bw := uiBtnWidth(b)
+		if x+bw > area.Right() {
+			b.Bounds = gfx.Rect{}
+			return
+		}
+		b.Bounds = gfx.Rect{X: x, Y: y, W: bw, H: 30}
+		x += bw + 6
+	}
+	placeTop(&p.shotBt)
+	placeTop(&p.pasteBt)
+	placeTop(&p.openBt)
+	placeTop(&p.modeBt)
+	placeTop(&p.delimBt)
+	if x+30 <= area.Right() {
+		p.clearBt.Bounds = gfx.Rect{X: x, Y: y + 1, W: 30, H: 28}
+	} else {
+		p.clearBt.Bounds = gfx.Rect{}
+	}
 	y += 38
 
 	p.snipBarR = gfx.Rect{X: area.X, Y: y, W: area.W, H: 28}
@@ -661,22 +708,23 @@ func (p *formulaPage) layout(area gfx.Rect) {
 	p.prevCard = gfx.Rect{X: area.X, Y: y, W: area.W, H: prevH}
 	p.codeCard = gfx.Rect{X: area.X, Y: p.prevCard.Bottom() + 10, W: area.W, H: max(110, area.Bottom()-(p.prevCard.Bottom()+10))}
 
-	// Preview card top-right action buttons
+	// Preview card top-right action buttons (auto-sized so labels never truncate)
 	rx := p.prevCard.Right() - 10
-	hy := p.prevCard.Y + 7
-	placePrevRight := func(b *widget.Button, bw float32, show bool) {
-		if !show || rx-bw < p.prevCard.X+140 {
+	hy := p.prevCard.Y + 6
+	placePrevRight := func(b *widget.Button, show bool) {
+		bw := uiBtnWidth(b)
+		if !show || rx-bw < p.prevCard.X+120 {
 			b.Bounds = gfx.Rect{}
 			return
 		}
 		rx -= bw
-		b.Bounds = gfx.Rect{X: rx, Y: hy, W: bw, H: 25}
-		rx -= 5
+		b.Bounds = gfx.Rect{X: rx, Y: hy, W: bw, H: 26}
+		rx -= 6
 	}
-	placePrevRight(&p.docxBt, 72, true)
-	placePrevRight(&p.svgBt, 68, true)
-	placePrevRight(&p.pinBt, 82, p.ws.opts.OnPinFormula != nil)
-	placePrevRight(&p.viewBt, 70, true)
+	placePrevRight(&p.docxBt, true)
+	placePrevRight(&p.svgBt, true)
+	placePrevRight(&p.pinBt, p.ws.opts.OnPinFormula != nil)
+	placePrevRight(&p.viewBt, true)
 
 	// Code card multiline LaTeX editor + bottom multi-format copy bar
 	p.latexEd.SetBounds(gfx.Rect{
@@ -688,7 +736,8 @@ func (p *formulaPage) layout(area gfx.Rect) {
 
 	fy := p.codeCard.Bottom() - 38
 	fx := p.codeCard.X + 12
-	placeCopy := func(b *widget.Button, bw float32) {
+	placeCopy := func(b *widget.Button) {
+		bw := uiBtnWidth(b)
 		if fx+bw > p.codeCard.Right()-10 {
 			b.Bounds = gfx.Rect{}
 			return
@@ -696,13 +745,13 @@ func (p *formulaPage) layout(area gfx.Rect) {
 		b.Bounds = gfx.Rect{X: fx, Y: fy, W: bw, H: 28}
 		fx += bw + 6
 	}
-	placeCopy(&p.cpLatexBt, 98)
-	placeCopy(&p.cpImgBt, 86)
-	placeCopy(&p.cpMMLBt, 68)
-	placeCopy(&p.cpOMMLBt, 86)
-	placeCopy(&p.cpTypstBt, 62)
-	placeCopy(&p.cpAMBt, 78)
-	placeCopy(&p.cpPlainBt, 62)
+	placeCopy(&p.cpLatexBt)
+	placeCopy(&p.cpImgBt)
+	placeCopy(&p.cpMMLBt)
+	placeCopy(&p.cpOMMLBt)
+	placeCopy(&p.cpTypstBt)
+	placeCopy(&p.cpAMBt)
+	placeCopy(&p.cpPlainBt)
 }
 
 func (p *formulaPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty bool) {
@@ -813,8 +862,10 @@ func (p *formulaPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter,
 	}, pal.Ink3)
 	sx += 62
+	pillSt := gfx.TextStyle{Family: th.FontSans, Size: 11.5}
 	for i, sn := range quickFormulaSnippets {
-		bw := float32(len([]rune(sn.label))*12 + 20)
+		tw, _ := c.Device().MeasureText(sn.label, pillSt, 400, 25)
+		bw := max(44, float32(math.Ceil(float64(tw)))+20)
 		if sx+bw > p.snipBarR.Right() {
 			break
 		}

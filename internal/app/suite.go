@@ -476,6 +476,9 @@ func (a *App) openClearRecords() {
 }
 
 func (a *App) runGlobalMouseAction(action hook.GlobalMouseActionID, r capture.Rect) {
+	if a.gestureOverlay != nil {
+		a.gestureOverlay.HideImmediate()
+	}
 	img, bgra, err := capture.DirectGrab(r, a.cfg.Suite.Capture.IncludeCursor)
 	if err != nil || img == nil {
 		return

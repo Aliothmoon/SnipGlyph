@@ -581,12 +581,12 @@ func OpenImageViewer(opts ImageViewerOptions) (*host.Window, error) {
 			b.Bounds = gfx.Rect{X: rx, Y: by, W: bw, H: 28}
 			rx -= 6
 		}
-		placeRight(&btnCopy, 68, true)
-		placeRight(&btnSave, 68, true)
-		placeRight(&btnPin, 68, opts.OnPin != nil)
-		placeRight(&btnEdit, 68, opts.OnEdit != nil)
-		placeRight(&btnBBox, 68, opts.OnOpenBBox != nil)
-		placeRight(&btnBench, 76, opts.OnOpenBench != nil)
+		placeRight(&btnCopy, uiBtnWidth(&btnCopy), true)
+		placeRight(&btnSave, uiBtnWidth(&btnSave), true)
+		placeRight(&btnPin, uiBtnWidth(&btnPin), opts.OnPin != nil)
+		placeRight(&btnEdit, uiBtnWidth(&btnEdit), opts.OnEdit != nil)
+		placeRight(&btnBBox, uiBtnWidth(&btnBBox), opts.OnOpenBBox != nil)
+		placeRight(&btnBench, uiBtnWidth(&btnBench), opts.OnOpenBench != nil)
 	}
 
 	var err error

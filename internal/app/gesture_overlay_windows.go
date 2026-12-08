@@ -16,9 +16,11 @@ import (
 	"SnipGlyph/internal/ui"
 )
 
-// gestureDragOverlay renders a live click-through dashed selection box during
-// Global Mouse gestures (e.g. Win + Left-drag to Pin). It uses WDA_EXCLUDEFROMCAPTURE
-// so DirectGrab never captures the dashed overlay itself.
+// gestureDragOverlay renders a live click-through dashed selection outline during
+// Global Mouse gestures (e.g. Win + Left-drag to Pin). It uses an unowned top-level
+// ToolWindow so WDA_EXCLUDEFROMCAPTURE succeeds, draws zero interior color fill,
+// places the dashed outline outside the captured rect, and hides synchronously
+// with a DWM flush before DirectGrab reads pixels.
 type gestureDragOverlay struct {
 	mu     sync.Mutex
 	active bool
@@ -46,6 +48,28 @@ func (o *gestureDragOverlay) Update(r capture.Rect, active bool) {
 	}
 }
 
+// HideImmediate synchronously hides the gesture overlay window and flushes DWM
+// composition so DirectGrab never captures any overlay pixels even if WDA is unsupported.
+func (o *gestureDragOverlay) HideImmediate() {
+	o.mu.Lock()
+	o.active = false
+	o.rect = capture.Rect{}
+	o.mu.Unlock()
+
+	wasVis := false
+	ui.Do(func() {
+		if o.win != nil && o.win.ActuallyVisible() {
+			o.win.Hide()
+			wasVis = true
+		}
+	})
+	if wasVis {
+		host.DwmFlush()
+		time.Sleep(16 * time.Millisecond)
+		host.DwmFlush()
+	}
+}
+
 func (o *gestureDragOverlay) Close() {
 	ui.Do(func() {
 		if o.win != nil {
@@ -69,7 +93,7 @@ func (o *gestureDragOverlay) ensureWindow() *host.Window {
 		PopupStyle:         true,
 		Frameless:          true,
 		ToolWindow:         true,
-		OwnedHidden:        true,
+		OwnedHidden:        false, // Must be unowned top-level for SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
 		TopMost:            true,
 		NoActivate:         true,
 		ClickThrough:       true,
@@ -111,6 +135,7 @@ func (o *gestureDragOverlay) syncUI() {
 		w.SetBoundsPx(vs.Left, vs.Top, vs.Dx(), vs.Dy())
 	}
 	if !w.ActuallyVisible() {
+		host.SetExcludedFromCapture(w.HWND(), true)
 		w.Show(false)
 	} else {
 		w.Invalidate()
@@ -141,12 +166,12 @@ func (o *gestureDragOverlay) render(c *gfx.Canvas, _ time.Time) bool {
 	th := theme.Current()
 	accent := th.Palette.Accent
 
-	// Soft translucent selection tint + high-contrast white shadow outline + crisp dashed frame.
-	c.FillRect(box, accent.WithAlpha(0.10))
-	c.StrokeRect(box.Inset(-1, -1), gfx.RGBA(255, 255, 255, 0.72), 1.0)
-	c.StrokeDashedRect(box, accent, 2.0)
+	// Pure hollow exterior dashed frame (zero interior tint fill so screen colors stay 100% pure).
+	outer := box.Inset(-1.5, -1.5)
+	c.StrokeRect(outer, gfx.RGBA(255, 255, 255, 0.78), 1.5)
+	c.StrokeDashedRect(outer, accent, 2.0)
 
-	// Compact pixel-dimension badge near top-left of selection.
+	// Compact pixel-dimension badge placed outside selection box whenever space permits.
 	dimTxt := fmt.Sprintf("%d × %d", r.Dx(), r.Dy())
 	st := gfx.TextStyle{
 		Family:  th.FontMono,
@@ -156,14 +181,18 @@ func (o *gestureDragOverlay) render(c *gfx.Canvas, _ time.Time) bool {
 		VAlign:  gfx.VAlignCenter,
 		Tabular: true,
 	}
-	tw, _ := c.Device().MeasureText(dimTxt, st, 160, 22)
+	tw, _ := c.Device().MeasureText(dimTxt, st, 180, 22)
 	pillW := max(64, tw+16)
 	pillH := float32(22)
-	pillY := box.Y - pillH - 6
+	pillY := outer.Y - pillH - 6
 	if pillY < 4 {
-		pillY = box.Y + 6
+		if outer.Bottom()+pillH+6 <= c.Height()-4 {
+			pillY = outer.Bottom() + 6
+		} else {
+			pillY = outer.Y + 6
+		}
 	}
-	pillR := gfx.Rect{X: box.X, Y: pillY, W: pillW, H: pillH}
+	pillR := gfx.Rect{X: max(4, outer.X), Y: pillY, W: pillW, H: pillH}
 	c.FillRoundedRect(pillR, 5, gfx.RGBA(24, 26, 32, 0.88))
 	c.StrokeRoundedRect(pillR, 5, gfx.RGBA(255, 255, 255, 0.22), 1)
 	c.DrawText(dimTxt, pillR, st, gfx.RGB(255, 255, 255))

@@ -197,16 +197,20 @@ func (b *Button) drawContent(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, fg gfx.
 			VAlign:   gfx.VAlignCenter,
 			Ellipsis: true,
 		}
-		tw, _ := c.Device().MeasureText(b.Text, st, r.W-28, r.H)
 		const icSz float32 = 14
 		const gap float32 = 6
-		totalW := icSz + gap + tw
-		sx := r.X + max(8, (r.W-totalW)*0.5)
+		const padX float32 = 7
+		natW, _ := c.Device().MeasureText(b.Text, st, 4096, r.H)
+		availW := max(1, r.W-icSz-gap-padX*2)
+		dispW := min(natW+2, availW)
+		totalW := icSz + gap + dispW
+		sx := r.X + max(padX, (r.W-totalW)*0.5)
+		tx := sx + icSz + gap
 		icons.Draw(c, b.Icon, gfx.Rect{X: sx, Y: r.Y + (r.H-icSz)*0.5, W: icSz, H: icSz}, fg)
-		c.DrawText(b.Text, gfx.Rect{X: sx + icSz + gap, Y: r.Y, W: max(1, r.Right()-(sx+icSz+gap)-6), H: r.H}, st, fg)
+		c.DrawText(b.Text, gfx.Rect{X: tx, Y: r.Y, W: max(1, r.Right()-tx-3), H: r.H}, st, fg)
 		return
 	}
-	c.DrawText(b.Text, r.Inset(6, 0), gfx.TextStyle{
+	c.DrawText(b.Text, r.Inset(5, 0), gfx.TextStyle{
 		Family:   th.FontSans,
 		Size:     theme.BaseFontSize,
 		Weight:   weight,
@@ -293,11 +297,15 @@ func DrawPillButton(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, label string, ic
 		}
 		const icSz float32 = 13.5
 		const gap float32 = 5
-		tw, _ := c.Device().MeasureText(label, st, max(1, r.W-icSz-gap-12), r.H)
-		totalW := icSz + gap + tw
-		sx := r.X + max(6, (r.W-totalW)*0.5)
+		const padX float32 = 5
+		natW, _ := c.Device().MeasureText(label, st, 4096, r.H)
+		availW := max(1, r.W-icSz-gap-padX*2)
+		dispW := min(natW+2, availW)
+		totalW := icSz + gap + dispW
+		sx := r.X + max(padX, (r.W-totalW)*0.5)
+		tx := sx + icSz + gap
 		icons.Draw(c, ic, gfx.Rect{X: sx, Y: r.Y + (r.H-icSz)*0.5, W: icSz, H: icSz}, fg)
-		c.DrawText(label, gfx.Rect{X: sx + icSz + gap, Y: r.Y, W: max(1, r.Right()-(sx+icSz+gap)-4), H: r.H}, st, fg)
+		c.DrawText(label, gfx.Rect{X: tx, Y: r.Y, W: max(1, r.Right()-tx-2), H: r.H}, st, fg)
 		return
 	}
 	c.DrawText(label, r.Inset(5, 0), gfx.TextStyle{
