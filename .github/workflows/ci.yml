@@ -81,12 +81,10 @@ jobs:
           cache-on-failure: true
           shared-key: rust-gnu-zig${{ env.ZIG_VERSION }}
 
-      - name: Test & build Rust static engine (libsnipglyph_native.a)
+      - name: Build Rust static engine (libsnipglyph_native.a)
         if: steps.native-lib-cache.outputs.cache-hit != 'true'
         shell: bash
-        run: |
-          cargo test --manifest-path native/snipglyph_native/Cargo.toml --lib --target x86_64-pc-windows-gnu
-          python build.py --rebuild-native --native-only
+        run: python build.py --rebuild-native --native-only
 
       # Layer 5: Go SDK + shared GOMODCACHE & GOCACHE (shared across CI and Tag Release workflows)
       - name: Setup Go

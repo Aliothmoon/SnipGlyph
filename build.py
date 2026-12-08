@@ -54,6 +54,9 @@ int wmain(void) {
     DWORD n = GetEnvironmentVariableW(L"ZIG_EXE", zigPath, 32768);
     if (n == 0 || n >= 32768) {
         wcscpy(zigPath, L"__ZIG_EXE__");
+        if (GetFileAttributesW(zigPath) == INVALID_FILE_ATTRIBUTES) {
+            SearchPathW(NULL, L"zig.exe", NULL, 32768, zigPath, NULL);
+        }
     }
     const wchar_t* tail = skip_argv0(GetCommandLineW());
     const wchar_t* prefix = L"__SUB_ARGS__";
