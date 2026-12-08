@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"bufio"
+	"bytes"
 	"compress/zlib"
 	"sync"
 	"encoding/json"
@@ -286,11 +287,16 @@ type SessionArchive struct {
 	writeBuf  *bufio.Writer
 	writeOff  int64
 	zw        *zlib.Writer
+	lastPix   []byte
+	packBuf   []byte
 
-	readFile *os.File
-	readRefs int
-	readBuf  *bufio.Reader
-	zr       io.ReadCloser
+	readFile    *os.File
+	readRefs    int
+	readBuf     *bufio.Reader
+	zr          io.ReadCloser
+	lastReadOff int64
+	lastReadLen int64
+	lastReadPix []byte
 }
 
 // CreateArchive initializes a new disk-backed recording archive inside `rootDir`.
@@ -316,21 +322,60 @@ func CreateArchive(rootDir string, width, height, fps int) (*SessionArchive, err
 			Height:    height,
 			FPS:       max(5, fps),
 		},
-		frameFile: f,
-		writeBuf:  bufio.NewWriterSize(f, 128*1024),
+		frameFile:   f,
+		writeBuf:    bufio.NewWriterSize(f, 128*1024),
+		lastReadOff: -1,
 	}
 	_ = a.SaveManifest()
 	return a, nil
 }
 
 // AppendFrame compresses and appends a captured NRGBA frame at `tsMs` reusing
-// the session's zlib.Writer (eliminating ~820 KB deflate-table allocations per frame).
+// the session's zlib.Writer, and deduplicates consecutive identical frames by
+// pointing the new FrameIndexEntry at the previous {Offset, Length} with zero
+// zlib CPU work and zero disk bytes written.
 func (a *SessionArchive) AppendFrame(tsMs int64, img *image.NRGBA) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.frameFile == nil || img == nil {
 		return nil
 	}
+	w, h := a.Manifest.Width, a.Manifest.Height
+	needBytes := w * h * 4
+	if needBytes <= 0 {
+		return nil
+	}
+
+	var pix []byte
+	b := img.Bounds()
+	if img.Stride == w*4 && b.Min.X == img.Rect.Min.X && b.Min.Y == img.Rect.Min.Y && len(img.Pix) >= needBytes {
+		pix = img.Pix[:needBytes]
+	} else {
+		if cap(a.packBuf) < needBytes {
+			a.packBuf = make([]byte, needBytes)
+		}
+		pix = a.packBuf[:needBytes]
+		copyH := min(h, b.Dy())
+		rowBytes := min(w, b.Dx()) * 4
+		for y := 0; y < copyH; y++ {
+			so := (b.Min.Y-img.Rect.Min.Y+y)*img.Stride + (b.Min.X-img.Rect.Min.X)*4
+			copy(pix[y*w*4:y*w*4+rowBytes], img.Pix[so:so+rowBytes])
+		}
+	}
+
+	if n := len(a.Manifest.Frames); n > 0 && len(a.lastPix) == needBytes && bytes.Equal(pix, a.lastPix) {
+		prev := a.Manifest.Frames[n-1]
+		a.Manifest.Frames = append(a.Manifest.Frames, FrameIndexEntry{
+			TimestampMs: tsMs,
+			Offset:      prev.Offset,
+			Length:      prev.Length,
+		})
+		if tsMs > a.Manifest.DurationMs {
+			a.Manifest.DurationMs = tsMs
+		}
+		return nil
+	}
+
 	if a.writeBuf == nil {
 		off, err := a.frameFile.Seek(0, io.SeekEnd)
 		if err != nil {
@@ -349,7 +394,7 @@ func (a *SessionArchive) AppendFrame(tsMs int64, img *image.NRGBA) error {
 	} else {
 		a.zw.Reset(&cw)
 	}
-	if _, err := a.zw.Write(img.Pix); err != nil {
+	if _, err := a.zw.Write(pix); err != nil {
 		_ = a.zw.Close()
 		return err
 	}
@@ -359,6 +404,14 @@ func (a *SessionArchive) AppendFrame(tsMs int64, img *image.NRGBA) error {
 	if err := a.writeBuf.Flush(); err != nil {
 		return err
 	}
+
+	if cap(a.lastPix) < needBytes {
+		a.lastPix = make([]byte, needBytes)
+	} else {
+		a.lastPix = a.lastPix[:needBytes]
+	}
+	copy(a.lastPix, pix)
+
 	off := a.writeOff
 	a.writeOff += cw.n
 	a.Manifest.Frames = append(a.Manifest.Frames, FrameIndexEntry{
@@ -401,6 +454,9 @@ func (a *SessionArchive) UnpinReader() {
 			_ = a.readFile.Close()
 			a.readFile = nil
 		}
+		a.lastReadPix = nil
+		a.lastReadOff = -1
+		a.lastReadLen = 0
 	}
 }
 
@@ -409,8 +465,9 @@ func (a *SessionArchive) ReadFrame(idx int) (*image.NRGBA, int64, error) {
 	return a.ReadFrameInto(idx, nil)
 }
 
-// ReadFrameInto decodes frame index `idx` into `dst` (reusing `dst` if dimensions match
-// and reusing the archive's `zlib.Resetter` decompressor with zero heap allocations).
+// ReadFrameInto decodes frame index `idx` into `dst` (reusing `dst` if dimensions match,
+// reusing the archive's `zlib.Resetter` decompressor, and serving deduplicated identical
+// frames directly from `lastReadPix` with zero disk I/O or zlib inflate).
 func (a *SessionArchive) ReadFrameInto(idx int, dst *image.NRGBA) (*image.NRGBA, int64, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -418,6 +475,17 @@ func (a *SessionArchive) ReadFrameInto(idx int, dst *image.NRGBA) (*image.NRGBA,
 		return nil, 0, fmt.Errorf("recorder: frame index %d out of range", idx)
 	}
 	ent := a.Manifest.Frames[idx]
+	w, h := a.Manifest.Width, a.Manifest.Height
+	needBytes := w * h * 4
+	if dst == nil || dst.Bounds().Dx() != w || dst.Bounds().Dy() != h || dst.Stride != w*4 {
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
+	}
+
+	if ent.Offset == a.lastReadOff && ent.Length == a.lastReadLen && len(a.lastReadPix) == needBytes {
+		copy(dst.Pix[:needBytes], a.lastReadPix)
+		return dst, ent.TimestampMs, nil
+	}
+
 	f := a.frameFile
 	if f == nil {
 		f = a.readFile
@@ -455,13 +523,17 @@ func (a *SessionArchive) ReadFrameInto(idx int, dst *image.NRGBA) (*image.NRGBA,
 		a.zr = zr
 	}
 
-	w, h := a.Manifest.Width, a.Manifest.Height
-	if dst == nil || dst.Bounds().Dx() != w || dst.Bounds().Dy() != h || dst.Stride != w*4 {
-		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
-	}
-	if _, err := io.ReadFull(a.zr, dst.Pix[:w*h*4]); err != nil {
+	if _, err := io.ReadFull(a.zr, dst.Pix[:needBytes]); err != nil {
 		return nil, 0, err
 	}
+	if cap(a.lastReadPix) < needBytes {
+		a.lastReadPix = make([]byte, needBytes)
+	} else {
+		a.lastReadPix = a.lastReadPix[:needBytes]
+	}
+	copy(a.lastReadPix, dst.Pix[:needBytes])
+	a.lastReadOff = ent.Offset
+	a.lastReadLen = ent.Length
 	return dst, ent.TimestampMs, nil
 }
 
@@ -512,6 +584,11 @@ func (a *SessionArchive) Close() error {
 		a.writeBuf = nil
 	}
 	a.zw = nil
+	a.lastPix = nil
+	a.packBuf = nil
+	a.lastReadPix = nil
+	a.lastReadOff = -1
+	a.lastReadLen = 0
 	if a.zr != nil {
 		_ = a.zr.Close()
 		a.zr = nil
@@ -556,9 +633,10 @@ func OpenArchive(dir string) (*SessionArchive, error) {
 		_ = json.Unmarshal(evRaw, &evs)
 	}
 	return &SessionArchive{
-		Dir:      dir,
-		Manifest: man,
-		Events:   evs,
+		Dir:         dir,
+		Manifest:    man,
+		Events:      evs,
+		lastReadOff: -1,
 	}, nil
 }
 

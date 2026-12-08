@@ -196,3 +196,95 @@ func darkenSWAR(dst, src []byte, factor uint8) {
 		dst[i+3] = 0xFF
 	}
 }
+
+// NRGBAToNV12 converts a strided 2D NRGBA/RGBA image (srcW x srcH) into BT.601
+// studio-swing NV12 (evenW x evenH Y plane followed by evenW x (evenH/2) interleaved
+// UV plane), replicating edge pixels when evenW > srcW or evenH > srcH.
+func NRGBAToNV12(dst []byte, evenW, evenH int, src []byte, srcStride, srcW, srcH int) {
+	if srcW <= 0 || srcH <= 0 || evenW <= 0 || evenH <= 0 {
+		return
+	}
+	evenW &^= 1
+	evenH &^= 1
+	if evenW == 0 || evenH == 0 || len(dst) < evenW*evenH*3/2 {
+		return
+	}
+	yPlane := dst[:evenW*evenH]
+	uvPlane := dst[evenW*evenH : evenW*evenH*3/2]
+
+	fastW := min(evenW, srcW) &^ 1
+	fastH := min(evenH, srcH) &^ 1
+
+	for y := 0; y < fastH; y += 2 {
+		r0 := src[y*srcStride : y*srcStride+fastW*4]
+		r1 := src[(y+1)*srcStride : (y+1)*srcStride+fastW*4]
+		yRow0 := yPlane[y*evenW : y*evenW+fastW]
+		yRow1 := yPlane[(y+1)*evenW : (y+1)*evenW+fastW]
+		uvRow := uvPlane[(y>>1)*evenW : (y>>1)*evenW+fastW]
+		nv12RowPairArch(yRow0, yRow1, uvRow, r0, r1, fastW)
+	}
+
+	if fastW < evenW || fastH < evenH {
+		for y := 0; y < evenH; y++ {
+			xStart := 0
+			if y < fastH {
+				xStart = fastW
+			}
+			if xStart >= evenW {
+				continue
+			}
+			sy := min(srcH-1, y)
+			row := src[sy*srcStride:]
+			yRow := yPlane[y*evenW:]
+			for x := xStart; x < evenW; x++ {
+				sx := min(srcW-1, x)
+				o := sx * 4
+				r, g, b := int(row[o]), int(row[o+1]), int(row[o+2])
+				yRow[x] = byte(((66*r + 129*g + 25*b + 128) >> 8) + 16)
+			}
+		}
+		for y := 0; y < evenH; y += 2 {
+			xStart := 0
+			if y < fastH {
+				xStart = fastW
+			}
+			if xStart >= evenW {
+				continue
+			}
+			sy0, sy1 := min(srcH-1, y), min(srcH-1, y+1)
+			r0 := src[sy0*srcStride:]
+			r1 := src[sy1*srcStride:]
+			uvRow := uvPlane[(y>>1)*evenW:]
+			for x := xStart; x < evenW; x += 2 {
+				sx0, sx1 := min(srcW-1, x), min(srcW-1, x+1)
+				o0, o1 := sx0*4, sx1*4
+				ra := (int(r0[o0]) + int(r0[o1]) + int(r1[o0]) + int(r1[o1]) + 2) >> 2
+				ga := (int(r0[o0+1]) + int(r0[o1+1]) + int(r1[o0+1]) + int(r1[o1+1]) + 2) >> 2
+				ba := (int(r0[o0+2]) + int(r0[o1+2]) + int(r1[o0+2]) + int(r1[o1+2]) + 2) >> 2
+				uvRow[x] = byte(((-38*ra - 74*ga + 112*ba + 128) >> 8) + 128)
+				uvRow[x+1] = byte(((112*ra - 94*ga - 18*ba + 128) >> 8) + 128)
+			}
+		}
+	}
+}
+
+func nv12RowPairScalar(yRow0, yRow1, uvRow, r0, r1 []byte, fastW int) {
+	for x := 0; x < fastW; x += 2 {
+		o := x * 4
+		r00, g00, b00 := int(r0[o]), int(r0[o+1]), int(r0[o+2])
+		r01, g01, b01 := int(r0[o+4]), int(r0[o+5]), int(r0[o+6])
+		r10, g10, b10 := int(r1[o]), int(r1[o+1]), int(r1[o+2])
+		r11, g11, b11 := int(r1[o+4]), int(r1[o+5]), int(r1[o+6])
+
+		yRow0[x] = byte(((66*r00 + 129*g00 + 25*b00 + 128) >> 8) + 16)
+		yRow0[x+1] = byte(((66*r01 + 129*g01 + 25*b01 + 128) >> 8) + 16)
+		yRow1[x] = byte(((66*r10 + 129*g10 + 25*b10 + 128) >> 8) + 16)
+		yRow1[x+1] = byte(((66*r11 + 129*g11 + 25*b11 + 128) >> 8) + 16)
+
+		ra := (r00 + r01 + r10 + r11 + 2) >> 2
+		ga := (g00 + g01 + g10 + g11 + 2) >> 2
+		ba := (b00 + b01 + b10 + b11 + 2) >> 2
+		uvRow[x] = byte(((-38*ra - 74*ga + 112*ba + 128) >> 8) + 128)
+		uvRow[x+1] = byte(((112*ra - 94*ga - 18*ba + 128) >> 8) + 128)
+	}
+}

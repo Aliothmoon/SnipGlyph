@@ -67,6 +67,7 @@ type LiveSession struct {
 	hudWinX      int
 	hudWinY      int
 	restartArmAt time.Time
+	retireOld    []*SessionArchive
 }
 
 // StartRecording starts a new Normal or Quick MP4 screen recording for `rect`.
@@ -265,6 +266,50 @@ func (s *LiveSession) recordLoop() {
 	}
 	captureLayered := s.cfg.ToolbarOverlap == ToolbarOverlapAlwaysShow
 
+	// Decouple screen BitBlt capture from zlib compression / disk I/O via a 4-buffer reusable ring.
+	type capturedFrame struct {
+		arch         *SessionArchive
+		tsMs         int64
+		img          *image.NRGBA
+		saveManifest bool
+		retired      []*SessionArchive
+	}
+	const poolSize = 4
+	rw, rh := s.rect.Right-s.rect.Left, s.rect.Bottom-s.rect.Top
+	freeCh := make(chan *image.NRGBA, poolSize)
+	for range poolSize {
+		freeCh <- image.NewNRGBA(image.Rect(0, 0, rw, rh))
+	}
+	workCh := make(chan capturedFrame, poolSize)
+	writerDone := make(chan struct{})
+
+	go func() {
+		defer close(writerDone)
+		for item := range workCh {
+			if item.arch != nil && item.img != nil {
+				_ = item.arch.AppendFrame(item.tsMs, item.img)
+				if item.saveManifest {
+					_ = item.arch.SaveManifest()
+				}
+			}
+			if item.img != nil {
+				freeCh <- item.img
+			}
+			for _, old := range item.retired {
+				_ = old.Cleanup()
+			}
+			host.Post(func() {
+				if s.hudWin != nil && !s.hudWin.Closed() {
+					s.hudWin.Invalidate()
+				}
+			})
+		}
+	}()
+	defer func() {
+		close(workCh)
+		<-writerDone
+	}()
+
 	interval := time.Second / time.Duration(fps)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -278,32 +323,63 @@ func (s *LiveSession) recordLoop() {
 			s.mu.Lock()
 			paused := s.paused
 			tsMs := (time.Since(s.startedAt) - s.pausedAccum).Milliseconds()
+			arch := s.archive
+			retired := s.retireOld
+			s.retireOld = nil
 			s.mu.Unlock()
+
 			if paused {
+				for _, old := range retired {
+					workCh <- capturedFrame{retired: []*SessionArchive{old}}
+				}
 				continue
 			}
+
+			var buf *image.NRGBA
+			select {
+			case buf = <-freeCh:
+			default:
+				// Writer queue momentarily full: put back any retired list and skip tick without blocking capture clock.
+				if len(retired) > 0 {
+					s.mu.Lock()
+					s.retireOld = append(retired, s.retireOld...)
+					s.mu.Unlock()
+				}
+				continue
+			}
+
 			var (
 				img *image.NRGBA
 				err error
 			)
 			if grabber != nil {
-				img, err = grabber.Grab(s.cfg.Mode == ModeQuickMP4, captureLayered)
+				img, err = grabber.GrabInto(buf, s.cfg.Mode == ModeQuickMP4, captureLayered)
 			} else {
-				img, _, err = capture.DirectGrab(s.rect, s.cfg.Mode == ModeQuickMP4)
+				var fresh *image.NRGBA
+				fresh, _, err = capture.DirectGrab(s.rect, s.cfg.Mode == ModeQuickMP4)
+				if err == nil && fresh != nil {
+					copy(buf.Pix, fresh.Pix)
+					img = buf
+				}
 			}
 			if err != nil || img == nil {
+				freeCh <- buf
+				if len(retired) > 0 {
+					s.mu.Lock()
+					s.retireOld = append(retired, s.retireOld...)
+					s.mu.Unlock()
+				}
 				continue
 			}
-			_ = s.archive.AppendFrame(tsMs, img)
+
 			manifestTick++
-			if manifestTick%fps == 0 {
-				_ = s.archive.SaveManifest()
+			workCh <- capturedFrame{
+				arch:         arch,
+				tsMs:         tsMs,
+				img:          img,
+				saveManifest: manifestTick%fps == 0,
+				retired:      retired,
 			}
-			host.Post(func() {
-				if s.hudWin != nil && !s.hudWin.Closed() {
-					s.hudWin.Invalidate()
-				}
-			})
 		}
 	}
 }
@@ -327,7 +403,12 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 	inpR := s.inputRec
 	arch := s.archive
 	mode := s.cfg.Mode
+	retired := s.retireOld
+	s.retireOld = nil
 	s.mu.Unlock()
+	for _, old := range retired {
+		_ = old.Cleanup()
+	}
 
 	if sysA != nil {
 		_ = sysA.Stop()
@@ -412,7 +493,10 @@ func (s *LiveSession) restartRecording() {
 		s.startedAt = time.Now()
 		s.pausedAccum = 0
 		s.paused = false
-		go func() { _ = old.Cleanup() }()
+		if old != nil {
+			// Hand old archive to the writer goroutine (or stopAndFinish) so Cleanup never races with an in-flight AppendFrame.
+			s.retireOld = append(s.retireOld, old)
+		}
 	}
 	s.mu.Unlock()
 	if s.hudWin != nil {

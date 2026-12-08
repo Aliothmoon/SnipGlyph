@@ -155,3 +155,191 @@ dark_loop:
 dark_done:
 	VZEROUPPER
 	RET
+
+// ---------- AVX2 Fused 2x8 RGBA/NRGBA -> BT.601 NV12 Kernel ----------
+
+// Unpack [R, G] bytes of each 32-bit pixel into [int16(R), int16(G)]:
+// [0, 0x80, 1, 0x80,  4, 0x80, 5, 0x80,  8, 0x80, 9, 0x80,  12, 0x80, 13, 0x80]
+DATA nv12MaskRG<>+0x00(SB)/8, $0x8005800480018000
+DATA nv12MaskRG<>+0x08(SB)/8, $0x800d800c80098008
+DATA nv12MaskRG<>+0x10(SB)/8, $0x8005800480018000
+DATA nv12MaskRG<>+0x18(SB)/8, $0x800d800c80098008
+GLOBL nv12MaskRG<>(SB), (RODATA|NOPTR), $32
+
+// Unpack [B, 0] bytes of each 32-bit pixel into [int16(B), 0]:
+// [2, 0x80, 0x80, 0x80,  6, 0x80, 0x80, 0x80,  10, 0x80, 0x80, 0x80,  14, 0x80, 0x80, 0x80]
+DATA nv12MaskB<>+0x00(SB)/8, $0x8080800680808002
+DATA nv12MaskB<>+0x08(SB)/8, $0x8080800e8080800a
+DATA nv12MaskB<>+0x10(SB)/8, $0x8080800680808002
+DATA nv12MaskB<>+0x18(SB)/8, $0x8080800e8080800a
+GLOBL nv12MaskB<>(SB), (RODATA|NOPTR), $32
+
+// [int16(0), int16(1)] repeated across 8 dwords -> 0x00010000
+DATA nv12OneHi<>+0x00(SB)/8, $0x0001000000010000
+DATA nv12OneHi<>+0x08(SB)/8, $0x0001000000010000
+DATA nv12OneHi<>+0x10(SB)/8, $0x0001000000010000
+DATA nv12OneHi<>+0x18(SB)/8, $0x0001000000010000
+GLOBL nv12OneHi<>(SB), (RODATA|NOPTR), $32
+
+// Y coefficients for [R, G]: [int16(66), int16(129)] = 0x00810042
+DATA nv12CoeffYRG<>+0x00(SB)/8, $0x0081004200810042
+DATA nv12CoeffYRG<>+0x08(SB)/8, $0x0081004200810042
+DATA nv12CoeffYRG<>+0x10(SB)/8, $0x0081004200810042
+DATA nv12CoeffYRG<>+0x18(SB)/8, $0x0081004200810042
+GLOBL nv12CoeffYRG<>(SB), (RODATA|NOPTR), $32
+
+// Y coefficients for [B, 1]: [int16(25), int16(4224)] = 0x10800019 (4224 = 128 + 16*256)
+DATA nv12CoeffYB<>+0x00(SB)/8, $0x1080001910800019
+DATA nv12CoeffYB<>+0x08(SB)/8, $0x1080001910800019
+DATA nv12CoeffYB<>+0x10(SB)/8, $0x1080001910800019
+DATA nv12CoeffYB<>+0x18(SB)/8, $0x1080001910800019
+GLOBL nv12CoeffYB<>(SB), (RODATA|NOPTR), $32
+
+// Pack low byte of 4 dwords per lane into bytes 0..3: [0, 4, 8, 12, 0x80...]
+DATA nv12PackY<>+0x00(SB)/8, $0x808080800c080400
+DATA nv12PackY<>+0x08(SB)/8, $0x8080808080808080
+DATA nv12PackY<>+0x10(SB)/8, $0x808080800c080400
+DATA nv12PackY<>+0x18(SB)/8, $0x8080808080808080
+GLOBL nv12PackY<>(SB), (RODATA|NOPTR), $32
+
+// Unpack even pixel of each 64-bit pair into [uint16(R0), uint16(G0), uint16(B0), 0]
+DATA nv12EvenPx<>+0x00(SB)/8, $0x8080800280018000
+DATA nv12EvenPx<>+0x08(SB)/8, $0x8080800a80098008
+DATA nv12EvenPx<>+0x10(SB)/8, $0x8080800280018000
+DATA nv12EvenPx<>+0x18(SB)/8, $0x8080800a80098008
+GLOBL nv12EvenPx<>(SB), (RODATA|NOPTR), $32
+
+// Unpack odd pixel of each 64-bit pair into [uint16(R1), uint16(G1), uint16(B1), 0]
+DATA nv12OddPx<>+0x00(SB)/8, $0x8080800680058004
+DATA nv12OddPx<>+0x08(SB)/8, $0x8080800e800d800c
+DATA nv12OddPx<>+0x10(SB)/8, $0x8080800680058004
+DATA nv12OddPx<>+0x18(SB)/8, $0x8080800e800d800c
+GLOBL nv12OddPx<>(SB), (RODATA|NOPTR), $32
+
+// Rounding bias +2 across all uint16 words for (sum + 2) >> 2
+DATA nv12Bias2W<>+0x00(SB)/8, $0x0002000200020002
+DATA nv12Bias2W<>+0x08(SB)/8, $0x0002000200020002
+DATA nv12Bias2W<>+0x10(SB)/8, $0x0002000200020002
+DATA nv12Bias2W<>+0x18(SB)/8, $0x0002000200020002
+GLOBL nv12Bias2W<>(SB), (RODATA|NOPTR), $32
+
+// Set word 3 of each qword to int16(1): [0, 0, 0, 1] -> 0x0001_0000_0000_0000
+DATA nv12SetW3One<>+0x00(SB)/8, $0x0001000000000000
+DATA nv12SetW3One<>+0x08(SB)/8, $0x0001000000000000
+DATA nv12SetW3One<>+0x10(SB)/8, $0x0001000000000000
+DATA nv12SetW3One<>+0x18(SB)/8, $0x0001000000000000
+GLOBL nv12SetW3One<>(SB), (RODATA|NOPTR), $32
+
+// U coefficients for [ra, ga, ba, 1]: [-38, -74, 112, 128] = [0xffda, 0xffb6, 0x0070, 0x0080]
+DATA nv12CoeffU<>+0x00(SB)/8, $0x00800070ffb6ffda
+DATA nv12CoeffU<>+0x08(SB)/8, $0x00800070ffb6ffda
+DATA nv12CoeffU<>+0x10(SB)/8, $0x00800070ffb6ffda
+DATA nv12CoeffU<>+0x18(SB)/8, $0x00800070ffb6ffda
+GLOBL nv12CoeffU<>(SB), (RODATA|NOPTR), $32
+
+// V coefficients for [ra, ga, ba, 1]: [112, -94, -18, 128] = [0x0070, 0xffa2, 0xffee, 0x0080]
+DATA nv12CoeffV<>+0x00(SB)/8, $0x0080ffeeffa20070
+DATA nv12CoeffV<>+0x08(SB)/8, $0x0080ffeeffa20070
+DATA nv12CoeffV<>+0x10(SB)/8, $0x0080ffeeffa20070
+DATA nv12CoeffV<>+0x18(SB)/8, $0x0080ffeeffa20070
+GLOBL nv12CoeffV<>(SB), (RODATA|NOPTR), $32
+
+// int32(128) broadcast across 8 dwords
+DATA nv12Add128D<>+0x00(SB)/8, $0x0000008000000080
+DATA nv12Add128D<>+0x08(SB)/8, $0x0000008000000080
+DATA nv12Add128D<>+0x10(SB)/8, $0x0000008000000080
+DATA nv12Add128D<>+0x18(SB)/8, $0x0000008000000080
+GLOBL nv12Add128D<>(SB), (RODATA|NOPTR), $32
+
+// Interleave [U0, U1, V0, V1] low bytes (at 0, 4, 8, 12) -> [U0, V0, U1, V1] = [0, 8, 4, 12, 0x80...]
+DATA nv12PackUV<>+0x00(SB)/8, $0x808080800c040800
+DATA nv12PackUV<>+0x08(SB)/8, $0x8080808080808080
+DATA nv12PackUV<>+0x10(SB)/8, $0x808080800c040800
+DATA nv12PackUV<>+0x18(SB)/8, $0x8080808080808080
+GLOBL nv12PackUV<>(SB), (RODATA|NOPTR), $32
+
+// func nv12RowPairAVX2(yRow0, yRow1, uvRow, srcRow0, srcRow1 *byte, nPixels int)
+// Requires nPixels >= 8 && nPixels % 8 == 0.
+TEXT ·nv12RowPairAVX2(SB), NOSPLIT, $0-48
+	MOVQ yRow0+0(FP), DI
+	MOVQ yRow1+8(FP), DX
+	MOVQ uvRow+16(FP), R8
+	MOVQ srcRow0+24(FP), SI
+	MOVQ srcRow1+32(FP), R9
+	MOVQ nPixels+40(FP), CX
+
+	VMOVDQU nv12MaskRG<>(SB), Y8
+	VMOVDQU nv12MaskB<>(SB), Y9
+	VMOVDQU nv12OneHi<>(SB), Y10
+	VMOVDQU nv12CoeffYRG<>(SB), Y11
+	VMOVDQU nv12CoeffYB<>(SB), Y12
+	VMOVDQU nv12PackY<>(SB), Y13
+	VMOVDQU nv12EvenPx<>(SB), Y14
+	VMOVDQU nv12OddPx<>(SB), Y15
+
+nv12_loop8:
+	CMPQ CX, $8
+	JL   nv12_done
+
+	VMOVDQU 0(SI), Y0
+	VMOVDQU 0(R9), Y1
+
+	// --- Row 0 Y (8 pixels) ---
+	VPSHUFB  Y8, Y0, Y2
+	VPMADDWD Y11, Y2, Y2
+	VPSHUFB  Y9, Y0, Y3
+	VPOR     Y10, Y3, Y3
+	VPMADDWD Y12, Y3, Y3
+	VPADDD   Y3, Y2, Y2
+	VPSRAD   $8, Y2, Y2
+	VPSHUFB  Y13, Y2, Y2
+	MOVL     X2, 0(DI)
+	VEXTRACTI128 $1, Y2, X4
+	MOVL     X4, 4(DI)
+
+	// --- Row 1 Y (8 pixels) ---
+	VPSHUFB  Y8, Y1, Y2
+	VPMADDWD Y11, Y2, Y2
+	VPSHUFB  Y9, Y1, Y3
+	VPOR     Y10, Y3, Y3
+	VPMADDWD Y12, Y3, Y3
+	VPADDD   Y3, Y2, Y2
+	VPSRAD   $8, Y2, Y2
+	VPSHUFB  Y13, Y2, Y2
+	MOVL     X2, 0(DX)
+	VEXTRACTI128 $1, Y2, X4
+	MOVL     X4, 4(DX)
+
+	// --- 2x2 Subsampled UV (4 blocks = 8 bytes) ---
+	VPSHUFB Y14, Y0, Y2
+	VPSHUFB Y15, Y0, Y3
+	VPADDW  Y3, Y2, Y2
+	VPSHUFB Y14, Y1, Y3
+	VPADDW  Y3, Y2, Y2
+	VPSHUFB Y15, Y1, Y3
+	VPADDW  Y3, Y2, Y2
+	VPADDW  nv12Bias2W<>(SB), Y2, Y2
+	VPSRLW  $2, Y2, Y2
+	VPOR    nv12SetW3One<>(SB), Y2, Y2
+
+	VPMADDWD nv12CoeffU<>(SB), Y2, Y3
+	VPMADDWD nv12CoeffV<>(SB), Y2, Y4
+	VPHADDD  Y4, Y3, Y3
+	VPSRAD   $8, Y3, Y3
+	VPADDD   nv12Add128D<>(SB), Y3, Y3
+	VPSHUFB  nv12PackUV<>(SB), Y3, Y3
+	MOVL     X3, 0(R8)
+	VEXTRACTI128 $1, Y3, X4
+	MOVL     X4, 4(R8)
+
+	ADDQ $32, SI
+	ADDQ $32, R9
+	ADDQ $8, DI
+	ADDQ $8, DX
+	ADDQ $8, R8
+	SUBQ $8, CX
+	JMP  nv12_loop8
+
+nv12_done:
+	VZEROUPPER
+	RET

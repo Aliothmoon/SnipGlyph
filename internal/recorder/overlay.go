@@ -1,7 +1,6 @@
 package recorder
 
 import (
-	"encoding/binary"
 	"image"
 	"image/color"
 	"math"
@@ -449,76 +448,14 @@ func drawWebcamOverlay(dst, cam *image.NRGBA, wc WebcamConfig) {
 }
 
 // MixDualTrackPCM mixes two 48kHz stereo S16LE PCM byte slices with independent volume & mute,
-// applying timeline trim [trimStartMs, trimEndMs] and playback speed resampling (0.2X..2.0X).
+// applying timeline trim [trimStartMs, trimEndMs] and pitch-preserving WSOLA time-stretching (0.2X..2.0X).
 func MixDualTrackPCM(sysRaw, micRaw []byte, trimStartMs, trimEndMs int64, edit EditParams) []int16 {
-	if (edit.SystemMuted || edit.SystemGain <= 0 || len(sysRaw) < 4) &&
-		(edit.MicMuted || edit.MicGain <= 0 || len(micRaw) < 4) {
+	mixer := NewMemoryAudioStreamMixer(sysRaw, micRaw, trimStartMs, trimEndMs, edit)
+	if mixer == nil {
 		return nil
 	}
-	speed := edit.Speed
-	if speed < 0.2 {
-		speed = 0.2
-	}
-	if speed > 2.0 {
-		speed = 2.0
-	}
-	const bytesPerFrame = AudioChannels * 2 // 4 bytes per stereo frame
-	startFrame := int((trimStartMs * AudioSampleRate) / 1000)
-	maxFrames := max(len(sysRaw), len(micRaw)) / bytesPerFrame
-	endFrame := maxFrames
-	if trimEndMs > trimStartMs {
-		ef := int((trimEndMs * AudioSampleRate) / 1000)
-		if ef < endFrame {
-			endFrame = ef
-		}
-	}
-	if startFrame < 0 {
-		startFrame = 0
-	}
-	if endFrame <= startFrame {
-		return nil
-	}
-
-	srcSpan := endFrame - startFrame
-	outFrames := int(math.Round(float64(srcSpan) / speed))
-	if outFrames <= 0 {
-		return nil
-	}
-	out := make([]int16, outFrames*AudioChannels)
-
-	readS16 := func(buf []byte, frame, ch int) float64 {
-		off := frame*bytesPerFrame + ch*2
-		if off+2 > len(buf) {
-			return 0
-		}
-		return float64(int16(binary.LittleEndian.Uint16(buf[off : off+2])))
-	}
-
-	sysG := edit.SystemGain
-	if edit.SystemMuted {
-		sysG = 0
-	}
-	micG := edit.MicGain
-	if edit.MicMuted {
-		micG = 0
-	}
-
-	for i := 0; i < outFrames; i++ {
-		sf := startFrame + int(float64(i)*speed)
-		if sf >= endFrame {
-			sf = endFrame - 1
-		}
-		for ch := 0; ch < AudioChannels; ch++ {
-			v := readS16(sysRaw, sf, ch)*sysG + readS16(micRaw, sf, ch)*micG
-			if v > 32767 {
-				v = 32767
-			} else if v < -32768 {
-				v = -32768
-			}
-			out[i*AudioChannels+ch] = int16(math.Round(v))
-		}
-	}
-	return out
+	defer mixer.Close()
+	return mixer.ReadAll()
 }
 
 // ---------- Compact Pixel Blending & 5x7 Bitmap Font Helpers ----------

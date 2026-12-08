@@ -13,3 +13,7 @@ func premulArch(dst, src []byte) {
 func darkenArch(dst, src []byte, factor uint8) {
 	darkenSWAR(dst, src, factor)
 }
+
+func nv12RowPairArch(yRow0, yRow1, uvRow, srcRow0, srcRow1 []byte, fastW int) {
+	nv12RowPairScalar(yRow0, yRow1, uvRow, srcRow0, srcRow1, fastW)
+}

@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // Pure-Go Windows COM WASAPI capture (CGO_ENABLED=0) supporting both:
@@ -20,7 +22,7 @@ import (
 // independently mixed, muted, and speed-adjusted in playback and Media Foundation AAC export.
 
 var (
-	ole32Audio          = syscall.NewLazyDLL("ole32.dll")
+	ole32Audio          = windows.NewLazySystemDLL("ole32.dll")
 	procCoInitExAudio   = ole32Audio.NewProc("CoInitializeEx")
 	procCoUninitAudio   = ole32Audio.NewProc("CoUninitialize")
 	procCoCreateInstAud = ole32Audio.NewProc("CoCreateInstance")
@@ -142,6 +144,10 @@ func (t *WASAPITrack) run() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
+	if err := ole32Audio.Load(); err != nil {
+		t.err = err
+		return
+	}
 	hr, _, _ := procCoInitExAudio.Call(0, coinitMultithreaded)
 	if hr == 0 || hr == 1 {
 		defer procCoUninitAudio.Call()

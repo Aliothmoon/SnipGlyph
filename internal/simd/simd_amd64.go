@@ -100,3 +100,18 @@ func darkenArch(dst, src []byte, factor uint8) {
 	}
 	darkenSWAR(dst, src, factor)
 }
+
+//go:noescape
+func nv12RowPairAVX2(yRow0, yRow1, uvRow, srcRow0, srcRow1 *byte, nPixels int)
+
+func nv12RowPairArch(yRow0, yRow1, uvRow, srcRow0, srcRow1 []byte, fastW int) {
+	if hasAVX2 && fastW >= 8 {
+		vecPx := fastW &^ 7
+		nv12RowPairAVX2(&yRow0[0], &yRow1[0], &uvRow[0], &srcRow0[0], &srcRow1[0], vecPx)
+		if vecPx < fastW {
+			nv12RowPairScalar(yRow0[vecPx:], yRow1[vecPx:], uvRow[vecPx:], srcRow0[vecPx*4:], srcRow1[vecPx*4:], fastW-vecPx)
+		}
+		return
+	}
+	nv12RowPairScalar(yRow0, yRow1, uvRow, srcRow0, srcRow1, fastW)
+}

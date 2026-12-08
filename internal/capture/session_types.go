@@ -154,8 +154,21 @@ func (g *RegionGrabber) Rect() Rect { return g.rect }
 // Grab captures the region directly into g's reusable *image.NRGBA buffer.
 // If captureLayered is true, win.CAPTUREBLT is included.
 func (g *RegionGrabber) Grab(includeCursor, captureLayered bool) (*image.NRGBA, error) {
+	if g == nil {
+		return nil, errors.New("region grabber closed")
+	}
+	return g.GrabInto(g.img, includeCursor, captureLayered)
+}
+
+// GrabInto captures the region directly into dst (allocating dst only if nil or mismatched),
+// enabling multi-buffered async recorder pipelines with zero extra frame copies.
+func (g *RegionGrabber) GrabInto(dst *image.NRGBA, includeCursor, captureLayered bool) (*image.NRGBA, error) {
 	if g == nil || g.dib.dc == 0 {
 		return nil, errors.New("region grabber closed")
+	}
+	w, h := g.rect.Dx(), g.rect.Dy()
+	if dst == nil || dst.Bounds().Dx() != w || dst.Bounds().Dy() != h || dst.Stride != w*4 {
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
 	}
 	var cur *FrozenCursor
 	if includeCursor {
@@ -169,16 +182,16 @@ func (g *RegionGrabber) Grab(includeCursor, captureLayered bool) (*image.NRGBA, 
 	if captureLayered {
 		rop |= win.CAPTUREBLT
 	}
-	ok := win.BitBlt(g.dib.dc, 0, 0, int32(g.rect.Dx()), int32(g.rect.Dy()), screen, int32(g.rect.Left), int32(g.rect.Top), rop)
+	ok := win.BitBlt(g.dib.dc, 0, 0, int32(w), int32(h), screen, int32(g.rect.Left), int32(g.rect.Top), rop)
 	win.ReleaseDC(0, screen)
 	if !ok {
 		return nil, errors.New("BitBlt(region) failed")
 	}
-	BGRAToNRGBAInto(g.img, g.dib.pix, true)
+	BGRAToNRGBAInto(dst, g.dib.pix, true)
 	if includeCursor && cur != nil {
-		blendFrozenCursor(g.img, g.rect, cur)
+		blendFrozenCursor(dst, g.rect, cur)
 	}
-	return g.img, nil
+	return dst, nil
 }
 
 // Close releases the underlying GDI DIBSection and kernel file mapping.

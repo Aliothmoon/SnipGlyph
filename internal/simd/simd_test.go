@@ -113,3 +113,68 @@ func BenchmarkDarkenAVX2_1080p(b *testing.B) {
 		DarkenBGRA(dst, src, 141)
 	}
 }
+
+func TestNRGBAToNV12BitExact(t *testing.T) {
+	refNV12 := func(dst []byte, evenW, evenH int, src []byte, stride, sw, sh int) {
+		yPlane := dst[:evenW*evenH]
+		uvPlane := dst[evenW*evenH : evenW*evenH*3/2]
+		for y := 0; y < evenH; y++ {
+			sy := min(sh-1, y)
+			row := src[sy*stride:]
+			yRow := yPlane[y*evenW:]
+			for x := 0; x < evenW; x++ {
+				sx := min(sw-1, x)
+				o := sx * 4
+				r, g, b := int(row[o]), int(row[o+1]), int(row[o+2])
+				yRow[x] = byte(((66*r + 129*g + 25*b + 128) >> 8) + 16)
+			}
+		}
+		for y := 0; y < evenH; y += 2 {
+			sy0, sy1 := min(sh-1, y), min(sh-1, y+1)
+			r0 := src[sy0*stride:]
+			r1 := src[sy1*stride:]
+			uvRow := uvPlane[(y>>1)*evenW:]
+			for x := 0; x < evenW; x += 2 {
+				sx0, sx1 := min(sw-1, x), min(sw-1, x+1)
+				o0, o1 := sx0*4, sx1*4
+				ra := (int(r0[o0]) + int(r0[o1]) + int(r1[o0]) + int(r1[o1]) + 2) >> 2
+				ga := (int(r0[o0+1]) + int(r0[o1+1]) + int(r1[o0+1]) + int(r1[o1+1]) + 2) >> 2
+				ba := (int(r0[o0+2]) + int(r0[o1+2]) + int(r1[o0+2]) + int(r1[o1+2]) + 2) >> 2
+				uvRow[x] = byte(((-38*ra - 74*ga + 112*ba + 128) >> 8) + 128)
+				uvRow[x+1] = byte(((112*ra - 94*ga - 18*ba + 128) >> 8) + 128)
+			}
+		}
+	}
+
+	for _, tc := range [][2]int{{2, 2}, {6, 4}, {8, 4}, {10, 6}, {15, 9}, {32, 16}, {73, 41}, {320, 180}} {
+		sw, sh := tc[0], tc[1]
+		evenW, evenH := (sw+1)&^1, (sh+1)&^1
+		stride := sw*4 + 16 // non-tight stride
+		src := make([]byte, sh*stride)
+		for i := range src {
+			src[i] = byte((i*53 + 17) & 0xFF)
+		}
+		got := make([]byte, evenW*evenH*3/2)
+		want := make([]byte, evenW*evenH*3/2)
+		NRGBAToNV12(got, evenW, evenH, src, stride, sw, sh)
+		refNV12(want, evenW, evenH, src, stride, sw, sh)
+		if !bytes.Equal(got, want) {
+			for idx := range got {
+				if got[idx] != want[idx] {
+					t.Fatalf("NRGBAToNV12 mismatch at %dx%d byte %d: got=%d want=%d", sw, sh, idx, got[idx], want[idx])
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkNRGBAToNV12AVX2_1080p(b *testing.B) {
+	const w, h = 1920, 1080
+	src := make([]byte, w*h*4)
+	dst := make([]byte, w*h*3/2)
+	b.SetBytes(int64(len(src)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		NRGBAToNV12(dst, w, h, src, w*4, w, h)
+	}
+}
