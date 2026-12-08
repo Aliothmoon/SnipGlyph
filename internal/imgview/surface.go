@@ -64,6 +64,7 @@ type Transform struct {
 	FlipH      bool
 	FlipV      bool
 	Channel    ChannelMode
+	Adjust     AdjustParams
 }
 
 // DisplaySize returns the upright display dimensions after EXIF orientation and user rotation.
@@ -456,7 +457,7 @@ func (s *ImageSurface) Draw(c *gfx.Canvas, surf *gfx.Surface, view gfx.Rect, cam
 	if s.anim != nil {
 		bmp := s.anim.Upload(surf)
 		if bmp != nil {
-			s.drawBitmapWithEffects(c, surf, bmp, gfx.Rect{W: float32(rawW), H: float32(rawH)}, nil, interp, xf.Channel, opts.ColorManagement)
+			s.drawBitmapWithEffects(c, surf, bmp, gfx.Rect{W: float32(rawW), H: float32(rawH)}, nil, interp, xf.Channel, xf.Adjust, opts.ColorManagement)
 		}
 		return
 	}
@@ -465,7 +466,7 @@ func (s *ImageSurface) Draw(c *gfx.Canvas, surf *gfx.Surface, view gfx.Rect, cam
 	if s.tiled {
 		// Always draw low-res overview proxy first so zoom/pan never flashes blank
 		if s.overview.bmp != nil {
-			s.drawBitmapWithEffects(c, surf, s.overview.bmp, gfx.Rect{W: float32(rawW), H: float32(rawH)}, nil, com.D2D1_INTERPOLATION_MODE_LINEAR, xf.Channel, opts.ColorManagement)
+			s.drawBitmapWithEffects(c, surf, s.overview.bmp, gfx.Rect{W: float32(rawW), H: float32(rawH)}, nil, com.D2D1_INTERPOLATION_MODE_LINEAR, xf.Channel, xf.Adjust, opts.ColorManagement)
 		}
 		// Only stream high-res tiles when zoomed in enough to benefit past overview resolution
 		overScale := float32(s.overview.w) / float32(rawW)
@@ -492,7 +493,7 @@ func (s *ImageSurface) Draw(c *gfx.Canvas, surf *gfx.Surface, view gfx.Rect, cam
 					W: float32(sp.SrcW),
 					H: float32(sp.SrcH),
 				}
-				s.drawBitmapWithEffects(c, surf, tbmp, dstRect, &srcSub, interp, xf.Channel, opts.ColorManagement)
+				s.drawBitmapWithEffects(c, surf, tbmp, dstRect, &srcSub, interp, xf.Channel, xf.Adjust, opts.ColorManagement)
 			}
 		}
 		return
@@ -516,7 +517,7 @@ func (s *ImageSurface) Draw(c *gfx.Canvas, surf *gfx.Surface, view gfx.Rect, cam
 		bmp = s.mips[0].bmp
 	}
 	if bmp != nil {
-		s.drawBitmapWithEffects(c, surf, bmp, gfx.Rect{W: float32(rawW), H: float32(rawH)}, nil, interp, xf.Channel, opts.ColorManagement)
+		s.drawBitmapWithEffects(c, surf, bmp, gfx.Rect{W: float32(rawW), H: float32(rawH)}, nil, interp, xf.Channel, xf.Adjust, opts.ColorManagement)
 	}
 }
 
@@ -559,9 +560,10 @@ func (s *ImageSurface) drawCrispSVGOverlay(c *gfx.Canvas, surf *gfx.Surface, vie
 	return true
 }
 
-func (s *ImageSurface) drawBitmapWithEffects(c *gfx.Canvas, surf *gfx.Surface, bmp *com.ID2D1Bitmap1, dst gfx.Rect, src *gfx.Rect, interp uint32, ch ChannelMode, useICC bool) {
+func (s *ImageSurface) drawBitmapWithEffects(c *gfx.Canvas, surf *gfx.Surface, bmp *com.ID2D1Bitmap1, dst gfx.Rect, src *gfx.Rect, interp uint32, ch ChannelMode, adj AdjustParams, useICC bool) {
 	hasICC := useICC && s.img != nil && len(s.img.Meta.ICCProfile) > 0
-	if ch == ChannelRGBA && !hasICC {
+	hasAdj := !adj.IsZero()
+	if ch == ChannelRGBA && !hasICC && !hasAdj {
 		c.DrawBitmapSrc(bmp, dst, src, 1.0, interp)
 		return
 	}
@@ -593,15 +595,27 @@ func (s *ImageSurface) drawBitmapWithEffects(c *gfx.Canvas, surf *gfx.Surface, b
 		}
 	}
 
-	// Optional GPU ColorMatrix Channel/Grayscale/Invert Effect
-	if ch != ChannelRGBA {
+	// Optional GPU ColorMatrix (real-time Exposure/Contrast/Sat/Temp/Tint + Channel/CVD)
+	if ch != ChannelRGBA || hasAdj {
 		if s.cmEff == nil {
 			if eff, err := dc.CreateEffect(&com.CLSID_D2D1ColorMatrix); err == nil {
 				s.cmEff = eff
 			}
 		}
 		if s.cmEff != nil {
-			mat, straight := colorMatrixForChannel(ch)
+			var mat com.D2D1_MATRIX_5X4_F
+			straight := false
+			if hasAdj && ch != ChannelRGBA {
+				adjMat := adj.ColorMatrix()
+				chMat, chStr := colorMatrixForChannel(ch)
+				mat = multiplyColorMatrix5x4(adjMat, chMat)
+				straight = true || chStr
+			} else if hasAdj {
+				mat = adj.ColorMatrix()
+				straight = true
+			} else {
+				mat, straight = colorMatrixForChannel(ch)
+			}
 			s.cmEff.SetInput(0, curImg, true)
 			alphaMode := com.D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED
 			if straight {

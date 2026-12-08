@@ -70,3 +70,28 @@ func TestDiscoverExternalEditorsFindsSystemEditor(t *testing.T) {
 		}
 	}
 }
+
+func TestOLEHDropAllocationAndCrossVolumeMove(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "a.png")
+	dst := filepath.Join(dir, "sub", "b.png")
+	if err := os.WriteFile(src, []byte("hello-drag"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hMem := allocHDropHGlobal([]string{src})
+	if hMem == 0 {
+		t.Fatal("allocHDropHGlobal returned 0")
+	}
+	procGlobalFree.Call(hMem)
+
+	if err := moveFileCrossVolume(src, dst); err != nil {
+		t.Fatalf("moveFileCrossVolume: %v", err)
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Fatalf("expected source removed after move")
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != "hello-drag" {
+		t.Fatalf("moved content mismatch: %q err=%v", string(got), err)
+	}
+}

@@ -120,6 +120,11 @@ type Window struct {
 	btnChannel   widget.Button
 	btnInfo      widget.Button
 	btnFilm      widget.Button
+	btnGrid      widget.Button
+	btnCompare   widget.Button
+	btnCrop      widget.Button
+	btnAdjust    widget.Button
+	btnDragOut   widget.Button
 	btnFrameless widget.Button
 	btnWinFit    widget.Button
 	btnFull      widget.Button
@@ -166,6 +171,55 @@ type Window struct {
 	paletteRects  []gfx.Rect
 	editors       []ExternalEditor
 	editorsLoaded bool
+
+	// P1-1 Contact-sheet Grid View & multi-select marks
+	gridMode         bool
+	gridCellDIP      float32
+	gridScroll       motion.SmoothScroller
+	gridHoverIdx     int
+	gridLastClickIdx int
+	selectedKeys     map[string]bool
+	gridBarRects     []gfx.Rect
+
+	// P1-2 2~4-Up Synced Compare + Split Wipe + Pixel Diff Heatmap
+	compareMode      bool
+	compareSub       compareSubMode
+	compareSlots     []compareSlot
+	compareGen       atomic.Uint64
+	compareWipePos   float32
+	compareWipeDrag  bool
+	compareAltSlot   int
+	comparePillRects []gfx.Rect
+	compareDiffSurf  imgview.ImageSurface
+	compareDiffStats string
+
+	// P1-3 Instant In-Viewer Crop
+	cropMode      bool
+	cropRect      gfx.Rect
+	cropAspectIdx int
+	cropDrag      cropDragKind
+	cropStartIX   float32
+	cropStartIY   float32
+	cropStartRect gfx.Rect
+	cropBarRects  []gfx.Rect
+
+	// P1-4 Live Histogram + Clipping Blinkies + Real-Time GPU Adjustments
+	showAdjust       bool
+	showClipBlinkies bool
+	curHist          imgview.Histogram
+	adjPanel         adjustPanelState
+
+	// P1-6 Quick File Triage + Session Undo Stack
+	triageActive   bool
+	triageCopyMode bool
+	triageFolders  []string
+	triageCardRect gfx.Rect
+	triageModeRect gfx.Rect
+	triageRowRects []gfx.Rect
+	triageAddRect  gfx.Rect
+	triagePickRect gfx.Rect
+	undoStack      []viewerUndoEntry
+	undoBackupDir  string
 	infoScroll     motion.SmoothScroller
 	infoBodyRect   gfx.Rect
 	infoCloseBt    widget.Button
@@ -201,9 +255,14 @@ func newViewerWindow(mgr *Manager, settings Settings, keys *bind.KeyTable, cb Ca
 		showToolbar:   settings.ShowToolbar,
 		showFilmstrip: settings.ShowFilmstrip,
 		showStatus:    settings.ShowStatusBar,
-		showPixelGrid: true,
-		winOpacityPct: 100,
-		filmHover:     -1,
+		showPixelGrid:  true,
+		winOpacityPct:  100,
+		filmHover:      -1,
+		gridCellDIP:    164,
+		gridHoverIdx:   -1,
+		compareAltSlot: -1,
+		compareWipePos: 0.5,
+		selectedKeys:   make(map[string]bool),
 		confirmDlg:    widget.NewConfirmDialog(),
 	}
 	v.camera.Mode = imgview.ParseZoomMode(settings.DefaultZoomMode)
@@ -289,6 +348,11 @@ func (v *Window) initButtons() {
 	v.btnChannel = mkSubtle("RGBA", i18n.Tr("切换颜色通道 / 反相"), v.shortcutFor("viewer.invert", "Ctrl+I"), func() { v.cycleChannel() })
 	v.btnInfo = mkIcon(icons.Info, i18n.Tr("图像详细信息 / EXIF"), v.shortcutFor("viewer.info", "I"), func() { v.toggleInfo() })
 	v.btnFilm = mkIcon(icons.Filmstrip, i18n.Tr("显示底部缩略图条"), v.shortcutFor("viewer.filmstrip", "F"), func() { v.toggleFilmstrip() })
+	v.btnGrid = mkIcon(icons.Image, i18n.Tr("缩略图网格视图"), v.shortcutFor("viewer.grid", "G"), func() { v.toggleGridMode() })
+	v.btnCompare = mkIcon(icons.Stitch, i18n.Tr("多图同步对比"), v.shortcutFor("viewer.compare", "C"), func() { v.toggleCompareMode() })
+	v.btnCrop = mkIcon(icons.Crop, i18n.Tr("即时裁切"), v.shortcutFor("viewer.crop", "X"), func() { v.toggleCropMode() })
+	v.btnAdjust = mkIcon(icons.Palette, i18n.Tr("直方图与实时调色"), v.shortcutFor("viewer.adjust", "A"), func() { v.toggleAdjustPanel() })
+	v.btnDragOut = mkIcon(icons.GripDots, i18n.Tr("按住拖出文件到其他应用 (Ctrl+Alt+拖动)"), "", nil)
 	v.btnFrameless = mkIcon(icons.Frameless, i18n.Tr("无边框模式"), v.shortcutFor("viewer.frameless", "F10"), func() { v.toggleFrameless() })
 	v.btnWinFit = mkIcon(icons.Crop, i18n.Tr("窗口贴合图片"), v.shortcutFor("viewer.window_fit", "F9"), func() { v.toggleWindowFit() })
 	v.btnFull = mkIcon(icons.Fullscreen, i18n.Tr("全屏模式"), v.shortcutFor("viewer.fullscreen", "F11"), func() { v.toggleFullscreen() })
@@ -307,6 +371,7 @@ func (v *Window) initButtons() {
 		&v.btnZoomOut, &v.btnZoomIn, &v.btnZoomMode, &v.btnActual,
 		&v.btnRotCCW, &v.btnRotCW, &v.btnFlipH, &v.btnFlipV,
 		&v.btnChecker, &v.btnChannel,
+		&v.btnGrid, &v.btnCompare, &v.btnCrop, &v.btnAdjust, &v.btnDragOut,
 		&v.btnInfo, &v.btnFilm, &v.btnFrameless, &v.btnWinFit, &v.btnFull, &v.btnTop,
 		&v.btnPin, &v.btnOCR, &v.btnTrans, &v.btnQR, &v.btnBBox, &v.btnEdit, &v.btnSave,
 	}
@@ -640,7 +705,11 @@ func (v *Window) applyDecoded(decoded *imgcodec.DecodedImage, raw []byte, anim i
 		v.applyWindowFit()
 	}
 	v.rulerHasLine = false
+	v.cropMode = false
+	v.xform.Adjust = imgview.AdjustParams{}
+	v.syncAdjustSliders()
 	v.refreshDominantPaletteAsync(v.loadGen.Load(), decoded)
+	v.refreshHistogramAsync(v.loadGen.Load(), decoded)
 	v.slideStart = time.Now()
 	v.updateWindowTitle()
 	v.win.Invalidate()
@@ -777,6 +846,8 @@ func (v *Window) stageRect() gfx.Rect {
 	}
 	if v.showInfo {
 		right = exifDrawerW
+	} else if v.showAdjust {
+		right = adjustDrawerW
 	}
 	sw := max(1, w-right)
 	sh := max(1, h-top-bot)
@@ -854,6 +925,10 @@ func (v *Window) layoutChrome() {
 	v.btnChecker.Active = v.chkMode != imgview.CheckerNone
 	v.btnInfo.Active = v.showInfo
 	v.btnFilm.Active = v.showFilmstrip
+	v.btnGrid.Active = v.gridMode
+	v.btnCompare.Active = v.compareMode
+	v.btnCrop.Active = v.cropMode
+	v.btnAdjust.Active = v.showAdjust
 	v.btnFrameless.Active = v.frameless
 	v.btnWinFit.Active = v.windowFit
 	v.btnFull.Active = v.win.IsFullscreen()
@@ -880,6 +955,7 @@ func (v *Window) layoutChrome() {
 		{&v.btnZoomOut, 36, false}, {&v.btnZoomIn, 36, false}, {&v.btnZoomMode, 52, false}, {&v.btnActual, 42, true},
 		{&v.btnRotCCW, 36, false}, {&v.btnRotCW, 36, false}, {&v.btnFlipH, 36, false}, {&v.btnFlipV, 36, true},
 		{&v.btnChecker, 36, false}, {&v.btnChannel, 52, true},
+		{&v.btnGrid, 36, false}, {&v.btnCompare, 36, false}, {&v.btnCrop, 36, false}, {&v.btnAdjust, 36, false}, {&v.btnDragOut, 36, true},
 		{&v.btnInfo, 36, false}, {&v.btnFilm, 36, false}, {&v.btnFrameless, 36, false}, {&v.btnWinFit, 36, false}, {&v.btnFull, 36, false}, {&v.btnTop, 36, false},
 	}
 	for i, sp := range leftSpecs {
@@ -1211,41 +1287,48 @@ func (v *Window) onRender(c *gfx.Canvas, now time.Time) bool {
 		v.checker.Draw(c, v.win.Surface(), st, th.Dark, v.settings.CheckerSize)
 	}
 
-	// Render active image via unified imgview.ImageSurface
-	rw, rh := v.imgSurf.RawSize()
-	if rw > 0 && rh > 0 {
-		dw, dh := v.xform.DisplaySize(rw, rh)
-		dr := v.camera.DisplayRect(st, float32(dw), float32(dh), c.DPI())
-		if v.chkMode == imgview.CheckerImage {
-			// Clip checkerboard to intersection of image bounds and stage
-			cx0, cy0 := max(st.X, dr.X), max(st.Y, dr.Y)
-			cx1, cy1 := min(st.Right(), dr.Right()), min(st.Bottom(), dr.Bottom())
-			if cx1 > cx0 && cy1 > cy0 {
-				v.checker.Draw(c, v.win.Surface(), gfx.Rect{X: cx0, Y: cy0, W: cx1 - cx0, H: cy1 - cy0}, th.Dark, v.settings.CheckerSize)
-			}
+	if v.gridMode {
+		if v.drawGridView(c, st, th, now) {
+			keepAnim = true
 		}
-		v.imgSurf.Draw(c, v.win.Surface(), st, &v.camera, v.xform, imgview.RenderOptions{
-			NearestThreshold: v.settings.NearestThreshold,
-			Interacting:      v.interacting,
-			ColorManagement:  v.settings.ColorManagement,
-			MaxTileVRAMBytes: 256 << 20,
-		})
-		v.drawPixelGrid(c, st, dr, dw, dh, th)
-		v.drawRuler(c, st, dr, dw, dh, th)
-		v.drawLoupe(c, st, th)
-	} else if v.loading {
-		drawTxt(c, th, i18n.Tr("正在加载图像…"), st, 14, 400, th.Palette.Ink2, gfx.AlignCenter, gfx.VAlignCenter, false)
-	} else if v.loadErr != "" {
-		drawTxt(c, th, i18n.Tr("无法打开图像：")+v.loadErr, st.Inset(32, 32), 13, 400, th.Palette.Danger, gfx.AlignCenter, gfx.VAlignCenter, true)
+	} else if v.compareMode {
+		v.drawCompareView(c, st, th)
 	} else {
-		drawTxt(c, th, i18n.Tr("拖入图片文件，或按 Ctrl+O 打开 / Ctrl+V 粘贴"), st, 14, 400, th.Palette.Ink3, gfx.AlignCenter, gfx.VAlignCenter, false)
+		rw, rh := v.imgSurf.RawSize()
+		if rw > 0 && rh > 0 {
+			dw, dh := v.xform.DisplaySize(rw, rh)
+			dr := v.camera.DisplayRect(st, float32(dw), float32(dh), c.DPI())
+			if v.chkMode == imgview.CheckerImage {
+				cx0, cy0 := max(st.X, dr.X), max(st.Y, dr.Y)
+				cx1, cy1 := min(st.Right(), dr.Right()), min(st.Bottom(), dr.Bottom())
+				if cx1 > cx0 && cy1 > cy0 {
+					v.checker.Draw(c, v.win.Surface(), gfx.Rect{X: cx0, Y: cy0, W: cx1 - cx0, H: cy1 - cy0}, th.Dark, v.settings.CheckerSize)
+				}
+			}
+			v.imgSurf.Draw(c, v.win.Surface(), st, &v.camera, v.xform, imgview.RenderOptions{
+				NearestThreshold: v.settings.NearestThreshold,
+				Interacting:      v.interacting,
+				ColorManagement:  v.settings.ColorManagement,
+				MaxTileVRAMBytes: 256 << 20,
+			})
+			v.drawPixelGrid(c, st, dr, dw, dh, th)
+			v.drawClipBlinkiesOverlay(c, st, th)
+			v.drawRuler(c, st, dr, dw, dh, th)
+			v.drawCropOverlay(c, st, th)
+			v.drawLoupe(c, st, th)
+		} else if v.loading {
+			drawTxt(c, th, i18n.Tr("正在加载图像…"), st, 14, 400, th.Palette.Ink2, gfx.AlignCenter, gfx.VAlignCenter, false)
+		} else if v.loadErr != "" {
+			drawTxt(c, th, i18n.Tr("无法打开图像：")+v.loadErr, st.Inset(32, 32), 13, 400, th.Palette.Danger, gfx.AlignCenter, gfx.VAlignCenter, true)
+		} else {
+			drawTxt(c, th, i18n.Tr("拖入图片文件，或按 Ctrl+O 打开 / Ctrl+V 粘贴"), st, 14, 400, th.Palette.Ink3, gfx.AlignCenter, gfx.VAlignCenter, false)
+		}
+
+		if !v.cropMode {
+			v.drawEdgeNavArrows(c, st, th)
+			v.drawMediaControlPill(c, st, th)
+		}
 	}
-
-	// Floating Left/Right edge navigation pills on hover
-	v.drawEdgeNavArrows(c, st, th)
-
-	// Floating Animation / Multi-Page control pill
-	v.drawMediaControlPill(c, st, th)
 
 	// Slideshow thin top accent progress bar
 	if v.slideshow && v.col.Len() > 1 {
@@ -1289,9 +1372,13 @@ func (v *Window) onRender(c *gfx.Canvas, now time.Time) bool {
 	// Bottom Filmstrip Thumbnail Bar
 	v.drawFilmstrip(c, th)
 
-	// Right-side EXIF + AI Prompt Drawer
+	// Right-side EXIF + AI Prompt Drawer OR Live Histogram & Adjustments Drawer
 	if v.showInfo {
 		if v.drawInfoDrawer(c, th, now) {
+			keepAnim = true
+		}
+	} else if v.showAdjust {
+		if v.drawAdjustDrawer(c, th, now) {
 			keepAnim = true
 		}
 	}
@@ -1304,6 +1391,11 @@ func (v *Window) onRender(c *gfx.Canvas, now time.Time) bool {
 		if v.drawRenameModal(c, th, now) {
 			keepAnim = true
 		}
+	}
+
+	// Quick File Triage Modal (M)
+	if v.triageActive {
+		v.drawTriageModal(c, th)
 	}
 
 	// Confirm Dialog overlay (e.g. permanent Shift+Delete)
@@ -2022,6 +2114,13 @@ func (v *Window) drawInfoDrawer(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 		y += 58
 	}
 
+	if v.curHist.Samples > 0 {
+		drawTxt(c, th, i18n.Tr("RGB / 亮度直方图"), gfx.Rect{X: x, Y: y, W: w, H: 20}, 12, 600, th.Palette.Accent, gfx.AlignLeading, gfx.VAlignCenter, false)
+		y += 24
+		drawHistogramCard(c, th, gfx.Rect{X: x, Y: y, W: w, H: 96}, v.curHist, v.showClipBlinkies)
+		y += 108
+	}
+
 	drawSection(i18n.Tr("拍摄信息 / EXIF"), exifItems)
 
 	// AI Generation Prompt (SD WebUI / ComfyUI / NovelAI)
@@ -2170,6 +2269,13 @@ func (v *Window) onEvent(ev host.Event) {
 		}
 	}
 
+	// Quick Triage Modal takes priority
+	if v.triageActive {
+		if v.handleTriageEvent(ev) {
+			return
+		}
+	}
+
 	// Inline F2 Rename Modal takes priority
 	if v.renameActive {
 		if ev.Kind == host.EventKeyDown && ev.VK == bind.VKEscape {
@@ -2264,6 +2370,35 @@ func (v *Window) onEvent(ev host.Event) {
 		v.win.Invalidate()
 	}
 	if tbConsumed {
+		return
+	}
+
+	// Direct OLE Drag-Out handle in toolbar
+	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && !v.btnDragOut.Bounds.Empty() && v.btnDragOut.Bounds.Contains(ev.X, ev.Y) {
+		v.actionStartDragOut()
+		return
+	}
+
+	// Right-side Live Adjustments & Histogram Drawer
+	if v.showAdjust {
+		if c, d := v.handleAdjustPanelEvent(ev, th); c || d {
+			if d {
+				v.win.Invalidate()
+			}
+			if c {
+				return
+			}
+		}
+	}
+
+	// Active P1 Stage Modes: Grid, Compare, Crop
+	if v.gridMode && v.handleGridEvent(ev) {
+		return
+	}
+	if v.compareMode && v.handleCompareEvent(ev) {
+		return
+	}
+	if v.cropMode && v.handleCropEvent(ev) {
 		return
 	}
 
@@ -2414,6 +2549,20 @@ func (v *Window) handleKeyDown(ev host.Event) {
 		v.actionToggleRuler()
 	case v.matchKey("viewer.click_through", ev, 'T', true, false, true):
 		v.actionToggleClickThrough()
+	case v.matchKey("viewer.grid", ev, 'G', false, false, false) || (ev.VK == 0x0D && !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt):
+		v.toggleGridMode()
+	case v.matchKey("viewer.compare", ev, 'C', false, false, false):
+		v.toggleCompareMode()
+	case v.matchKey("viewer.crop", ev, 'X', false, false, false):
+		v.toggleCropMode()
+	case v.matchKey("viewer.adjust", ev, 'A', false, false, false):
+		v.toggleAdjustPanel()
+	case v.matchKey("viewer.triage", ev, 'M', false, false, false):
+		v.openTriageModal()
+	case v.matchKey("viewer.undo", ev, 'Z', true, false, false):
+		v.actionUndo()
+	case ev.Mods.Alt && !ev.Mods.Ctrl && bind.NormalizeVK(ev.VK, true) >= '1' && bind.NormalizeVK(ev.VK, true) <= '9':
+		v.actionTriageToSlot(int(bind.NormalizeVK(ev.VK, true)-'1'), ev.Mods.Shift)
 	case bind.NormalizeVK(ev.VK, true) == 'Z' && !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt:
 		if !v.loupeActive {
 			v.loupeActive = true
@@ -2704,9 +2853,13 @@ func (v *Window) handleMouseDown(ev host.Event) {
 		return
 	}
 
-	// Stage left-drag: Ruler measurement or pan image
+	// Stage left-drag: Ctrl+Alt OLE Drag-Out, Ruler measurement, or pan image
 	st := v.stageRect()
 	if st.Contains(ev.X, ev.Y) {
+		if ev.Mods.Ctrl && ev.Mods.Alt {
+			v.actionStartDragOut()
+			return
+		}
 		if v.rulerMode {
 			rw, rh := v.imgSurf.RawSize()
 			if rw > 0 && rh > 0 {
@@ -2813,7 +2966,11 @@ func (v *Window) currentBakedNRGBA() *image.NRGBA {
 	if n == nil {
 		return nil
 	}
-	return imgcodec.BakeTransformNRGBA(n, v.xform.EXIFOrient, v.xform.Rot90, v.xform.FlipH, v.xform.FlipV)
+	out := imgcodec.BakeTransformNRGBA(n, v.xform.EXIFOrient, v.xform.Rot90, v.xform.FlipH, v.xform.FlipV)
+	if !v.xform.Adjust.IsZero() {
+		out = v.xform.Adjust.ApplyToNRGBA(out)
+	}
+	return out
 }
 
 func (v *Window) actionCopyImage() {
@@ -3035,9 +3192,11 @@ func (v *Window) actionDelete(permanent bool) {
 		v.thumbs.Invalidate(key)
 		go func() {
 			var err error
+			var bakPath string
 			if permanent {
 				err = os.Remove(p)
 			} else {
+				bakPath = v.backupForRecycleDelete(p)
 				err = RecycleFile(p)
 			}
 			host.Post(func() {
@@ -3045,13 +3204,19 @@ func (v *Window) actionDelete(permanent bool) {
 					return
 				}
 				if err != nil {
+					if bakPath != "" {
+						_ = os.Remove(bakPath)
+					}
 					v.toast(i18n.Tr("删除失败：") + err.Error())
 					return
 				}
 				if permanent {
 					v.toast(i18n.Tr("已永久删除：") + filepath.Base(p))
 				} else {
-					v.toast(i18n.Tr("已移至回收站：") + filepath.Base(p))
+					if bakPath != "" {
+						v.pushUndo(viewerUndoEntry{kind: undoDelete, origPath: p, backupPath: bakPath})
+					}
+					v.toast(i18n.Tr("已移至回收站 (Ctrl+Z 可撤销)：") + filepath.Base(p))
 				}
 				v.col.RemoveAt(idx)
 				v.loadCurrentEntry(true)
@@ -3145,6 +3310,7 @@ func (v *Window) commitRename() {
 	}
 	v.preloader.Invalidate(v.curEntry.Key)
 	v.thumbs.Invalidate(v.curEntry.Key)
+	v.pushUndo(viewerUndoEntry{kind: undoRename, origPath: oldPath, newPath: newPath})
 	v.col.RenameAt(v.col.Index(), newPath)
 	v.curEntry, _, _, _ = v.col.Current()
 	v.updateWindowTitle()
@@ -3205,6 +3371,11 @@ func (v *Window) showContextMenu() {
 	}
 
 	modeSub := []widget.MenuItem{
+		{Text: i18n.Tr("缩略图网格视图"), Shortcut: "G", Checked: v.gridMode, OnClick: func() { v.toggleGridMode() }},
+		{Text: i18n.Tr("多图同步对比"), Shortcut: "C", Checked: v.compareMode, OnClick: func() { v.toggleCompareMode() }},
+		{Text: i18n.Tr("即时裁切"), Shortcut: "X", Checked: v.cropMode, OnClick: func() { v.toggleCropMode() }},
+		{Text: i18n.Tr("直方图与实时调色"), Shortcut: "A", Checked: v.showAdjust, OnClick: func() { v.toggleAdjustPanel() }},
+		{Separator: true},
 		{Text: i18n.Tr("锁定缩放与位置"), Shortcut: "L", Checked: v.camera.Mode == imgview.ZoomLock && v.camera.LockPan, OnClick: func() { v.actionToggleLockView() }},
 		{Text: i18n.Tr("像素测量标尺"), Shortcut: "U", Checked: v.rulerMode, OnClick: func() { v.actionToggleRuler() }},
 		{Text: i18n.Tr("像素网格 (≥800%)"), Checked: v.showPixelGrid, OnClick: func() { v.showPixelGrid = !v.showPixelGrid; v.win.Invalidate() }},
@@ -3322,6 +3493,8 @@ func (v *Window) showContextMenu() {
 		}},
 		{Text: i18n.Tr("打印…"), Shortcut: "Ctrl+P", Disabled: !hasImg, OnClick: func() { v.actionPrint() }},
 		{Separator: true},
+		{Text: i18n.Tr("快速分拣至文件夹…"), Shortcut: "M", Icon: icons.Folder, Disabled: !hasDisk, OnClick: func() { v.openTriageModal() }},
+		{Text: i18n.Tr("撤销文件操作"), Shortcut: "Ctrl+Z", Icon: icons.Undo, Disabled: len(v.undoStack) == 0, OnClick: func() { v.actionUndo() }},
 		{Text: i18n.Tr("重命名"), Shortcut: "F2", Disabled: !hasDisk, OnClick: func() { v.startRename() }},
 		{Text: i18n.Tr("在资源管理器中显示"), Icon: icons.Folder, Disabled: !hasDisk, OnClick: func() { v.actionReveal() }},
 		{Text: i18n.Tr("文件属性"), Shortcut: "Alt+Enter", Disabled: !hasDisk, OnClick: func() { v.actionProperties() }},
@@ -3366,6 +3539,8 @@ func (v *Window) cleanup() {
 	v.stopWatcher()
 	v.preloader.Clear()
 	v.thumbs.Close()
+	v.exitCompareMode()
+	v.cleanupUndoDir()
 	v.imgSurf.Close()
 	v.checker.Close()
 	if v.renameEd != nil {

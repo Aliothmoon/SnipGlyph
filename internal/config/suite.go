@@ -455,6 +455,12 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 		mk(t8, "viewer.lock_view", "锁定缩放与位置", "L"),
 		mk(t8, "viewer.ruler", "像素测量标尺", "U"),
 		mk(t8, "viewer.click_through", "鼠标穿透切换", "Ctrl+Alt+T"),
+		mk(t8, "viewer.grid", "缩略图网格视图", "G"),
+		mk(t8, "viewer.compare", "多图同步对比", "C"),
+		mk(t8, "viewer.crop", "即时裁切", "X"),
+		mk(t8, "viewer.adjust", "直方图与实时调色", "A"),
+		mk(t8, "viewer.triage", "快速分拣移动", "M"),
+		mk(t8, "viewer.undo", "撤销文件操作", "Ctrl+Z"),
 		mk(t8, "viewer.copy_color", "复制像素色值", "K"),
 	}
 }

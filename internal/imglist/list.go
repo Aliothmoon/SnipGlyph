@@ -436,6 +436,30 @@ func (c *Collection) RemoveAt(idx int) (Entry, bool) {
 	return c.entries[c.index], true
 }
 
+// RemoveByPath removes the entry matching path (case-insensitive) and keeps the active index valid.
+func (c *Collection) RemoveByPath(path string) bool {
+	k := normKey(path)
+	if k == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, e := range c.entries {
+		if e.Key == k {
+			c.entries = append(c.entries[:i], c.entries[i+1:]...)
+			if len(c.entries) == 0 {
+				c.index = 0
+			} else if c.index >= len(c.entries) {
+				c.index = len(c.entries) - 1
+			} else if i < c.index {
+				c.index--
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // RenameAt updates an entry's path & title in place after F2 rename.
 func (c *Collection) RenameAt(idx int, newPath string) {
 	c.mu.Lock()

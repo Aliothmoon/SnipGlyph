@@ -3,10 +3,13 @@
 package imgview
 
 import (
+	"image"
+	"image/color"
 	"math"
 	"testing"
 
 	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/imgcodec"
 )
 
 func TestCameraZoomModesAndCursorInvariant(t *testing.T) {
@@ -119,5 +122,32 @@ func TestOversizedLongScreenshotTileGrid(t *testing.T) {
 	}
 	if coveredH != 38000 {
 		t.Fatalf("tiles covered height %d != 38000", coveredH)
+	}
+}
+
+func TestHistogramAndAdjustmentsPipeline(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 64, 48))
+	for y := 0; y < 48; y++ {
+		for x := 0; x < 64; x++ {
+			v := uint8(40 + x*2)
+			img.SetNRGBA(x, y, color.NRGBA{R: v, G: v / 2, B: 80, A: 255})
+		}
+	}
+	dec := imgcodec.FromNRGBA(img)
+	h := ComputeHistogram(dec)
+	if h.Samples == 0 || h.MaxCount == 0 || h.MeanLuma <= 0 {
+		t.Fatalf("unexpected empty histogram: %+v", h)
+	}
+	auto := AutoEnhanceFromHistogram(h)
+	if auto.IsZero() {
+		t.Fatalf("expected non-zero auto enhance params")
+	}
+	mat := auto.ColorMatrix()
+	if mat.M[3][3] != 1 {
+		t.Fatalf("expected alpha identity 1, got %v", mat.M[3][3])
+	}
+	baked := auto.ApplyToNRGBA(img)
+	if baked == nil || baked.Bounds() != img.Bounds() {
+		t.Fatalf("ApplyToNRGBA failed")
 	}
 }
