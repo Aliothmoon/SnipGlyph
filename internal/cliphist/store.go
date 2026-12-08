@@ -3,10 +3,13 @@ package cliphist
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -143,12 +146,79 @@ func openRawSQLiteForTest(path string) (*sql.DB, error) {
 	return sql.Open("sqlite", sqliteDSN(path))
 }
 
+// trimTrailingPostVacuumPages reclaims physical EOF bytes past SQLite's logical `page_count * page_size`
+// before `mmap_size` maps the database file (for example after an online VACUUM ran while another process
+// held a Windows CreateFileMapping view that prevented SetEndOfFile). Normal startups pay only a 32-byte header peek.
+func trimTrailingPostVacuumPages(path string) {
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() || fi.Size() <= 4096 {
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	var hdr [32]byte
+	_, err = io.ReadFull(f, hdr[:])
+	f.Close()
+	if err != nil || string(hdr[:16]) != "SQLite format 3\x00" {
+		return
+	}
+	ps := int64(binary.BigEndian.Uint16(hdr[16:18]))
+	if ps == 1 {
+		ps = 65536
+	}
+	pc := int64(binary.BigEndian.Uint32(hdr[28:32]))
+	if ps < 512 || pc <= 0 || fi.Size() <= pc*ps {
+		return
+	}
+
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(1500)&_pragma=mmap_size(0)")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	var busy, logFrames, ckpted int
+	if err := conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &ckpted); err != nil {
+		return
+	}
+	if busy != 0 || logFrames != ckpted {
+		return
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
+		return
+	}
+	var curPC, curPS int64
+	if err := conn.QueryRowContext(ctx, "PRAGMA page_count").Scan(&curPC); err == nil {
+		if err := conn.QueryRowContext(ctx, "PRAGMA page_size").Scan(&curPS); err == nil && curPC > 0 && curPS >= 512 {
+			logical := curPC * curPS
+			if curFi, sErr := os.Stat(path); sErr == nil && curFi.Size() > logical {
+				if tErr := os.Truncate(path, logical); tErr == nil {
+					slog.Info("trimmed post-vacuum trailing database bytes",
+						"before_mib", curFi.Size()>>20, "after_mib", logical>>20)
+				}
+			}
+		}
+	}
+	_, _ = conn.ExecContext(ctx, "COMMIT")
+}
+
 // Open opens or creates the database at path; the default tab keeps at
 // most limit unpinned items (DefaultLimit when limit <= 0).
 func Open(path string, limit int) (*Store, error) {
 	if limit <= 0 {
 		limit = DefaultLimit
 	}
+	trimTrailingPostVacuumPages(path)
 	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, err

@@ -660,3 +660,49 @@ PRAGMA user_version = 1;
 		t.Fatalf("expected ON DELETE CASCADE to leave exactly 1 item_blobs row, got %d (err=%v)", blobCount, err)
 	}
 }
+
+func TestTrimTrailingPostVacuumPages(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "padded.db")
+	s, err := Open(dbPath, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record(t, s, textItem("compact me"))
+	s.Close()
+
+	origFi, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origSize := origFi.Size()
+
+	// Append 2 MiB of dead trailing bytes simulating a Windows mmap-blocked SetEndOfFile after online VACUUM.
+	f, err := os.OpenFile(dbPath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(make([]byte, 2<<20)); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	s2, err := Open(dbPath, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var integrity string
+	if err := s2.db.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
+		s2.Close()
+		t.Fatalf("integrity_check = %q (%v)", integrity, err)
+	}
+	s2.Close()
+
+	afterFi, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterFi.Size() != origSize {
+		t.Fatalf("expected physical size trimmed back to %d, got %d", origSize, afterFi.Size())
+	}
+}
