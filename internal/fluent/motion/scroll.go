@@ -38,6 +38,8 @@ type SmoothScroller struct {
 	// Overlay scrollbar state.
 	lastActivity time.Time
 	barHovered   bool
+	barDragging  bool
+	dragGrabY    float32
 	barOpacity   FloatTween
 	barWidth     FloatTween
 }
@@ -222,8 +224,8 @@ func (s *SmoothScroller) Update(now time.Time) (offset float32, keepAnimating bo
 		}
 	}
 
-	// Auto-hide scrollbar after 1.2s of inactivity when not hovered.
-	if s.MaxOffset() > 0 && !s.active && !s.barHovered && s.barOpacity.Target() > 0 {
+	// Auto-hide scrollbar after 1.2s of inactivity when not hovered or dragged.
+	if s.MaxOffset() > 0 && !s.active && !s.barHovered && !s.barDragging && s.barOpacity.Target() > 0 {
 		if !s.lastActivity.IsZero() && now.Sub(s.lastActivity) > 1200*time.Millisecond {
 			s.barOpacity.To(0, 250*time.Millisecond, FluentDecel, false)
 		} else if !s.lastActivity.IsZero() {
@@ -256,7 +258,7 @@ func (s *SmoothScroller) BarState() (opacity, width float32) {
 	return op, w
 }
 
-// ThumbRect computes the thumb rectangle along the right edge of viewport.
+// ThumbRect computes the thumb rectangle flush along the right edge of viewport.
 func (s *SmoothScroller) ThumbRect(viewport gfx.Rect) (thumb gfx.Rect, ok bool) {
 	maxOff := s.MaxOffset()
 	if maxOff <= 0 || viewport.H <= 8 {
@@ -271,8 +273,76 @@ func (s *SmoothScroller) ThumbRect(viewport gfx.Rect) (thumb gfx.Rect, ok bool) 
 	}
 	frac := s.offset / maxOff
 	y := viewport.Y + trackPad + frac*(trackH-thumbH)
-	x := viewport.Right() - w - 3
+	x := viewport.Right() - w - 2
 	return gfx.Rect{X: x, Y: y, W: w, H: thumbH}, true
+}
+
+// HandlePointer handles mouse hover, thumb dragging, and track-click jumping for the overlay scrollbar.
+// kind: 1=MouseMove, 2=MouseLeave, 3=MouseDown, 4=MouseUp.
+func (s *SmoothScroller) HandlePointer(
+	kind uint8, isLeftBtn bool, x, y float32, viewport gfx.Rect,
+	now time.Time, reducedMotion bool, setCapture func(bool),
+) (consumed, dirty bool) {
+	maxOff := s.MaxOffset()
+	thumb, hasBar := s.ThumbRect(viewport)
+	inBarZone := hasBar && x >= min(thumb.X-6, viewport.Right()-14) && x <= viewport.Right()+2 && y >= viewport.Y && y <= viewport.Bottom()
+
+	switch kind {
+	case 1: // MouseMove
+		if s.barDragging {
+			trackPad := float32(4)
+			trackH := max(1, viewport.H-2*trackPad)
+			usable := max(1, trackH-thumb.H)
+			frac := clamp((y-(viewport.Y+trackPad)-s.dragGrabY)/usable, 0, 1)
+			s.SetImmediate(frac * maxOff)
+			s.touchActivity(now, reducedMotion)
+			return true, true
+		}
+		if s.SetBarHovered(inBarZone, now, reducedMotion) {
+			dirty = true
+		}
+		return false, dirty
+
+	case 2: // MouseLeave
+		if !s.barDragging && s.SetBarHovered(false, now, reducedMotion) {
+			return false, true
+		}
+		return false, false
+
+	case 3: // MouseDown
+		if !isLeftBtn || !inBarZone {
+			return false, false
+		}
+		s.SetBarHovered(true, now, reducedMotion)
+		if y >= thumb.Y-2 && y <= thumb.Bottom()+2 {
+			s.barDragging = true
+			s.dragGrabY = y - thumb.Y
+		} else {
+			trackPad := float32(4)
+			trackH := max(1, viewport.H-2*trackPad)
+			usable := max(1, trackH-thumb.H)
+			frac := clamp((y-(viewport.Y+trackPad)-thumb.H*0.5)/usable, 0, 1)
+			s.SetImmediate(frac * maxOff)
+			s.barDragging = true
+			s.dragGrabY = thumb.H * 0.5
+		}
+		s.touchActivity(now, reducedMotion)
+		if setCapture != nil {
+			setCapture(true)
+		}
+		return true, true
+
+	case 4: // MouseUp
+		if s.barDragging && isLeftBtn {
+			s.barDragging = false
+			if setCapture != nil {
+				setCapture(false)
+			}
+			s.SetBarHovered(inBarZone, now, reducedMotion)
+			return true, true
+		}
+	}
+	return false, false
 }
 
 func clamp(v, lo, hi float32) float32 {

@@ -124,9 +124,7 @@ type Workspace struct {
 	titleR      gfx.Rect
 	navR        gfx.Rect
 	pageR       gfx.Rect
-	statusR     gfx.Rect
-	statusClipR gfx.Rect
-	statusHistR gfx.Rect
+	statusR gfx.Rect
 }
 
 // NewWorkspace creates the unified hidden SnipGlyph GPU workspace. UI thread only.
@@ -655,8 +653,6 @@ func (ws *Workspace) layout(w, h float32) {
 
 	// Bottom status bar
 	ws.statusR = gfx.Rect{X: 0, Y: h - workspaceStatusH, W: w, H: workspaceStatusH}
-	ws.statusClipR = gfx.Rect{X: 14, Y: ws.statusR.Y + 3, W: 112, H: 22}
-	ws.statusHistR = gfx.Rect{X: 132, Y: ws.statusR.Y + 3, W: 108, H: 22}
 }
 
 func (ws *Workspace) hitTest(x, y float32) host.HitResult {
@@ -789,14 +785,7 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		dirty = true
 	}
 
-	// 7. Bottom status pills (clicking opens Settings)
-	if ev.Kind == host.EventMouseMove && (ws.statusClipR.Contains(ev.X, ev.Y) || ws.statusHistR.Contains(ev.X, ev.Y)) {
-		ws.win.SetCursor(host.CursorHand)
-	}
-	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && (ws.statusClipR.Contains(ev.X, ev.Y) || ws.statusHistR.Contains(ev.X, ev.Y)) {
-		ws.SelectPage(PageSettings)
-		return
-	}
+
 
 	// 8. Active page dispatch
 	var pc, pd bool
@@ -820,7 +809,6 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 	th := theme.Current()
 	pal := th.Palette
-	tr := i18n.Current()
 	keep := false
 
 	_, nwa := ws.navWidthAnim.Sample(now)
@@ -886,22 +874,8 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 	}
 	c.PopClip()
 
-	// 4. Unified 28px Argus bottom status bar
+	// 4. Minimal bottom status bar (contextual hint on left, item count on right)
 	c.Line(0, ws.statusR.Y, bounds.W, ws.statusR.Y, pal.Stroke, 1, false)
-	drawStatusDot := func(r gfx.Rect, on bool, onLabel, offLabel string) {
-		dotCol := pal.Ink3
-		lbl := offLabel
-		if on {
-			dotCol = pal.Success
-			lbl = onLabel
-		}
-		c.FillCircle(r.X+5, r.Y+r.H*0.5, 3.5, dotCol)
-		c.DrawText(lbl, gfx.Rect{X: r.X + 14, Y: r.Y, W: r.W - 14, H: r.H}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
-		}, pal.Ink2)
-	}
-	drawStatusDot(ws.statusClipR, ws.opts.ClipRecording, tr.StatusClipOn, tr.StatusClipOff)
-	drawStatusDot(ws.statusHistR, ws.opts.HistRecording, tr.StatusHistOn, tr.StatusHistOff)
 
 	var hint, count string
 	var isErr bool
@@ -920,19 +894,19 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 
 	rightEdge := bounds.W - 14
 	if count != "" {
-		cw := float32(96)
+		cw := float32(104)
 		c.DrawText(count, gfx.Rect{X: rightEdge - cw, Y: ws.statusR.Y, W: cw, H: ws.statusR.H}, gfx.TextStyle{
 			Family: th.FontMono, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
 		}, pal.Ink2)
 		rightEdge -= cw + 12
 	}
-	if hint != "" && rightEdge > 256 {
+	if hint != "" && rightEdge > 36 {
 		hc := pal.Ink3
 		if isErr {
 			hc = pal.Danger
 		}
-		c.DrawText(hint, gfx.Rect{X: 252, Y: ws.statusR.Y, W: rightEdge - 252, H: ws.statusR.H}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		c.DrawText(hint, gfx.Rect{X: 16, Y: ws.statusR.Y, W: rightEdge - 20, H: ws.statusR.H}, gfx.TextStyle{
+			Family: th.FontSans, Size: 11.5, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, hc)
 	}
 

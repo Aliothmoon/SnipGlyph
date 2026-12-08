@@ -671,7 +671,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	caps := v.doc.Capabilities()
 
 	if len(itemsCopy) == 0 {
-		c.DrawText("按 Ctrl+V 粘贴图片、从截图/贴图按 Alt+D 导入，或拖入本地图片开始拼图", centerRect.Inset(16, 16),
+		c.DrawText("Ctrl+V 粘贴、点击导入或拖入图片", centerRect.Inset(16, 16),
 			gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true}, pal.Ink2)
 	} else {
 		// Upload per-item GPU textures once (evicting deleted items & handling device-lost epoch)
@@ -818,12 +818,12 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 		addInspBtn("align_e", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 26}, "末端", v.doc.Align == AlignEnd)
 		ry += 33
 	} else {
-		secTitle("自由画布排版 (按住 Ctrl 禁吸附)")
+		secTitle("自由排版")
 		addInspBtn("grid", gfx.Rect{X: rx, Y: ry, W: rw, H: 26}, "自动网格排列", false)
 		ry += 33
 	}
 
-	secTitle(fmt.Sprintf("图片间距: %d px (可拖动缝隙)", v.doc.UniformGap))
+	secTitle(fmt.Sprintf("图片间距: %d px", v.doc.UniformGap))
 	addInspBtn("gap_dec", gfx.Rect{X: rx, Y: ry, W: bw2, H: 26}, "- 8px", false)
 	addInspBtn("gap_inc", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 26}, "+ 8px", false)
 	ry += 33

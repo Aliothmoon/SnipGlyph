@@ -379,11 +379,11 @@ func (h *historyPage) layout(area gfx.Rect) {
 
 	h.srcCardR = gfx.Rect{X: rightX, Y: y, W: rightW, H: srcH}
 	h.copySrcBt.Bounds = gfx.Rect{X: h.srcCardR.Right() - 86, Y: h.srcCardR.Y + 8, W: 78, H: 24}
-	h.srcView.SetBounds(gfx.Rect{X: h.srcCardR.X + 12, Y: h.srcCardR.Y + 34, W: max(40, rightW-24), H: max(20, srcH-42)})
+	h.srcView.SetBounds(gfx.Rect{X: h.srcCardR.X + 12, Y: h.srcCardR.Y + 34, W: max(40, rightW-14), H: max(20, srcH-42)})
 
 	h.resCardR = gfx.Rect{X: rightX, Y: h.srcCardR.Bottom() + 10, W: rightW, H: resH}
 	h.copyResBt.Bounds = gfx.Rect{X: h.resCardR.Right() - 86, Y: h.resCardR.Y + 8, W: 78, H: 24}
-	h.resView.SetBounds(gfx.Rect{X: h.resCardR.X + 12, Y: h.resCardR.Y + 34, W: max(40, rightW-24), H: max(20, resH-42)})
+	h.resView.SetBounds(gfx.Rect{X: h.resCardR.X + 12, Y: h.resCardR.Y + 34, W: max(40, rightW-14), H: max(20, resH-42)})
 
 	h.detailFoot = gfx.Rect{X: rightX, Y: h.resCardR.Bottom() + 8, W: rightW, H: 32}
 	h.openTrBt.Bounds = gfx.Rect{X: h.detailFoot.Right() - 104, Y: h.detailFoot.Y, W: 104, H: 30}
@@ -461,6 +461,38 @@ func (h *historyPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dir
 		}
 	}
 
+	var ptrKind uint8
+	switch ev.Kind {
+	case host.EventMouseMove:
+		ptrKind = 1
+	case host.EventMouseLeave:
+		ptrKind = 2
+	case host.EventMouseDown:
+		ptrKind = 3
+	case host.EventMouseUp:
+		ptrKind = 4
+	}
+	if ptrKind != 0 {
+		cBar, dBar := h.scroller.HandlePointer(ptrKind, ev.Button == host.ButtonLeft, ev.X, ev.Y, h.listViewR, now, th.ReducedMotion, func(capOn bool) {
+			if win != nil {
+				if capOn {
+					win.SetCapture()
+				} else {
+					win.ReleaseCapture()
+				}
+			}
+		})
+		if dBar {
+			dirty = true
+		}
+		if cBar {
+			if win != nil {
+				win.SetCursor(host.CursorArrow)
+			}
+			return true, true
+		}
+	}
+
 	switch ev.Kind {
 	case host.EventMouseWheel:
 		if !ev.Horizontal && h.listViewR.Contains(ev.X, ev.Y) {
@@ -468,12 +500,6 @@ func (h *historyPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dir
 			return true, true
 		}
 	case host.EventMouseMove:
-		if thumb, ok := h.scroller.ThumbRect(h.listViewR); ok {
-			near := ev.X >= thumb.X-8 && ev.X <= h.listViewR.Right() && ev.Y >= h.listViewR.Y && ev.Y <= h.listViewR.Bottom()
-			if h.scroller.SetBarHovered(near, now, th.ReducedMotion) {
-				dirty = true
-			}
-		}
 		r := -1
 		if h.listViewR.Contains(ev.X, ev.Y) {
 			r = h.rowAt(ev.Y)

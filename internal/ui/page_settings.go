@@ -194,8 +194,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		{tr.ActionSelectionTranslate, func(h *config.Hotkeys) *string { return &h.SelectionTranslate }},
 		{tr.ActionInputTranslate, func(h *config.Hotkeys) *string { return &h.InputTranslate }},
 		{tr.ActionClipboardHistory, func(h *config.Hotkeys) *string { return &h.ClipboardHistory }},
-		{"交互截图 (UIA+标注)", func(h *config.Hotkeys) *string { return &h.InteractiveCapture }},
-		{"自定义 / 延时截图", func(h *config.Hotkeys) *string { return &h.CustomCapture }},
+		{"区域截图", func(h *config.Hotkeys) *string { return &h.InteractiveCapture }},
+		{"自定义截图", func(h *config.Hotkeys) *string { return &h.CustomCapture }},
 		{"截图并直接复制", func(h *config.Hotkeys) *string { return &h.CaptureAndCopy }},
 		{"贴图 (剪贴板)", func(h *config.Hotkeys) *string { return &h.PinClipboard }},
 		{"恢复最近关闭贴图", func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }},
@@ -338,11 +338,11 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 
 	// Sub-tab 5: AI Providers & .sgconf Export/Import
 	p.aiProvModes = []string{"openai", "baidu", "youdao"}
-	p.aiProvDD = widget.NewDropdown([]string{"OpenAI 兼容 VLM / Ollama", "百度翻译 API", "有道智云 API"}, 0)
+	p.aiProvDD = widget.NewDropdown([]string{"OpenAI 兼容接口", "百度翻译", "有道智云"}, 0)
 	p.aiProvDD.OnChange = func(int) { markDirty() }
-	p.aiBaseURL = text.New(text.Config{Placeholder: "https://api.openai.com/v1 或 http://localhost:11434/v1", OnChange: func(string) { markDirty() }})
-	p.aiModel = text.New(text.Config{Placeholder: "gpt-4o-mini / qwen2.5-vl", OnChange: func(string) { markDirty() }})
-	p.aiKey = text.New(text.Config{Placeholder: "API Key (本地 Ollama 可留空)", Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
+	p.aiBaseURL = text.New(text.Config{Placeholder: "https://api.openai.com/v1", OnChange: func(string) { markDirty() }})
+	p.aiModel = text.New(text.Config{Placeholder: "gpt-4o-mini", OnChange: func(string) { markDirty() }})
+	p.aiKey = text.New(text.Config{Placeholder: "API Key（本地服务可留空）", Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
 	p.expConfBt = widget.Button{Kind: widget.ButtonStandard, Text: "导出 .sgconf", OnClick: func() {
 		cfg, err := p.collect()
 		if err != nil {
@@ -351,7 +351,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		if data, err := config.ExportSparseConfig(cfg); err == nil {
 			if path, ok, _ := save.ShowClassicSaveDialog("", "snipglyph.sgconf"); ok {
 				_ = os.WriteFile(path, data, 0o644)
-				p.statusText = "已导出非默认配置 (.sgconf)"
+				p.statusText = "配置已导出"
 				p.statusOK = true
 				ws.invalidate()
 			}
@@ -363,7 +363,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 				if merged, err := config.ImportSparseConfig(p.currentConfig(), raw); err == nil && ws.opts.SaveSettings != nil {
 					_, _ = ws.opts.SaveSettings(merged, p.autoTog.Checked)
 					p.reloadFromConfig()
-					p.statusText = "已导入并应用 .sgconf"
+					p.statusText = "配置已导入并生效"
 					p.statusOK = true
 					ws.invalidate()
 				}
@@ -701,7 +701,7 @@ func (p *settingsPage) layout(r gfx.Rect) {
 	p.contentRect = gfx.Rect{X: r.X, Y: p.tabBarR.Bottom() + 8, W: r.W, H: max(120, r.H-tabH-footH-12)}
 	p.footerRect = gfx.Rect{X: r.X, Y: r.Bottom() - footH, W: r.W, H: footH}
 
-	p.saveBt.Bounds = gfx.Rect{X: p.footerRect.Right() - 96, Y: p.footerRect.Y + 8, W: 96, H: 32}
+	p.saveBt.Bounds = gfx.Rect{X: p.footerRect.Right() - 124, Y: p.footerRect.Y + 8, W: 124, H: 32}
 	p.resetBt.Bounds = gfx.Rect{X: p.saveBt.Bounds.X - 96 - 8, Y: p.footerRect.Y + 8, W: 96, H: 32}
 
 	p.layoutControls()
@@ -893,6 +893,39 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		}
 	}
 
+	{
+		var ptrKind uint8
+		switch ev.Kind {
+		case host.EventMouseMove:
+			ptrKind = 1
+		case host.EventMouseLeave:
+			ptrKind = 2
+		case host.EventMouseDown:
+			ptrKind = 3
+		case host.EventMouseUp:
+			ptrKind = 4
+		}
+		if ptrKind != 0 {
+			cBar, dBar := p.scroller.HandlePointer(ptrKind, ev.Button == host.ButtonLeft, ev.X, ev.Y, p.contentRect, now, th.ReducedMotion, func(capOn bool) {
+				if p.ws.win != nil {
+					if capOn {
+						p.ws.win.SetCapture()
+					} else {
+						p.ws.win.ReleaseCapture()
+					}
+				}
+			})
+			if dBar {
+				dirty = true
+			}
+			if cBar {
+				if p.ws.win != nil {
+					p.ws.win.SetCursor(host.CursorArrow)
+				}
+				return true, true
+			}
+		}
+	}
 	if ev.Kind == host.EventMouseWheel && !ev.Horizontal && p.contentRect.Contains(ev.X, ev.Y) {
 		p.scroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
 		dirty = true
@@ -1085,14 +1118,14 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		}{
 			{"自动识别窗口与控件", "截图时自动高亮鼠标指向的窗口或控件", p.uiaTog},
 			{"截图默认包含鼠标光标", "开启后在截图结果中保留鼠标指针", p.incCurTog},
-			{"启动时自动恢复未关闭贴图", "基于本地 SQLite 贴图分组与历史队列 (Ctrl+3 恢复)", p.pinRestTog},
-			{"取消置顶的贴图显示任务栏图标", "Windows 贴图模式：按 T 取消置顶后可在任务栏切换", p.pinTaskTog},
-			{"长截图回滚自动裁剪", "反向回滚时自动裁掉多截区域，支持 >29,000px 流式超长模式", p.lsTrimTog},
-			{"启用桌面悬浮球 / 工具栏", "支持悬停展开、3 秒闲置半透明贴边缩进与拖放贴图", p.fbTog},
-			{"启用全局鼠标手势 (10 项)", "Win 默认: Win+左拖贴图 / 中拖复制 / 右拖识别文本", p.gmTog},
-			{"全屏游戏中自动暂停全局快捷键与手势", "自动检测 D3D 全屏独占应用避免误触", p.gamePauseTog},
-			{"接管 Windows PrtSc 按键", "关闭系统自带截图工具占用，允许绑定 PrintScreen", p.prtscTog},
-			{"添加到资源管理器右键菜单", "右键任意文件或图片一键贴图到屏幕", p.expMenuTog},
+			{"启动时恢复未关闭的贴图", "自动重新打开上次退出时保留在屏幕上的贴图", p.pinRestTog},
+			{"取消置顶的贴图显示在任务栏", "便于通过任务栏或 Alt+Tab 切换贴图窗口", p.pinTaskTog},
+			{"长截图往回滚动时自动裁剪", "向上回滚时自动去除多余拼接部分", p.lsTrimTog},
+			{"显示桌面悬浮球", "停靠在屏幕边缘，可快速截图或拖入文件贴图", p.fbTog},
+			{"启用全局鼠标手势", "按住 Win 键拖拽鼠标即可快捷贴图、复制或识字", p.gmTog},
+			{"全屏应用或游戏中暂停快捷键与手势", "防止全屏运行游戏或演示时误触", p.gamePauseTog},
+			{"使用 PrintScreen 键截图", "接管系统默认截图键", p.prtscTog},
+			{"添加到文件资源管理器右键菜单", "右键图片或文件即可贴到屏幕", p.expMenuTog},
 		}
 		for _, rw := range rows {
 			drawSettingRow(y, 50, rw.title, rw.desc, 74)
@@ -1105,15 +1138,22 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			keep = true
 		}
 		conflicts := config.DetectShortcutConflicts(p.currentConfig().Suite.BuiltInShortcuts)
-		summary := fmt.Sprintf("内置 98 项快捷键 (8 页签) · %d 冲突", len(conflicts))
-		if p.hwTestMsg != "" {
-			summary = p.hwTestMsg + " · " + summary
+		summary := p.hwTestMsg
+		if len(conflicts) > 0 {
+			cMsg := fmt.Sprintf("检测到 %d 项快捷键冲突", len(conflicts))
+			if summary != "" {
+				summary += " · " + cMsg
+			} else {
+				summary = cMsg
+			}
 		}
-		c.DrawText(summary, gfx.Rect{X: p.hwTestBt.Bounds.Right() + 12, Y: y + 10, W: max(80, w-200), H: 32},
-			gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
+		if summary != "" {
+			c.DrawText(summary, gfx.Rect{X: p.hwTestBt.Bounds.Right() + 12, Y: y + 10, W: max(80, w-200), H: 32},
+				gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
+		}
 
 	case 5: // Pluggable AI Providers & .sgconf Migration
-		drawSettingRow(y, 54, "AI 多模态识别与翻译服务", "驱动表格/公式/文档/原位翻译 (零会员费，支持本地 Ollama)", 240)
+		drawSettingRow(y, 54, "AI 识别与翻译服务", "用于表格、公式、文档识别与图片翻译", 240)
 		if p.aiProvDD.Draw(c, th, now) {
 			keep = true
 		}
@@ -1142,7 +1182,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			keep = true
 		}
 		nd := len(config.NonDefaultPaths(p.currentConfig()))
-		c.DrawText(fmt.Sprintf("已修改 %d 项非默认设置 (仅导出差异项，自动剥离密钥)", nd),
+		c.DrawText(fmt.Sprintf("已修改 %d 项设置（导出不包含密钥）", nd),
 			gfx.Rect{X: p.impConfBt.Bounds.Right() + 12, Y: y + 12, W: max(80, w-316), H: 32},
 			gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
 	}

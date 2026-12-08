@@ -59,8 +59,10 @@ type clipPage struct {
 	closeTrBt    widget.Button
 	pinItemBt    widget.Button
 	editBt       widget.Button
-	saveEdBt     widget.Button
-	cancelEdBt   widget.Button
+	saveEdBt       widget.Button
+	cancelEdBt     widget.Button
+	promptOkBt     widget.Button
+	promptCancelBt widget.Button
 	copyTimer    *time.Timer
 	copyTrTimer  *time.Timer
 
@@ -143,9 +145,12 @@ func newClipPage(ws *Workspace) *clipPage {
 	cp.tabs.OnRightClick = func(i int, x, y float32) { cp.openTabMenu(i) }
 
 	cp.promptEd = text.New(text.Config{
-		OnSubmit: func(string) { cp.endPrompt(true) },
-		OnEscape: func() { cp.endPrompt(false) },
+		Placeholder: "输入名称…",
+		OnSubmit:    func(string) { cp.endPrompt(true) },
+		OnEscape:    func() { cp.endPrompt(false) },
 	})
+	cp.promptOkBt = widget.Button{Kind: widget.ButtonPrimary, Text: "确定", OnClick: func() { cp.endPrompt(true) }}
+	cp.promptCancelBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Close, Tooltip: tr.SettingsCancel, OnClick: func() { cp.endPrompt(false) }}
 
 	cp.previewEd = text.New(text.Config{
 		Multiline:  true,
@@ -174,17 +179,17 @@ func newClipPage(ws *Workspace) *clipPage {
 		cp.clearInlineTranslate()
 		ws.invalidate()
 	}}
-	cp.pinItemBt = widget.Button{Kind: widget.ButtonSubtle, Icon: icons.Pin, OnClick: func() {
+	cp.pinItemBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Pin, Text: "置顶", OnClick: func() {
 		if sel, ok := cp.selected(); ok {
 			cp.togglePinItem(sel.ID, sel.Pinned)
 		}
 	}}
-	cp.editBt = widget.Button{Kind: widget.ButtonSubtle, Icon: icons.Edit, Text: tr.WorkspaceEdit, OnClick: func() {
+	cp.editBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Edit, Text: tr.WorkspaceEdit, OnClick: func() {
 		if sel, ok := cp.selected(); ok && sel.Kind == cliphist.Text {
 			cp.startEdit(sel.ID)
 		}
 	}}
-	cp.saveEdBt = widget.Button{Kind: widget.ButtonPrimary, Text: tr.SettingsSave, OnClick: func() { cp.endEdit(true) }}
+	cp.saveEdBt = widget.Button{Kind: widget.ButtonPrimary, Text: tr.CommonSave, OnClick: func() { cp.endEdit(true) }}
 	cp.cancelEdBt = widget.Button{Kind: widget.ButtonStandard, Text: tr.SettingsCancel, OnClick: func() { cp.endEdit(false) }}
 
 	if ws.opts.ClipStore != nil {
@@ -213,8 +218,9 @@ func (p *clipPage) reloadLabels() {
 	}
 	p.openTrBt.Tooltip = tr.ClipMenuOpenTranslate
 	p.editBt.Text = tr.WorkspaceEdit
-	p.saveEdBt.Text = tr.SettingsSave
+	p.saveEdBt.Text = tr.CommonSave
 	p.cancelEdBt.Text = tr.SettingsCancel
+	p.promptCancelBt.Tooltip = tr.SettingsCancel
 	_ = p.loadTabs(p.tabID())
 }
 
@@ -459,6 +465,39 @@ func (p *clipPage) copyPreview() {
 	if p.detailItem == nil {
 		return
 	}
+	flashCopied := func(err error) {
+		if p.ws.disposed {
+			return
+		}
+		tr := i18n.Current()
+		if err != nil {
+			p.copyBt.Text = tr.PopupCopyRetry
+			p.copyBt.Icon = icons.None
+		} else {
+			p.copyBt.Text = tr.PopupCopied
+			p.copyBt.Icon = icons.Check
+			if p.copyTimer != nil {
+				p.copyTimer.Stop()
+			}
+			p.copyTimer = time.AfterFunc(1600*time.Millisecond, func() {
+				Post(func() {
+					if !p.ws.disposed {
+						p.copyBt.Text = i18n.Current().PopupCopy
+						p.copyBt.Icon = icons.None
+						p.ws.invalidate()
+					}
+				})
+			})
+		}
+		p.ws.invalidate()
+	}
+	if p.detailItem.Kind != cliphist.Text {
+		if p.ws.opts.CopyClip != nil {
+			p.ws.opts.CopyClip(p.detailItem.ID)
+			flashCopied(nil)
+		}
+		return
+	}
 	val := lf(p.detailItem.Text)
 	if val == "" {
 		return
@@ -588,6 +627,9 @@ func (p *clipPage) rowActionRects(it cliphist.Summary, rowR gfx.Rect) (pinR, trR
 }
 
 func (p *clipPage) switchTab(i int) {
+	if p.onPrompt != nil {
+		p.endPrompt(false)
+	}
 	if i < 0 || i >= len(p.tabList) || i == p.tabIdx {
 		return
 	}
@@ -873,7 +915,10 @@ func (p *clipPage) askName(label, initial string, onOK func(string) error) {
 
 func (p *clipPage) endPrompt(confirm bool) {
 	if confirm && p.onPrompt != nil {
-		if err := p.onPrompt(strings.TrimSpace(p.promptEd.Text())); err != nil {
+		name := strings.TrimSpace(p.promptEd.Text())
+		if name == "" {
+			confirm = false
+		} else if err := p.onPrompt(name); err != nil {
 			if errors.Is(err, cliphist.ErrTabExists) {
 				err = errors.New(i18n.Current().ClipTabExists)
 			}
@@ -890,6 +935,10 @@ func (p *clipPage) endPrompt(confirm bool) {
 }
 
 func (p *clipPage) addTab() {
+	if p.onPrompt != nil {
+		p.endPrompt(false)
+		return
+	}
 	p.askName(i18n.Current().ClipNewTabLabel, "", func(name string) error {
 		ctx, cancel := storeCtx()
 		defer cancel()
@@ -1047,10 +1096,14 @@ func (p *clipPage) layout(area gfx.Rect) {
 
 	if p.onPrompt != nil {
 		p.promptR = gfx.Rect{X: area.X, Y: y, W: area.W, H: 36}
-		p.promptEd.SetBounds(gfx.Rect{X: p.promptR.X + 94, Y: p.promptR.Y + 3, W: max(100, p.promptR.W-102), H: 30})
+		p.promptCancelBt.Bounds = gfx.Rect{X: p.promptR.Right() - 32, Y: p.promptR.Y + 4, W: 28, H: 28}
+		p.promptOkBt.Bounds = gfx.Rect{X: p.promptCancelBt.Bounds.X - 60, Y: p.promptR.Y + 4, W: 56, H: 28}
+		p.promptEd.SetBounds(gfx.Rect{X: p.promptR.X + 90, Y: p.promptR.Y + 3, W: max(80, p.promptOkBt.Bounds.X-p.promptR.X-98), H: 30})
 		y += 42
 	} else {
 		p.promptR = gfx.Rect{}
+		p.promptEd.SetBounds(gfx.Rect{})
+		p.promptOkBt.Bounds, p.promptCancelBt.Bounds = gfx.Rect{}, gfx.Rect{}
 	}
 
 	bodyH := max(120, area.Bottom()-y)
@@ -1069,11 +1122,35 @@ func (p *clipPage) layout(area gfx.Rect) {
 		rx := area.X + leftW + 12
 		rw := max(220, area.Right()-rx)
 		p.prevCard = gfx.Rect{X: rx, Y: y, W: rw, H: bodyH}
-		p.copyBt.Bounds = gfx.Rect{X: p.prevCard.Right() - 86, Y: p.prevCard.Y + 8, W: 78, H: 24}
-		if sel, ok := p.selected(); ok && sel.Kind == cliphist.Text && p.editing == 0 {
-			p.translateBt.Bounds = gfx.Rect{X: p.copyBt.Bounds.X - 78, Y: p.prevCard.Y + 8, W: 74, H: 24}
+		if sel, ok := p.selected(); ok && p.editing == 0 {
+			hx := p.prevCard.Right() - 10
+			p.copyBt.Bounds = gfx.Rect{X: hx - 66, Y: p.prevCard.Y + 7, W: 66, H: 25}
+			hx = p.copyBt.Bounds.X - 4
+			if sel.Kind == cliphist.Text {
+				p.translateBt.Bounds = gfx.Rect{X: hx - 68, Y: p.prevCard.Y + 7, W: 68, H: 25}
+				hx = p.translateBt.Bounds.X - 4
+				p.editBt.Bounds = gfx.Rect{X: hx - 82, Y: p.prevCard.Y + 7, W: 82, H: 25}
+				hx = p.editBt.Bounds.X - 4
+			} else {
+				p.translateBt.Bounds = gfx.Rect{}
+				p.editBt.Bounds = gfx.Rect{}
+			}
+			if sel.Pinned {
+				p.pinItemBt.Icon = icons.PinFilled
+				p.pinItemBt.Text = "已置顶"
+				p.pinItemBt.Active = true
+				p.pinItemBt.Bounds = gfx.Rect{X: hx - 68, Y: p.prevCard.Y + 7, W: 68, H: 25}
+			} else {
+				p.pinItemBt.Icon = icons.Pin
+				p.pinItemBt.Text = "置顶"
+				p.pinItemBt.Active = false
+				p.pinItemBt.Bounds = gfx.Rect{X: hx - 58, Y: p.prevCard.Y + 7, W: 58, H: 25}
+			}
 		} else {
+			p.copyBt.Bounds = gfx.Rect{}
 			p.translateBt.Bounds = gfx.Rect{}
+			p.editBt.Bounds = gfx.Rect{}
+			p.pinItemBt.Bounds = gfx.Rect{}
 		}
 		p.prevFoot = gfx.Rect{X: p.prevCard.X + 12, Y: p.prevCard.Bottom() - 42, W: p.prevCard.W - 24, H: 32}
 		bodyTop := p.prevCard.Y + 38
@@ -1083,7 +1160,7 @@ func (p *clipPage) layout(area gfx.Rect) {
 			p.previewEd.SetBounds(gfx.Rect{
 				X: p.prevCard.X + 12,
 				Y: bodyTop,
-				W: max(40, p.prevCard.W-24),
+				W: max(40, p.prevCard.W-14),
 				H: srcH,
 			})
 			trY := bodyTop + srcH + 8
@@ -1095,7 +1172,7 @@ func (p *clipPage) layout(area gfx.Rect) {
 			p.trResultEd.SetBounds(gfx.Rect{
 				X: p.trBoxR.X + 10,
 				Y: p.trBoxR.Y + 32,
-				W: max(40, p.trBoxR.W-20),
+				W: max(40, p.trBoxR.W-12),
 				H: max(32, p.trBoxR.H-38),
 			})
 		} else {
@@ -1105,14 +1182,14 @@ func (p *clipPage) layout(area gfx.Rect) {
 			p.previewEd.SetBounds(gfx.Rect{
 				X: p.prevCard.X + 12,
 				Y: bodyTop,
-				W: max(40, p.prevCard.W-24),
+				W: max(40, p.prevCard.W-14),
 				H: availH,
 			})
 		}
 		if p.editing != 0 {
 			p.cancelEdBt.Bounds = gfx.Rect{X: p.prevFoot.Right() - 80, Y: p.prevFoot.Y, W: 80, H: 30}
 			p.saveEdBt.Bounds = gfx.Rect{X: p.cancelEdBt.Bounds.X - 86, Y: p.prevFoot.Y, W: 80, H: 30}
-			p.pasteBt.Bounds, p.pastePlainBt.Bounds, p.editBt.Bounds, p.pinItemBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
+			p.pasteBt.Bounds, p.pastePlainBt.Bounds = gfx.Rect{}, gfx.Rect{}
 		} else {
 			p.saveEdBt.Bounds, p.cancelEdBt.Bounds = gfx.Rect{}, gfx.Rect{}
 			x := p.prevFoot.Right()
@@ -1124,14 +1201,6 @@ func (p *clipPage) layout(area gfx.Rect) {
 			} else {
 				p.pastePlainBt.Bounds = gfx.Rect{}
 			}
-			if sel, ok := p.selected(); ok && sel.Kind == cliphist.Text {
-				x -= 102
-				p.editBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 96, H: 30}
-			} else {
-				p.editBt.Bounds = gfx.Rect{}
-			}
-			x -= 34
-			p.pinItemBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 30, H: 30}
 		}
 	}
 
@@ -1146,12 +1215,23 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 	now := time.Now()
 
 	if p.onPrompt != nil {
+		for _, bt := range []*widget.Button{&p.promptOkBt, &p.promptCancelBt} {
+			if c, d := bt.HandleEvent(win, ev, th); c {
+				return true, true
+			} else if d {
+				dirty = true
+			}
+		}
 		if c, d := p.promptEd.HandleEvent(win, ev, th); c {
-			return true, d
+			return true, d || dirty
 		}
 		if ev.Kind == host.EventKeyDown && ev.VK == 0x1B {
 			p.endPrompt(false)
 			return true, true
+		}
+		if ev.Kind == host.EventMouseDown && !p.promptR.Contains(ev.X, ev.Y) && !p.subBarR.Contains(ev.X, ev.Y) {
+			p.endPrompt(false)
+			dirty = true
 		}
 	}
 
@@ -1272,6 +1352,38 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 		}
 	}
 
+	var ptrKind uint8
+	switch ev.Kind {
+	case host.EventMouseMove:
+		ptrKind = 1
+	case host.EventMouseLeave:
+		ptrKind = 2
+	case host.EventMouseDown:
+		ptrKind = 3
+	case host.EventMouseUp:
+		ptrKind = 4
+	}
+	if ptrKind != 0 {
+		cBar, dBar := p.scroller.HandlePointer(ptrKind, ev.Button == host.ButtonLeft, ev.X, ev.Y, p.listView, now, th.ReducedMotion, func(capOn bool) {
+			if win != nil {
+				if capOn {
+					win.SetCapture()
+				} else {
+					win.ReleaseCapture()
+				}
+			}
+		})
+		if dBar {
+			dirty = true
+		}
+		if cBar {
+			if win != nil {
+				win.SetCursor(host.CursorArrow)
+			}
+			return true, true
+		}
+	}
+
 	switch ev.Kind {
 	case host.EventMouseWheel:
 		if !ev.Horizontal && p.listView.Contains(ev.X, ev.Y) {
@@ -1279,12 +1391,6 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 			return true, true
 		}
 	case host.EventMouseMove:
-		if thumb, ok := p.scroller.ThumbRect(p.listView); ok {
-			near := ev.X >= thumb.X-8 && ev.X <= p.listView.Right() && ev.Y >= p.listView.Y && ev.Y <= p.listView.Bottom()
-			if p.scroller.SetBarHovered(near, now, th.ReducedMotion) {
-				dirty = true
-			}
-		}
 		row := p.rowAt(ev.Y)
 		act := 0
 		if row >= 0 {
@@ -1380,10 +1486,16 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 	if p.onPrompt != nil && !p.promptR.Empty() {
 		c.DrawFluentSurface(p.promptR, 6, pal.LayerStrong, pal.Stroke, pal.Bevel, th.Dark)
-		c.DrawText(p.promptLabel, gfx.Rect{X: p.promptR.X + 10, Y: p.promptR.Y, W: 82, H: p.promptR.H}, gfx.TextStyle{
+		c.DrawText(p.promptLabel, gfx.Rect{X: p.promptR.X + 10, Y: p.promptR.Y, W: 78, H: p.promptR.H}, gfx.TextStyle{
 			Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 		}, pal.Ink)
 		if p.promptEd.Draw(c, th, now) {
+			keep = true
+		}
+		if p.promptOkBt.Draw(c, th, now) {
+			keep = true
+		}
+		if p.promptCancelBt.Draw(c, th, now) {
 			keep = true
 		}
 	}
@@ -1451,15 +1563,18 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			if p.editing != 0 {
 				heading = tr.WorkspaceEdit
 			}
-			c.DrawText(heading, gfx.Rect{X: p.prevCard.X + 14, Y: p.prevCard.Y + 8, W: 140, H: 22}, gfx.TextStyle{
-				Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+			hdrMaxW := float32(140)
+			if p.editing == 0 && !p.pinItemBt.Bounds.Empty() {
+				hdrMaxW = max(36, p.pinItemBt.Bounds.X-(p.prevCard.X+18))
+			}
+			c.DrawText(heading, gfx.Rect{X: p.prevCard.X + 14, Y: p.prevCard.Y + 8, W: hdrMaxW, H: 22}, gfx.TextStyle{
+				Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
 			}, pal.Ink2)
-			if p.editing == 0 && sel.Kind != cliphist.Image {
-				if sel.Kind == cliphist.Text && p.translateBt.Draw(c, th, now) {
-					keep = true
-				}
-				if p.copyBt.Draw(c, th, now) {
-					keep = true
+			if p.editing == 0 {
+				for _, bt := range []*widget.Button{&p.pinItemBt, &p.editBt, &p.translateBt, &p.copyBt} {
+					if !bt.Bounds.Empty() && bt.Draw(c, th, now) {
+						keep = true
+					}
 				}
 			}
 
@@ -1525,7 +1640,10 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			c.Line(p.prevCard.X+1, divY, p.prevCard.Right()-1, divY, pal.Stroke, 1, false)
 
 			metaLeft := p.prevFoot.X
-			metaRight := p.pinItemBt.Bounds.X - 8
+			metaRight := p.pasteBt.Bounds.X - 8
+			if !p.pastePlainBt.Bounds.Empty() {
+				metaRight = p.pastePlainBt.Bounds.X - 8
+			}
 			if p.editing != 0 {
 				metaRight = p.saveEdBt.Bounds.X - 8
 			}
@@ -1549,8 +1667,8 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 					keep = true
 				}
 			} else {
-				for _, bt := range []*widget.Button{&p.pinItemBt, &p.editBt, &p.pastePlainBt, &p.pasteBt} {
-					if bt.Draw(c, th, now) {
+				for _, bt := range []*widget.Button{&p.pastePlainBt, &p.pasteBt} {
+					if !bt.Bounds.Empty() && bt.Draw(c, th, now) {
 						keep = true
 					}
 				}
@@ -1604,11 +1722,12 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 		}
 		drawQuick(delR, icons.Trash, false, p.hotAct == 4, true)
 	} else {
-		const metaW float32 = 76
-		metaX := r.Right() - 12 - metaW
-		rightLimit = metaX - 8
 		ts := ago(it.Used, now)
 		tsSt := gfx.TextStyle{Family: th.FontMono, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true}
+		tw, _ := c.Device().MeasureText(ts, tsSt, 130, 20)
+		metaW := max(float32(76), tw+6)
+		metaX := r.Right() - 12 - metaW
+		rightLimit = metaX - 8
 		if r.H < 48 {
 			c.DrawText(ts, gfx.Rect{X: metaX, Y: r.Y, W: metaW, H: r.H}, tsSt, pal.Ink3)
 			if it.Pinned {

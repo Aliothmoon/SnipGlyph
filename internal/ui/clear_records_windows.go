@@ -75,10 +75,10 @@ func OpenClearRecordsDialog(onConfirm func(ClearRecordsSelection)) (*host.Window
 				id, label string
 				checked   bool
 			}{
-				{"pin_hist", "贴图历史记录 (Ctrl+3 恢复队列)", sel.PinHistory},
+				{"pin_hist", "已关闭的贴图历史", sel.PinHistory},
 				{"active_pins", "当前屏幕上的全部贴图", sel.ActivePins},
-				{"cap_hist", "截图历史记录 (, / . 切换)", sel.CaptureHistory},
-				{"rect_hist", "截图范围历史记录 (R 恢复范围)", sel.CaptureRectHist},
+				{"cap_hist", "截图历史记录", sel.CaptureHistory},
+				{"rect_hist", "上次截图选区记录", sel.CaptureRectHist},
 			}
 			y := tb.Height + 32
 			for _, it := range items {

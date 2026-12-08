@@ -362,7 +362,7 @@ func (p *translatePage) layout(r gfx.Rect) {
 	p.source.SetBounds(gfx.Rect{
 		X: p.srcCardR.X + 12,
 		Y: p.srcCardR.Y + 38,
-		W: max(40, p.srcCardR.W-24),
+		W: max(40, p.srcCardR.W-14),
 		H: max(40, p.srcCardR.H-48),
 	})
 
@@ -370,7 +370,7 @@ func (p *translatePage) layout(r gfx.Rect) {
 	p.result.SetBounds(gfx.Rect{
 		X: p.resCardR.X + 12,
 		Y: p.resCardR.Y + 38,
-		W: max(40, p.resCardR.W-24),
+		W: max(40, p.resCardR.W-14),
 		H: max(40, p.resCardR.H-48),
 	})
 }

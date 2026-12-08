@@ -482,6 +482,41 @@ func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 	vp := e.textViewport()
 	btnR := e.trailingBtnRect()
 
+	if e.cfg.Multiline {
+		barVP := gfx.Rect{X: e.bounds.X, Y: vp.Y, W: e.bounds.W, H: vp.H}
+		var ptrKind uint8
+		switch ev.Kind {
+		case host.EventMouseMove:
+			ptrKind = 1
+		case host.EventMouseLeave:
+			ptrKind = 2
+		case host.EventMouseDown:
+			ptrKind = 3
+		case host.EventMouseUp:
+			ptrKind = 4
+		}
+		if ptrKind != 0 {
+			cBar, dBar := e.scroller.HandlePointer(ptrKind, ev.Button == host.ButtonLeft, ev.X, ev.Y, barVP, now, th.ReducedMotion, func(capOn bool) {
+				if win != nil {
+					if capOn {
+						win.SetCapture()
+					} else {
+						win.ReleaseCapture()
+					}
+				}
+			})
+			if dBar {
+				dirty = true
+			}
+			if cBar {
+				if win != nil {
+					win.SetCursor(host.CursorArrow)
+				}
+				return true, true
+			}
+		}
+	}
+
 	switch ev.Kind {
 	case host.EventMouseMove:
 		inBox := e.bounds.Contains(ev.X, ev.Y)
@@ -507,13 +542,7 @@ func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 				dirty = true
 			}
 		}
-		if e.cfg.Multiline {
-			thumb, hasBar := e.scroller.ThumbRect(vp)
-			nearBar := hasBar && ev.X >= thumb.X-8 && ev.X <= e.bounds.Right() && ev.Y >= vp.Y && ev.Y <= vp.Bottom()
-			if e.scroller.SetBarHovered(nearBar, now, th.ReducedMotion) {
-				dirty = true
-			}
-		}
+
 		if e.dragging {
 			e.caret = e.hitIndex(host.Device(), th, ev.X, ev.Y)
 			e.keepCaretVisible(host.Device(), th, now)
@@ -1025,9 +1054,10 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		c.FillRoundedRect(gfx.Rect{X: barX, Y: e.bounds.Bottom() - 2, W: barW, H: 2}, 1, pal.Accent)
 	}
 
-	// 6. Multiline overlay scrollbar
+	// 6. Multiline overlay scrollbar (aligned flush to e.bounds right edge, not inset vp!)
 	if e.cfg.Multiline {
-		if thumb, ok := e.scroller.ThumbRect(vp); ok {
+		barVP := gfx.Rect{X: e.bounds.X, Y: vp.Y, W: e.bounds.W, H: vp.H}
+		if thumb, ok := e.scroller.ThumbRect(barVP); ok {
 			op, _ := e.scroller.BarState()
 			col := pal.ScrollThumb
 			if thumb.W > 5 {

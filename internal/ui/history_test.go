@@ -16,7 +16,7 @@ func TestShortTime(t *testing.T) {
 	}{
 		{time.Date(2026, 10, 17, 9, 5, 0, 0, time.Local), "09:05"},
 		{time.Date(2026, 10, 16, 23, 59, 0, 0, time.Local), "10-16 23:59"},
-		{time.Date(2025, 10, 17, 9, 5, 0, 0, time.Local), "2025-10-17"},
+		{time.Date(2025, 10, 17, 9, 5, 0, 0, time.Local), "2025-10-17 09:05"},
 	} {
 		if got := shortTime(tc.t, now); got != tc.want {
 			t.Errorf("shortTime(%v) = %q, want %q", tc.t, got, tc.want)
@@ -50,6 +50,12 @@ func TestAgoLocalized(t *testing.T) {
 	}
 	if got := ago(yest, now); got != "昨天 09:05" {
 		t.Errorf("zh yesterday = %q", got)
+	}
+	if got := ago(time.Date(2026, 4, 10, 8, 12, 0, 0, time.Local), now); got != "04-10 08:12" {
+		t.Errorf("zh same year = %q", got)
+	}
+	if got := ago(time.Date(2025, 12, 31, 23, 45, 0, 0, time.Local), now); got != "2025-12-31 23:45" {
+		t.Errorf("zh prev year = %q", got)
 	}
 
 	i18n.Set(i18n.En)

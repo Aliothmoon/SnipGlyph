@@ -62,8 +62,8 @@ func (p *stitchPage) statusSummary() (hint, count string, isErr bool) {
 	}
 	caps := p.view.Document().Capabilities()
 	if caps.Width == 0 {
-		return "按 Ctrl+V 粘贴图片，或截图/贴图按 Alt+D 批量导入拼图", "0 张", false
+		return "Ctrl+V 粘贴或拖入图片", "0 张", false
 	}
-	return fmt.Sprintf("拼图画布 %d×%d px (拖动缝隙可逐间隙调距)", caps.Width, caps.Height),
+	return fmt.Sprintf("画布 %d × %d px", caps.Width, caps.Height),
 		fmt.Sprintf("%d 张", len(p.view.Document().Items)), false
 }

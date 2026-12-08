@@ -117,9 +117,9 @@ func ago(t, now time.Time) string {
 	case isSameDay(now.AddDate(0, 0, -1), y1, m1, d1):
 		return fmt.Sprintf(tr.AgoYesterday, t.Format("15:04"))
 	case y1 == y2:
-		return t.Format("01-02")
+		return t.Format("01-02 15:04")
 	}
-	return t.Format("2006-01-02")
+	return t.Format("2006-01-02 15:04")
 }
 
 // shortTime formats a translation history entry timestamp.
@@ -137,7 +137,7 @@ func shortTime(t, now time.Time) string {
 	case y1 == y2:
 		return t.Format("01-02 15:04")
 	}
-	return t.Format("2006-01-02")
+	return t.Format("2006-01-02 15:04")
 }
 
 func copyTextAsync(text string, onDone func(err error)) {
