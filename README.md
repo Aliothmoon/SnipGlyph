@@ -6,9 +6,10 @@
 
 **A lightweight, pure-Go Windows tray utility for offline OCR, translation, and clipboard history.**
 
+[![CI](https://img.shields.io/github/actions/workflow/status/Aliothmoon/SnipGlyph/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Aliothmoon/SnipGlyph/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Aliothmoon/SnipGlyph?style=flat-square&color=2563eb)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078d4?style=flat-square)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
-[![Go](https://img.shields.io/badge/Go-1.26%2B-00add8?style=flat-square)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.27%2B-00add8?style=flat-square)](go.mod)
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -111,14 +112,17 @@ SnipGlyph/
 
 ## Build from Source
 
-Requires Go 1.26+ on Windows:
+Requires Python 3.9+, Go 1.27+, Rust stable (`x86_64-pc-windows-gnu` target + `llvm-tools-preview`), and Zig 0.17+ (supports native Windows builds and cross-compilation targeting Windows x64):
 
 ```sh
-# Build release binary
-CGO_ENABLED=0 go build -ldflags "-H windowsgui -s -w" -o bin/snipglyph.exe ./cmd/snipglyph
+# Build single-file PGO Windows GUI binary (bin/snipglyph.exe)
+python build.py
 
-# Run tests
-go test ./...
+# Force rebuild Rust static archive & package release bundles + SHA256SUMS
+python build.py --rebuild-native --version v0.3.0 --package-release v0.3.0
+
+# Run unit tests
+go test -count=1 ./...
 ```
 
 If you modify `winres/winres.json` or `winres/icon.png`, regenerate the embedded Windows resources first:

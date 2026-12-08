@@ -3,8 +3,11 @@
 package host
 
 import (
+	"os"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/gfx"
 )
@@ -20,7 +23,18 @@ func TestDWMAndSystemProbes(t *testing.T) {
 	}
 }
 
+func isInteractiveDesktopSession() bool {
+	var sessionID uint32
+	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &sessionID); err != nil {
+		return false
+	}
+	return sessionID != 0
+}
+
 func TestWindowDirectCompositionAndRender(t *testing.T) {
+	if os.Getenv("SNIPGLYPH_UI_TESTS") == "" && (!isInteractiveDesktopSession() || os.Getenv("CI") != "") {
+		t.Skip("skipping live DirectComposition desktop window test in headless CI/Session 0 (set SNIPGLYPH_UI_TESTS=1 on an interactive desktop)")
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		if err := Init(); err != nil {

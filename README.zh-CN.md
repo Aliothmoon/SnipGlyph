@@ -6,9 +6,10 @@
 
 **轻量、纯 Go 编写的 Windows 托盘工具：离线 OCR + 翻译 + 剪贴板历史。**
 
+[![CI](https://img.shields.io/github/actions/workflow/status/Aliothmoon/SnipGlyph/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Aliothmoon/SnipGlyph/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Aliothmoon/SnipGlyph?style=flat-square&color=2563eb)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078d4?style=flat-square)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
-[![Go](https://img.shields.io/badge/Go-1.26%2B-00add8?style=flat-square)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.27%2B-00add8?style=flat-square)](go.mod)
 
 [English](README.md) · **简体中文**
 
@@ -111,14 +112,17 @@ SnipGlyph/
 
 ## 从源码构建
 
-需要 Windows 环境与 Go 1.26+：
+需要 Python 3.9+、Go 1.27+、Rust stable（含 `x86_64-pc-windows-gnu` target 与 `llvm-tools-preview`）以及 Zig 0.17+（支持 Windows 原生构建及跨平台交叉编译 Windows x64）：
 
 ```sh
-# 编译发布版
-CGO_ENABLED=0 go build -ldflags "-H windowsgui -s -w" -o bin/snipglyph.exe ./cmd/snipglyph
+# 编译单文件零外部 DLL 正式版（bin/snipglyph.exe，自动链接 Rust 静态引擎与 PGO）
+python build.py
+
+# 强制重编 Rust 静态库并生成标准版/便携版发版压缩包与 SHA256SUMS
+python build.py --rebuild-native --version v0.3.0 --package-release v0.3.0
 
 # 运行单元测试
-go test ./...
+go test -count=1 ./...
 ```
 
 如果修改了 `winres/winres.json` 或 `winres/icon.png`，需先重新生成内嵌资源文件：

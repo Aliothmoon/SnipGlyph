@@ -1,0 +1,141 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  ZIG_VERSION: '0.17.1'
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  verify-and-build:
+    name: Windows x64 (Rust Static Engine + Zig CGO + Go)
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Layer 1: Zig compiler binary cache
+      - name: Setup Zig (${{ env.ZIG_VERSION }})
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: true
+
+      # Layer 2: Zig CGO shims + precompiled MinGW-w64 GNU CRT cache
+      - name: Restore Zig GNU shims & CRT global cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig-gnu-cache
+          key: zig-gnu-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.py') }}
+          restore-keys: |
+            zig-gnu-${{ runner.os }}-${{ env.ZIG_VERSION }}-
+
+      - name: Configure Zig CGO toolchain via Python
+        shell: bash
+        run: |
+          python build.py \
+            --setup-only \
+            --shim-dir "${RUNNER_TEMP}/zig-gnu-cache/shims" \
+            --cache-dir "${RUNNER_TEMP}/zig-gnu-cache/global-cache" \
+            --local-cache-dir "${RUNNER_TEMP}/zig-gnu-cache/local-cache" \
+            --export-github-env
+
+      # Layer 3: Final stripped libsnipglyph_native.a static archive cache (skips Cargo Fat-LTO on Go-only commits)
+      - name: Restore prebuilt libsnipglyph_native.a
+        id: native-lib-cache
+        uses: actions/cache@v4
+        with:
+          path: native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a
+          key: native-staticlib-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**', 'build.py') }}
+
+      - name: Setup Rust stable toolchain (on native cache miss)
+        if: steps.native-lib-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+          components: llvm-tools-preview, rustfmt, clippy
+
+      # Layer 4: Cargo registry, git & compiled crate dependency cache
+      - name: Restore Cargo dependency cache (on native cache miss)
+        if: steps.native-lib-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'native/snipglyph_native -> target'
+          cache-on-failure: true
+          shared-key: rust-gnu-zig${{ env.ZIG_VERSION }}
+
+      - name: Test & build Rust static engine (libsnipglyph_native.a)
+        if: steps.native-lib-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cargo test --manifest-path native/snipglyph_native/Cargo.toml --lib --target x86_64-pc-windows-gnu
+          python build.py --rebuild-native --native-only
+
+      # Layer 5: Go SDK + shared GOMODCACHE & GOCACHE (shared across CI and Tag Release workflows)
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Resolve Go cache directories
+        id: go-dirs
+        shell: bash
+        run: |
+          python -c '
+          import os, subprocess
+          mod = subprocess.check_output(["go", "env", "GOMODCACHE"], text=True).strip()
+          bld = subprocess.check_output(["go", "env", "GOCACHE"], text=True).strip()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"gomodcache={mod}\ngocache={bld}\n")
+          '
+
+      - name: Restore Go module & CGO build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go-dirs.outputs.gomodcache }}
+            ${{ steps.go-dirs.outputs.gocache }}
+          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('cmd/**/*.go', 'internal/**/*.go', 'internal/**/*.s') }}
+          restore-keys: |
+            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
+
+      - name: Verify Go modules & static analysis (go vet)
+        shell: bash
+        run: |
+          go mod verify
+          go vet ./...
+
+      - name: Run unit & CGO FFI test suite
+        shell: bash
+        run: go test -count=1 ./...
+
+      - name: Build single-executable PGO Windows GUI binary
+        shell: bash
+        run: python build.py --version "ci-${GITHUB_SHA::7}"
+
+      - name: Upload CI executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SnipGlyph-ci-windows-amd64
+          path: bin/snipglyph.exe
+          if-no-files-found: error
+          retention-days: 7

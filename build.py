@@ -1,0 +1,670 @@
+#!/usr/bin/env python3
+"""Cross-platform build, PE verification, and release packaging tool for SnipGlyph.
+
+Supports native Windows builds as well as cross-compilation targeting Windows x64
+(GOOS=windows GOARCH=amd64) from Linux or macOS hosts using Zig + Rust + Go CGO.
+Uses only the Python 3 standard library (zero third-party pip packages required).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent
+STATIC_LIB_REL = Path("native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a")
+FORBIDDEN_DLL_RE = re.compile(
+    r"^(snipglyph|libgcc|libstdc\+\+|libwinpthread|libunwind|cargo|rust)",
+    re.IGNORECASE,
+)
+SEMVER_RE = re.compile(r"^v?(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)(?P<pre>-[0-9A-Za-z.-]+)?$")
+
+WIN32_SHIM_C_TEMPLATE = r"""#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdlib.h>
+#include <wchar.h>
+
+static const wchar_t* skip_argv0(const wchar_t* cmd) {
+    const wchar_t* p = cmd;
+    while (*p == L' ' || *p == L'\t') p++;
+    if (*p == L'"') {
+        p++;
+        while (*p && *p != L'"') p++;
+        if (*p == L'"') p++;
+    } else {
+        while (*p && *p != L' ' && *p != L'\t') p++;
+    }
+    return p;
+}
+
+int wmain(void) {
+    wchar_t zigPath[32768];
+    DWORD n = GetEnvironmentVariableW(L"ZIG_EXE", zigPath, 32768);
+    if (n == 0 || n >= 32768) {
+        wcscpy(zigPath, L"__ZIG_EXE__");
+    }
+    const wchar_t* tail = skip_argv0(GetCommandLineW());
+    const wchar_t* prefix = L"__SUB_ARGS__";
+    size_t len = wcslen(zigPath) + wcslen(prefix) + wcslen(tail) + 16;
+    wchar_t* full = (wchar_t*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(wchar_t));
+    if (!full) return 1;
+    wcscpy(full, L"\"");
+    wcscat(full, zigPath);
+    wcscat(full, L"\" ");
+    wcscat(full, prefix);
+    wcscat(full, tail);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+
+    if (!CreateProcessW(zigPath, full, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+        DWORD err = GetLastError();
+        HeapFree(GetProcessHeap(), 0, full);
+        return (int)(err ? err : 1);
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    HeapFree(GetProcessHeap(), 0, full);
+    return (int)code;
+}
+"""
+
+
+def log(msg: str) -> None:
+    print(f"==> {msg}", flush=True)
+
+
+def run_cmd(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
+    proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Command failed (exit {proc.returncode}): {' '.join(cmd)}")
+
+
+def resolve_temp_base() -> Path:
+    if os.name == "nt" and Path(r"F:\DevCache").is_dir():
+        return Path(r"F:\DevCache")
+    runner_tmp = os.environ.get("RUNNER_TEMP")
+    if runner_tmp and Path(runner_tmp).is_dir():
+        return Path(runner_tmp)
+    return Path(tempfile.gettempdir())
+
+
+def locate_zig_exe(zig_dir_arg: str) -> Path:
+    zig_name = "zig.exe" if os.name == "nt" else "zig"
+    candidates: list[Path] = []
+    if zig_dir_arg:
+        candidates.append(Path(zig_dir_arg) / zig_name)
+    env_dir = os.environ.get("SNIPGLYPH_ZIG_DIR")
+    if env_dir:
+        candidates.append(Path(env_dir) / zig_name)
+    if os.name == "nt":
+        candidates.append(Path(r"F:\Environment\zig\zig.exe"))
+
+    for c in candidates:
+        if c.is_file():
+            return c.resolve()
+
+    which_zig = shutil.which("zig")
+    if which_zig:
+        return Path(which_zig).resolve()
+    raise FileNotFoundError(
+        "zig executable not found. Install Zig 0.17+ or pass --zig-dir / set SNIPGLYPH_ZIG_DIR."
+    )
+
+
+def ensure_zig_shims(
+    zig_dir_arg: str = "",
+    shim_dir_arg: str = "",
+    cache_dir_arg: str = "",
+    local_cache_dir_arg: str = "",
+    export_github_env: bool = False,
+) -> dict[str, str]:
+    zig_exe = locate_zig_exe(zig_dir_arg)
+    zig_dir = zig_exe.parent
+
+    shim_dir = Path(
+        shim_dir_arg
+        or os.environ.get("SNIPGLYPH_ZIG_SHIM_DIR")
+        or str(zig_dir)
+    ).resolve()
+    cache_dir = Path(
+        cache_dir_arg
+        or os.environ.get("ZIG_GLOBAL_CACHE_DIR")
+        or str(shim_dir / "cache")
+    ).resolve()
+    local_cache_dir = Path(
+        local_cache_dir_arg
+        or os.environ.get("ZIG_LOCAL_CACHE_DIR")
+        or str(shim_dir / "local-cache")
+    ).resolve()
+
+    for d in (shim_dir, cache_dir, local_cache_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    ext = ".exe" if os.name == "nt" else ""
+    specs = [
+        (f"zcc{ext}", "cc -target x86_64-windows-gnu -Wno-unused-command-line-argument"),
+        (f"zcxx{ext}", "c++ -target x86_64-windows-gnu -Wno-unused-command-line-argument"),
+        (f"ar{ext}", "ar"),
+        (f"ranlib{ext}", "ranlib"),
+        (f"dlltool{ext}", "dlltool"),
+    ]
+
+    base_env = os.environ.copy()
+    base_env["ZIG_EXE"] = str(zig_exe)
+    base_env["ZIG_GLOBAL_CACHE_DIR"] = str(cache_dir)
+    base_env["ZIG_LOCAL_CACHE_DIR"] = str(local_cache_dir)
+
+    missing = [(name, sub) for name, sub in specs if not (shim_dir / name).is_file()]
+    if missing:
+        log(f"Generating Zig CGO compiler shims in {shim_dir}...")
+        if os.name == "nt":
+            escaped_zig = str(zig_exe).replace("\\", "\\\\")
+            with tempfile.TemporaryDirectory(dir=str(resolve_temp_base()), prefix="sg_zigshims_") as tmp:
+                tmp_path = Path(tmp)
+                for name, sub in missing:
+                    c_file = tmp_path / f"{name}.c"
+                    out_bin = shim_dir / name
+                    src = (
+                        WIN32_SHIM_C_TEMPLATE
+                        .replace("__ZIG_EXE__", escaped_zig)
+                        .replace("__SUB_ARGS__", sub)
+                    )
+                    c_file.write_text(src, encoding="utf-8")
+                    run_cmd(
+                        [
+                            str(zig_exe),
+                            "cc",
+                            "-target",
+                            "x86_64-windows-gnu",
+                            "-O2",
+                            "-s",
+                            "-municode",
+                            "-o",
+                            str(out_bin),
+                            str(c_file),
+                        ],
+                        env=base_env,
+                    )
+        else:
+            for name, sub in missing:
+                out_script = shim_dir / name
+                script_body = (
+                    "#!/usr/bin/env sh\n"
+                    f'exec "${{ZIG_EXE:-{zig_exe}}}" {sub} "$@"\n'
+                )
+                out_script.write_text(script_body, encoding="utf-8", newline="\n")
+                out_script.chmod(out_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    zcc = str(shim_dir / f"zcc{ext}")
+    zcxx = str(shim_dir / f"zcxx{ext}")
+    zar = str(shim_dir / f"ar{ext}")
+    zranlib = str(shim_dir / f"ranlib{ext}")
+
+    path_parts = [str(shim_dir)]
+    if zig_dir != shim_dir:
+        path_parts.append(str(zig_dir))
+    existing_path = os.environ.get("PATH", "")
+    if existing_path:
+        path_parts.append(existing_path)
+
+    exported = {
+        "GOOS": "windows",
+        "GOARCH": "amd64",
+        "CGO_ENABLED": "1",
+        "ZIG_EXE": str(zig_exe),
+        "SNIPGLYPH_ZIG_DIR": str(zig_dir),
+        "SNIPGLYPH_ZIG_SHIM_DIR": str(shim_dir),
+        "ZIG_GLOBAL_CACHE_DIR": str(cache_dir),
+        "ZIG_LOCAL_CACHE_DIR": str(local_cache_dir),
+        "CC": zcc,
+        "CXX": zcxx,
+        "CC_x86_64_pc_windows_gnu": zcc,
+        "CXX_x86_64_pc_windows_gnu": zcxx,
+        "AR_x86_64_pc_windows_gnu": zar,
+        "RANLIB_x86_64_pc_windows_gnu": zranlib,
+    }
+    os.environ.update(exported)
+    os.environ["PATH"] = os.pathsep.join(path_parts)
+
+    if export_github_env:
+        gh_path = os.environ.get("GITHUB_PATH")
+        if gh_path:
+            with open(gh_path, "a", encoding="utf-8") as f:
+                f.write(f"{shim_dir}\n")
+                if zig_dir != shim_dir:
+                    f.write(f"{zig_dir}\n")
+        gh_env = os.environ.get("GITHUB_ENV")
+        if gh_env:
+            with open(gh_env, "a", encoding="utf-8") as f:
+                for k, v in exported.items():
+                    f.write(f"{k}={v}\n")
+
+    return {
+        **exported,
+        "SHIM_DIR": str(shim_dir),
+        "AR": zar,
+        "RANLIB": zranlib,
+    }
+
+
+def find_llvm_objcopy() -> Path | None:
+    exe_name = "llvm-objcopy.exe" if os.name == "nt" else "llvm-objcopy"
+    try:
+        sysroot_out = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+        if sysroot_out:
+            rustlib = Path(sysroot_out) / "lib" / "rustlib"
+            if rustlib.is_dir():
+                for candidate in rustlib.rglob(exe_name):
+                    if candidate.is_file():
+                        return candidate
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    which_obj = shutil.which("llvm-objcopy")
+    return Path(which_obj) if which_obj else None
+
+
+def build_native_archive(toolchain: dict[str, str]) -> Path:
+    static_lib = REPO_ROOT / STATIC_LIB_REL
+    log("Building Rust static archive libsnipglyph_native.a (x86_64-pc-windows-gnu, Fat-LTO)...")
+    run_cmd(
+        ["cargo", "build", "--release", "--target", "x86_64-pc-windows-gnu"],
+        cwd=REPO_ROOT / "native" / "snipglyph_native",
+    )
+    if not static_lib.is_file():
+        raise FileNotFoundError(f"Expected Rust static library not produced: {static_lib}")
+
+    objcopy = find_llvm_objcopy()
+    if objcopy:
+        ar_bin = toolchain["AR"]
+        ranlib_bin = toolchain["RANLIB"]
+        members_raw = subprocess.check_output([ar_bin, "t", str(static_lib)], text=True)
+        rcgu_objs = [line.strip() for line in members_raw.splitlines() if line.strip().endswith(".rcgu.o")]
+        if rcgu_objs:
+            with tempfile.TemporaryDirectory(dir=str(resolve_temp_base()), prefix="sg_ar_strip_") as strip_tmp:
+                tmp_dir = Path(strip_tmp)
+                for i in range(0, len(rcgu_objs), 50):
+                    batch = rcgu_objs[i : i + 50]
+                    run_cmd([ar_bin, "x", str(static_lib), *batch], cwd=tmp_dir)
+                    batch_paths = [str(tmp_dir / name) for name in batch]
+                    for obj_path in batch_paths:
+                        run_cmd(
+                            [
+                                str(objcopy),
+                                "--remove-section=.llvmbc",
+                                "--remove-section=.llvmcmd",
+                                obj_path,
+                            ]
+                        )
+                    run_cmd([ar_bin, "r", str(static_lib), *batch_paths])
+                run_cmd([ranlib_bin, str(static_lib)])
+    else:
+        print(
+            "WARNING: llvm-objcopy not found (install via `rustup component add llvm-tools-preview`); "
+            "skipping .llvmbc/.llvmcmd strip.",
+            file=sys.stderr,
+        )
+
+    size_mb = static_lib.stat().st_size / (1024 * 1024)
+    log(f"Native static archive ready: {static_lib} ({size_mb:.2f} MB)")
+    return static_lib
+
+
+def parse_semver_tag(raw_tag: str) -> dict[str, str]:
+    cleaned = raw_tag.strip()
+    m = SEMVER_RE.match(cleaned)
+    if not m:
+        raise ValueError(f"Tag '{raw_tag}' must follow SemVer (e.g. v0.3.0 or v0.3.0-rc.1)")
+    maj, minor, pat = m.group("maj"), m.group("min"), m.group("pat")
+    pre = m.group("pre") or ""
+    tag = cleaned if cleaned.startswith("v") else f"v{cleaned}"
+    semver = f"{maj}.{minor}.{pat}{pre}"
+    pe_fixed = f"{maj}.{minor}.{pat}.0"
+    is_pre = "true" if pre else "false"
+    return {
+        "tag": tag,
+        "semver": semver,
+        "pe_fixed": pe_fixed,
+        "prerelease": is_pre,
+    }
+
+
+def stamp_winres(raw_tag: str) -> None:
+    meta = parse_semver_tag(raw_tag)
+    winres_path = REPO_ROOT / "winres" / "winres.json"
+    data = json.loads(winres_path.read_text(encoding="utf-8"))
+    ver_node = data["RT_VERSION"]["#1"]["0000"]
+    ver_node["fixed"]["file_version"] = meta["pe_fixed"]
+    ver_node["fixed"]["product_version"] = meta["pe_fixed"]
+    ver_node["info"]["0409"]["FileVersion"] = meta["semver"]
+    ver_node["info"]["0409"]["ProductVersion"] = meta["semver"]
+    winres_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    log(f"Stamping Windows PE version resource ({meta['semver']} / {meta['pe_fixed']})...")
+    run_cmd(
+        [
+            "go",
+            "run",
+            "github.com/tc-hib/go-winres@v0.3.3",
+            "make",
+            "--in",
+            "winres/winres.json",
+            "--out",
+            "cmd/snipglyph/rsrc",
+            "--arch",
+            "amd64",
+        ],
+        cwd=REPO_ROOT,
+    )
+
+
+def verify_pe_binary(exe_path: Path) -> list[str]:
+    data = exe_path.read_bytes()
+    if len(data) < 0x100 or data[:2] != b"MZ":
+        raise RuntimeError(f"{exe_path} is not a valid DOS/PE executable")
+
+    (pe_off,) = struct.unpack_from("<I", data, 0x3C)
+    if data[pe_off : pe_off + 4] != b"PE\x00\x00":
+        raise RuntimeError(f"{exe_path} has an invalid PE signature")
+
+    (_, num_sections, _, _, _, opt_size, _) = struct.unpack_from("<HHIIIHH", data, pe_off + 4)
+    opt_off = pe_off + 24
+    (magic,) = struct.unpack_from("<H", data, opt_off)
+    if magic != 0x20B:
+        raise RuntimeError(f"Expected PE32+ (0x20B) x64 binary, got {magic:#x}")
+
+    (subsys,) = struct.unpack_from("<H", data, opt_off + 68)
+    if subsys != 2:
+        raise RuntimeError(f"Expected PE Subsystem 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI), got {subsys}")
+
+    # Parse PE32+ DataDirectory[1] (Import Directory) to assert zero non-system DLL dependencies.
+    sec_table_off = opt_off + opt_size
+    sections: list[tuple[int, int, int, int]] = []
+    for idx in range(num_sections):
+        so = sec_table_off + idx * 40
+        vsize, va, raw_sz, raw_ptr = struct.unpack_from("<IIII", data, so + 8)
+        sections.append((va, max(vsize, raw_sz), raw_ptr, raw_sz))
+
+    def rva_to_offset(rva: int) -> int:
+        for va, span, raw_ptr, _ in sections:
+            if va <= rva < va + span:
+                return raw_ptr + (rva - va)
+        return -1
+
+    import_rva, import_size = struct.unpack_from("<II", data, opt_off + 112 + 8)
+    imported_dlls: list[str] = []
+    if import_rva > 0 and import_size > 0:
+        imp_off = rva_to_offset(import_rva)
+        while 0 <= imp_off <= len(data) - 20:
+            _, _, _, name_rva, first_thunk = struct.unpack_from("<IIIII", data, imp_off)
+            if name_rva == 0 and first_thunk == 0:
+                break
+            if name_rva > 0:
+                name_off = rva_to_offset(name_rva)
+                if 0 <= name_off < len(data):
+                    end = data.find(b"\x00", name_off)
+                    if end == -1:
+                        end = len(data)
+                    imported_dlls.append(data[name_off:end].decode("ascii", errors="replace"))
+            imp_off += 20
+
+    forbidden = [dll for dll in imported_dlls if FORBIDDEN_DLL_RE.search(dll)]
+    if forbidden:
+        raise RuntimeError(
+            f"Unexpected external runtime DLL imports detected in {exe_path.name}: {', '.join(forbidden)}"
+        )
+    return imported_dlls
+
+
+def stop_running_instance() -> None:
+    if os.name != "nt":
+        return
+    subprocess.run(
+        ["taskkill", "/F", "/IM", "snipglyph.exe"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    time.sleep(0.3)
+
+
+def start_detached_instance(exe_path: Path) -> None:
+    if os.name != "nt":
+        return
+    creation_flags = (
+        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    )
+    try:
+        subprocess.Popen(
+            [str(exe_path)],
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=creation_flags,
+        )
+    except PermissionError:
+        # Fallback if current job object does not allow CREATE_BREAKAWAY_FROM_JOB.
+        fallback_flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        )
+        subprocess.Popen(
+            [str(exe_path)],
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=fallback_flags,
+        )
+    log("Hot-reloaded snipglyph.exe on desktop.")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def package_release(exe_path: Path, raw_tag: str, dist_dir: Path) -> Path:
+    meta = parse_semver_tag(raw_tag)
+    tag = meta["tag"]
+    if dist_dir.exists():
+        shutil.rmtree(dist_dir)
+    dist_dir.mkdir(parents=True, exist_ok=True)
+
+    standalone_name = f"SnipGlyph-{tag}-windows-amd64.exe"
+    std_zip_name = f"SnipGlyph-{tag}-windows-amd64.zip"
+    port_zip_name = f"SnipGlyph-{tag}-windows-amd64-portable.zip"
+
+    # 1. Standalone single-file executable
+    shutil.copy2(exe_path, dist_dir / standalone_name)
+
+    # 2. Standard ZIP archive
+    with zipfile.ZipFile(dist_dir / std_zip_name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        zf.write(exe_path, arcname="SnipGlyph.exe")
+        for doc in ("README.md", "README.zh-CN.md"):
+            doc_path = REPO_ROOT / doc
+            if doc_path.is_file():
+                zf.write(doc_path, arcname=doc)
+
+    # 3. Portable ZIP archive (with `portable.txt` marker activating .\data\ storage)
+    portable_marker = (
+        f"SnipGlyph Portable Mode ({tag})\r\n"
+        "Configuration, SQLite databases, and logs are stored in .\\data\\\r\n"
+    )
+    with zipfile.ZipFile(dist_dir / port_zip_name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        zf.write(exe_path, arcname="SnipGlyph.exe")
+        zf.writestr("portable.txt", portable_marker)
+        for doc in ("README.md", "README.zh-CN.md"):
+            doc_path = REPO_ROOT / doc
+            if doc_path.is_file():
+                zf.write(doc_path, arcname=doc)
+
+    # 4. SHA256SUMS.txt & bilingual release notes markdown
+    assets = [standalone_name, std_zip_name, port_zip_name]
+    sum_lines: list[str] = []
+    md_rows: list[str] = []
+    for name in assets:
+        fp = dist_dir / name
+        digest = sha256_file(fp)
+        size_mb = fp.stat().st_size / (1024 * 1024)
+        sum_lines.append(f"{digest}  {name}")
+        md_rows.append(f"| `{name}` | {size_mb:.2f} MB | `{digest}` |")
+
+    (dist_dir / "SHA256SUMS.txt").write_text("\n".join(sum_lines) + "\n", encoding="utf-8", newline="\n")
+
+    notes_md = "\n".join(
+        [
+            "### 📦 下载产物 / Downloads (Windows 10/11 x64 — 单文件零外部 DLL)",
+            "",
+            "| 文件 / Asset | 大小 / Size | SHA-256 |",
+            "| :--- | :---: | :--- |",
+            *md_rows,
+            "",
+            f"- **单文件直装版 (`{standalone_name}` / `{std_zip_name}`)**：直接运行即可，配置与数据库存放于 `%APPDATA%\\SnipGlyph` 与 `%LOCALAPPDATA%\\SnipGlyph`。",
+            f"- **绿色便携版 (`{port_zip_name}`)**：内置 `portable.txt` 标记文件，所有配置、贴图/剪贴板数据库与日志均保存在程序同级 `.\\data\\` 目录，不写系统 `AppData`。",
+            "",
+        ]
+    )
+    notes_file = dist_dir / "release-notes.md"
+    notes_file.write_text(notes_md, encoding="utf-8", newline="\n")
+    log(f"Packaged release artifacts into {dist_dir}")
+    return notes_file
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="SnipGlyph cross-platform build & release tool")
+    parser.add_argument("--version", default="", help="Version string injected into main.version (default: dev)")
+    parser.add_argument("--zig-dir", default="", help="Directory containing zig executable")
+    parser.add_argument("--shim-dir", default="", help="Directory to store/read Zig CGO compiler shims")
+    parser.add_argument("--cache-dir", default="", help="ZIG_GLOBAL_CACHE_DIR path")
+    parser.add_argument("--local-cache-dir", default="", help="ZIG_LOCAL_CACHE_DIR path")
+    parser.add_argument("--export-github-env", action="store_true", help="Export CGO/Zig vars to GITHUB_ENV & GITHUB_PATH")
+    parser.add_argument("--setup-only", action="store_true", help="Only setup Zig CGO shims/environment and exit")
+    parser.add_argument("--parse-tag", default="", help="Validate SemVer tag and emit metadata to GITHUB_OUTPUT / stdout")
+    parser.add_argument("--stamp-winres", default="", help="Stamp tag version into winres.json and regenerate .syso")
+    parser.add_argument("--rebuild-native", action="store_true", help="Force rebuild of Rust libsnipglyph_native.a")
+    parser.add_argument("--native-only", action="store_true", help="Stop after ensuring libsnipglyph_native.a is built")
+    parser.add_argument("--no-pgo", action="store_true", help="Disable Profile-Guided Optimization (-pgo=off)")
+    parser.add_argument("--out", default="", help="Output executable path (default: bin/snipglyph.exe)")
+    parser.add_argument("--hot-reload", action="store_true", help="Restart running snipglyph.exe after build (Windows)")
+    parser.add_argument("--package-release", default="", help="Package release archives & SHA256SUMS for given tag")
+    parser.add_argument("--dist-dir", default="dist", help="Output directory for --package-release (default: dist)")
+    args = parser.parse_args()
+
+    if args.parse_tag:
+        meta = parse_semver_tag(args.parse_tag)
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as f:
+                for k, v in meta.items():
+                    f.write(f"{k}={v}\n")
+        log(f"Parsed release tag: {json.dumps(meta)}")
+        return 0
+
+    toolchain = ensure_zig_shims(
+        zig_dir_arg=args.zig_dir,
+        shim_dir_arg=args.shim_dir,
+        cache_dir_arg=args.cache_dir,
+        local_cache_dir_arg=args.local_cache_dir,
+        export_github_env=args.export_github_env,
+    )
+    if args.setup_only:
+        log(f"Zig CGO toolchain configured: CC={toolchain['CC']}")
+        return 0
+
+    if args.stamp_winres:
+        stamp_winres(args.stamp_winres)
+
+    static_lib = REPO_ROOT / STATIC_LIB_REL
+    if args.rebuild_native or not static_lib.is_file():
+        build_native_archive(toolchain)
+
+    if args.native_only:
+        return 0
+
+    version = args.version or os.environ.get("SNIPGLYPH_VERSION") or "dev"
+    out_exe = Path(args.out) if args.out else (REPO_ROOT / "bin" / "snipglyph.exe")
+    if not out_exe.is_absolute():
+        out_exe = (REPO_ROOT / out_exe).resolve()
+    out_exe.parent.mkdir(parents=True, exist_ok=True)
+
+    if args.hot_reload:
+        stop_running_instance()
+
+    stale_dll = out_exe.parent / "snipglyph_native.dll"
+    if stale_dll.exists():
+        stale_dll.unlink()
+
+    pgo_flag = "-pgo=off" if args.no_pgo else "-pgo=auto"
+    ldflags = f"-H=windowsgui -s -w -X main.version={version} -extldflags=-Wl,--subsystem,windows"
+
+    log(f"Linking single-executable {out_exe} (version={version}, {pgo_flag}, WINDOWS_GUI)...")
+    run_cmd(
+        [
+            "go",
+            "build",
+            pgo_flag,
+            "-trimpath",
+            f"-ldflags={ldflags}",
+            "-o",
+            str(out_exe),
+            "./cmd/snipglyph",
+        ],
+        cwd=REPO_ROOT,
+    )
+
+    imported_dlls = verify_pe_binary(out_exe)
+    size_mb = out_exe.stat().st_size / (1024 * 1024)
+    log(
+        f"Built {out_exe} ({size_mb:.2f} MB, version={version}, "
+        f"WINDOWS_GUI verified, {len(imported_dlls)} system DLLs, zero external runtime DLLs)"
+    )
+
+    if args.package_release:
+        dist_dir = Path(args.dist_dir)
+        if not dist_dir.is_absolute():
+            dist_dir = (REPO_ROOT / dist_dir).resolve()
+        notes_file = package_release(out_exe, args.package_release, dist_dir)
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as f:
+                f.write(f"notes_path={notes_file}\n")
+
+    if args.hot_reload:
+        start_detached_instance(out_exe)
+
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(1)

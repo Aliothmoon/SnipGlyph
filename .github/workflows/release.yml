@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build & publish (e.g. v0.3.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  ZIG_VERSION: '0.17.1'
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  release:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve version & release metadata
+        id: meta
+        shell: bash
+        run: python build.py --parse-tag "${{ github.event.inputs.tag || github.ref_name }}"
+
+      # Layer 1: Zig compiler binary cache
+      - name: Setup Zig (${{ env.ZIG_VERSION }})
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: true
+
+      # Layer 2: Zig CGO shims + precompiled MinGW-w64 GNU CRT cache (shared with CI)
+      - name: Restore Zig GNU shims & CRT global cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig-gnu-cache
+          key: zig-gnu-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.py') }}
+          restore-keys: |
+            zig-gnu-${{ runner.os }}-${{ env.ZIG_VERSION }}-
+
+      - name: Configure Zig CGO toolchain via Python
+        shell: bash
+        run: |
+          python build.py \
+            --setup-only \
+            --shim-dir "${RUNNER_TEMP}/zig-gnu-cache/shims" \
+            --cache-dir "${RUNNER_TEMP}/zig-gnu-cache/global-cache" \
+            --local-cache-dir "${RUNNER_TEMP}/zig-gnu-cache/local-cache" \
+            --export-github-env
+
+      # Layer 3: Final stripped libsnipglyph_native.a static archive cache (shared with CI)
+      - name: Restore prebuilt libsnipglyph_native.a
+        id: native-lib-cache
+        uses: actions/cache@v4
+        with:
+          path: native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a
+          key: native-staticlib-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**', 'build.py') }}
+
+      - name: Setup Rust stable toolchain (on native cache miss)
+        if: steps.native-lib-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+          components: llvm-tools-preview
+
+      # Layer 4: Cargo registry, git & compiled crate dependency cache (shared with CI)
+      - name: Restore Cargo dependency cache (on native cache miss)
+        if: steps.native-lib-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'native/snipglyph_native -> target'
+          cache-on-failure: true
+          shared-key: rust-gnu-zig${{ env.ZIG_VERSION }}
+
+      - name: Build Rust static engine (libsnipglyph_native.a)
+        if: steps.native-lib-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python build.py --rebuild-native --native-only
+
+      # Layer 5: Go SDK + shared GOMODCACHE & GOCACHE (reuses warm CI cache)
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Resolve Go cache directories
+        id: go-dirs
+        shell: bash
+        run: |
+          python -c '
+          import os, subprocess
+          mod = subprocess.check_output(["go", "env", "GOMODCACHE"], text=True).strip()
+          bld = subprocess.check_output(["go", "env", "GOCACHE"], text=True).strip()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"gomodcache={mod}\ngocache={bld}\n")
+          '
+
+      - name: Restore Go module & CGO build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go-dirs.outputs.gomodcache }}
+            ${{ steps.go-dirs.outputs.gocache }}
+          key: go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('cmd/**/*.go', 'internal/**/*.go', 'internal/**/*.s') }}
+          restore-keys: |
+            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-cgo-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-
+
+      - name: Run quality gate (go vet & unit tests)
+        shell: bash
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Stamp PE version, build PGO release binary & package archives
+        id: pkg
+        shell: bash
+        run: |
+          python build.py \
+            --stamp-winres "${{ steps.meta.outputs.tag }}" \
+            --version "${{ steps.meta.outputs.tag }}" \
+            --package-release "${{ steps.meta.outputs.tag }}" \
+            --dist-dir dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: SnipGlyph ${{ steps.meta.outputs.tag }}
+          body_path: ${{ steps.pkg.outputs.notes_path }}
+          generate_release_notes: true
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          draft: false
+          files: |
+            dist/SnipGlyph-${{ steps.meta.outputs.tag }}-windows-amd64.exe
+            dist/SnipGlyph-${{ steps.meta.outputs.tag }}-windows-amd64.zip
+            dist/SnipGlyph-${{ steps.meta.outputs.tag }}-windows-amd64-portable.zip
+            dist/SHA256SUMS.txt
