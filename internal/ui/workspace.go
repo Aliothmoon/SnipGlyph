@@ -560,6 +560,13 @@ func (ws *Workspace) Hide() { ws.hideMode(false) }
 // (used before screen capture so the workspace itself is never captured).
 func (ws *Workspace) HideImmediate() { ws.hideMode(true) }
 
+// FinishFadeImmediate snaps any in-flight show fade to solid alpha=255 so screen capture grabs a crisp window.
+func (ws *Workspace) FinishFadeImmediate() {
+	if !ws.disposed && ws.win != nil && ws.win.ActuallyVisible() {
+		ws.win.CancelFadeToSolid()
+	}
+}
+
 func (ws *Workspace) hideMode(immediate bool) {
 	if ws.disposed || ws.win == nil || !ws.win.ActuallyVisible() {
 		return

@@ -345,6 +345,11 @@ func (w *Window) finishFade(goal fadeGoal, onDone func()) {
 	}
 }
 
+// CancelFadeToSolid immediately completes any active fade-in to 100% solid non-layered state.
+func (w *Window) CancelFadeToSolid() {
+	w.cancelFadeToSolid()
+}
+
 func (w *Window) cancelFadeToSolid() {
 	w.fade.active = false
 	w.fade.goal = fadeNone

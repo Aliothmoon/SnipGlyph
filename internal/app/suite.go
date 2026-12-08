@@ -283,7 +283,7 @@ func (a *App) runInteractiveCapture(opts capture.SessionOptions) {
 		a.floatBall.SetCaptureActive(true)
 		defer a.floatBall.SetCaptureActive(false)
 	}
-	a.prepareDesktopForCapture()
+	a.prepareDesktopForCapture(false)
 	a.ocr.Warm()
 
 	res, err := capture.RunInteractive(ui.Context(), opts)
@@ -518,7 +518,7 @@ func (a *App) selectRegionForTool() (capture.Rect, bool) {
 		a.floatBall.SetCaptureActive(true)
 		defer a.floatBall.SetCaptureActive(false)
 	}
-	a.prepareDesktopForCapture()
+	a.prepareDesktopForCapture(false)
 	shot, err := capture.Select(ui.Context())
 	if err != nil || shot.Bounds.Empty() {
 		return capture.Rect{}, false
@@ -821,7 +821,7 @@ func (a *App) screenshotFormulaToWorkspace() {
 		a.floatBall.SetCaptureActive(true)
 		defer a.floatBall.SetCaptureActive(false)
 	}
-	a.prepareDesktopForCapture()
+	a.prepareDesktopForCapture(true)
 
 	shot, err := capture.Select(ui.Context())
 	if err != nil {
@@ -851,7 +851,7 @@ func (a *App) screenshotToBBox() {
 		a.floatBall.SetCaptureActive(true)
 		defer a.floatBall.SetCaptureActive(false)
 	}
-	a.prepareDesktopForCapture()
+	a.prepareDesktopForCapture(true)
 
 	shot, err := capture.Select(ui.Context())
 	if err != nil {

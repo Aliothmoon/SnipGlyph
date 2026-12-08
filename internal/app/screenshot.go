@@ -28,19 +28,23 @@ const ocrTimeout = 30 * time.Second
 // own goroutine.
 // prepareDesktopForCapture immediately hides any open SnipGlyph Workspace or
 // popup menu and flushes DWM composition so screen captures never include our own UI.
-func (a *App) prepareDesktopForCapture() {
-	hidUI := false
+func (a *App) prepareDesktopForCapture(hideWorkspace bool) {
+	changedUI := false
 	ui.Do(func() {
 		if widget.IsMenuOpen() {
 			widget.DismissActiveMenu()
-			hidUI = true
+			changedUI = true
 		}
 		if a.workspace != nil && a.workspace.ActuallyVisible() {
-			a.workspace.HideImmediate()
-			hidUI = true
+			if hideWorkspace {
+				a.workspace.HideImmediate()
+				changedUI = true
+			} else {
+				a.workspace.FinishFadeImmediate()
+			}
 		}
 	})
-	if hidUI {
+	if changedUI {
 		host.DwmFlush()
 		time.Sleep(18 * time.Millisecond)
 		host.DwmFlush()
@@ -48,6 +52,10 @@ func (a *App) prepareDesktopForCapture() {
 }
 
 func (a *App) screenshotOCR(act Action, silent bool) {
+	a.screenshotOCREx(act, silent, false)
+}
+
+func (a *App) screenshotOCREx(act Action, silent, hideWorkspace bool) {
 	if !a.busy.CompareAndSwap(false, true) {
 		return // one screenshot at a time; a second hotkey press is ignored
 	}
@@ -57,7 +65,7 @@ func (a *App) screenshotOCR(act Action, silent bool) {
 		a.floatBall.SetCaptureActive(true)
 		defer a.floatBall.SetCaptureActive(false)
 	}
-	a.prepareDesktopForCapture()
+	a.prepareDesktopForCapture(hideWorkspace)
 
 	// Load the engine while the user is still dragging.
 	a.ocr.Warm()

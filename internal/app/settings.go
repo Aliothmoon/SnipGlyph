@@ -67,8 +67,8 @@ func (a *App) ensureWorkspace() error {
 			return names, a.defaultEngine
 		},
 		TranslateText:              a.translateWorkspace,
-		TriggerScreenshotOCR:       func() { a.trigger(ScreenshotOCR) },
-		TriggerScreenshotTranslate: func() { a.trigger(ScreenshotTranslate) },
+		TriggerScreenshotOCR:       func() { go a.screenshotOCREx(ScreenshotOCR, false, true) },
+		TriggerScreenshotTranslate: func() { go a.screenshotOCREx(ScreenshotTranslate, false, true) },
 		TriggerScreenshotFormula:   func() { go a.screenshotFormulaToWorkspace() },
 		TriggerScreenshotBBox:      func() { go a.screenshotToBBox() },
 		RecognizeFormulaImage:      a.recognizeFormulaStrings,
