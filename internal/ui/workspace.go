@@ -126,6 +126,7 @@ type Workspace struct {
 	navCollapsed bool
 	pinned       bool
 	quickMode      bool // true when summoned by Alt+V quick paste
+	captureActive  bool // true while a SnipGlyph screen capture overlay is active
 	holdOpen       bool // test helper to prevent blur auto-hide
 	lastBlurHideAt time.Time
 	page           Page
@@ -567,6 +568,11 @@ func (ws *Workspace) FinishFadeImmediate() {
 	}
 }
 
+// SetCaptureActive suppresses external-blur auto-hide / z-order lowering while a screenshot session runs.
+func (ws *Workspace) SetCaptureActive(active bool) {
+	ws.captureActive = active
+}
+
 func (ws *Workspace) hideMode(immediate bool) {
 	if ws.disposed || ws.win == nil || !ws.win.ActuallyVisible() {
 		return
@@ -596,7 +602,13 @@ func (ws *Workspace) hideMode(immediate bool) {
 }
 
 func (ws *Workspace) onExternalBlur() {
-	if ws.disposed || ws.win == nil || ws.pinned || ws.holdOpen || ws.clipP.menuOpen || ws.confirm.Active() || !ws.Visible() {
+	if ws.disposed || ws.win == nil || ws.pinned || ws.captureActive || ws.holdOpen || ws.clipP.menuOpen || ws.confirm.Active() || !ws.Visible() {
+		return
+	}
+	// Focus moving to another SnipGlyph window (capture overlay, viewer, pin, popup, dialog)
+	// is an internal transition, never an external blur that should hide or lower Workspace.
+	fg := host.ForegroundWindow()
+	if fg != 0 && host.IsCurrentProcessWindow(fg) {
 		return
 	}
 	ws.win.SetTopMost(false)

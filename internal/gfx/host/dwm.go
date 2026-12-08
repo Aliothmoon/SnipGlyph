@@ -434,6 +434,16 @@ func IsDesktopShellWindow(hwnd uintptr) bool {
 	return cls == "Progman" || cls == "WorkerW"
 }
 
+// IsCurrentProcessWindow reports whether hwnd belongs to the running SnipGlyph process.
+func IsCurrentProcessWindow(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	return pid != 0 && pid == windows.GetCurrentProcessId()
+}
+
 // SendToBottom lowers hwnd to the bottom of the normal Z-order without hiding or activating.
 func SendToBottom(hwnd uintptr) {
 	if hwnd == 0 {

@@ -283,6 +283,16 @@ func (a *App) runInteractiveCapture(opts capture.SessionOptions) {
 		a.floatBall.SetCaptureActive(true)
 		defer a.floatBall.SetCaptureActive(false)
 	}
+	ui.Do(func() {
+		if a.workspace != nil {
+			a.workspace.SetCaptureActive(true)
+		}
+	})
+	defer ui.Post(func() {
+		if a.workspace != nil {
+			a.workspace.SetCaptureActive(false)
+		}
+	})
 	a.prepareDesktopForCapture(false)
 	a.ocr.Warm()
 
@@ -521,6 +531,16 @@ func (a *App) selectRegionForTool() (capture.Rect, bool) {
 		a.floatBall.SetCaptureActive(true)
 		defer a.floatBall.SetCaptureActive(false)
 	}
+	ui.Do(func() {
+		if a.workspace != nil {
+			a.workspace.SetCaptureActive(true)
+		}
+	})
+	defer ui.Post(func() {
+		if a.workspace != nil {
+			a.workspace.SetCaptureActive(false)
+		}
+	})
 	a.prepareDesktopForCapture(false)
 	shot, err := capture.Select(ui.Context())
 	if err != nil || shot.Bounds.Empty() {

@@ -272,6 +272,7 @@ type interactiveSession struct {
 	styleButtons   []hitButton
 	popButtons     []hitButton
 	hoverBtnID     string
+	pendingExitBtn string
 	refreshHolding bool
 
 	// Smooth snap glide
@@ -437,6 +438,7 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		return SessionResult{}, fmt.Errorf("CreateWindowEx: %w", windows.GetLastError())
 	}
 	s.excludedFromCapture = host.SetExcludedFromCapture(uintptr(s.hwnd), true)
+	var prevFG win.HWND
 	defer func() {
 		s.stopAnimTimer()
 		procKillTimer.Call(uintptr(s.hwnd), sessCaretTimerID)
@@ -444,6 +446,10 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		s.scratch.close()
 		s.closeD2D()
 		if s.hwnd != 0 {
+			if s.canceled && prevFG != 0 && prevFG != s.hwnd && win.IsWindowVisible(prevFG) {
+				win.ShowWindow(s.hwnd, win.SW_HIDE)
+				forceForeground(prevFG)
+			}
 			win.DestroyWindow(s.hwnd)
 		}
 	}()
@@ -477,6 +483,7 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		}
 	}
 
+	prevFG = win.GetForegroundWindow()
 	host.SetIMEEnabled(uintptr(s.hwnd), false)
 	win.ShowWindow(s.hwnd, win.SW_SHOW)
 	forceForeground(s.hwnd)
@@ -913,6 +920,13 @@ func (s *interactiveSession) onLButtonDown(x, y int) {
 			win.SetCapture(s.hwnd)
 			return
 		}
+		// Session-ending buttons (Close '×', Copy '✓', Pin, Save, OCR, etc.) arm on LButtonDown
+		// and execute on LButtonUp so s.hwnd consumes WM_LBUTTONUP instead of leaking it to windows below!
+		if btn.action != ActionNone || btn.id == "op:cancel" || btn.id == "info:qr" {
+			s.pendingExitBtn = btn.id
+			win.SetCapture(s.hwnd)
+			return
+		}
 		s.onButtonClick(btn)
 		return
 	}
@@ -1139,6 +1153,15 @@ func (s *interactiveSession) onLButtonDown(x, y int) {
 }
 
 func (s *interactiveSession) onLButtonUp(x, y int) {
+	if s.pendingExitBtn != "" {
+		wantID := s.pendingExitBtn
+		s.pendingExitBtn = ""
+		win.ReleaseCapture()
+		if btn, ok := s.hitTestButtons(x, y); ok && !btn.disabled && btn.id == wantID {
+			s.onButtonClick(btn)
+		}
+		return
+	}
 	if s.tbDragging {
 		s.tbDragging = false
 		win.ReleaseCapture()

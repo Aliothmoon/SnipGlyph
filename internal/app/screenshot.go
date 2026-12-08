@@ -65,6 +65,18 @@ func (a *App) screenshotOCREx(act Action, silent, hideWorkspace bool) {
 		a.floatBall.SetCaptureActive(true)
 		defer a.floatBall.SetCaptureActive(false)
 	}
+	if !hideWorkspace {
+		ui.Do(func() {
+			if a.workspace != nil {
+				a.workspace.SetCaptureActive(true)
+			}
+		})
+		defer ui.Post(func() {
+			if a.workspace != nil {
+				a.workspace.SetCaptureActive(false)
+			}
+		})
+	}
 	a.prepareDesktopForCapture(hideWorkspace)
 
 	// Load the engine while the user is still dragging.
