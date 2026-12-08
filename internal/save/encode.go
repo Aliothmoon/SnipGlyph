@@ -95,7 +95,8 @@ func Encode(img *image.NRGBA, format Format, opts EncodeOptions) ([]byte, error)
 
 	case FormatJPG:
 		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: q}); err != nil {
+		flat := flattenOverWhite(img)
+		if err := jpeg.Encode(&buf, flat, &jpeg.Options{Quality: q}); err != nil {
 			return nil, err
 		}
 		if len(exifBytes) > 0 {
@@ -358,4 +359,42 @@ func encodeSingleImagePDF(img *image.NRGBA) ([]byte, error) {
 	}
 	fmt.Fprintf(&pdf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefPos)
 	return pdf.Bytes(), nil
+}
+
+// flattenOverWhite composites any transparent or semi-transparent pixels onto
+// an opaque white (#FFFFFF) background so rounded corners and drop shadows
+// never turn black when encoded as JPEG.
+func flattenOverWhite(src *image.NRGBA) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		sOff := (b.Min.Y+y-src.Rect.Min.Y)*src.Stride + (b.Min.X-src.Rect.Min.X)*4
+		dOff := y * dst.Stride
+		for x := 0; x < w; x++ {
+			sr := uint32(src.Pix[sOff+0])
+			sg := uint32(src.Pix[sOff+1])
+			sb := uint32(src.Pix[sOff+2])
+			sa := uint32(src.Pix[sOff+3])
+			switch sa {
+			case 255:
+				dst.Pix[dOff+0] = uint8(sr)
+				dst.Pix[dOff+1] = uint8(sg)
+				dst.Pix[dOff+2] = uint8(sb)
+			case 0:
+				dst.Pix[dOff+0] = 255
+				dst.Pix[dOff+1] = 255
+				dst.Pix[dOff+2] = 255
+			default:
+				inv := 255 - sa
+				dst.Pix[dOff+0] = uint8((sr*sa + 255*inv + 127) / 255)
+				dst.Pix[dOff+1] = uint8((sg*sa + 255*inv + 127) / 255)
+				dst.Pix[dOff+2] = uint8((sb*sa + 255*inv + 127) / 255)
+			}
+			dst.Pix[dOff+3] = 255
+			sOff += 4
+			dOff += 4
+		}
+	}
+	return dst
 }

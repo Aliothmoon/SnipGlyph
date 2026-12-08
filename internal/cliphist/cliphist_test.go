@@ -706,3 +706,136 @@ func TestTrimTrailingPostVacuumPages(t *testing.T) {
 		t.Fatalf("expected physical size trimmed back to %d, got %d", origSize, afterFi.Size())
 	}
 }
+
+func TestListFilteredSourcesUpdateOCRAndExport(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, 50)
+
+	t1, _ := Snapshot{Text: "hello world", Source: "Notepad.exe"}.Item()
+	t2, _ := Snapshot{Text: "Visit https://example.com/docs for details", Source: "chrome.exe"}.Item()
+	f1, _ := Snapshot{Files: []string{`C:\work\spec.pdf`}, Source: "explorer.exe"}.Item()
+	i1, _ := Snapshot{PNG: pngOf(picture(120, 80)), Source: "SnipGlyph.exe"}.Item()
+
+	if _, err := s.Record(ctx, t1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Record(ctx, t2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Record(ctx, f1); err != nil {
+		t.Fatal(err)
+	}
+	imgID, err := s.Record(ctx, i1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Update OCR text for the image item and verify FTS search finds the image.
+	if err := s.UpdateOCRText(ctx, imgID, "发票号码 INV-2026-8848 金额 128.00"); err != nil {
+		t.Fatalf("UpdateOCRText: %v", err)
+	}
+	found, err := s.ListFiltered(ctx, DefaultTab, "INV-2026", Filter{Kind: Image}, 20)
+	if err != nil {
+		t.Fatalf("ListFiltered OCR search: %v", err)
+	}
+	if len(found) != 1 || found[0].ID != imgID || !strings.Contains(found[0].Preview, "INV-2026-8848") {
+		t.Fatalf("expected OCR-indexed image, got %+v", found)
+	}
+
+	// Filter by LinkOnly
+	links, err := s.ListFiltered(ctx, DefaultTab, "", Filter{LinkOnly: true}, 20)
+	if err != nil {
+		t.Fatalf("ListFiltered LinkOnly: %v", err)
+	}
+	if len(links) != 1 || !strings.Contains(links[0].Preview, "https://example.com") {
+		t.Fatalf("expected 1 link item, got %+v", links)
+	}
+
+	// Filter by Source (case-insensitive)
+	bySrc, err := s.ListFiltered(ctx, DefaultTab, "", Filter{Source: "notepad.exe"}, 20)
+	if err != nil {
+		t.Fatalf("ListFiltered Source: %v", err)
+	}
+	if len(bySrc) != 1 || bySrc[0].Source != "Notepad.exe" {
+		t.Fatalf("expected 1 Notepad item, got %+v", bySrc)
+	}
+
+	// Distinct Sources list
+	sources, err := s.Sources(ctx, DefaultTab)
+	if err != nil {
+		t.Fatalf("Sources: %v", err)
+	}
+	if len(sources) != 4 {
+		t.Fatalf("expected 4 distinct sources, got %v", sources)
+	}
+
+	// ExportRecords + Markdown/JSON formatting
+	recs, err := s.ExportRecords(ctx, DefaultTab, "", Filter{}, 100)
+	if err != nil {
+		t.Fatalf("ExportRecords: %v", err)
+	}
+	if len(recs) != 4 {
+		t.Fatalf("expected 4 export records, got %d", len(recs))
+	}
+	md := FormatMarkdown(recs)
+	if !strings.Contains(md, "INV-2026-8848") || !strings.Contains(md, "https://example.com/docs") {
+		t.Fatalf("unexpected markdown export:\n%s", md)
+	}
+	js, err := FormatJSON(recs)
+	if err != nil || !strings.Contains(string(js), "INV-2026-8848") {
+		t.Fatalf("unexpected json export: err=%v body=%s", err, string(js))
+	}
+}
+
+func TestListFilteredAllTabsAndPagination(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, 100)
+
+	workTab, err := s.AddTab(ctx, "工作")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		it, _ := Snapshot{Text: "default-note-" + string(rune('A'+i)), Source: "notepad.exe"}.Item()
+		if _, err := s.Record(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workItem, _ := Snapshot{Text: "secret-cross-tab-error-E409", Source: "code.exe"}.Item()
+	workID, err := s.Record(ctx, workItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MoveTo(ctx, workID, workTab.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Single-tab search on DefaultTab should not find the moved work item.
+	single, err := s.ListFiltered(ctx, DefaultTab, "E409", Filter{}, 20)
+	if err != nil || len(single) != 0 {
+		t.Fatalf("expected 0 in DefaultTab, got %+v err=%v", single, err)
+	}
+	// AllTabs search MUST find it across tabs.
+	across, err := s.ListFiltered(ctx, DefaultTab, "E409", Filter{AllTabs: true}, 20)
+	if err != nil || len(across) != 1 || across[0].ID != workID {
+		t.Fatalf("expected 1 in AllTabs search, got %+v err=%v", across, err)
+	}
+	// Sources(ctx, 0) returns sources across all tabs.
+	allSrc, err := s.Sources(ctx, 0)
+	if err != nil || len(allSrc) != 2 {
+		t.Fatalf("expected 2 sources across all tabs, got %v err=%v", allSrc, err)
+	}
+
+	// Pagination via Offset
+	p1, err := s.ListFiltered(ctx, DefaultTab, "", Filter{}, 2)
+	if err != nil || len(p1) != 2 {
+		t.Fatalf("page 1: len=%d err=%v", len(p1), err)
+	}
+	p2, err := s.ListFiltered(ctx, DefaultTab, "", Filter{Offset: 2}, 2)
+	if err != nil || len(p2) != 2 {
+		t.Fatalf("page 2: len=%d err=%v", len(p2), err)
+	}
+	if p1[0].ID == p2[0].ID || p1[1].ID == p2[0].ID {
+		t.Fatalf("pagination pages overlapped: p1=%v p2=%v", p1, p2)
+	}
+}

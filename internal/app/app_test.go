@@ -95,3 +95,22 @@ func TestCheckHotkeysLocalized(t *testing.T) {
 		t.Fatalf("zh dup err = %v", err)
 	}
 }
+
+func TestMatchIgnoredProcess(t *testing.T) {
+	cases := []struct {
+		src  string
+		list []string
+		want bool
+	}{
+		{"KeePass.exe", []string{"keepass"}, true},
+		{"keepass.exe", []string{"KeePass.exe"}, true},
+		{`C:\Program Files\1Password\1Password.exe`, []string{"1password.exe"}, true},
+		{"chrome.exe", []string{"keepass.exe", "bitwarden"}, false},
+		{"", []string{"keepass.exe"}, false},
+	}
+	for _, tc := range cases {
+		if got := matchIgnoredProcess(tc.src, tc.list); got != tc.want {
+			t.Errorf("matchIgnoredProcess(%q, %v) = %v, want %v", tc.src, tc.list, got, tc.want)
+		}
+	}
+}

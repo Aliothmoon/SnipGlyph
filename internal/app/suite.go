@@ -862,7 +862,26 @@ func (a *App) openModernSave(img *image.NRGBA) {
 	})
 }
 
+func (a *App) recognizeImageText(ctx context.Context, img *image.NRGBA) (string, error) {
+	if img == nil {
+		return "", fmt.Errorf("empty image")
+	}
+	if a.ocr == nil {
+		return "", fmt.Errorf("OCR unavailable")
+	}
+	bgra := capture.NRGBAToBGRA(img)
+	res, err := a.ocr.Recognize(ctx, ocr.Image{Width: img.Bounds().Dx(), Height: img.Bounds().Dy(), Pix: bgra})
+	if err != nil {
+		return "", err
+	}
+	txt, _ := recog.FormatOCR(res, recog.FormatOptions{ParaMode: recog.ParaSmart, FilterWatermarks: true})
+	return strings.TrimSpace(txt), nil
+}
+
 func (a *App) quickSaveImage(img *image.NRGBA) {
+	if img == nil {
+		return
+	}
 	dir := a.cfg.Suite.Save.QuickSaveDir
 	if dir == "" {
 		dir = a.cfg.Suite.Save.DefaultDir
@@ -878,17 +897,25 @@ func (a *App) quickSaveImage(img *image.NRGBA) {
 		fmtKind = save.FormatPNG
 	}
 	target := filepath.Join(dir, name+"."+string(fmtKind))
-	if out, err := save.WriteImage(target, img, fmtKind, save.EncodeOptions{
+	out, err := save.WriteImage(target, img, fmtKind, save.EncodeOptions{
 		Quality:   a.cfg.Suite.Save.Quality,
 		WriteEXIF: a.cfg.Suite.Save.WriteEXIF,
 		Now:       time.Now(),
-	}, save.ConflictSuffix); err == nil {
+	}, save.ConflictSuffix)
+	if err == nil {
 		toast.Show("已快速保存: "+filepath.Base(out), image.Rectangle{})
+		return
 	}
+	slog.Warn("quick save image failed, falling back to save dialog", "target", target, "err", err)
+	toast.Show(fmt.Sprintf("快存失败（%v），已保留截图供另存为", err), image.Rectangle{})
+	ui.Post(func() { a.openModernSave(img) })
 }
 
 func (a *App) quickSaveStitcher(img *image.NRGBA, st *longshot.Stitcher) string {
 	dir := a.cfg.Suite.Save.QuickSaveDir
+	if dir == "" {
+		dir = a.cfg.Suite.Save.DefaultDir
+	}
 	if dir == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			dir = filepath.Join(home, "Pictures", "SnipGlyph")
@@ -900,11 +927,31 @@ func (a *App) quickSaveStitcher(img *image.NRGBA, st *longshot.Stitcher) string 
 		name += ".png"
 	}
 	p := filepath.Join(dir, name)
-	if saved, err := st.SaveToFileUnique(p, a.cfg.Suite.Save.Quality); err == nil {
+	saved, err := st.SaveToFileUnique(p, a.cfg.Suite.Save.Quality)
+	if err == nil {
 		toast.Show("已快存长截图: "+filepath.Base(saved), image.Rectangle{})
 		return saved
 	}
-	return ""
+	// Preserve the stitched result while st is still open and let the user choose another directory.
+	slog.Warn("quick save longshot failed, offering save-as retry", "target", p, "err", err)
+	toast.Show(fmt.Sprintf("长截图快存失败（%v），请另选目录保存", err), image.Rectangle{})
+	for {
+		var picked string
+		var ok bool
+		ui.Do(func() {
+			picked, ok, _ = save.ShowClassicSaveDialog("", name)
+		})
+		if !ok || strings.TrimSpace(picked) == "" {
+			return ""
+		}
+		if err2 := st.SaveToFile(picked, a.cfg.Suite.Save.Quality); err2 == nil {
+			toast.Show("已保存长截图: "+filepath.Base(picked), image.Rectangle{})
+			return picked
+		} else {
+			slog.Warn("longshot fallback save-as failed", "target", picked, "err", err2)
+			toast.Show(fmt.Sprintf("另存为失败（%v），请换目录重试", err2), image.Rectangle{})
+		}
+	}
 }
 
 func resolveBaseAndDoc(finalImg, baseImg *image.NRGBA, doc *annotate.Document) (*image.NRGBA, *annotate.Document) {
@@ -976,6 +1023,7 @@ func (a *App) buildAIClient() *ai.Client {
 			Provider:  ai.ProviderBaidu,
 			AppID:     a.cfg.Translate.Baidu.AppID,
 			AppSecret: string(a.cfg.Translate.Baidu.Key),
+			Proxy:     a.cfg.Translate.Baidu.Proxy,
 		})
 	}
 	return ai.NewClient(ai.Config{
@@ -985,11 +1033,12 @@ func (a *App) buildAIClient() *ai.Client {
 		Model:     ac.Model,
 		AppID:     ac.AppID,
 		AppSecret: string(ac.AppSecret),
+		Proxy:     a.cfg.Translate.Baidu.Proxy,
 	})
 }
 
 func isLocalURL(u string) bool {
-	return u == "http://localhost:11434/v1" || u == "http://127.0.0.1:11434/v1"
+	return ai.IsLocalEndpoint(u)
 }
 
 func (a *App) recogCallbacks() recog.CommonCallbacks {

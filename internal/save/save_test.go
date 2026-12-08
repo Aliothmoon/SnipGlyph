@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,5 +138,79 @@ func TestLegacyTimeTokenExpandsDistinctTimestamps(t *testing.T) {
 	n2 := ExpandTemplate("SnipGlyph_$time$", Meta{Now: t2}, false)
 	if n1 == "SnipGlyph_time" || n1 == n2 {
 		t.Fatalf("expected distinct expanded timestamps for $time$, got n1=%q n2=%q", n1, n2)
+	}
+}
+
+func TestJPGTransparentFlattensOverWhite(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	// Leave corners completely transparent (alpha=0), paint center opaque red.
+	for y := 4; y < 12; y++ {
+		for x := 4; x < 12; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{220, 20, 20, 255})
+		}
+	}
+	raw, err := Encode(img, FormatJPG, EncodeOptions{Quality: 98})
+	if err != nil {
+		t.Fatalf("Encode JPG: %v", err)
+	}
+	dec, err := jpeg.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("Decode JPG: %v", err)
+	}
+	r, g, b, _ := dec.At(0, 0).RGBA()
+	if r>>8 < 245 || g>>8 < 245 || b>>8 < 245 {
+		t.Fatalf("expected transparent corner to composite onto white, got RGB=(%d,%d,%d)", r>>8, g>>8, b>>8)
+	}
+}
+
+func TestAutoSaveCleanupRecursiveCrossFormat(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
+	oldTime := now.Add(-10 * 24 * time.Hour)
+
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	saver := NewAutoSaver()
+
+	// Auto-save an older JPG inside a date subdirectory {YYYY}/{MM}.
+	oldCfg := AutoSaveConfig{
+		Enabled:      true,
+		PathTemplate: filepath.Join(root, "{YYYY}", "{MM}", "shot_{HHmmss}.jpg"),
+		Conflict:     ConflictSuffix,
+		Quality:      90,
+	}
+	oldPath, err := saver.MaybeSave("old-jpg", TriggerCopy, img, Meta{Now: oldTime}, oldCfg)
+	if err != nil {
+		t.Fatalf("old MaybeSave: %v", err)
+	}
+	_ = os.Chtimes(oldPath, oldTime, oldTime)
+
+	// Place an untracked user JPG in the same old subdir to verify it survives.
+	userFile := filepath.Join(filepath.Dir(oldPath), "user_keep.jpg")
+	if err := os.WriteFile(userFile, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(userFile, oldTime, oldTime)
+
+	// Now user switches format to PNG and triggers a new auto-save in a different month subdir.
+	newCfg := AutoSaveConfig{
+		Enabled:      true,
+		PathTemplate: filepath.Join(root, "{YYYY}", "{MM}", "shot_{HHmmss}.png"),
+		Conflict:     ConflictSuffix,
+		CleanupDays:  7,
+		Quality:      90,
+	}
+	newPath, err := saver.MaybeSave("new-png", TriggerCopy, img, Meta{Now: now}, newCfg)
+	if err != nil {
+		t.Fatalf("new MaybeSave: %v", err)
+	}
+
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("expected expired cross-format subdir autosave %q to be deleted", oldPath)
+	}
+	if _, err := os.Stat(userFile); err != nil {
+		t.Fatalf("expected untracked user file %q to survive cleanup: %v", userFile, err)
+	}
+	if _, err := os.Stat(newPath); err != nil {
+		t.Fatalf("expected fresh autosave %q to exist: %v", newPath, err)
 	}
 }

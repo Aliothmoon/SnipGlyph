@@ -192,6 +192,7 @@ func (d *Document) SaveUndo() {
 
 // CanUndo reports whether Undo has a prior state.
 func (d *Document) CanUndo() bool { return len(d.undoStack) > 0 }
+func (d *Document) UndoLen() int  { return len(d.undoStack) }
 
 // CanRedo reports whether Redo has a future state.
 func (d *Document) CanRedo() bool { return len(d.redoStack) > 0 }

@@ -21,6 +21,7 @@ import (
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/stitch"
+	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/traymin"
 )
 
@@ -65,10 +66,12 @@ type WorkspaceOptions struct {
 	// Translate workbench
 	Engines                    func() (names []string, defaultIdx int)
 	TranslateText              func(ctx context.Context, text string, engine int) (direction, translated string, err error)
+	TranslateTextStream        func(ctx context.Context, text string, engine int, target translate.Lang, partial func(string)) (direction, translated string, err error)
 	TriggerScreenshotOCR       func()
 	TriggerScreenshotTranslate func()
 	TriggerScreenshotFormula   func()
 	RecognizeFormulaImage      func(ctx context.Context, img *image.NRGBA) ([]string, error)
+	RecognizeImageText         func(ctx context.Context, img *image.NRGBA) (string, error)
 	OnPinFormula               func(latex string)
 	TriggerScreenshotBBox      func()
 
@@ -891,6 +894,10 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 	}
 
 	// 2. Open page dropdown overlays & hotkey recording take priority
+	if ws.page == PageClipboard && ws.clipP.handleOverlay(ev, th) {
+		ws.invalidate()
+		return
+	}
 	if ws.page == PageTranslate && ws.transP.handleOverlay(ev, th) {
 		ws.invalidate()
 		return
@@ -1140,6 +1147,9 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 	}
 
 	// 5. Top-most overlays (dropdowns, modal confirm dialog, tooltip)
+	if ws.page == PageClipboard && ws.clipP.drawOverlay(c, th, now) {
+		keep = true
+	}
 	if ws.page == PageTranslate && ws.transP.drawOverlay(c, th, now) {
 		keep = true
 	}

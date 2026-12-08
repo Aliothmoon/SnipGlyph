@@ -5,6 +5,7 @@ package history
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -268,3 +269,38 @@ func searchFilter(query string) (string, []any) {
 }
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// FormatMarkdown formats history entries into a Markdown document.
+func FormatMarkdown(entries []Entry) string {
+	var b strings.Builder
+	b.WriteString("# SnipGlyph 翻译与 OCR 历史导出\n\n")
+	for i, e := range entries {
+		head := fmt.Sprintf("## %d. [%s] %s", i+1, e.Kind.String(), e.Time.Format("2006-01-02 15:04:05"))
+		if e.Engine != "" {
+			head += " · " + e.Engine
+		}
+		b.WriteString(head + "\n\n")
+		if e.Source != "" {
+			b.WriteString("### 原文\n\n```text\n")
+			b.WriteString(e.Source)
+			if !strings.HasSuffix(e.Source, "\n") {
+				b.WriteString("\n")
+			}
+			b.WriteString("```\n\n")
+		}
+		if e.Translation != "" {
+			b.WriteString("### 译文\n\n```text\n")
+			b.WriteString(e.Translation)
+			if !strings.HasSuffix(e.Translation, "\n") {
+				b.WriteString("\n")
+			}
+			b.WriteString("```\n\n")
+		}
+	}
+	return b.String()
+}
+
+// FormatJSON formats history entries as pretty-printed UTF-8 JSON.
+func FormatJSON(entries []Entry) ([]byte, error) {
+	return json.MarshalIndent(entries, "", "  ")
+}

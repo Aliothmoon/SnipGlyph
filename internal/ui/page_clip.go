@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"log/slog"
 	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -29,11 +30,13 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winclip"
 )
 
 const (
 	clipSearchWait = 120 * time.Millisecond
+	clipPageSize   = 100
 )
 
 type thumbEntry struct {
@@ -46,6 +49,8 @@ type clipPage struct {
 	ws *Workspace
 
 	tabs     *widget.TabStrip
+	sourceDD *widget.Dropdown
+	exportBt widget.Button
 	promptEd *text.Editor
 
 	// Right-side live preview, inline translation & inline editor
@@ -96,7 +101,18 @@ type clipPage struct {
 	sel     int
 	hot     int
 	hotAct  int // 0=none, 1=pin, 2=translate, 3=edit, 4=delete
-	query   string
+	query        string
+	filterMode   int // 0=all, 1=text, 2=image, 3=files, 4=links
+	hotFilter    int
+	allTabs      bool
+	hotAllTabs   bool
+	allTabsR     gfx.Rect
+	sourceFilter string
+	sources      []string
+	filterPillR  [5]gfx.Rect
+	filterBarR   gfx.Rect
+	hasMore      bool
+	loadingMore  bool
 
 	// Full selected item detail for right preview pane
 	detailID    int64
@@ -151,6 +167,24 @@ func newClipPage(ws *Workspace) *clipPage {
 		hot:          -1,
 		thumbs:       make(map[int64]*thumbEntry),
 		thumbLoading: make(map[int64]bool),
+	}
+
+	cp.hotFilter = -1
+	cp.sourceDD = widget.NewDropdown([]string{"全部来源"}, 0)
+	cp.sourceDD.OnChange = func(idx int) {
+		if idx <= 0 || idx-1 >= len(cp.sources) {
+			cp.sourceFilter = ""
+		} else {
+			cp.sourceFilter = cp.sources[idx-1]
+		}
+		cp.reload(0)
+	}
+	cp.exportBt = widget.Button{
+		Kind:    widget.ButtonSubtle,
+		Icon:    icons.Save,
+		Text:    "导出",
+		Tooltip: "导出当前剪贴板列表 (Markdown / JSON)",
+		OnClick: cp.exportCurrentList,
 	}
 
 	cp.tabs = widget.NewTabStrip()
@@ -323,6 +357,7 @@ type clipRowMeta struct {
 	fileTitle string
 	fileDir   string
 	imgMeta   string
+	imgOCR    string
 }
 
 func makeClipRowMeta(it cliphist.Summary, tr *i18n.Catalog) clipRowMeta {
@@ -332,6 +367,9 @@ func makeClipRowMeta(it cliphist.Summary, tr *i18n.Catalog) clipRowMeta {
 		m.imgMeta = fmt.Sprintf(tr.ClipImageMeta, it.Width, it.Height)
 		if it.Animated {
 			m.imgMeta = "GIF · " + m.imgMeta
+		}
+		if ocrLines := cliphist.Preview(it.Preview, 1); len(ocrLines) > 0 {
+			m.imgOCR = ocrLines[0]
 		}
 	case cliphist.Files:
 		firstPath, _, _ := strings.Cut(it.Preview, "\n")
@@ -374,22 +412,34 @@ func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 	}
 	p.listSeq++
 	seq := p.listSeq
+	p.loadingMore = false
 	store := p.ws.opts.ClipStore
 	tabID := p.tabID()
 	query := strings.TrimSpace(p.query)
+	filter := p.activeFilter()
 	tr := i18n.Current()
 
-	listLimit := cliphist.DefaultLimit + 500
-	if p.ws != nil && p.ws.opts.CurrentConfig != nil {
-		if cfgLim := p.ws.opts.CurrentConfig().Clipboard.Limit; cfgLim > 0 {
-			listLimit = cfgLim + 500
-		}
+	// Load only the first screen (clipPageSize = 100) for instant Alt+V open (~0.2ms
+	// instead of ~34ms for 20,000 rows); scrolling lazily fetches subsequent pages.
+	// When refreshing in-place with keepID, retain the currently loaded window up to 500 rows.
+	fetchLimit := clipPageSize
+	if keepID != 0 && len(p.items) > clipPageSize {
+		fetchLimit = min(len(p.items), 500)
+	}
+	srcTabID := tabID
+	if filter.AllTabs {
+		srcTabID = 0
 	}
 
 	go func() {
 		ctx, cancel := storeCtx()
-		items, err := store.List(ctx, tabID, query, listLimit)
+		items, err := store.ListFiltered(ctx, tabID, query, filter, fetchLimit+1)
+		sources, _ := store.Sources(ctx, srcTabID)
 		cancel()
+		hasMore := len(items) > fetchLimit
+		if hasMore {
+			items = items[:fetchLimit]
+		}
 		var meta []clipRowMeta
 		if err == nil {
 			meta = buildClipRowMeta(items, tr)
@@ -397,6 +447,20 @@ func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 		host.Post(func() {
 			if p.closed || seq != p.listSeq {
 				return
+			}
+			p.sources = sources
+			if p.sourceDD != nil {
+				opts := make([]string, 0, len(sources)+1)
+				opts = append(opts, "全部来源")
+				selIdx := 0
+				for i, src := range sources {
+					opts = append(opts, src)
+					if p.sourceFilter != "" && strings.EqualFold(src, p.sourceFilter) {
+						selIdx = i + 1
+					}
+				}
+				p.sourceDD.Items = opts
+				p.sourceDD.Selected = selIdx
 			}
 			if err != nil {
 				slog.Warn("list clipboard items", "tab", tabID, "query", query, "err", err)
@@ -407,6 +471,8 @@ func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 			p.statusErr = ""
 			p.items = items
 			p.rowMeta = meta
+			p.hasMore = hasMore
+			p.loadingMore = false
 			p.sel = -1
 			if len(items) > 0 {
 				p.sel = max(0, min(fallbackSel, len(items)-1))
@@ -454,12 +520,11 @@ func (p *clipPage) setSel(i int, animate bool) {
 	p.ensureSelVisible(animate)
 	p.updateSelIndicator(animate)
 	if changed {
-		if p.editing != 0 {
-			p.endEdit(false)
-		}
 		p.loadSelectedDetail()
 	}
-	p.ws.invalidate()
+	if p.hasMore && !p.loadingMore && i >= len(p.items)-15 {
+		p.loadMore()
+	}
 }
 
 func (p *clipPage) loadSelectedDetail() {
@@ -1047,10 +1112,15 @@ func (p *clipPage) switchTab(i int) {
 	if p.onPrompt != nil {
 		p.endPrompt(false)
 	}
-	if i < 0 || i >= len(p.tabList) || i == p.tabIdx {
+	if i < 0 || i >= len(p.tabList) {
+		return
+	}
+	if i == p.tabIdx && !p.allTabs {
 		return
 	}
 	p.tabIdx = i
+	p.allTabs = false
+	p.sourceFilter = ""
 	p.tabs.Select(i, theme.Current())
 	p.reload(0)
 }
@@ -1394,7 +1464,28 @@ func (p *clipPage) deleteTab(i int) {
 	}
 	t := p.tabList[i]
 	ctx, cancel := storeCtx()
-	err := p.ws.opts.ClipStore.DeleteTab(ctx, t.ID)
+	cnt, err := p.ws.opts.ClipStore.Count(ctx, t.ID)
+	cancel()
+	if err == nil && cnt > 0 && p.ws != nil {
+		tabID := t.ID
+		p.ws.confirm.Open(
+			fmt.Sprintf("删除标签「%s」？", t.Name),
+			fmt.Sprintf("删除「%s」及其中 %d 条记录（包含置顶内容）？此操作不可撤销。", t.Name, cnt),
+			"删除",
+			i18n.Current().SettingsCancel,
+			true,
+			func() { p.deleteTabConfirmed(tabID) },
+			theme.Current(),
+		)
+		p.ws.invalidate()
+		return
+	}
+	p.deleteTabConfirmed(t.ID)
+}
+
+func (p *clipPage) deleteTabConfirmed(tabID int64) {
+	ctx, cancel := storeCtx()
+	err := p.ws.opts.ClipStore.DeleteTab(ctx, tabID)
 	cancel()
 	if err != nil {
 		p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
@@ -1448,6 +1539,7 @@ func (p *clipPage) openItemMenu(idx int) {
 	} else if p.isItemPreviewableImage(it) {
 		itemID := it.ID
 		items = append(items,
+			widget.MenuItem{Text: "提取并复制文字", Icon: icons.OCR, OnClick: func() { p.extractAndCopyImageOCR(itemID) }},
 			widget.MenuItem{Text: "查看图片", Icon: icons.Eye, OnClick: func() { p.openItemInViewer(itemID) }},
 			widget.MenuItem{Text: "贴到屏幕", Icon: icons.Pin, OnClick: func() { p.pinClipItem(itemID) }},
 			widget.MenuItem{Text: "发送到图片工作台", Icon: icons.Stitch, OnClick: func() { p.sendItemToWorkbench(itemID) }},
@@ -1512,6 +1604,9 @@ func (p *clipPage) statusSummary() (hint, count string, isErr bool) {
 	} else {
 		count = fmt.Sprintf(tr.ClipTotalCount, len(p.items))
 	}
+	if p.hasMore {
+		count += "+"
+	}
 	return hint, count, false
 }
 
@@ -1519,7 +1614,26 @@ func (p *clipPage) layout(area gfx.Rect) {
 	y := area.Y
 	p.subBarR = gfx.Rect{X: area.X, Y: y, W: area.W, H: 32}
 	p.tabs.Bounds = p.subBarR
-	y += 38
+	y += 36
+
+	p.filterBarR = gfx.Rect{X: area.X, Y: y, W: area.W, H: 28}
+	px := p.filterBarR.X
+	const pillW float32 = 46
+	const pillGap float32 = 4
+	for i := range p.filterPillR {
+		p.filterPillR[i] = gfx.Rect{X: px, Y: p.filterBarR.Y + 2, W: pillW, H: 24}
+		px += pillW + pillGap
+	}
+	px += 4
+	const allTabsW float32 = 66
+	p.allTabsR = gfx.Rect{X: px, Y: p.filterBarR.Y + 2, W: allTabsW, H: 24}
+	px += allTabsW + 8
+
+	const expW float32 = 72
+	p.exportBt.Bounds = gfx.Rect{X: p.filterBarR.Right() - expW, Y: p.filterBarR.Y + 1, W: expW, H: 26}
+	ddW := min(float32(146), max(float32(84), p.exportBt.Bounds.X-px-6))
+	p.sourceDD.Bounds = gfx.Rect{X: p.exportBt.Bounds.X - 6 - ddW, Y: p.filterBarR.Y + 1, W: ddW, H: 26}
+	y += 34
 
 	if p.onPrompt != nil {
 		p.promptR = gfx.Rect{X: area.X, Y: y, W: area.W, H: 36}
@@ -1755,6 +1869,59 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 	} else if d {
 		dirty = true
 	}
+	if p.sourceDD != nil {
+		if c, d := p.sourceDD.HandleEvent(win, ev, th); c {
+			return true, true
+		} else if d {
+			dirty = true
+		}
+	}
+	if c, d := p.exportBt.HandleEvent(win, ev, th); c {
+		return true, true
+	} else if d {
+		dirty = true
+	}
+	if p.exportBt.Hovered() && p.exportBt.Tooltip != "" {
+		p.ws.tooltip.SetTarget(p.exportBt.Tooltip, p.exportBt.Bounds, now)
+	}
+	if ev.Kind == host.EventMouseMove {
+		hf := -1
+		for i, r := range p.filterPillR {
+			if r.Contains(ev.X, ev.Y) {
+				hf = i
+				win.SetCursor(host.CursorHand)
+				break
+			}
+		}
+		hat := p.allTabsR.Contains(ev.X, ev.Y)
+		if hat {
+			win.SetCursor(host.CursorHand)
+		}
+		if hf != p.hotFilter || hat != p.hotAllTabs {
+			p.hotFilter = hf
+			p.hotAllTabs = hat
+			dirty = true
+		}
+	} else if ev.Kind == host.EventMouseLeave && (p.hotFilter != -1 || p.hotAllTabs) {
+		p.hotFilter = -1
+		p.hotAllTabs = false
+		dirty = true
+	} else if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
+		for i, r := range p.filterPillR {
+			if r.Contains(ev.X, ev.Y) {
+				if p.filterMode != i {
+					p.filterMode = i
+					p.reload(0)
+				}
+				return true, true
+			}
+		}
+		if p.allTabsR.Contains(ev.X, ev.Y) {
+			p.allTabs = !p.allTabs
+			p.reload(0)
+			return true, true
+		}
+	}
 
 	for _, bt := range []*widget.Button{&p.copyBt, &p.translateBt, &p.copyTrBt, &p.openTrBt, &p.closeTrBt, &p.pasteBt, &p.pastePlainBt, &p.editBt, &p.viewImgBt, &p.pinItemBt} {
 		if c, d := bt.HandleEvent(win, ev, th); c {
@@ -1941,6 +2108,67 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		keep = true
 	}
 
+	// Compact type filter pills + source-app dropdown + export button
+	filterLabels := [5]string{"全部", "文本", "图片", "文件", "链接"}
+	for i, lbl := range filterLabels {
+		r := p.filterPillR[i]
+		if r.Empty() {
+			continue
+		}
+		active := i == p.filterMode
+		hot := i == p.hotFilter
+		bg := gfx.Color{}
+		border := gfx.Color{}
+		fg := pal.Ink2
+		wt := com.DWRITE_FONT_WEIGHT_REGULAR
+		if active {
+			bg = pal.Accent.WithAlpha(0.15)
+			border = pal.Accent.WithAlpha(0.42)
+			fg = pal.Accent
+			wt = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+		} else if hot {
+			bg = pal.Hover
+			fg = pal.Ink
+		}
+		if bg.A > 0 {
+			c.FillRoundedRect(r, 6, bg)
+		}
+		if border.A > 0 {
+			c.StrokeRoundedRect(r, 6, border, 1)
+		}
+		c.DrawText(lbl, r, gfx.TextStyle{
+			Family: th.FontSans, Size: 12, Weight: wt, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+		}, fg)
+	}
+	if !p.allTabsR.Empty() {
+		bg := gfx.Color{}
+		border := pal.Stroke
+		fg := pal.Ink2
+		wt := com.DWRITE_FONT_WEIGHT_REGULAR
+		if p.allTabs {
+			bg = pal.Accent.WithAlpha(0.15)
+			border = pal.Accent.WithAlpha(0.45)
+			fg = pal.Accent
+			wt = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+		} else if p.hotAllTabs {
+			bg = pal.Hover
+			fg = pal.Ink
+		}
+		if bg.A > 0 {
+			c.FillRoundedRect(p.allTabsR, 6, bg)
+		}
+		c.StrokeRoundedRect(p.allTabsR, 6, border, 1)
+		c.DrawText("所有标签", p.allTabsR, gfx.TextStyle{
+			Family: th.FontSans, Size: 11.5, Weight: wt, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+		}, fg)
+	}
+	if p.sourceDD != nil && p.sourceDD.Draw(c, th, now) {
+		keep = true
+	}
+	if p.exportBt.Draw(c, th, now) {
+		keep = true
+	}
+
 	if p.onPrompt != nil && !p.promptR.Empty() {
 		c.DrawFluentSurface(p.promptR, 6, pal.LayerStrong, pal.Stroke, pal.Bevel, th.Dark)
 		c.DrawText(p.promptLabel, gfx.Rect{X: p.promptR.X + 10, Y: p.promptR.Y, W: 78, H: p.promptR.H}, gfx.TextStyle{
@@ -1983,6 +2211,9 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		c.PushClip(p.listView)
 		first := sort.Search(len(p.items), func(i int) bool { return p.rowTop[i+1] > scrollY })
 		viewBot := scrollY + p.listView.H
+		if p.hasMore && !p.loadingMore && len(p.rowTop) > 0 && viewBot >= p.rowTop[len(p.rowTop)-1]-360 {
+			p.loadMore()
+		}
 		for i := first; i < len(p.items) && p.rowTop[i] < viewBot; i++ {
 			p.drawRow(c, th, i, p.rowRectInView(i), now)
 		}
@@ -2173,6 +2404,9 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 				} else if sel.Kind == cliphist.Image {
 					meta = fmt.Sprintf("%d×%d · %s", sel.Width, sel.Height, meta)
 				}
+				if sel.Kind == cliphist.Image && strings.TrimSpace(sel.Preview) != "" {
+					meta += " · OCR 已索引"
+				}
 				c.DrawText(meta, gfx.Rect{X: metaLeft, Y: p.prevFoot.Y, W: metaRight - metaLeft, H: 30}, gfx.TextStyle{
 					Family: th.FontMono, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
 				}, pal.Ink3)
@@ -2283,9 +2517,19 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 			icons.Draw(c, icons.Image, dst.Inset((tw-18)*0.5, (tht-18)*0.5), pal.Ink3)
 		}
 		lx := dst.Right() + 12
-		c.DrawText(meta.imgMeta,
-			gfx.Rect{X: lx, Y: r.Y, W: max(1, rightLimit-lx), H: r.H},
-			gfx.TextStyle{Family: th.FontMono, Size: 12, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
+		lw := max(1, rightLimit-lx)
+		if meta.imgOCR != "" {
+			c.DrawText(meta.imgMeta,
+				gfx.Rect{X: lx, Y: r.Y + 8, W: lw, H: 18},
+				gfx.TextStyle{Family: th.FontMono, Size: 11.5, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
+			c.DrawText("OCR · "+meta.imgOCR,
+				gfx.Rect{X: lx, Y: r.Y + 27, W: lw, H: 18},
+				gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink3)
+		} else {
+			c.DrawText(meta.imgMeta,
+				gfx.Rect{X: lx, Y: r.Y, W: lw, H: r.H},
+				gfx.TextStyle{Family: th.FontMono, Size: 12, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
+		}
 
 	case cliphist.Files:
 		icons.Draw(c, icons.File, gfx.Rect{X: contentX, Y: r.Y + 12, W: 16, H: 16}, pal.Accent)
@@ -2409,4 +2653,221 @@ func (p *clipPage) dropThumbs() {
 		delete(p.thumbs, id)
 	}
 	p.thumbOrder = nil
+}
+
+func (p *clipPage) activeFilter() cliphist.Filter {
+	var f cliphist.Filter
+	switch p.filterMode {
+	case 1:
+		f.Kind = cliphist.Text
+	case 2:
+		f.Kind = cliphist.Image
+	case 3:
+		f.Kind = cliphist.Files
+	case 4:
+		f.LinkOnly = true
+	}
+	f.Source = p.sourceFilter
+	f.AllTabs = p.allTabs
+	return f
+}
+
+func (p *clipPage) loadMore() {
+	if p.closed || !p.hasMore || p.loadingMore || p.ws == nil || p.ws.opts.ClipStore == nil {
+		return
+	}
+	p.loadingMore = true
+	seq := p.listSeq
+	store := p.ws.opts.ClipStore
+	tabID := p.tabID()
+	query := strings.TrimSpace(p.query)
+	filter := p.activeFilter()
+	filter.Offset = len(p.items)
+	tr := i18n.Current()
+
+	go func() {
+		ctx, cancel := storeCtx()
+		more, err := store.ListFiltered(ctx, tabID, query, filter, clipPageSize+1)
+		cancel()
+		hasMore := len(more) > clipPageSize
+		if hasMore {
+			more = more[:clipPageSize]
+		}
+		var meta []clipRowMeta
+		if err == nil && len(more) > 0 {
+			meta = buildClipRowMeta(more, tr)
+		}
+		host.Post(func() {
+			if p.closed || seq != p.listSeq {
+				return
+			}
+			p.loadingMore = false
+			if err != nil {
+				slog.Warn("load more clipboard items", "offset", filter.Offset, "err", err)
+				return
+			}
+			p.hasMore = hasMore
+			if len(more) > 0 {
+				p.items = append(p.items, more...)
+				p.rowMeta = append(p.rowMeta, meta...)
+				p.rebuildRowHeights()
+			}
+			p.ws.invalidate()
+		})
+	}()
+}
+
+func (p *clipPage) extractAndCopyImageOCR(id int64) {
+	if p.ws == nil || p.ws.opts.ClipStore == nil {
+		return
+	}
+	store := p.ws.opts.ClipStore
+	recogFn := p.ws.opts.RecognizeImageText
+	toastFn := p.ws.opts.OnToast
+	notify := func(msg string) {
+		if toastFn != nil {
+			toastFn(msg)
+		}
+	}
+	go func() {
+		ctx, cancel := storeCtx()
+		it, err := store.Get(ctx, id)
+		cancel()
+		if err != nil {
+			notify("读取图片失败: " + err.Error())
+			return
+		}
+		// Fast path: reuse already-indexed OCR text for image items.
+		if it.Kind == cliphist.Image && strings.TrimSpace(it.Text) != "" {
+			txt := strings.TrimSpace(it.Text)
+			winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(wErr error) {
+				if wErr != nil {
+					notify("复制文字失败: " + wErr.Error())
+				} else {
+					notify("已复制图片文字")
+				}
+			})
+			return
+		}
+		if recogFn == nil {
+			notify("OCR 服务不可用")
+			return
+		}
+		img, _, err := p.loadFullClipImage(id)
+		if err != nil || img == nil {
+			notify("解码图片失败")
+			return
+		}
+		ocrCtx, ocrCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		txt, err := recogFn(ocrCtx, img)
+		ocrCancel()
+		if err != nil {
+			notify("提取文字失败: " + err.Error())
+			return
+		}
+		txt = strings.TrimSpace(txt)
+		if txt == "" {
+			notify("图片中未识别到文字")
+			return
+		}
+		if it.Kind == cliphist.Image {
+			uCtx, uCancel := storeCtx()
+			_ = store.UpdateOCRText(uCtx, id, txt)
+			uCancel()
+			host.Post(func() {
+				if !p.closed {
+					p.reload(id)
+				}
+			})
+		}
+		winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(wErr error) {
+			if wErr != nil {
+				notify("复制文字失败: " + wErr.Error())
+			} else {
+				notify("已提取并复制图片文字")
+			}
+		})
+	}()
+}
+
+func (p *clipPage) handleOverlay(ev host.Event, th *theme.Theme) bool {
+	if p.sourceDD != nil && p.sourceDD.IsOpen() {
+		if c, d := p.sourceDD.HandleOverlayEvent(p.ws.win, ev, th, p.ws.win.HeightDIP()); c || d {
+			if c {
+				return true
+			}
+			p.ws.invalidate()
+		}
+	}
+	return false
+}
+
+func (p *clipPage) drawOverlay(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
+	if p.sourceDD != nil && p.sourceDD.IsOpen() {
+		return p.sourceDD.DrawOverlay(c, th, now)
+	}
+	return false
+}
+
+func (p *clipPage) exportCurrentList() {
+	if p.ws == nil || p.ws.opts.ClipStore == nil {
+		return
+	}
+	store := p.ws.opts.ClipStore
+	tabID := p.tabID()
+	query := strings.TrimSpace(p.query)
+	filter := p.activeFilter()
+	listLimit := cliphist.DefaultLimit + 500
+	if p.ws.opts.CurrentConfig != nil {
+		if cfgLim := p.ws.opts.CurrentConfig().Clipboard.Limit; cfgLim > 0 {
+			listLimit = cfgLim + 500
+		}
+	}
+	var hwnd uintptr
+	if p.ws.win != nil {
+		hwnd = uintptr(p.ws.win.HWND())
+	}
+	defaultName := fmt.Sprintf("snipglyph_clipboard_%s.md", time.Now().Format("20060102_150405"))
+	go func() {
+		outPath, ok, err := save.ShowMediaSaveDialog(
+			hwnd, "", defaultName, "导出剪贴板历史", "md",
+			"Markdown 文档 (*.md)", "*.md",
+			"JSON 文件 (*.json)", "*.json",
+		)
+		if err != nil || !ok || strings.TrimSpace(outPath) == "" {
+			return
+		}
+		ctx, cancel := storeCtx()
+		recs, err := store.ExportRecords(ctx, tabID, query, filter, listLimit)
+		cancel()
+		if err != nil {
+			host.Post(func() {
+				if !p.closed {
+					p.statusErr = fmt.Sprintf("导出失败: %v", err)
+					p.ws.invalidate()
+				}
+			})
+			return
+		}
+		var data []byte
+		if strings.EqualFold(filepath.Ext(outPath), ".json") {
+			data, err = cliphist.FormatJSON(recs)
+		} else {
+			data = []byte(cliphist.FormatMarkdown(recs))
+		}
+		if err == nil {
+			err = os.WriteFile(outPath, data, 0o644)
+		}
+		host.Post(func() {
+			if p.closed {
+				return
+			}
+			if err != nil {
+				p.statusErr = fmt.Sprintf("导出失败: %v", err)
+			} else {
+				p.statusErr = ""
+			}
+			p.ws.invalidate()
+		})
+	}()
 }

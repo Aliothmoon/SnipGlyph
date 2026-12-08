@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/netx"
@@ -32,8 +33,31 @@ type session struct {
 	cancel  context.CancelFunc // of the request in flight
 }
 
-// buildEngines creates the configured engines and returns problems.
-// UI thread (or before the message loop starts).
+type aiTranslateEngine struct {
+	name   string
+	client *ai.Client
+}
+
+func (e *aiTranslateEngine) Name() string { return e.name }
+
+func (e *aiTranslateEngine) Translate(ctx context.Context, req translate.Request, partial func(string)) (translate.Result, error) {
+	from := string(req.From)
+	if from == "" {
+		from = "auto"
+	}
+	to := string(req.To)
+	if to == "" {
+		to = "zh-Hans"
+	}
+	out, err := e.client.TranslateTextStream(ctx, req.Text, from, to, partial)
+	if err != nil {
+		return translate.Result{}, err
+	}
+	return translate.Result{Text: out, From: req.From}, nil
+}
+
+// buildEngines creates the configured engines (Baidu, OpenAI-compatible LLM with SSE streaming,
+// and Youdao) and returns any configuration problems.
 func (a *App) buildEngines() []string {
 	a.engines, a.engineIDs = nil, nil
 	t := a.cfg.Translate
@@ -47,6 +71,43 @@ func (a *App) buildEngines() []string {
 			a.engineIDs = append(a.engineIDs, "baidu")
 		}
 	}
+
+	ac := a.cfg.Suite.AI
+	prov := ai.ProviderKind(ac.Provider)
+	if prov == "" {
+		prov = ai.ProviderOpenAI
+	}
+	if prov == ai.ProviderOpenAI && ac.BaseURL != "" && (strings.TrimSpace(string(ac.APIKey)) != "" || ai.IsLocalEndpoint(ac.BaseURL)) {
+		model := strings.TrimSpace(ac.Model)
+		if model == "" {
+			model = "gpt-4o-mini"
+		}
+		cli := ai.NewClient(ai.Config{
+			Provider: ai.ProviderOpenAI,
+			BaseURL:  ac.BaseURL,
+			APIKey:   string(ac.APIKey),
+			Model:    model,
+			Proxy:    t.Baidu.Proxy,
+		})
+		a.engines = append(a.engines, &aiTranslateEngine{
+			name:   "AI (" + model + ")",
+			client: cli,
+		})
+		a.engineIDs = append(a.engineIDs, "ai")
+	} else if prov == ai.ProviderYoudao && strings.TrimSpace(ac.AppID) != "" && strings.TrimSpace(string(ac.AppSecret)) != "" {
+		cli := ai.NewClient(ai.Config{
+			Provider:  ai.ProviderYoudao,
+			AppID:     ac.AppID,
+			AppSecret: string(ac.AppSecret),
+			Proxy:     t.Baidu.Proxy,
+		})
+		a.engines = append(a.engines, &aiTranslateEngine{
+			name:   "有道翻译",
+			client: cli,
+		})
+		a.engineIDs = append(a.engineIDs, "youdao")
+	}
+
 	a.defaultEngine = max(0, slices.Index(a.engineIDs, t.Engine))
 	slog.Info("translation engines", "engines", a.engineIDs, "default", a.defaultEngine)
 	return problems
@@ -68,7 +129,8 @@ func (a *App) newSession(title string, anchor image.Rectangle, kind history.Kind
 		Anchor:      anchor,
 		Engines:     names,
 		Engine:      a.defaultEngine,
-		OnTranslate: func(text string, engine int) { a.translate(s, text, engine) },
+		OnTranslate:       func(text string, engine int) { a.translateWithTarget(s, text, engine, "") },
+		OnTranslateTarget: func(text string, engine int, target translate.Lang) { a.translateWithTarget(s, text, engine, target) },
 		OnOpenMain:  a.openWorkspaceTranslate,
 		OnClose: func() {
 			s.closed = true
@@ -85,9 +147,12 @@ func (a *App) newSession(title string, anchor image.Rectangle, kind history.Kind
 	return s, nil
 }
 
-// translate starts translating text in s, superseding any request in
-// flight. UI thread.
+// translate starts translating text in s with automatic target direction. UI thread.
 func (a *App) translate(s *session, text string, engine int) {
+	a.translateWithTarget(s, text, engine, "")
+}
+
+func (a *App) translateWithTarget(s *session, text string, engine int, overrideTarget translate.Lang) {
 	if s.closed {
 		return
 	}
@@ -103,9 +168,12 @@ func (a *App) translate(s *session, text string, engine int) {
 	if s.fromOCR {
 		src = ocr.Unwrap(text)
 	}
-	// The guess picks the target; the engine detects the source itself,
-	// which beats the guess on, say, Japanese written all in kanji.
-	_, to := translate.Direction(src, translate.Lang(a.cfg.Translate.TargetLang))
+	var to translate.Lang
+	if overrideTarget != "" && overrideTarget != translate.Auto {
+		to = overrideTarget
+	} else {
+		_, to = translate.Direction(src, translate.Lang(a.cfg.Translate.TargetLang))
+	}
 	from := translate.Auto
 
 	if s.cancel != nil {
@@ -153,6 +221,10 @@ func (a *App) translate(s *session, text string, engine int) {
 // translateWorkspace runs a translation request from the unified Workspace's
 // built-in Translate Workbench and records successful results in history.
 func (a *App) translateWorkspace(ctx context.Context, text string, engine int) (string, string, error) {
+	return a.translateWorkspaceStream(ctx, text, engine, "", nil)
+}
+
+func (a *App) translateWorkspaceStream(ctx context.Context, text string, engine int, overrideTarget translate.Lang, partial func(string)) (string, string, error) {
 	var eng translate.Engine
 	var targetLang string
 	ui.Do(func() {
@@ -168,10 +240,15 @@ func (a *App) translateWorkspace(ctx context.Context, text string, engine int) (
 	if eng == nil {
 		return "", "", errors.New(i18n.Current().NoTranslateEngine)
 	}
-	_, to := translate.Direction(text, translate.Lang(targetLang))
+	var to translate.Lang
+	if overrideTarget != "" && overrideTarget != translate.Auto {
+		to = overrideTarget
+	} else {
+		_, to = translate.Direction(text, translate.Lang(targetLang))
+	}
 	from := translate.Auto
 	began := time.Now()
-	res, err := eng.Translate(ctx, translate.Request{Text: text, From: from, To: to}, nil)
+	res, err := eng.Translate(ctx, translate.Request{Text: text, From: from, To: to}, partial)
 	slog.Info("workspace translated", "engine", eng.Name(), "runes", utf8.RuneCountInString(text),
 		"took", time.Since(began).Round(time.Millisecond), "err", err)
 	if err != nil {

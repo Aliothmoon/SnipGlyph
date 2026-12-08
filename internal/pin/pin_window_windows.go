@@ -142,6 +142,8 @@ type PinWindow struct {
 	shakeFlips   int
 	shakeWindow  time.Time
 	lockToast    time.Time
+	xformUndo    []xformUndoEntry
+	xformRedo    []xformUndoEntry
 	hudText      string
 	hudUntil     time.Time
 }
@@ -906,15 +908,9 @@ func (p *PinWindow) handleAnnotBarEvent(ab *host.Window, ev host.Event) {
 			case "w:8":
 				p.applyPinAnnotStroke(8)
 			case "undo":
-				if p.doc.Undo() {
-					p.bmpDirty = true
-					p.win.Invalidate()
-				}
+				p.undoAction()
 			case "redo":
-				if p.doc.Redo() {
-					p.bmpDirty = true
-					p.win.Invalidate()
-				}
+				p.redoAction()
 			case "clear":
 				p.doc.ClearAllUndoable()
 				p.bmpDirty = true
@@ -2158,22 +2154,10 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		p.SetClickThrough(!p.clickThrough)
 		return
 	case p.keyMatch("shared.undo", ev, 'Z', true, false, false):
-		if p.doc.Undo() {
-			p.bmpDirty = true
-			p.win.Invalidate()
-			if p.annotBar != nil {
-				p.annotBar.Invalidate()
-			}
-		}
+		p.undoAction()
 		return
 	case p.keyMatch("shared.redo", ev, 'Y', true, false, false):
-		if p.doc.Redo() {
-			p.bmpDirty = true
-			p.win.Invalidate()
-			if p.annotBar != nil {
-				p.annotBar.Invalidate()
-			}
-		}
+		p.redoAction()
 		return
 	case p.keyMatch("shared.stitch", ev, 'D', false, false, true):
 		p.mgr.openStitchForSelection(p)
@@ -2323,6 +2307,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 			p.showHUD("窗口贴图不支持旋转，按 P 冻结为图片后可变换")
 			return
 		}
+		p.pushTransformUndo()
 		p.rec.Transform.Rot90 = (p.rec.Transform.Rot90 + 1) % 4
 		p.bmpDirty = true
 		p.showHUD("顺时针旋转 90°")
@@ -2332,6 +2317,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 			p.showHUD("窗口贴图不支持旋转，按 P 冻结为图片后可变换")
 			return
 		}
+		p.pushTransformUndo()
 		p.rec.Transform.Rot90 = (p.rec.Transform.Rot90 + 3) % 4
 		p.bmpDirty = true
 		p.showHUD("逆时针旋转 90°")
@@ -2341,6 +2327,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 			p.showHUD("窗口贴图不支持翻转，按 P 冻结为图片后可变换")
 			return
 		}
+		p.pushTransformUndo()
 		p.rec.Transform.FlipH = !p.rec.Transform.FlipH
 		p.bmpDirty = true
 		p.showHUD("水平翻转")
@@ -2350,11 +2337,13 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 			p.showHUD("窗口贴图不支持翻转，按 P 冻结为图片后可变换")
 			return
 		}
+		p.pushTransformUndo()
 		p.rec.Transform.FlipV = !p.rec.Transform.FlipV
 		p.bmpDirty = true
 		p.showHUD("垂直翻转")
 		return
 	case p.keyMatch("imgpin.reset_xform", ev, '0', false, false, false):
+		p.pushTransformUndo()
 		p.rec.Transform = TransformState{}
 		p.rec.Opacity = p.mgr.opts.DefaultOpacity
 		p.applyOpacity()
@@ -3197,4 +3186,79 @@ func (p *PinWindow) renderImageForGPU(now time.Time) *image.NRGBA {
 		return p.compBuf
 	}
 	return p.ExportImage(true)
+}
+
+type xformUndoEntry struct {
+	state    TransformState
+	docDepth int
+}
+
+func (p *PinWindow) pushTransformUndo() {
+	if p == nil || p.doc == nil {
+		return
+	}
+	p.xformUndo = append(p.xformUndo, xformUndoEntry{
+		state:    p.rec.Transform,
+		docDepth: p.doc.UndoLen(),
+	})
+	if len(p.xformUndo) > 64 {
+		p.xformUndo = p.xformUndo[len(p.xformUndo)-64:]
+	}
+	p.xformRedo = nil
+}
+
+func (p *PinWindow) undoAction() {
+	if p == nil || p.doc == nil {
+		return
+	}
+	if n := len(p.xformUndo); n > 0 && p.xformUndo[n-1].docDepth == p.doc.UndoLen() {
+		top := p.xformUndo[n-1]
+		p.xformUndo = p.xformUndo[:n-1]
+		p.xformRedo = append(p.xformRedo, xformUndoEntry{
+			state:    p.rec.Transform,
+			docDepth: p.doc.UndoLen(),
+		})
+		p.rec.Transform = top.state
+		p.bmpDirty = true
+		p.win.Invalidate()
+		if p.annotBar != nil {
+			p.annotBar.Invalidate()
+		}
+		return
+	}
+	if p.doc.Undo() {
+		p.bmpDirty = true
+		p.win.Invalidate()
+		if p.annotBar != nil {
+			p.annotBar.Invalidate()
+		}
+	}
+}
+
+func (p *PinWindow) redoAction() {
+	if p == nil || p.doc == nil {
+		return
+	}
+	if n := len(p.xformRedo); n > 0 && p.xformRedo[n-1].docDepth == p.doc.UndoLen() {
+		top := p.xformRedo[n-1]
+		p.xformRedo = p.xformRedo[:n-1]
+		p.xformUndo = append(p.xformUndo, xformUndoEntry{
+			state:    p.rec.Transform,
+			docDepth: p.doc.UndoLen(),
+		})
+		p.rec.Transform = top.state
+		p.bmpDirty = true
+		p.win.Invalidate()
+		if p.annotBar != nil {
+			p.annotBar.Invalidate()
+		}
+		return
+	}
+	if p.doc.Redo() {
+		p.bmpDirty = true
+		p.win.Invalidate()
+		if p.annotBar != nil {
+			p.annotBar.Invalidate()
+		}
+	}
 }

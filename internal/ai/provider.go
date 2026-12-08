@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -13,12 +14,15 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+
+	"SnipGlyph/internal/netx"
 )
 
 // ProviderKind selects the AI / translation backend.
@@ -38,6 +42,8 @@ type Config struct {
 	Model      string       `json:"model"`      // Default: gpt-4o-mini (or qwen2.5-vl / llama3.2-vision on Ollama)
 	AppID      string       `json:"app_id"`     // Baidu / Youdao AppID
 	AppSecret  string       `json:"app_secret"` // Baidu / Youdao Secret Key
+	Proxy      string       `json:"proxy,omitempty"`
+	HTTP       *http.Client `json:"-"`
 	TimeoutSec int          `json:"timeout_sec"`
 }
 
@@ -212,14 +218,48 @@ func NewClient(cfg Config) *Client {
 	if cfg.Model == "" && cfg.Provider == ProviderOpenAI {
 		cfg.Model = "gpt-4o-mini"
 	}
+	hc := cfg.HTTP
+	if hc == nil {
+		if c, err := netx.Client(cfg.Proxy); err == nil && c != nil {
+			cp := *c
+			cp.Timeout = time.Duration(cfg.TimeoutSec) * time.Second
+			hc = &cp
+		} else {
+			hc = &http.Client{Timeout: time.Duration(cfg.TimeoutSec) * time.Second}
+		}
+	}
 	return &Client{
 		cfg:  cfg,
-		http: &http.Client{Timeout: time.Duration(cfg.TimeoutSec) * time.Second},
+		http: hc,
 	}
+}
+
+// IsLocalEndpoint reports whether rawURL points to localhost, a loopback address,
+// a .local mDNS host, or an RFC-1918/private LAN address (Ollama, LM Studio, vLLM, llama.cpp, etc.).
+func IsLocalEndpoint(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
 
 // TranslateText translates plain text via OpenAI-compatible VLM, Baidu, or Youdao.
 func (c *Client) TranslateText(ctx context.Context, text, from, to string) (string, error) {
+	return c.TranslateTextStream(ctx, text, from, to, nil)
+}
+
+// TranslateTextStream translates plain text and invokes partial with accumulated output
+// when using an OpenAI-compatible endpoint with SSE streaming.
+func (c *Client) TranslateTextStream(ctx context.Context, text, from, to string, partial func(string)) (string, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return "", nil
@@ -232,6 +272,9 @@ func (c *Client) TranslateText(ctx context.Context, text, from, to string) (stri
 	default:
 		lang := LookupLanguage(to)
 		prompt := fmt.Sprintf("Translate the following text into %s (%s). Output ONLY the translation without explanation or markdown fences:\n\n%s", lang.Name, lang.Code, text)
+		if partial != nil {
+			return c.chatCompletionStream(ctx, prompt, partial)
+		}
 		return c.chatCompletion(ctx, prompt, nil)
 	}
 }
@@ -375,9 +418,8 @@ func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.N
 	if base == "" {
 		return "", ErrUnconfigured
 	}
-	// Allow keyless local Ollama (localhost / 127.0.0.1); require APIKey for remote endpoints.
-	isLocal := strings.Contains(base, "localhost") || strings.Contains(base, "127.0.0.1")
-	if !isLocal && strings.TrimSpace(c.cfg.APIKey) == "" {
+	// Allow keyless local/LAN endpoints (Ollama, LM Studio, vLLM, llama.cpp); require APIKey for remote endpoints.
+	if !IsLocalEndpoint(base) && strings.TrimSpace(c.cfg.APIKey) == "" {
 		return "", ErrUnconfigured
 	}
 
@@ -443,6 +485,128 @@ func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.N
 		return "", errors.New("ai: empty choices in completion response")
 	}
 	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
+}
+
+// chatCompletionStream requests SSE tokens from an OpenAI-compatible /chat/completions endpoint,
+// calling partial with accumulated text on each delta, and falls back gracefully if the server
+// replies with a non-streaming JSON body.
+func (c *Client) chatCompletionStream(ctx context.Context, prompt string, partial func(string)) (string, error) {
+	base := strings.TrimRight(c.cfg.BaseURL, "/")
+	if base == "" {
+		return "", ErrUnconfigured
+	}
+	if !IsLocalEndpoint(base) && strings.TrimSpace(c.cfg.APIKey) == "" {
+		return "", ErrUnconfigured
+	}
+	reqBody := map[string]any{
+		"model": c.cfg.Model,
+		"messages": []map[string]any{
+			{"role": "user", "content": prompt},
+		},
+		"temperature": 0.1,
+		"stream":      true,
+	}
+	rawBody, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/completions", bytes.NewReader(rawBody))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		return "", fmt.Errorf("ai: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "application/json") {
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return "", err
+		}
+		var parsed struct {
+			Choices []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return "", err
+		}
+		if len(parsed.Choices) == 0 {
+			return "", errors.New("ai: empty choices in completion response")
+		}
+		out := strings.TrimSpace(parsed.Choices[0].Message.Content)
+		if partial != nil && out != "" {
+			partial(out)
+		}
+		return out, nil
+	}
+
+	var acc strings.Builder
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" {
+			continue
+		}
+		if payload == "[DONE]" {
+			break
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil || len(chunk.Choices) == 0 {
+			continue
+		}
+		delta := chunk.Choices[0].Delta.Content
+		if delta == "" {
+			delta = chunk.Choices[0].Message.Content
+		}
+		if delta != "" {
+			acc.WriteString(delta)
+			if partial != nil {
+				partial(acc.String())
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return "", err
+	}
+	out := strings.TrimSpace(acc.String())
+	if out == "" {
+		return "", errors.New("ai: empty streaming completion response")
+	}
+	return out, nil
 }
 
 // ---------- Baidu Fanyi API ----------

@@ -348,6 +348,7 @@ func (s *Session) captureLoop() {
 	}
 
 	autoTick := 0
+	staleAutoTicks := 0
 	for {
 		select {
 		case <-s.stopCh:
@@ -365,14 +366,16 @@ func (s *Session) captureLoop() {
 			}
 
 			// Adaptive auto-scroll (only active while cursor stays inside the selection rect).
+			cursorInRect := false
 			if autoScroll {
+				pt := cursorPosPx()
+				cursorInRect = pt.X >= s.rect.Left && pt.X <= s.rect.Right && pt.Y >= s.rect.Top && pt.Y <= s.rect.Bottom
 				autoTick++
-				if autoTick%2 == 0 {
-					pt := cursorPosPx()
-					if pt.X >= s.rect.Left && pt.X <= s.rect.Right && pt.Y >= s.rect.Top && pt.Y <= s.rect.Bottom {
-						SendMouseWheel(step, dir == DirHorizontal)
-					}
+				if autoTick%2 == 0 && cursorInRect {
+					SendMouseWheel(step, dir == DirHorizontal)
 				}
+			} else {
+				staleAutoTicks = 0
 			}
 
 			var (
@@ -403,6 +406,25 @@ func (s *Session) captureLoop() {
 						s.scrollStep++
 					}
 				}
+			}
+			reachedBottom := false
+			if autoScroll && cursorInRect {
+				if res.Changed || res.Delta > 0 {
+					staleAutoTicks = 0
+				} else {
+					staleAutoTicks++
+					if staleAutoTicks >= 10 {
+						s.autoScroll = false
+						staleAutoTicks = 0
+						reachedBottom = true
+					}
+				}
+			} else {
+				staleAutoTicks = 0
+			}
+			if reachedBottom && s.cb.OnToast != nil {
+				cbToast := s.cb.OnToast
+				go cbToast("已到达页面底部，自动停止滚动")
 			}
 			if res.Changed || s.previewImg == nil {
 				thumb, green := s.stitcher.PreviewThumbnail(220, 620)
@@ -495,14 +517,20 @@ func (s *Session) finish(action OutputAction) {
 					})
 					res.SavedPath = saved
 				} else {
-					var picked string
-					var ok bool
-					host.Do(func() {
-						picked, ok, _ = save.ShowClassicSaveDialog("", fmt.Sprintf("longshot_%dx%d.png", w, h))
-					})
-					if ok && picked != "" {
+					for {
+						var picked string
+						var ok bool
+						host.Do(func() {
+							picked, ok, _ = save.ShowClassicSaveDialog("", fmt.Sprintf("longshot_%dx%d.png", w, h))
+						})
+						if !ok || picked == "" {
+							break
+						}
 						if err := s.stitcher.SaveToFile(picked, 92); err == nil {
 							res.SavedPath = picked
+							break
+						} else if s.cb.OnToast != nil {
+							s.cb.OnToast(fmt.Sprintf("保存失败（%v），请换目录重试", err))
 						}
 					}
 				}

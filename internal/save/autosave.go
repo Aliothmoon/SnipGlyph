@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,7 +128,8 @@ func (a *AutoSaver) MaybeSave(sessionID string, trig Trigger, img *image.NRGBA, 
 	}
 
 	if cfg.CleanupDays > 0 {
-		_ = CleanupOlderFiles(filepath.Dir(finalPath), filepath.Ext(finalPath), cfg.CleanupDays, meta.Now)
+		root := autoSaveCleanupRoot(tmpl, finalPath)
+		_ = CleanupOlderFilesTree(root, cfg.CleanupDays, meta.Now)
 	}
 	return finalPath, nil
 }
@@ -190,7 +192,7 @@ func recordAutoSavedFile(finalPath string, savedAt time.Time) error {
 // (tracked in .snipglyph_autosave_manifest.json) matching ext whose mtime is older than days.
 // User files placed in the same folder are never touched.
 func CleanupOlderFiles(dir, ext string, days int, now time.Time) error {
-	if days <= 0 || dir == "" || ext == "" {
+	if days <= 0 || dir == "" {
 		return nil
 	}
 	autoSaveManifestMu.Lock()
@@ -222,7 +224,7 @@ func CleanupOlderFiles(dir, ext string, days int, now time.Time) error {
 		if err != nil || info.IsDir() {
 			continue
 		}
-		if strings.ToLower(filepath.Ext(name)) != wantExt {
+		if wantExt != "" && wantExt != "*" && strings.ToLower(filepath.Ext(name)) != wantExt {
 			continue
 		}
 		if info.ModTime().Before(cutoff) {
@@ -279,4 +281,60 @@ func QuickSave(pathTemplate string, img *image.NRGBA, meta Meta, quality int, wr
 		WriteEXIF: writeEXIF,
 		Now:       meta.Now,
 	}, conflict)
+}
+
+// autoSaveCleanupRoot derives the static directory prefix of tmpl before any
+// dynamic `{...}` or `$...$` placeholders so cleanup covers date subdirectories
+// (e.g. `{YYYY}/{MM}`) without ever escaping above the configured autosave root.
+func autoSaveCleanupRoot(tmpl, finalPath string) string {
+	fallback := filepath.Dir(finalPath)
+	cleanTmpl := filepath.Clean(strings.TrimSpace(tmpl))
+	if cleanTmpl == "" || cleanTmpl == "." {
+		return fallback
+	}
+	dirPart := filepath.Dir(cleanTmpl)
+	if dirPart == "" || dirPart == "." {
+		return fallback
+	}
+	idx := strings.IndexAny(dirPart, "{$")
+	if idx < 0 {
+		return fallback
+	}
+	staticPrefix := strings.TrimRight(dirPart[:idx], `/\`)
+	if staticPrefix == "" {
+		return fallback
+	}
+	staticPrefix = filepath.Clean(staticPrefix)
+	volRoot := filepath.VolumeName(staticPrefix) + string(os.PathSeparator)
+	if staticPrefix == volRoot || staticPrefix == string(os.PathSeparator) || staticPrefix == "." {
+		return fallback
+	}
+	// Verify finalPath actually resides inside staticPrefix.
+	rel, err := filepath.Rel(staticPrefix, fallback)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return fallback
+	}
+	return staticPrefix
+}
+
+// CleanupOlderFilesTree walks rootDir and cleans all expired SnipGlyph-tracked
+// auto-saved files (across all image extensions) recorded in any
+// `.snipglyph_autosave_manifest.json` beneath rootDir. Untracked user files are never touched.
+func CleanupOlderFilesTree(rootDir string, days int, now time.Time) error {
+	if days <= 0 || rootDir == "" {
+		return nil
+	}
+	var firstErr error
+	_ = filepath.WalkDir(rootDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if d.Name() == autoSaveManifestName {
+			if cErr := CleanupOlderFiles(filepath.Dir(path), "*", days, now); cErr != nil && firstErr == nil {
+				firstErr = cErr
+			}
+		}
+		return nil
+	})
+	return firstErr
 }

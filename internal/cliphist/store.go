@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -493,21 +494,74 @@ func insert(ctx context.Context, tx *sql.Tx, tab int64, it Item, hasRich, hasThu
 	return id, nil
 }
 
+// Filter narrows ListFiltered and ExportRecords results by kind, link pattern, source app, scope, and page offset.
+type Filter struct {
+	Kind     Kind   // "", Text, Image, Files
+	LinkOnly bool   // only text items containing http:// or https://
+	Source   string // source process name (case-insensitive)
+	AllTabs  bool   // search/list across all clipboard tabs instead of only `tab`
+	Offset   int    // pagination offset for ListFiltered (0 = from top)
+}
+
+// ExportRecord is a lightweight, blob-free record used for Markdown/JSON export.
+type ExportRecord struct {
+	ID      int64     `json:"id"`
+	Kind    Kind      `json:"kind"`
+	Text    string    `json:"text,omitempty"`
+	Width   int       `json:"width,omitempty"`
+	Height  int       `json:"height,omitempty"`
+	Source  string    `json:"source,omitempty"`
+	Pinned  bool      `json:"pinned,omitempty"`
+	Used    time.Time `json:"used"`
+}
+
 // List returns up to limit items of a tab, pinned first, then the most
 // recently copied, keeping those whose text contains every term of query.
 // It queries ONLY the compact `items` metadata table (never `item_blobs`).
 func (s *Store) List(ctx context.Context, tab int64, query string, limit int) ([]Summary, error) {
-	where, args := searchFilter(query)
+	return s.ListFiltered(ctx, tab, query, Filter{}, limit)
+}
+
+func buildFilterWhere(tab int64, query string, f Filter) (string, []any) {
+	var conds []string
+	var args []any
+	if !f.AllTabs {
+		conds = append(conds, "tab = ?")
+		args = append(args, tab)
+	}
+	if f.LinkOnly {
+		conds = append(conds, `kind = 'text' AND (lower(text) LIKE '%http://%' OR lower(text) LIKE '%https://%')`)
+	} else if f.Kind != "" {
+		conds = append(conds, `kind = ?`)
+		args = append(args, string(f.Kind))
+	}
+	if src := strings.TrimSpace(f.Source); src != "" {
+		conds = append(conds, `lower(source) = lower(?)`)
+		args = append(args, src)
+	}
+	if where, qArgs := searchFilter(query); where != "" {
+		conds = append(conds, where)
+		args = append(args, qArgs...)
+	}
+	if len(conds) == 0 {
+		return "1 = 1", args
+	}
+	return strings.Join(conds, " AND "), args
+}
+
+// ListFiltered returns up to limit items matching tab, query, and filter criteria.
+func (s *Store) ListFiltered(ctx context.Context, tab int64, query string, f Filter, limit int) ([]Summary, error) {
+	where, args := buildFilterWhere(tab, query, f)
 	q := `SELECT id, kind, substr(text, 1, 400), width, height, source, pinned,
 		has_rich <> 0, used, has_thumb <> 0,
 		CASE kind WHEN 'files' THEN length(text) - length(replace(text, char(10), '')) + 1 ELSE 0 END,
 		is_gif <> 0
-		FROM items WHERE tab = ?`
-	if where != "" {
-		q += " AND " + where
+		FROM items WHERE ` + where + ` ORDER BY pinned DESC, used DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+	if f.Offset > 0 {
+		q += ` OFFSET ?`
+		args = append(args, f.Offset)
 	}
-	q += " ORDER BY pinned DESC, used DESC, id DESC LIMIT ?"
-	args = append(append([]any{tab}, args...), limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -525,6 +579,115 @@ func (s *Store) List(ctx context.Context, tab int64, query string, limit int) ([
 		out = append(out, sm)
 	}
 	return out, rows.Err()
+}
+
+// Sources returns distinct non-empty source process names present in a tab
+// (or across all tabs when tab <= 0), sorted case-insensitively.
+func (s *Store) Sources(ctx context.Context, tab int64) ([]string, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if tab <= 0 {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT DISTINCT source FROM items WHERE source <> '' ORDER BY lower(source) ASC`)
+	} else {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT DISTINCT source FROM items WHERE tab = ? AND source <> '' ORDER BY lower(source) ASC`, tab)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var src string
+		if err := rows.Scan(&src); err != nil {
+			return nil, err
+		}
+		out = append(out, src)
+	}
+	return out, rows.Err()
+}
+
+// UpdateOCRText stores background-recognized OCR text on an image item so the
+// existing FTS5 trigram index makes screenshots searchable by their text.
+func (s *Store) UpdateOCRText(ctx context.Context, id int64, ocrText string) error {
+	ocrText = strings.TrimSpace(ocrText)
+	return s.exec(ctx, `UPDATE items SET text = ? WHERE id = ? AND kind = ?`, ocrText, id, string(Image))
+}
+
+// ExportRecords queries full text/metadata rows (without binary image blobs) matching the current filter.
+func (s *Store) ExportRecords(ctx context.Context, tab int64, query string, f Filter, limit int) ([]ExportRecord, error) {
+	if limit <= 0 {
+		limit = DefaultLimit + 500
+	}
+	where, args := buildFilterWhere(tab, query, f)
+	q := `SELECT id, kind, text, width, height, source, pinned, used
+		FROM items WHERE ` + where + ` ORDER BY pinned DESC, used DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ExportRecord
+	for rows.Next() {
+		var rec ExportRecord
+		var kind string
+		var used int64
+		if err := rows.Scan(&rec.ID, &kind, &rec.Text, &rec.Width, &rec.Height, &rec.Source, &rec.Pinned, &used); err != nil {
+			return nil, err
+		}
+		rec.Kind, rec.Used = Kind(kind), time.UnixMilli(used)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// FormatMarkdown renders exported clipboard records into a clean Markdown document.
+func FormatMarkdown(records []ExportRecord) string {
+	var b strings.Builder
+	b.WriteString("# SnipGlyph 剪贴板导出\n\n")
+	for i, r := range records {
+		title := fmt.Sprintf("## %d. [%s] %s", i+1, r.Kind, r.Used.Format("2006-01-02 15:04:05"))
+		if r.Source != "" {
+			title += " · " + r.Source
+		}
+		if r.Pinned {
+			title += " ★"
+		}
+		b.WriteString(title + "\n\n")
+		switch r.Kind {
+		case Image:
+			fmt.Fprintf(&b, "- 图片尺寸：%d × %d\n", r.Width, r.Height)
+			if strings.TrimSpace(r.Text) != "" {
+				b.WriteString("\n```text\n")
+				b.WriteString(strings.TrimSpace(r.Text))
+				b.WriteString("\n```\n")
+			}
+		case Files:
+			for _, line := range strings.Split(strings.TrimSpace(r.Text), "\n") {
+				if line = strings.TrimSpace(line); line != "" {
+					b.WriteString("- `" + line + "`\n")
+				}
+			}
+		default:
+			b.WriteString("```text\n")
+			b.WriteString(r.Text)
+			if !strings.HasSuffix(r.Text, "\n") {
+				b.WriteString("\n")
+			}
+			b.WriteString("```\n")
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// FormatJSON renders exported clipboard records as pretty-printed UTF-8 JSON.
+func FormatJSON(records []ExportRecord) ([]byte, error) {
+	return json.MarshalIndent(records, "", "  ")
 }
 
 // searchFilter matches terms of three or more characters through the

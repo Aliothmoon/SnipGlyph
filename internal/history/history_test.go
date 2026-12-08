@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -148,5 +149,26 @@ func TestDeleteAndClear(t *testing.T) {
 	defer s.Close()
 	if got, _ := s.Search(ctx, "after", 10); !slices.Equal(ids(got), []int64{c}) {
 		t.Errorf("after reopen: %v", ids(got))
+	}
+}
+
+func TestFormatHistoryExport(t *testing.T) {
+	entries := []Entry{
+		{
+			ID:          1,
+			Time:        time.Date(2026, 12, 8, 22, 0, 0, 0, time.UTC),
+			Kind:        Selection,
+			Source:      "hello world",
+			Translation: "你好世界",
+			Engine:      "AI (gpt-4o-mini)",
+		},
+	}
+	md := FormatMarkdown(entries)
+	if !strings.Contains(md, "hello world") || !strings.Contains(md, "你好世界") || !strings.Contains(md, "AI (gpt-4o-mini)") {
+		t.Fatalf("unexpected markdown:\n%s", md)
+	}
+	js, err := FormatJSON(entries)
+	if err != nil || !strings.Contains(string(js), "你好世界") {
+		t.Fatalf("unexpected json: err=%v body=%s", err, string(js))
 	}
 }

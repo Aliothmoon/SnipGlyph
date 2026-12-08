@@ -218,6 +218,7 @@ type interactiveSession struct {
 	toolColor      annotate.Color
 	hlColor        annotate.Color
 	strokeWidth    float32
+	wheelUndoAt    time.Time
 	textFontSize   float32
 	textBold       bool
 	textOutline    bool
@@ -1879,12 +1880,20 @@ func (s *interactiveSession) onWheel(delta int16) {
 			}
 		case annotate.ToolWatermark:
 			if s.doc.Watermark != nil {
+				if time.Since(s.wheelUndoAt) > 600*time.Millisecond {
+					s.doc.SaveUndo()
+				}
+				s.wheelUndoAt = time.Now()
 				s.doc.Watermark.FontSize = max(12, min(80, s.doc.Watermark.FontSize+step*2))
 			}
 		case annotate.ToolMosaic:
 			if !s.mosaicBrush {
 				s.mosaicStrength = max(4, min(48, s.mosaicStrength+step*2))
 				if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolMosaic {
+					if time.Since(s.wheelUndoAt) > 600*time.Millisecond {
+						s.doc.SaveUndo()
+					}
+					s.wheelUndoAt = time.Now()
 					sel.MosaicStrength = s.mosaicStrength
 				}
 			} else {
@@ -1893,6 +1902,10 @@ func (s *interactiveSession) onWheel(delta int16) {
 		default:
 			s.strokeWidth = clampF32Local(s.strokeWidth+float32(step), 1, 50)
 			if sel := s.doc.Selected(); sel != nil {
+				if time.Since(s.wheelUndoAt) > 600*time.Millisecond {
+					s.doc.SaveUndo()
+				}
+				s.wheelUndoAt = time.Now()
 				sel.StrokeWidth = s.strokeWidth
 			}
 		}

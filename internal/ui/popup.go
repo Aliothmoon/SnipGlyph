@@ -16,6 +16,7 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/translate"
 )
 
 const (
@@ -32,6 +33,8 @@ type PopupOptions struct {
 	Engine  int
 	// OnTranslate runs when the user asks to translate text with engine index.
 	OnTranslate func(text string, engine int)
+	// OnTranslateTarget runs when the user selects an explicit temporary target language.
+	OnTranslateTarget func(text string, engine int, target translate.Lang)
 	// OnOpenMain opens the current source/translation inside the unified Workspace.
 	OnOpenMain func(source, translation string)
 	// OnClose runs when the popup closes.
@@ -49,8 +52,10 @@ type Popup struct {
 	result   *text.Editor
 	copySrc  widget.Button
 	copyRes  widget.Button
-	translBt widget.Button
-	engineDD *widget.Dropdown
+	translBt    widget.Button
+	targetLangs []translate.Lang
+	targetDD    *widget.Dropdown
+	engineDD    *widget.Dropdown
 	tooltip  widget.Tooltip
 
 	heightAnim    motion.FloatTween
@@ -157,6 +162,26 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 		Text:     tr.PopupTranslate,
 		Disabled: true,
 		OnClick:  p.requestTranslation,
+	}
+
+	p.targetLangs = append([]translate.Lang{translate.Auto}, translate.Targets...)
+	tLabels := make([]string, len(p.targetLangs))
+	for i, l := range p.targetLangs {
+		if l == translate.Auto {
+			if tr.Lang == i18n.En {
+				tLabels[i] = "Auto"
+			} else {
+				tLabels[i] = "自动"
+			}
+		} else {
+			tLabels[i] = l.Name()
+		}
+	}
+	p.targetDD = widget.NewDropdown(tLabels, 0)
+	p.targetDD.OnChange = func(int) {
+		if p.expanded && p.Source() != "" {
+			p.requestTranslation()
+		}
 	}
 
 	p.engineDD = widget.NewDropdown(opts.Engines, max(0, opts.Engine))
@@ -272,11 +297,19 @@ func (p *Popup) finishClose() {
 }
 
 func (p *Popup) requestTranslation() {
-	if p.gone() || len(p.opts.Engines) == 0 || p.opts.OnTranslate == nil || p.source.ReadOnly() {
+	if p.gone() || len(p.opts.Engines) == 0 || (p.opts.OnTranslate == nil && p.opts.OnTranslateTarget == nil) || p.source.ReadOnly() {
 		return
 	}
 	s := p.Source()
 	if s == "" {
+		return
+	}
+	var target translate.Lang
+	if p.targetDD != nil && p.targetDD.Selected >= 0 && p.targetDD.Selected < len(p.targetLangs) {
+		target = p.targetLangs[p.targetDD.Selected]
+	}
+	if p.opts.OnTranslateTarget != nil {
+		p.opts.OnTranslateTarget(s, p.engineDD.Selected, target)
 		return
 	}
 	p.opts.OnTranslate(s, p.engineDD.Selected)
@@ -500,9 +533,11 @@ func (p *Popup) layout(w, h float32) {
 	if p.expanded {
 		p.copyRes.Bounds = gfx.Rect{X: p.trCardR.Right() - 86, Y: p.trCardR.Y + 8, W: 78, H: 24}
 		if len(p.opts.Engines) > 0 {
-			p.engineDD.Bounds = gfx.Rect{X: p.copyRes.Bounds.X - 118, Y: p.trCardR.Y + 6, W: 110, H: 26}
+			p.engineDD.Bounds = gfx.Rect{X: p.copyRes.Bounds.X - 116, Y: p.trCardR.Y + 6, W: 108, H: 26}
+			p.targetDD.Bounds = gfx.Rect{X: p.engineDD.Bounds.X - 88, Y: p.trCardR.Y + 6, W: 82, H: 26}
 		} else {
 			p.engineDD.Bounds = gfx.Rect{}
+			p.targetDD.Bounds = gfx.Rect{}
 		}
 		p.result.SetBounds(gfx.Rect{
 			X: p.trCardR.X + 12,
@@ -511,6 +546,7 @@ func (p *Popup) layout(w, h float32) {
 			H: max(24, p.trCardR.H-44),
 		})
 	} else {
+		p.targetDD.Bounds = gfx.Rect{}
 		p.engineDD.Bounds = gfx.Rect{}
 		p.copyRes.Bounds = gfx.Rect{}
 	}
@@ -528,7 +564,7 @@ func (p *Popup) handleEvent(ev host.Event) {
 	p.layout(p.win.WidthDIP(), p.win.HeightDIP())
 
 	if ev.Kind == host.EventDeactivate {
-		if !p.pinned && !p.engineDD.IsOpen() {
+		if !p.pinned && !p.engineDD.IsOpen() && !p.targetDD.IsOpen() {
 			p.closeAnimated()
 		}
 		return
@@ -540,12 +576,16 @@ func (p *Popup) handleEvent(ev host.Event) {
 		p.win.SetCursor(host.CursorArrow)
 	}
 
-	// Dropdown overlay gets first crack when open
-	if p.expanded && p.engineDD.IsOpen() {
-		if c, d := p.engineDD.HandleOverlayEvent(p.win, ev, th, p.win.HeightDIP()); c || d {
-			p.win.Invalidate()
-			if c {
-				return
+	// Dropdown overlays get first crack when open
+	if p.expanded {
+		for _, dd := range []*widget.Dropdown{p.targetDD, p.engineDD} {
+			if dd.IsOpen() {
+				if c, d := dd.HandleOverlayEvent(p.win, ev, th, p.win.HeightDIP()); c || d {
+					p.win.Invalidate()
+					if c {
+						return
+					}
+				}
 			}
 		}
 	}
@@ -592,7 +632,15 @@ func (p *Popup) handleEvent(ev host.Event) {
 		}
 	}
 	if p.expanded && len(p.opts.Engines) > 0 {
+		if c, d := p.targetDD.HandleEvent(p.win, ev, th); c {
+			p.engineDD.Close(th)
+			p.win.Invalidate()
+			return
+		} else if d {
+			dirty = true
+		}
 		if c, d := p.engineDD.HandleEvent(p.win, ev, th); c {
+			p.targetDD.Close(th)
 			p.win.Invalidate()
 			return
 		} else if d {
@@ -696,13 +744,18 @@ func (p *Popup) render(c *gfx.Canvas, now time.Time) bool {
 		}
 		dirRight := p.copyRes.Bounds.X - 8
 		if len(p.opts.Engines) > 0 {
-			dirRight = p.engineDD.Bounds.X - 8
+			dirRight = p.targetDD.Bounds.X - 8
 		}
 		c.DrawText(p.directionText, gfx.Rect{X: p.trCardR.X + 12, Y: p.trCardR.Y + 8, W: max(40, dirRight-(p.trCardR.X+12)), H: 22}, gfx.TextStyle{
 			Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, dirCol)
-		if len(p.opts.Engines) > 0 && p.engineDD.Draw(c, th, now) {
-			keep = true
+		if len(p.opts.Engines) > 0 {
+			if p.targetDD.Draw(c, th, now) {
+				keep = true
+			}
+			if p.engineDD.Draw(c, th, now) {
+				keep = true
+			}
 		}
 		if p.copyRes.Draw(c, th, now) {
 			keep = true
@@ -720,9 +773,14 @@ func (p *Popup) render(c *gfx.Canvas, now time.Time) bool {
 		keep = true
 	}
 
-	// Dropdown overlay draws above everything
-	if p.expanded && p.engineDD.DrawOverlay(c, th, now) {
-		keep = true
+	// Dropdown overlays draw above everything
+	if p.expanded {
+		if p.targetDD.DrawOverlay(c, th, now) {
+			keep = true
+		}
+		if p.engineDD.DrawOverlay(c, th, now) {
+			keep = true
+		}
 	}
 	if p.tooltip.Draw(c, th, now) {
 		keep = true

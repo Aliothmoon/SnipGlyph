@@ -18,6 +18,7 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/translate"
 )
 
 // translatePage is the built-in Translation & OCR Workbench inside Workspace.
@@ -29,8 +30,10 @@ type translatePage struct {
 	// Toolbar controls
 	ocrBt    widget.Button
 	shotTrBt widget.Button
-	engineDD *widget.Dropdown
-	translBt widget.Button
+	targetLangs []translate.Lang
+	targetDD    *widget.Dropdown
+	engineDD    *widget.Dropdown
+	translBt    widget.Button
 
 	// Card controls
 	source    *text.Editor
@@ -87,6 +90,14 @@ func newTranslatePage(ws *Workspace) *translatePage {
 				ws.opts.TriggerScreenshotTranslate()
 			}
 		},
+	}
+
+	p.targetLangs = append([]translate.Lang{translate.Auto}, translate.Targets...)
+	p.targetDD = widget.NewDropdown(p.targetLangLabels(), 0)
+	p.targetDD.OnChange = func(int) {
+		if strings.TrimSpace(p.source.Text()) != "" {
+			p.startTranslate()
+		}
 	}
 
 	p.engineDD = widget.NewDropdown(nil, 0)
@@ -218,7 +229,34 @@ func (p *translatePage) reloadLabels() {
 	if !p.translating && !p.resultErr && p.result.Text() == "" {
 		p.directionText = tr.PopupResult
 	}
+	if p.targetDD != nil {
+		p.targetDD.Items = p.targetLangLabels()
+	}
 	p.syncEngines()
+}
+
+func (p *translatePage) targetLangLabels() []string {
+	tr := i18n.Current()
+	out := make([]string, len(p.targetLangs))
+	for i, l := range p.targetLangs {
+		if l == translate.Auto {
+			if tr.Lang == i18n.En {
+				out[i] = "Auto target"
+			} else {
+				out[i] = "自动方向"
+			}
+		} else {
+			out[i] = l.Name()
+		}
+	}
+	return out
+}
+
+func (p *translatePage) selectedTarget() translate.Lang {
+	if p.targetDD == nil || p.targetDD.Selected < 0 || p.targetDD.Selected >= len(p.targetLangs) {
+		return translate.Auto
+	}
+	return p.targetLangs[p.targetDD.Selected]
 }
 
 func (p *translatePage) cancelInFlight() {
@@ -255,8 +293,22 @@ func (p *translatePage) startTranslate() {
 	p.ws.invalidate()
 
 	engIdx := p.engineDD.Selected
+	target := p.selectedTarget()
 	go func() {
-		dir, translated, err := p.ws.opts.TranslateText(ctx, src, engIdx)
+		var dir, translated string
+		var err error
+		if p.ws.opts.TranslateTextStream != nil {
+			dir, translated, err = p.ws.opts.TranslateTextStream(ctx, src, engIdx, target, func(partial string) {
+				Post(func() {
+					if !p.ws.disposed && seq == p.seq {
+						p.result.SetText(partial)
+						p.ws.invalidate()
+					}
+				})
+			})
+		} else {
+			dir, translated, err = p.ws.opts.TranslateText(ctx, src, engIdx)
+		}
 		cancel()
 		Post(func() {
 			if p.ws.disposed || seq != p.seq {
@@ -344,10 +396,13 @@ func (p *translatePage) layout(r gfx.Rect) {
 	p.ocrBt.Bounds = gfx.Rect{X: r.X, Y: r.Y + 2, W: 112, H: 32}
 	p.shotTrBt.Bounds = gfx.Rect{X: p.ocrBt.Bounds.Right() + 8, Y: r.Y + 2, W: 112, H: 32}
 
-	// Right engine selector + primary translate CTA
+	// Right target-lang selector + engine selector + primary translate CTA
 	p.translBt.Bounds = gfx.Rect{X: r.Right() - 96, Y: r.Y + 2, W: 96, H: 32}
-	ddW := min(180, max(120, r.W-p.shotTrBt.Bounds.Right()-120))
+	avail := max(180, p.translBt.Bounds.X-p.shotTrBt.Bounds.Right()-24)
+	ddW := min(160, max(108, avail*0.56))
+	langW := min(116, max(88, avail-ddW-8))
 	p.engineDD.Bounds = gfx.Rect{X: p.translBt.Bounds.X - ddW - 8, Y: r.Y + 2, W: ddW, H: 32}
+	p.targetDD.Bounds = gfx.Rect{X: p.engineDD.Bounds.X - langW - 8, Y: r.Y + 2, W: langW, H: 32}
 
 	// Side-by-side split workbench cards
 	bodyY := p.toolbarR.Bottom() + 10
@@ -378,12 +433,14 @@ func (p *translatePage) layout(r gfx.Rect) {
 }
 
 func (p *translatePage) handleOverlay(ev host.Event, th *theme.Theme) bool {
-	if p.engineDD.IsOpen() {
-		if c, d := p.engineDD.HandleOverlayEvent(p.ws.win, ev, th, p.ws.win.HeightDIP()); c || d {
-			if c {
-				return true
+	for _, dd := range []*widget.Dropdown{p.targetDD, p.engineDD} {
+		if dd.IsOpen() {
+			if c, d := dd.HandleOverlayEvent(p.ws.win, ev, th, p.ws.win.HeightDIP()); c || d {
+				if c {
+					return true
+				}
+				p.ws.invalidate()
 			}
-			p.ws.invalidate()
 		}
 	}
 	return false
@@ -414,8 +471,15 @@ func (p *translatePage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool)
 		}
 	}
 
+	if c, d := p.targetDD.HandleEvent(p.ws.win, ev, th); c {
+		p.engineDD.Close(th)
+		return true, true
+	} else if d {
+		dirty = true
+	}
 	if p.hasEngines {
 		if c, d := p.engineDD.HandleEvent(p.ws.win, ev, th); c {
+			p.targetDD.Close(th)
 			return true, true
 		} else if d {
 			dirty = true
@@ -445,6 +509,9 @@ func (p *translatePage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 		if bt.Draw(c, th, now) {
 			keep = true
 		}
+	}
+	if p.targetDD.Draw(c, th, now) {
+		keep = true
 	}
 	if p.engineDD.Draw(c, th, now) {
 		keep = true
@@ -504,6 +571,9 @@ func (p *translatePage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 }
 
 func (p *translatePage) drawOverlay(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
+	if p.targetDD.DrawOverlay(c, th, now) {
+		return true
+	}
 	if p.engineDD.DrawOverlay(c, th, now) {
 		return true
 	}

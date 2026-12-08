@@ -37,6 +37,7 @@ var (
 	procMFCreateSample       = mfplatDLL.NewProc("MFCreateSample")
 	procMFCreateMemoryBuffer = mfplatDLL.NewProc("MFCreateMemoryBuffer")
 	procMFCreateAttributes   = mfplatDLL.NewProc("MFCreateAttributes")
+	procMFTEnumEx            = mfplatDLL.NewProc("MFTEnumEx")
 	procMFCreateSinkWriter   = mfreadwriteDLL.NewProc("MFCreateSinkWriterFromURL")
 )
 
@@ -112,6 +113,7 @@ var (
 	mfVideoFormatNV12             = guid{0x3231564E, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 	mfAudioFormatAAC              = guid{0x00001610, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 	mfAudioFormatPCM              = guid{0x00000001, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
+	mfCategoryVideoEncoder        = guid{0xF79EAC7D, 0xE545, 0x4387, [8]byte{0xBD, 0xEE, 0xD6, 0x47, 0xD7, 0xBD, 0xE4, 0x2A}}
 )
 
 // nrgbaToNV12 converts an NRGBA image to BT.601 studio-swing NV12 using AVX2 SIMD (14+ GB/s on x64).
@@ -490,9 +492,79 @@ func (w *MP4Writer) Abort() {
 
 // TestHardwareAccel implements "硬件加速测试": attempts a tiny 64x64 3-frame hardware-accelerated
 // H.264 encode to a temp file and returns nil if the GPU MFT succeeds, or the error so callers auto-fallback to software!
+type mftRegisterTypeInfo struct {
+	majorType guid
+	subtype   guid
+}
+
+const (
+	mftEnumFlagHardware      = 0x00000004
+	mftEnumFlagSortAndFilter = 0x00000040
+)
+
+// probeHardwareH264Encoders enumerates real GPU hardware H.264 encoder MFTs
+// via Media Foundation MFTEnumEx (excluding software MFTs so we never get a
+// silent software-fallback false positive).
+func probeHardwareH264Encoders() (int, error) {
+	if err := checkMediaFoundationAvailable(); err != nil {
+		return 0, err
+	}
+	if err := procMFTEnumEx.Find(); err != nil {
+		return 0, fmt.Errorf("recorder: MFTEnumEx unavailable: %w", err)
+	}
+	hr, _, _ := procCoInitExAudio.Call(0, coinitMultithreaded)
+	comInit := int32(hr) >= 0
+	if comInit {
+		defer procCoUninitAudio.Call()
+	}
+	hr, _, _ = procMFStartup.Call(mfVersion, mfStartupNoSocket)
+	if int32(hr) < 0 {
+		return 0, fmt.Errorf("recorder: MFStartup failed: 0x%08x", uint32(hr))
+	}
+	defer procMFShutdown.Call()
+
+	outType := mftRegisterTypeInfo{
+		majorType: mfMediaTypeVideo,
+		subtype:   mfVideoFormatH264,
+	}
+	var activates *unsafe.Pointer
+	var count uint32
+	cat := mfCategoryVideoEncoder
+	hr, _, _ = procMFTEnumEx.Call(
+		uintptr(unsafe.Pointer(&cat)),
+		mftEnumFlagHardware|mftEnumFlagSortAndFilter,
+		0,
+		uintptr(unsafe.Pointer(&outType)),
+		uintptr(unsafe.Pointer(&activates)),
+		uintptr(unsafe.Pointer(&count)),
+	)
+	if int32(hr) < 0 {
+		return 0, fmt.Errorf("recorder: MFTEnumEx hardware probe failed: 0x%08x", uint32(hr))
+	}
+	if activates != nil {
+		ptrs := unsafe.Slice(activates, count)
+		for _, p := range ptrs {
+			comRelease(p)
+		}
+		procCoTaskMemFreeA.Call(uintptr(unsafe.Pointer(activates)))
+	}
+	return int(count), nil
+}
+
+// TestHardwareAccel implements "硬件加速测试": first verifies that at least one
+// genuine hardware H.264 encoder MFT exists via MFTEnumEx (preventing silent
+// software fallback false positives), then attempts a tiny 64x64 3-frame encode.
 func TestHardwareAccel() error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
+	hwCount, err := probeHardwareH264Encoders()
+	if err != nil {
+		return err
+	}
+	if hwCount == 0 {
+		return errors.New("recorder: 未检测到可用的硬件 H.264 编码器 (GPU MFT)，将使用软件编码")
+	}
 
 	tmp, err := os.CreateTemp("", "snipglyph-hwtest-*.mp4")
 	if err != nil {

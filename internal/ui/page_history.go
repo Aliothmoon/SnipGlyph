@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/save"
 )
 
 const historyRowH = float32(66)
@@ -26,6 +29,7 @@ const historyRowH = float32(66)
 type historyPage struct {
 	ws *Workspace
 
+	exportBt   widget.Button
 	clearBt    widget.Button
 	copySrcBt  widget.Button
 	copyResBt  widget.Button
@@ -61,6 +65,14 @@ type historyPage struct {
 func newHistoryPage(ws *Workspace) *historyPage {
 	tr := i18n.Current()
 	h := &historyPage{ws: ws, sel: -1, hot: -1}
+
+	h.exportBt = widget.Button{
+		Kind:    widget.ButtonSubtle,
+		Icon:    icons.Save,
+		Text:    "导出",
+		Tooltip: "导出当前历史记录 (Markdown / JSON)",
+		OnClick: h.exportCurrentEntries,
+	}
 
 	h.clearBt = widget.Button{
 		Kind:   widget.ButtonSubtle,
@@ -361,6 +373,7 @@ func (h *historyPage) statusSummary() (hint, count string, isErr bool) {
 func (h *historyPage) layout(area gfx.Rect) {
 	h.subBarR = gfx.Rect{X: area.X, Y: area.Y, W: area.W, H: 32}
 	h.clearBt.Bounds = gfx.Rect{X: h.subBarR.Right() - 108, Y: h.subBarR.Y + 1, W: 108, H: 30}
+	h.exportBt.Bounds = gfx.Rect{X: h.clearBt.Bounds.X - 84, Y: h.subBarR.Y + 1, W: 78, H: 30}
 
 	y := area.Y + 38
 	bodyH := max(140, area.Bottom()-y)
@@ -448,7 +461,7 @@ func (h *historyPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dir
 		}
 	}
 
-	for _, bt := range []*widget.Button{&h.clearBt, &h.copySrcBt, &h.copyResBt, &h.openTrBt, &h.openPopBt, &h.delBt} {
+	for _, bt := range []*widget.Button{&h.exportBt, &h.clearBt, &h.copySrcBt, &h.copyResBt, &h.openTrBt, &h.openPopBt, &h.delBt} {
 		if c, d := bt.HandleEvent(win, ev, th); c {
 			return true, true
 		} else if d {
@@ -551,6 +564,9 @@ func (h *historyPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	c.DrawText(tr.NavHistory, gfx.Rect{X: h.subBarR.X + 2, Y: h.subBarR.Y, W: 220, H: h.subBarR.H}, gfx.TextStyle{
 		Family: th.FontDisplay, Size: 18, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
 	}, pal.Ink)
+	if h.exportBt.Draw(c, th, now) {
+		keep = true
+	}
 	if h.clearBt.Draw(c, th, now) {
 		keep = true
 	}
@@ -697,3 +713,44 @@ func preview(s string) string {
 }
 
 func pWin(ws *Workspace) *host.Window { return ws.win }
+
+func (h *historyPage) exportCurrentEntries() {
+	if len(h.entries) == 0 {
+		return
+	}
+	entries := append([]history.Entry(nil), h.entries...)
+	var hwnd uintptr
+	if h.ws != nil && h.ws.win != nil {
+		hwnd = uintptr(h.ws.win.HWND())
+	}
+	defaultName := fmt.Sprintf("snipglyph_history_%s.md", time.Now().Format("20060102_150405"))
+	go func() {
+		outPath, ok, err := save.ShowMediaSaveDialog(
+			hwnd, "", defaultName, "导出翻译与 OCR 历史", "md",
+			"Markdown 文档 (*.md)", "*.md",
+			"JSON 文件 (*.json)", "*.json",
+		)
+		if err != nil || !ok || strings.TrimSpace(outPath) == "" {
+			return
+		}
+		var data []byte
+		if strings.EqualFold(filepath.Ext(outPath), ".json") {
+			data, err = history.FormatJSON(entries)
+		} else {
+			data = []byte(history.FormatMarkdown(entries))
+		}
+		if err == nil {
+			err = os.WriteFile(outPath, data, 0o644)
+		}
+		host.Post(func() {
+			if err != nil {
+				h.statusErr = fmt.Sprintf("导出失败: %v", err)
+			} else {
+				h.statusErr = ""
+			}
+			if h.ws != nil {
+				h.ws.invalidate()
+			}
+		})
+	}()
+}

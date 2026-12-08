@@ -1,10 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/png"
 	"log/slog"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -14,16 +20,25 @@ import (
 	"SnipGlyph/internal/cliphist"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/input"
+	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/ui"
 	"SnipGlyph/internal/winclip"
 )
 
 // clipboard is the clipboard history part of App.
+type clipOCRJob struct {
+	id       int64
+	pngBytes []byte
+}
+
+// clipboard is the clipboard history part of App.
 type clipboard struct {
-	clip     *cliphist.Store    // nil when the database could not be opened
-	clipStop context.CancelFunc // stops the watcher; nil when not watching
-	clipPrev win.HWND           // the window in front before the panel opened
+	clip        *cliphist.Store    // nil when the database could not be opened
+	clipStop    context.CancelFunc // stops the watcher; nil when not watching
+	clipOCRStop context.CancelFunc // stops the background image OCR worker
+	clipOCRCh   chan clipOCRJob    // bounded queue for async image OCR indexing
+	clipPrev    win.HWND           // the window in front before the panel opened
 
 	// clipPaused is set while 划词 sends its own Ctrl+C; clipIgnore is the
 	// last clipboard sequence number that SnipGlyph itself caused.
@@ -40,6 +55,7 @@ func (a *App) openClipboard() string {
 		return fmt.Sprintf(i18n.Current().ClipUnavailable, err.Error())
 	}
 	a.clip = st
+	a.startClipOCRWorker()
 	return a.applyClipboard()
 }
 
@@ -75,6 +91,10 @@ func (a *App) closeClipboard() {
 	if a.clipStop != nil {
 		a.clipStop()
 	}
+	if a.clipOCRStop != nil {
+		a.clipOCRStop()
+		a.clipOCRStop = nil
+	}
 	if a.clip != nil {
 		a.clip.Close()
 	}
@@ -108,11 +128,114 @@ func (a *App) clipChanged() {
 		slog.Warn("clipboard item", "err", err)
 		return
 	}
-	if _, err := a.clip.Record(ctx, it); err != nil {
+	if a.isIgnoredClipboardSource(it.Source) {
+		slog.Debug("clipboard source ignored by process ignore list", "source", it.Source)
+		return
+	}
+	id, err := a.clip.Record(ctx, it)
+	if err != nil {
 		slog.Warn("record clipboard", "err", err)
 		return
 	}
+	if it.Kind == cliphist.Image && len(it.PNG) > 0 && id > 0 {
+		a.enqueueClipImageOCR(id, it.PNG)
+	}
 	slog.Debug("clipboard recorded", "kind", it.Kind, "source", it.Source, "took", time.Since(began).Round(time.Millisecond))
+	ui.Post(func() {
+		if a.workspace != nil {
+			a.workspace.RefreshClipboard()
+		}
+	})
+}
+
+func normalizeProcessName(name string) string {
+	s := strings.ToLower(strings.TrimSpace(filepath.Base(strings.TrimSpace(name))))
+	return strings.TrimSuffix(s, ".exe")
+}
+
+func matchIgnoredProcess(source string, ignoreLists ...[]string) bool {
+	want := normalizeProcessName(source)
+	if want == "" || want == "." {
+		return false
+	}
+	for _, list := range ignoreLists {
+		for _, entry := range list {
+			if norm := normalizeProcessName(entry); norm != "" && norm == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *App) isIgnoredClipboardSource(source string) bool {
+	return matchIgnoredProcess(source, a.cfg.Suite.ProcessIgnoreList, a.cfg.Suite.GlobalMouse.IgnoreProcesses)
+}
+
+func (a *App) startClipOCRWorker() {
+	if a.clipOCRStop != nil {
+		return
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	ch := make(chan clipOCRJob, 16)
+	a.clipOCRStop = stop
+	a.clipOCRCh = ch
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case job := <-ch:
+				a.runClipImageOCR(ctx, job)
+			}
+		}
+	}()
+}
+
+func (a *App) enqueueClipImageOCR(id int64, pngBytes []byte) {
+	if a.ocr == nil || a.clip == nil || a.clipOCRCh == nil || len(pngBytes) == 0 {
+		return
+	}
+	buf := append([]byte(nil), pngBytes...)
+	select {
+	case a.clipOCRCh <- clipOCRJob{id: id, pngBytes: buf}:
+	default:
+		slog.Debug("clip image OCR queue full, skipping", "id", id)
+	}
+}
+
+func (a *App) runClipImageOCR(parent context.Context, job clipOCRJob) {
+	if a.ocr == nil || a.clip == nil || len(job.pngBytes) == 0 {
+		return
+	}
+	img, _, err := image.Decode(bytes.NewReader(job.pngBytes))
+	if err != nil {
+		slog.Debug("clip image OCR decode skipped", "id", job.id, "err", err)
+		return
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 16 || h < 16 || int64(w)*int64(h) > 25_000_000 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	res, err := a.ocr.Recognize(ctx, ocr.FromImage(img))
+	if err != nil {
+		slog.Debug("clip image OCR failed", "id", job.id, "err", err)
+		return
+	}
+	text := strings.TrimSpace(res.Text())
+	if text == "" {
+		return
+	}
+	saveCtx, saveCancel := context.WithTimeout(parent, 3*time.Second)
+	defer saveCancel()
+	if err := a.clip.UpdateOCRText(saveCtx, job.id, text); err != nil {
+		slog.Debug("clip image OCR index update failed", "id", job.id, "err", err)
+		return
+	}
+	slog.Debug("clip image OCR indexed", "id", job.id, "chars", len([]rune(text)))
 	ui.Post(func() {
 		if a.workspace != nil {
 			a.workspace.RefreshClipboard()
