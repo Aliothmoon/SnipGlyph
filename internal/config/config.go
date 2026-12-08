@@ -123,7 +123,7 @@ func Default() Config {
 			TargetLang: "zh-Hans",
 		},
 		History:   History{Enabled: true},
-		Clipboard: Clipboard{Enabled: true, Limit: 5000},
+		Clipboard: Clipboard{Enabled: true, Limit: 20000},
 		Suite:     DefaultSuiteConfig(),
 	}
 }

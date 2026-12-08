@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,8 +50,9 @@ type settingsPage struct {
 	langCodes []i18n.Lang
 	langDD    *widget.Dropdown
 	autoTog   *widget.Toggle
-	histTog   *widget.Toggle
-	clipTog   *widget.Toggle
+	histTog     *widget.Toggle
+	clipTog     *widget.Toggle
+	clipLimitEd *text.Editor
 
 	// Appearance controls (live preview!)
 	themeModes    []string
@@ -164,6 +166,10 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.histTog.OnChange = func(bool) { markDirty() }
 	p.clipTog = widget.NewToggle(true)
 	p.clipTog.OnChange = func(bool) { markDirty() }
+	p.clipLimitEd = text.New(text.Config{
+		Placeholder: strconv.Itoa(cliphist.DefaultLimit),
+		OnChange:    func(string) { markDirty() },
+	})
 
 	// Sub-tab 1: Appearance & Motion (live preview!)
 	p.themeModes = []string{"auto", "light", "dark"}
@@ -408,6 +414,11 @@ func (p *settingsPage) reloadFromConfig() {
 	p.autoTog.SetChecked(autoOn, instant)
 	p.histTog.SetChecked(cfg.History.Enabled, instant)
 	p.clipTog.SetChecked(cfg.Clipboard.Enabled, instant)
+	clipLim := cfg.Clipboard.Limit
+	if clipLim <= 0 {
+		clipLim = cliphist.DefaultLimit
+	}
+	p.clipLimitEd.SetText(strconv.Itoa(clipLim))
 
 	p.themeDD.Selected = max(0, slices.Index(p.themeModes, cfg.Appearance.Theme))
 	p.backdropDD.Selected = max(0, slices.Index(p.backdropModes, cfg.Appearance.Backdrop))
@@ -531,6 +542,16 @@ func (p *settingsPage) collect() (config.Config, error) {
 	cfg.Appearance = p.currentAppearance()
 	cfg.History.Enabled = p.histTog.Checked
 	cfg.Clipboard.Enabled = p.clipTog.Checked
+	rawClipLim := strings.TrimSpace(p.clipLimitEd.Text())
+	if rawClipLim == "" {
+		cfg.Clipboard.Limit = cliphist.DefaultLimit
+	} else {
+		lim, err := strconv.Atoi(rawClipLim)
+		if err != nil || lim < 10 || lim > 1000000 {
+			return cfg, errors.New(tr.SettingsClipboardLimitErr)
+		}
+		cfg.Clipboard.Limit = lim
+	}
 	for _, hk := range p.hotkeys {
 		*hk.ptr(&cfg.Hotkeys) = hk.box.Value
 	}
@@ -606,6 +627,9 @@ func (p *settingsPage) save() {
 			p.statusOK = true
 		}
 		p.ws.SyncRecording(cfg.Clipboard.Enabled, cfg.History.Enabled)
+		if p.ws.clipP != nil {
+			p.ws.clipP.reload(p.ws.clipP.detailID)
+		}
 		p.ws.transP.syncEngines()
 		p.ws.invalidate()
 		return
@@ -687,6 +711,7 @@ func (p *settingsPage) stopAllHotkeyRec() {
 
 func (p *settingsPage) close() {
 	p.stopAllHotkeyRec()
+	p.clipLimitEd.Close()
 	p.baiduID.Close()
 	p.baiduKey.Close()
 	p.proxyURL.Close()
@@ -722,6 +747,7 @@ func (p *settingsPage) layoutControls() {
 		dd.Bounds = gfx.Rect{}
 	}
 	p.autoTog.Bounds, p.histTog.Bounds, p.clipTog.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
+	p.clipLimitEd.SetBounds(gfx.Rect{})
 	for _, hk := range p.hotkeys {
 		hk.box.Bounds = gfx.Rect{}
 	}
@@ -752,7 +778,9 @@ func (p *settingsPage) layoutControls() {
 		p.histTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
 		y += 58
 		p.clipTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		p.scroller.SetBounds(256, r.H)
+		y += 58
+		p.clipLimitEd.SetBounds(gfx.Rect{X: x + w - 128 - 16, Y: y + 11, W: 128, H: 32})
+		p.scroller.SetBounds(316, r.H)
 
 	case 1: // Appearance & Motion
 		p.themeDD.Bounds = gfx.Rect{X: x + w - 200 - 16, Y: y + 11, W: 200, H: 32}
@@ -844,7 +872,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 	dirty := false
 
 	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
-		for _, ed := range []*text.Editor{p.baiduID, p.baiduKey, p.proxyURL, p.aiBaseURL, p.aiModel, p.aiKey} {
+		for _, ed := range []*text.Editor{p.clipLimitEd, p.baiduID, p.baiduKey, p.proxyURL, p.aiBaseURL, p.aiModel, p.aiKey} {
 			if !ed.Bounds().Contains(ev.X, ev.Y) {
 				ed.Focus(p.ws.win, false, th.ReducedMotion)
 			}
@@ -894,7 +922,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		}
 	}
 
-	for _, ed := range []*text.Editor{p.baiduID, p.baiduKey, p.proxyURL, p.aiBaseURL, p.aiModel, p.aiKey} {
+	for _, ed := range []*text.Editor{p.clipLimitEd, p.baiduID, p.baiduKey, p.proxyURL, p.aiBaseURL, p.aiModel, p.aiKey} {
 		if c, d := ed.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -1003,11 +1031,19 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		}
 		y += 58
 		clipLimit := p.currentConfig().Clipboard.Limit
+		if v, err := strconv.Atoi(strings.TrimSpace(p.clipLimitEd.Text())); err == nil && v >= 10 && v <= 1000000 {
+			clipLimit = v
+		}
 		if clipLimit <= 0 {
 			clipLimit = cliphist.DefaultLimit
 		}
 		drawSettingRow(y, 54, fmt.Sprintf(tr.SettingsSaveClipboard, clipLimit), "", 74)
 		if p.clipTog.Draw(c, th, now) {
+			keep = true
+		}
+		y += 58
+		drawSettingRow(y, 54, tr.SettingsClipboardLimit, tr.SettingsClipboardLimitDesc, 156)
+		if p.clipLimitEd.Draw(c, th, now) {
 			keep = true
 		}
 

@@ -33,7 +33,6 @@ import (
 )
 
 const (
-	clipListLimit  = cliphist.DefaultLimit + 500
 	clipSearchWait = 120 * time.Millisecond
 )
 
@@ -378,9 +377,16 @@ func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 	query := strings.TrimSpace(p.query)
 	tr := i18n.Current()
 
+	listLimit := cliphist.DefaultLimit + 500
+	if p.ws != nil && p.ws.opts.CurrentConfig != nil {
+		if cfgLim := p.ws.opts.CurrentConfig().Clipboard.Limit; cfgLim > 0 {
+			listLimit = cfgLim + 500
+		}
+	}
+
 	go func() {
 		ctx, cancel := storeCtx()
-		items, err := store.List(ctx, tabID, query, clipListLimit)
+		items, err := store.List(ctx, tabID, query, listLimit)
 		cancel()
 		var meta []clipRowMeta
 		if err == nil {

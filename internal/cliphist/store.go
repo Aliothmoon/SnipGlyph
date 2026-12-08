@@ -25,7 +25,7 @@ const FileName = "clipboard.db"
 const DefaultTab int64 = 1
 
 // DefaultLimit is how many unpinned items the default tab keeps.
-const DefaultLimit = 5000
+const DefaultLimit = 20000
 
 // Tab is a named list of items.
 type Tab struct {
