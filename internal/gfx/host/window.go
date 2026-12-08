@@ -182,7 +182,8 @@ type Window struct {
 	fade        windowFade
 	destroyRan  bool
 
-	fullscreen    bool
+	fullscreen     bool
+	customOpacity  uint8 // 0 or 255 = opaque; 1..254 = active WS_EX_LAYERED alpha
 	fsSavedBounds image.Rectangle
 	fsSavedMax    bool
 	fsSavedRound  RoundMode
@@ -700,6 +701,29 @@ func (w *Window) SetResizable(resizable bool, edgeDIP float32) {
 	}
 }
 
+// SetOpacity adjusts whole-window hardware alpha (255 = fully opaque, <255 enables WS_EX_LAYERED).
+func (w *Window) SetOpacity(alpha uint8) {
+	if w == nil || w.closed || w.hwnd == 0 {
+		return
+	}
+	w.customOpacity = alpha
+	ex, _, _ := winapi.GetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
+	if alpha < 255 && alpha > 0 {
+		if ex&wsExLayered == 0 {
+			winapi.SetWindowLongPtrW.Call(w.hwnd, gwlExStyle, ex|wsExLayered)
+		}
+		winapi.SetLayeredWindowAttributes.Call(w.hwnd, 0, uintptr(alpha), lwaAlpha)
+		return
+	}
+	w.customOpacity = 255
+	if ex&wsExLayered != 0 {
+		winapi.SetLayeredWindowAttributes.Call(w.hwnd, 0, 255, lwaAlpha)
+		if !w.cfg.ClickThrough && !w.fade.ownsLayered {
+			winapi.SetWindowLongPtrW.Call(w.hwnd, gwlExStyle, ex&^wsExLayered)
+		}
+	}
+}
+
 // SetClickThrough enables or disables cross-process mouse & scroll-wheel passthrough
 // (WS_EX_LAYERED | WS_EX_TRANSPARENT) while preserving full DirectComposition rendering.
 func (w *Window) SetClickThrough(on bool) {
@@ -709,15 +733,19 @@ func (w *Window) SetClickThrough(on bool) {
 	w.cfg.ClickThrough = on
 	const wsExTransparent = 0x00000020
 	ex, _, _ := winapi.GetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
+	alpha := w.customOpacity
+	if alpha == 0 {
+		alpha = 255
+	}
 	if on {
 		ex |= wsExLayered | wsExTransparent | wsExNoActivate
 		winapi.SetWindowLongPtrW.
 			Call(w.hwnd, gwlExStyle, ex)
 		winapi.SetLayeredWindowAttributes.
-			Call(w.hwnd, 0, 255, lwaAlpha)
+			Call(w.hwnd, 0, uintptr(alpha), lwaAlpha)
 	} else {
-		ex &^= wsExTransparent
-		if !w.fade.ownsLayered {
+		ex &^= wsExTransparent | wsExNoActivate
+		if !w.fade.ownsLayered && alpha == 255 {
 			ex &^= wsExLayered
 		}
 		winapi.SetWindowLongPtrW.

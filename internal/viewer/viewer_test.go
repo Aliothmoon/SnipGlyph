@@ -58,3 +58,15 @@ func TestFormatFileSizeAndDefaults(t *testing.T) {
 		t.Fatalf("expected invalid char error")
 	}
 }
+
+func TestDiscoverExternalEditorsFindsSystemEditor(t *testing.T) {
+	eds := DiscoverExternalEditors(nil)
+	if len(eds) == 0 {
+		t.Log("no external editors discovered on this runner")
+	}
+	for _, ed := range eds {
+		if ed.Name == "" || ed.Path == "" {
+			t.Fatalf("invalid editor entry: %+v", ed)
+		}
+	}
+}

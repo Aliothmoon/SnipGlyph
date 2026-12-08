@@ -32,6 +32,8 @@ type Settings struct {
 	SlideshowIntervalSec int
 	WindowWidth          int
 	WindowHeight         int
+	ExternalEditors      []string
+	FavoriteFolders      []string
 }
 
 func DefaultSettings() Settings {
@@ -76,6 +78,7 @@ type Callbacks struct {
 	OnOpenBatch      func(paths []string)
 	OnOpenBench      func(img *image.NRGBA, name string)
 	OnOpenBBox       func(img *image.NRGBA, name string)
+	OnScanBarcode    func(img *image.NRGBA)
 	OnOpenSettings   func()
 	OnToast          func(msg string)
 	OnWindowSizeSave func(wDIP, hDIP int)

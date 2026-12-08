@@ -23,10 +23,13 @@ const (
 	ChannelA
 	ChannelGrayscale
 	ChannelInvert
+	ChannelProtanopia   // Red-blindness CVD GPU simulation (Machado 2009)
+	ChannelDeuteranopia // Green-blindness CVD GPU simulation (Machado 2009)
+	ChannelTritanopia   // Blue-blindness CVD GPU simulation (Machado 2009)
 )
 
 func (m ChannelMode) Next() ChannelMode {
-	return (m + 1) % 7
+	return (m + 1) % 10
 }
 
 func (m ChannelMode) Label() string {
@@ -43,6 +46,12 @@ func (m ChannelMode) Label() string {
 		return "Gray"
 	case ChannelInvert:
 		return "Invert"
+	case ChannelProtanopia:
+		return "Protan"
+	case ChannelDeuteranopia:
+		return "Deutan"
+	case ChannelTritanopia:
+		return "Tritan"
 	default:
 		return "RGBA"
 	}
@@ -702,6 +711,30 @@ func colorMatrixForChannel(ch ChannelMode) (com.D2D1_MATRIX_5X4_F, bool) {
 			{0, 0, 0, 1},
 			{1, 1, 1, 0},
 		}}, true
+	case ChannelProtanopia:
+		return com.D2D1_MATRIX_5X4_F{M: [5][4]float32{
+			{0.152286, 0.114503, -0.003882, 0},
+			{1.052583, 0.786281, -0.048116, 0},
+			{-0.204868, 0.099216, 1.051998, 0},
+			{0, 0, 0, 1},
+			{0, 0, 0, 0},
+		}}, false
+	case ChannelDeuteranopia:
+		return com.D2D1_MATRIX_5X4_F{M: [5][4]float32{
+			{0.367322, 0.280085, -0.011820, 0},
+			{0.860646, 0.672501, 0.042940, 0},
+			{-0.227968, 0.047413, 0.968881, 0},
+			{0, 0, 0, 1},
+			{0, 0, 0, 0},
+		}}, false
+	case ChannelTritanopia:
+		return com.D2D1_MATRIX_5X4_F{M: [5][4]float32{
+			{1.255528, -0.078411, 0.004733, 0},
+			{-0.076749, 0.930809, 0.691367, 0},
+			{-0.178779, 0.147602, 0.303900, 0},
+			{0, 0, 0, 1},
+			{0, 0, 0, 0},
+		}}, false
 	default:
 		return com.D2D1_MATRIX_5X4_F{M: [5][4]float32{
 			{1, 0, 0, 0},

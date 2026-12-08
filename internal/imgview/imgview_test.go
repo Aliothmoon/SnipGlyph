@@ -35,6 +35,19 @@ func TestCameraZoomModesAndCursorInvariant(t *testing.T) {
 	if cam.Zoom != 2.5 {
 		t.Fatalf("ZoomLock expected 2.5, got %v", cam.Zoom)
 	}
+	cam.LockPan = true
+	cam.PanX, cam.PanY = 45, -30
+	cam.ResetForImage(1000, 800, 600, 400, 96)
+	if cam.PanX != 45 || cam.PanY != -30 {
+		t.Fatalf("ZoomLock+LockPan did not preserve pan: (%v, %v)", cam.PanX, cam.PanY)
+	}
+	ch := ChannelRGBA
+	for i := 0; i < 10; i++ {
+		ch = ch.Next()
+	}
+	if ch != ChannelRGBA || ChannelProtanopia.Label() != "Protan" || ChannelDeuteranopia.Label() != "Deutan" || ChannelTritanopia.Label() != "Tritan" {
+		t.Fatalf("CVD channel modes unexpected: ch=%v", ch)
+	}
 
 	// Cursor-anchored zoom invariant: image coordinate under cursor stays constant!
 	cam.Mode = ZoomAuto

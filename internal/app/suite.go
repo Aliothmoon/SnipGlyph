@@ -178,6 +178,9 @@ func (a *App) initSuite() {
 					a.workspace.OpenInBBox(img, name)
 				}
 			},
+			OnScanBarcode: func(img *image.NRGBA) {
+				go a.openBarcodeForImage(img)
+			},
 			OnOpenSettings: func() { a.openSettings() },
 			OnToast:        func(msg string) { toast.Show(msg, image.Rectangle{}) },
 			OnWindowSizeSave: func(wDIP, hDIP int) {
@@ -920,6 +923,24 @@ func (a *App) openModernSaveSource(src save.ExportSource) {
 	})
 }
 
+func (a *App) openBarcodeForImage(img *image.NRGBA) {
+	if img == nil {
+		return
+	}
+	if !native.Available() {
+		toast.Show(i18n.Tr("条码识别引擎不可用"), image.Rectangle{})
+		return
+	}
+	hits, err := native.DecodeBarcodesBGRA(capture.NRGBAToBGRA(img), img.Bounds().Dx(), img.Bounds().Dy(), false)
+	if err != nil || len(hits) == 0 {
+		toast.Show(i18n.Tr("未在图像中识别到二维码或条码"), image.Rectangle{})
+		return
+	}
+	ui.Do(func() {
+		_, _ = recog.OpenBarcodeWindow(hits, a.recogCallbacks())
+	})
+}
+
 func (a *App) openWorkspaceCompress(paths []string) {
 	if a.ensureWorkspace() == nil && a.workspace != nil {
 		a.workspace.OpenInCompress(paths)
@@ -1393,6 +1414,8 @@ func viewerSettingsFromConfig(s config.ViewerSettings) viewer.Settings {
 		SlideshowIntervalSec: s.SlideshowIntervalSec,
 		WindowWidth:          s.WindowWidth,
 		WindowHeight:         s.WindowHeight,
+		ExternalEditors:      append([]string(nil), s.ExternalEditors...),
+		FavoriteFolders:      append([]string(nil), s.FavoriteFolders...),
 	}
 	if out.DefaultZoomMode == "" {
 		out.DefaultZoomMode = def.DefaultZoomMode

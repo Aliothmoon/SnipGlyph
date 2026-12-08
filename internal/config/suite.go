@@ -143,8 +143,10 @@ type ViewerSettings struct {
 	SortField            string  `json:"sort_field"`
 	SortDesc             bool    `json:"sort_desc"`
 	SlideshowIntervalSec int     `json:"slideshow_interval_sec"`
-	WindowWidth          int     `json:"window_width"`
-	WindowHeight         int     `json:"window_height"`
+	WindowWidth          int      `json:"window_width"`
+	WindowHeight         int      `json:"window_height"`
+	ExternalEditors      []string `json:"external_editors,omitempty"`
+	FavoriteFolders      []string `json:"favorite_folders,omitempty"`
 }
 
 // DefaultViewerSettings returns the recommended Image Viewer defaults.
@@ -449,6 +451,10 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 		mk(t8, "viewer.translate", "图像翻译", "T"),
 		mk(t8, "viewer.edit", "标注编辑", "E"),
 		mk(t8, "viewer.bbox", "发送到坐标标注 (BBox)", "Shift+B"),
+		mk(t8, "viewer.barcode", "识别二维码 / 条码", "Q"),
+		mk(t8, "viewer.lock_view", "锁定缩放与位置", "L"),
+		mk(t8, "viewer.ruler", "像素测量标尺", "U"),
+		mk(t8, "viewer.click_through", "鼠标穿透切换", "Ctrl+Alt+T"),
 		mk(t8, "viewer.copy_color", "复制像素色值", "K"),
 	}
 }

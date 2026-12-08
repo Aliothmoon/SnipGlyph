@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 
+	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winapi"
 	"SnipGlyph/internal/winclip"
@@ -76,26 +78,84 @@ func ShowFileProperties(hwnd uintptr, path string) error {
 	return nil
 }
 
-// SetDesktopWallpaper sets path as the current Windows desktop wallpaper.
+// WallpaperPosition matches Windows DESKTOP_WALLPAPER_POSITION enum values.
+type WallpaperPosition uint32
+
+const (
+	WallpaperCenter  WallpaperPosition = 0 // DWPOS_CENTER
+	WallpaperTile    WallpaperPosition = 1 // DWPOS_TILE
+	WallpaperStretch WallpaperPosition = 2 // DWPOS_STRETCH
+	WallpaperFit     WallpaperPosition = 3 // DWPOS_FIT
+	WallpaperFill    WallpaperPosition = 4 // DWPOS_FILL
+	WallpaperSpan    WallpaperPosition = 5 // DWPOS_SPAN (multi-monitor span)
+)
+
+var (
+	clsidDesktopWallpaper = com.GUID{Data1: 0xC2CF3110, Data2: 0x460E, Data3: 0x4fc1, Data4: [8]byte{0xB9, 0xD0, 0x8A, 0x1C, 0x0C, 0x9C, 0xC4, 0xBD}}
+	iidIDesktopWallpaper  = com.GUID{Data1: 0xB92B56A9, Data2: 0x8B55, Data3: 0x4E14, Data4: [8]byte{0x9A, 0x89, 0x01, 0x99, 0xBB, 0xB6, 0xF9, 0x3B}}
+)
+
+// SetDesktopWallpaper sets path as the current Windows desktop wallpaper using Fill mode.
 func SetDesktopWallpaper(path string) error {
+	return SetDesktopWallpaperPos(path, WallpaperFill)
+}
+
+// SetDesktopWallpaperPos sets path as Windows desktop wallpaper with explicit multi-monitor fit mode
+// via STA COM IDesktopWallpaper (falling back cleanly to SystemParametersInfoW if unavailable).
+func SetDesktopWallpaperPos(path string, pos WallpaperPosition) error {
 	abs, err := filepath.Abs(strings.TrimSpace(path))
 	if err != nil {
 		return err
 	}
-	wp, err := windows.UTF16PtrFromString(abs)
-	if err != nil {
-		return err
-	}
-	r1, _, lastErr := winapi.SystemParametersInfoW.Call(
-		spiSetDeskWallpaper,
-		0,
-		uintptr(unsafe.Pointer(wp)),
-		spifUpdateIniFile|spifSendChange,
-	)
-	if r1 == 0 {
-		return fmt.Errorf("SystemParametersInfoW(wallpaper): %w", lastErr)
-	}
-	return nil
+	resCh := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		hr, _, _ := winapi.CoInitializeEx.Call(0, 2)
+		if int32(hr) >= 0 {
+			defer winapi.CoUninitialize.Call()
+		}
+
+		wp, err := windows.UTF16PtrFromString(abs)
+		if err != nil {
+			resCh <- err
+			return
+		}
+
+		var dw uintptr
+		r1, _, _ := winapi.CoCreateInstance.Call(
+			uintptr(unsafe.Pointer(&clsidDesktopWallpaper)),
+			0,
+			4, // CLSCTX_LOCAL_SERVER (DesktopWallpaper is an out-of-proc Explorer COM server)
+			uintptr(unsafe.Pointer(&iidIDesktopWallpaper)),
+			uintptr(unsafe.Pointer(&dw)),
+		)
+		if !com.HRESULT(r1).Failed() && dw != 0 {
+			dwPtr := unsafe.Add(unsafe.Pointer(nil), dw)
+			defer com.Call(dwPtr, 2)
+			// IDesktopWallpaper::SetPosition (slot 10)
+			_ = com.CallHR(dwPtr, 10, uintptr(pos))
+			// IDesktopWallpaper::SetWallpaper (slot 3): (monitorID=NULL -> all monitors, wallpaper)
+			if shr := com.CallHR(dwPtr, 3, 0, uintptr(unsafe.Pointer(wp))); !shr.Failed() {
+				resCh <- nil
+				return
+			}
+		}
+
+		r2, _, lastErr := winapi.SystemParametersInfoW.Call(
+			spiSetDeskWallpaper,
+			0,
+			uintptr(unsafe.Pointer(wp)),
+			spifUpdateIniFile|spifSendChange,
+		)
+		if r2 == 0 {
+			resCh <- fmt.Errorf("SystemParametersInfoW(wallpaper): %w", lastErr)
+			return
+		}
+		resCh <- nil
+	}()
+	return <-resCh
 }
 
 // CopyOrCutFilesToClipboard writes CF_HDROP + Preferred DropEffect (COPY=1 or MOVE=2) to the Windows clipboard.

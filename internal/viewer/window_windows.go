@@ -128,6 +128,7 @@ type Window struct {
 	btnOCR       widget.Button
 	btnTrans     widget.Button
 	btnBBox      widget.Button
+	btnQR        widget.Button
 	btnEdit      widget.Button
 	btnSave      widget.Button
 
@@ -140,11 +141,31 @@ type Window struct {
 	animNextRect   gfx.Rect
 	animSpdRect    gfx.Rect
 	animTrackRect  gfx.Rect
-	animTrackHover bool
-	animScrubbing  bool
-	animWasPlaying bool
-	animScrubIdx   int
-	statusInfoRect gfx.Rect
+	animTrackHover  bool
+	animScrubbing   bool
+	animWasPlaying  bool
+	animScrubIdx    int
+	animCopyRect    gfx.Rect
+	animExtractRect gfx.Rect
+	statusInfoRect  gfx.Rect
+	statusLockRect  gfx.Rect
+
+	// P0 inspection, overlay, palette, and external editor state
+	showPixelGrid bool
+	loupeActive   bool
+	rulerMode     bool
+	rulerDragging bool
+	rulerHasLine  bool
+	rulerX0       float32
+	rulerY0       float32
+	rulerX1       float32
+	rulerY1       float32
+	winOpacityPct int
+	clickThrough  bool
+	paletteColors [][3]uint8
+	paletteRects  []gfx.Rect
+	editors       []ExternalEditor
+	editorsLoaded bool
 	infoScroll     motion.SmoothScroller
 	infoBodyRect   gfx.Rect
 	infoCloseBt    widget.Button
@@ -180,6 +201,8 @@ func newViewerWindow(mgr *Manager, settings Settings, keys *bind.KeyTable, cb Ca
 		showToolbar:   settings.ShowToolbar,
 		showFilmstrip: settings.ShowFilmstrip,
 		showStatus:    settings.ShowStatusBar,
+		showPixelGrid: true,
+		winOpacityPct: 100,
 		filmHover:     -1,
 		confirmDlg:    widget.NewConfirmDialog(),
 	}
@@ -275,6 +298,7 @@ func (v *Window) initButtons() {
 	v.btnOCR = mkIcon(icons.OCR, i18n.Tr("识别文字"), v.shortcutFor("viewer.ocr", "O"), func() { v.actionOCR() })
 	v.btnTrans = mkIcon(icons.Translate, i18n.Tr("图片翻译"), v.shortcutFor("viewer.translate", "T"), func() { v.actionTranslate() })
 	v.btnBBox = mkIcon(icons.BBox, i18n.Tr("发送到坐标标注 (BBox)"), v.shortcutFor("viewer.bbox", "Shift+B"), func() { v.actionOpenBBox() })
+	v.btnQR = mkIcon(icons.QRCode, i18n.Tr("识别二维码 / 条码"), v.shortcutFor("viewer.barcode", "Q"), func() { v.actionScanBarcode() })
 	v.btnEdit = mkIcon(icons.Edit, i18n.Tr("标注编辑"), v.shortcutFor("viewer.edit", "E"), func() { v.actionEdit() })
 	v.btnSave = mkIcon(icons.Save, i18n.Tr("另存为"), v.shortcutFor("viewer.save", "Ctrl+S"), func() { v.actionSave() })
 
@@ -284,7 +308,7 @@ func (v *Window) initButtons() {
 		&v.btnRotCCW, &v.btnRotCW, &v.btnFlipH, &v.btnFlipV,
 		&v.btnChecker, &v.btnChannel,
 		&v.btnInfo, &v.btnFilm, &v.btnFrameless, &v.btnWinFit, &v.btnFull, &v.btnTop,
-		&v.btnPin, &v.btnOCR, &v.btnTrans, &v.btnBBox, &v.btnEdit, &v.btnSave,
+		&v.btnPin, &v.btnOCR, &v.btnTrans, &v.btnQR, &v.btnBBox, &v.btnEdit, &v.btnSave,
 	}
 
 	v.infoCloseBt = widget.Button{
@@ -615,6 +639,8 @@ func (v *Window) applyDecoded(decoded *imgcodec.DecodedImage, raw []byte, anim i
 	if v.windowFit && !v.win.IsFullscreen() {
 		v.applyWindowFit()
 	}
+	v.rulerHasLine = false
+	v.refreshDominantPaletteAsync(v.loadGen.Load(), decoded)
 	v.slideStart = time.Now()
 	v.updateWindowTitle()
 	v.win.Invalidate()
@@ -834,7 +860,7 @@ func (v *Window) layoutChrome() {
 	v.btnTop.Active = v.topMost
 
 	// Right-aligned SnipGlyph ecosystem handoff buttons (generous 36x36 DIP touch targets)
-	rightBtns := []*widget.Button{&v.btnSave, &v.btnEdit, &v.btnBBox, &v.btnTrans, &v.btnOCR, &v.btnPin}
+	rightBtns := []*widget.Button{&v.btnSave, &v.btnEdit, &v.btnBBox, &v.btnQR, &v.btnTrans, &v.btnOCR, &v.btnPin}
 	rx := rightLimit
 	for _, b := range rightBtns {
 		bw := float32(36)
@@ -1204,6 +1230,9 @@ func (v *Window) onRender(c *gfx.Canvas, now time.Time) bool {
 			ColorManagement:  v.settings.ColorManagement,
 			MaxTileVRAMBytes: 256 << 20,
 		})
+		v.drawPixelGrid(c, st, dr, dw, dh, th)
+		v.drawRuler(c, st, dr, dw, dh, th)
+		v.drawLoupe(c, st, th)
 	} else if v.loading {
 		drawTxt(c, th, i18n.Tr("正在加载图像…"), st, 14, 400, th.Palette.Ink2, gfx.AlignCenter, gfx.VAlignCenter, false)
 	} else if v.loadErr != "" {
@@ -1343,6 +1372,8 @@ func (v *Window) drawMediaControlPill(c *gfx.Canvas, st gfx.Rect, th *theme.Them
 	v.animNextRect = gfx.Rect{}
 	v.animSpdRect = gfx.Rect{}
 	v.animTrackRect = gfx.Rect{}
+	v.animCopyRect = gfx.Rect{}
+	v.animExtractRect = gfx.Rect{}
 
 	anim := v.imgSurf.Anim()
 	isMulti := anim == nil && v.curMeta.Kind == imgcodec.MediaMultiPage && v.curMeta.FrameCount > 1
@@ -1360,11 +1391,13 @@ func (v *Window) drawMediaControlPill(c *gfx.Canvas, st gfx.Rect, th *theme.Them
 		v.animPrevRect = gfx.Rect{X: pill.X + 8, Y: cy, W: 28, H: 30}
 		v.animPlayRect = gfx.Rect{X: pill.X + 38, Y: cy, W: 30, H: 30}
 		v.animNextRect = gfx.Rect{X: pill.X + 70, Y: cy, W: 28, H: 30}
-		v.animSpdRect = gfx.Rect{X: pill.Right() - 52, Y: cy, W: 44, H: 30}
+		v.animExtractRect = gfx.Rect{X: pill.Right() - 34, Y: cy, W: 26, H: 30}
+		v.animCopyRect = gfx.Rect{X: v.animExtractRect.X - 28, Y: cy, W: 26, H: 30}
+		v.animSpdRect = gfx.Rect{X: v.animCopyRect.X - 46, Y: cy, W: 44, H: 30}
 		lblRect := gfx.Rect{X: v.animSpdRect.X - 58, Y: pill.Y, W: 56, H: pillH}
 
 		// Subtle hover pills on buttons
-		for _, r := range []gfx.Rect{v.animPrevRect, v.animPlayRect, v.animNextRect, v.animSpdRect} {
+		for _, r := range []gfx.Rect{v.animPrevRect, v.animPlayRect, v.animNextRect, v.animSpdRect, v.animCopyRect, v.animExtractRect} {
 			if !v.animScrubbing && r.Contains(v.hoverX, v.hoverY) {
 				c.FillRoundedRect(r, 6, th.Palette.HoverStrong)
 			}
@@ -1377,6 +1410,8 @@ func (v *Window) drawMediaControlPill(c *gfx.Canvas, st gfx.Rect, th *theme.Them
 		}
 		icons.Draw(c, ic, v.animPlayRect.Inset(6, 6), th.Palette.Accent)
 		icons.Draw(c, icons.ChevronRight, v.animNextRect.Inset(6, 7), th.Palette.Ink)
+		icons.Draw(c, icons.Copy, v.animCopyRect.Inset(5, 7), th.Palette.Ink2)
+		icons.Draw(c, icons.Folder, v.animExtractRect.Inset(5, 7), th.Palette.Ink2)
 
 		total := max(1, anim.FrameCount())
 		curIdx := anim.FrameIndex()
@@ -1961,6 +1996,32 @@ func (v *Window) drawInfoDrawer(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 
 	basic, exifItems := v.collectDetailSections()
 	drawSection(i18n.Tr("基本属性"), basic)
+
+	// 5-Swatch Dominant Color Palette (click any swatch to copy #RRGGBB)
+	v.paletteRects = v.paletteRects[:0]
+	if len(v.paletteColors) > 0 {
+		drawTxt(c, th, i18n.Tr("主题色板（点击复制色值）"), gfx.Rect{X: x, Y: y, W: w, H: 20}, 12, 600, th.Palette.Accent, gfx.AlignLeading, gfx.VAlignCenter, false)
+		y += 24
+		n := len(v.paletteColors)
+		gap := float32(6)
+		swW := (w - gap*float32(n-1)) / float32(n)
+		for i, rgb := range v.paletteColors {
+			sr := gfx.Rect{X: x + float32(i)*(swW+gap), Y: y, W: swW, H: 32}
+			v.paletteRects = append(v.paletteRects, sr)
+			c.FillRoundedRect(sr, 6, gfx.RGB(rgb[0], rgb[1], rgb[2]))
+			bCol := th.Palette.Stroke
+			if sr.Contains(v.hoverX, v.hoverY) {
+				bCol = th.Palette.Accent
+			}
+			c.StrokeRoundedRect(sr, 6, bCol, 1.2)
+			hexStr := fmt.Sprintf("#%02X%02X%02X", rgb[0], rgb[1], rgb[2])
+			c.DrawText(hexStr, gfx.Rect{X: sr.X, Y: sr.Bottom() + 2, W: sr.W, H: 16}, gfx.TextStyle{
+				Family: th.FontMono, Size: 9.5, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
+			}, th.Palette.Ink2)
+		}
+		y += 58
+	}
+
 	drawSection(i18n.Tr("拍摄信息 / EXIF"), exifItems)
 
 	// AI Generation Prompt (SD WebUI / ComfyUI / NovelAI)
@@ -2028,10 +2089,32 @@ func (v *Window) drawStatusBar(c *gfx.Canvas, th *theme.Theme) {
 	if v.xform.Channel != imgview.ChannelRGBA {
 		parts = append(parts, "["+v.xform.Channel.Label()+"]")
 	}
+	if v.winOpacityPct > 0 && v.winOpacityPct < 100 {
+		parts = append(parts, fmt.Sprintf("%d%%", v.winOpacityPct))
+	}
+	if v.clickThrough {
+		parts = append(parts, i18n.Tr("[穿透]"))
+	}
+
+	// Clickable Zoom+Pan Lock toggle badge at far left of status bar
+	locked := v.camera.Mode == imgview.ZoomLock && v.camera.LockPan
+	v.statusLockRect = gfx.Rect{X: 6, Y: sr.Y + 3, W: 22, H: sr.H - 6}
+	lockCol := th.Palette.Ink3
+	if locked {
+		c.FillRoundedRect(v.statusLockRect, 4, th.Palette.Accent.WithAlpha(0.18))
+		lockCol = th.Palette.Accent
+	} else if v.statusLockRect.Contains(v.hoverX, v.hoverY) {
+		c.FillRoundedRect(v.statusLockRect, 4, th.Palette.Hover)
+	}
+	lockIcon := icons.Unlock
+	if locked {
+		lockIcon = icons.Lock
+	}
+	icons.Draw(c, lockIcon, v.statusLockRect.Inset(4, 3), lockCol)
 
 	left := strings.Join(parts, "  ·  ")
-	v.statusInfoRect = gfx.Rect{X: 8, Y: sr.Y, W: min(sr.W*0.65, max(160, float32(len([]rune(left)))*7.6+20)), H: sr.H}
-	drawTxt(c, th, left, gfx.Rect{X: 12, Y: sr.Y, W: sr.W * 0.65, H: sr.H}, 11.5, 400, th.Palette.Ink2, gfx.AlignLeading, gfx.VAlignCenter, false)
+	v.statusInfoRect = gfx.Rect{X: 32, Y: sr.Y, W: min(sr.W*0.62, max(150, float32(len([]rune(left)))*7.6+20)), H: sr.H}
+	drawTxt(c, th, left, gfx.Rect{X: 34, Y: sr.Y, W: sr.W * 0.62, H: sr.H}, 11.5, 400, th.Palette.Ink2, gfx.AlignLeading, gfx.VAlignCenter, false)
 	if v.hoverInfo != "" {
 		drawTxt(c, th, v.hoverInfo, gfx.Rect{X: sr.W * 0.65, Y: sr.Y, W: sr.W*0.35 - 12, H: sr.H}, 11.5, 500, th.Palette.Ink, gfx.AlignTrailing, gfx.VAlignCenter, false)
 	}
@@ -2187,6 +2270,11 @@ func (v *Window) onEvent(ev host.Event) {
 	switch ev.Kind {
 	case host.EventKeyDown:
 		v.handleKeyDown(ev)
+	case host.EventKeyUp:
+		if bind.NormalizeVK(ev.VK, true) == 'Z' && v.loupeActive {
+			v.loupeActive = false
+			v.win.Invalidate()
+		}
 	case host.EventMouseMove:
 		v.handleMouseMove(ev)
 	case host.EventMouseLeave:
@@ -2206,6 +2294,10 @@ func (v *Window) onEvent(ev host.Event) {
 				anim.SetPlaying(true)
 			}
 			v.win.SetCursor(host.CursorArrow)
+			v.win.Invalidate()
+		} else if ev.Button == host.ButtonLeft && v.rulerDragging {
+			v.rulerDragging = false
+			v.win.ReleaseCapture()
 			v.win.Invalidate()
 		} else if ev.Button == host.ButtonLeft && v.panning {
 			v.panning = false
@@ -2245,7 +2337,14 @@ func (v *Window) handleKeyDown(ev host.Event) {
 	case v.matchKey("viewer.zoom_fit", ev, '0', false, false, false) || (ev.Mods.Ctrl && bind.NormalizeVK(ev.VK, true) == '0'):
 		v.resetCamera()
 		v.win.Invalidate()
-	case v.matchKey("viewer.zoom_actual", ev, '1', false, false, false) || (ev.Mods.Ctrl && bind.NormalizeVK(ev.VK, true) == '1'):
+	case ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt && bind.NormalizeVK(ev.VK, true) >= '1' && bind.NormalizeVK(ev.VK, true) <= '4':
+		slot := int(bind.NormalizeVK(ev.VK, true) - '1')
+		if slot < len(v.cachedEditors()) {
+			v.actionOpenInExternalEditor(slot)
+		} else if slot == 0 {
+			v.toggleActualSize()
+		}
+	case v.matchKey("viewer.zoom_actual", ev, '1', false, false, false):
 		v.toggleActualSize()
 	case v.matchKey("viewer.rotate_cw", ev, 'R', false, false, false):
 		v.rotate(+1)
@@ -2307,6 +2406,19 @@ func (v *Window) handleKeyDown(ev host.Event) {
 		v.actionEdit()
 	case v.matchKey("viewer.bbox", ev, 'B', false, true, false):
 		v.actionOpenBBox()
+	case v.matchKey("viewer.barcode", ev, 'Q', false, false, false):
+		v.actionScanBarcode()
+	case v.matchKey("viewer.lock_view", ev, 'L', false, false, false):
+		v.actionToggleLockView()
+	case v.matchKey("viewer.ruler", ev, 'U', false, false, false):
+		v.actionToggleRuler()
+	case v.matchKey("viewer.click_through", ev, 'T', true, false, true):
+		v.actionToggleClickThrough()
+	case bind.NormalizeVK(ev.VK, true) == 'Z' && !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt:
+		if !v.loupeActive {
+			v.loupeActive = true
+			v.win.Invalidate()
+		}
 	case v.matchKey("viewer.copy_color", ev, 'K', false, false, false):
 		if v.hoverHex != "" {
 			winclip.SetTextAsync(v.hoverHex, winclip.WriteOptions{}, nil)
@@ -2340,7 +2452,9 @@ func (v *Window) handleKeyDown(ev host.Event) {
 			v.win.Invalidate()
 		}
 	case ev.VK == bind.VKEscape:
-		if v.slideshow {
+		if v.rulerMode {
+			v.actionToggleRuler()
+		} else if v.slideshow {
 			v.toggleSlideshow()
 		} else if v.win.IsFullscreen() {
 			v.toggleFullscreen()
@@ -2371,6 +2485,18 @@ func (v *Window) handleMouseMove(ev host.Event) {
 		return
 	}
 
+	if v.rulerDragging {
+		rw, rh := v.imgSurf.RawSize()
+		if rw > 0 && rh > 0 {
+			dw, dh := v.xform.DisplaySize(rw, rh)
+			ix, iy, _ := v.camera.ScreenToImage(ev.X, ev.Y, st, float32(dw), float32(dh), float32(v.win.DPI()))
+			v.rulerX1, v.rulerY1 = ix, iy
+			v.rulerHasLine = true
+			v.win.Invalidate()
+		}
+		return
+	}
+
 	if v.panning {
 		v.markInteracting()
 		v.camera.PanX = v.panBaseX + (ev.X - v.panStartX)
@@ -2388,7 +2514,10 @@ func (v *Window) handleMouseMove(ev host.Event) {
 		(!v.animPrevRect.Empty() && v.animPrevRect.Contains(ev.X, ev.Y)) ||
 		(!v.animPlayRect.Empty() && v.animPlayRect.Contains(ev.X, ev.Y)) ||
 		(!v.animNextRect.Empty() && v.animNextRect.Contains(ev.X, ev.Y)) ||
-		(!v.animSpdRect.Empty() && v.animSpdRect.Contains(ev.X, ev.Y))
+		(!v.animSpdRect.Empty() && v.animSpdRect.Contains(ev.X, ev.Y)) ||
+		(!v.animCopyRect.Empty() && v.animCopyRect.Contains(ev.X, ev.Y)) ||
+		(!v.animExtractRect.Empty() && v.animExtractRect.Contains(ev.X, ev.Y)) ||
+		(!v.statusLockRect.Empty() && v.statusLockRect.Contains(ev.X, ev.Y))
 	if inMediaBtn {
 		v.win.SetCursor(host.CursorHand)
 	} else if !v.edgePrevRect.Empty() && v.edgePrevRect.Contains(ev.X, ev.Y) {
@@ -2518,6 +2647,14 @@ func (v *Window) handleMouseDown(ev host.Event) {
 			v.win.Invalidate()
 			return
 		}
+		if v.animCopyRect.Contains(ev.X, ev.Y) {
+			v.actionCopyImage()
+			return
+		}
+		if v.animExtractRect.Contains(ev.X, ev.Y) {
+			v.actionExtractAllFrames()
+			return
+		}
 	} else if v.curMeta.Kind == imgcodec.MediaMultiPage && v.curMeta.FrameCount > 1 {
 		if v.animPrevRect.Contains(ev.X, ev.Y) {
 			v.loadPage(v.curPageIdx - 1)
@@ -2527,6 +2664,25 @@ func (v *Window) handleMouseDown(ev host.Event) {
 			v.loadPage(v.curPageIdx + 1)
 			return
 		}
+	}
+
+	// Click Dominant Palette Swatch inside Info Drawer -> copy #RRGGBB
+	if v.showInfo {
+		for i, pr := range v.paletteRects {
+			if i < len(v.paletteColors) && pr.Contains(ev.X, ev.Y) {
+				rgb := v.paletteColors[i]
+				hex := fmt.Sprintf("#%02X%02X%02X", rgb[0], rgb[1], rgb[2])
+				winclip.SetTextAsync(hex, winclip.WriteOptions{}, nil)
+				v.toast(i18n.Tr("已复制颜色：") + hex)
+				return
+			}
+		}
+	}
+
+	// Click bottom status bar Lock badge -> toggle Lock Zoom + Pan
+	if !v.statusLockRect.Empty() && v.statusLockRect.Contains(ev.X, ev.Y) {
+		v.actionToggleLockView()
+		return
 	}
 
 	// Click bottom status bar info summary -> toggle Detailed Image Info Drawer
@@ -2548,9 +2704,23 @@ func (v *Window) handleMouseDown(ev host.Event) {
 		return
 	}
 
-	// Stage left-drag: pan image (or drag frameless window if unzoomed and !FreePan)
+	// Stage left-drag: Ruler measurement or pan image
 	st := v.stageRect()
 	if st.Contains(ev.X, ev.Y) {
+		if v.rulerMode {
+			rw, rh := v.imgSurf.RawSize()
+			if rw > 0 && rh > 0 {
+				dw, dh := v.xform.DisplaySize(rw, rh)
+				ix, iy, _ := v.camera.ScreenToImage(ev.X, ev.Y, st, float32(dw), float32(dh), float32(v.win.DPI()))
+				v.rulerX0, v.rulerY0 = ix, iy
+				v.rulerX1, v.rulerY1 = ix, iy
+				v.rulerHasLine = true
+				v.rulerDragging = true
+				v.win.SetCapture()
+				v.win.Invalidate()
+				return
+			}
+		}
 		v.panning = true
 		v.panStartX, v.panStartY = ev.X, ev.Y
 		v.panBaseX, v.panBaseY = v.camera.PanX, v.camera.PanY
@@ -2572,6 +2742,15 @@ func (v *Window) handleDoubleClick(x, y float32) {
 }
 
 func (v *Window) handleWheel(ev host.Event) {
+	// Ctrl+Shift+Wheel adjusts whole-window hardware opacity (20%..100%)
+	if ev.Mods.Ctrl && ev.Mods.Shift && !ev.Horizontal {
+		delta := 5
+		if ev.WheelDelta < 0 {
+			delta = -5
+		}
+		v.actionAdjustOpacity(delta)
+		return
+	}
 	// Vertical smooth scroll inside the right-side Detailed Image Info Drawer
 	if v.showInfo && !v.infoBodyRect.Empty() && v.infoBodyRect.Contains(ev.X, ev.Y) {
 		v.infoScroll.OnWheel(ev.WheelDelta, host.WheelScrollLines(), time.Now(), theme.Current().ReducedMotion)
@@ -3026,19 +3205,81 @@ func (v *Window) showContextMenu() {
 	}
 
 	modeSub := []widget.MenuItem{
+		{Text: i18n.Tr("锁定缩放与位置"), Shortcut: "L", Checked: v.camera.Mode == imgview.ZoomLock && v.camera.LockPan, OnClick: func() { v.actionToggleLockView() }},
+		{Text: i18n.Tr("像素测量标尺"), Shortcut: "U", Checked: v.rulerMode, OnClick: func() { v.actionToggleRuler() }},
+		{Text: i18n.Tr("像素网格 (≥800%)"), Checked: v.showPixelGrid, OnClick: func() { v.showPixelGrid = !v.showPixelGrid; v.win.Invalidate() }},
 		{Text: i18n.Tr("窗口贴合图片"), Shortcut: "F9", Checked: v.windowFit, OnClick: func() { v.toggleWindowFit() }},
 		{Text: i18n.Tr("无边框模式"), Shortcut: "F10", Checked: v.frameless, OnClick: func() { v.toggleFrameless() }},
 		{Text: i18n.Tr("全屏模式"), Shortcut: "F11", Checked: v.win.IsFullscreen(), OnClick: func() { v.toggleFullscreen() }},
 		{Text: i18n.Tr("幻灯片播放"), Shortcut: "F12", Checked: v.slideshow, OnClick: func() { v.toggleSlideshow() }},
 		{Text: i18n.Tr("窗口置顶"), Shortcut: "Ctrl+T", Checked: v.topMost, OnClick: func() { v.toggleTopMost() }},
+		{Text: i18n.Tr("鼠标穿透模式"), Shortcut: "Ctrl+Alt+T", Checked: v.clickThrough, OnClick: func() { v.actionToggleClickThrough() }},
 		{Separator: true},
 		{Text: i18n.Tr("显示工具栏"), Checked: v.showToolbar, OnClick: func() { v.showToolbar = !v.showToolbar; v.clampCamera(); v.win.Invalidate() }},
 		{Text: i18n.Tr("显示胶片缩略图"), Shortcut: "F", Checked: v.showFilmstrip, OnClick: func() { v.toggleFilmstrip() }},
 		{Text: i18n.Tr("显示图像信息 / EXIF"), Shortcut: "I", Checked: v.showInfo, OnClick: func() { v.toggleInfo() }},
 	}
 
+	setChan := func(ch imgview.ChannelMode) func() {
+		return func() {
+			v.xform.Channel = ch
+			v.btnChannel.Text = ch.Label()
+			v.win.Invalidate()
+		}
+	}
+	channelSub := []widget.MenuItem{
+		{Text: "RGBA", Checked: v.xform.Channel == imgview.ChannelRGBA, OnClick: setChan(imgview.ChannelRGBA)},
+		{Text: i18n.Tr("红通道 (R)"), Checked: v.xform.Channel == imgview.ChannelR, OnClick: setChan(imgview.ChannelR)},
+		{Text: i18n.Tr("绿通道 (G)"), Checked: v.xform.Channel == imgview.ChannelG, OnClick: setChan(imgview.ChannelG)},
+		{Text: i18n.Tr("蓝通道 (B)"), Checked: v.xform.Channel == imgview.ChannelB, OnClick: setChan(imgview.ChannelB)},
+		{Text: i18n.Tr("透明通道 (A)"), Checked: v.xform.Channel == imgview.ChannelA, OnClick: setChan(imgview.ChannelA)},
+		{Text: i18n.Tr("灰度"), Checked: v.xform.Channel == imgview.ChannelGrayscale, OnClick: setChan(imgview.ChannelGrayscale)},
+		{Text: i18n.Tr("反相"), Shortcut: "Ctrl+I", Checked: v.xform.Channel == imgview.ChannelInvert, OnClick: setChan(imgview.ChannelInvert)},
+		{Separator: true},
+		{Text: i18n.Tr("红色盲模拟 (Protanopia)"), Checked: v.xform.Channel == imgview.ChannelProtanopia, OnClick: setChan(imgview.ChannelProtanopia)},
+		{Text: i18n.Tr("绿色盲模拟 (Deuteranopia)"), Checked: v.xform.Channel == imgview.ChannelDeuteranopia, OnClick: setChan(imgview.ChannelDeuteranopia)},
+		{Text: i18n.Tr("蓝色盲模拟 (Tritanopia)"), Checked: v.xform.Channel == imgview.ChannelTritanopia, OnClick: setChan(imgview.ChannelTritanopia)},
+	}
+
+	advCopySub := []widget.MenuItem{
+		{Text: i18n.Tr("复制为 DataURL"), Disabled: !hasImg, OnClick: func() { v.actionCopyEncoded("dataurl") }},
+		{Text: i18n.Tr("复制为 Base64"), Disabled: !hasImg, OnClick: func() { v.actionCopyEncoded("base64") }},
+		{Text: i18n.Tr("复制为 Markdown"), Disabled: !hasImg, OnClick: func() { v.actionCopyEncoded("markdown") }},
+	}
+
+	var openWithSub []widget.MenuItem
+	for i, ed := range v.cachedEditors() {
+		slot := i
+		sc := ""
+		if i < 4 {
+			sc = fmt.Sprintf("Ctrl+%d", i+1)
+		}
+		openWithSub = append(openWithSub, widget.MenuItem{
+			Text: ed.Name, Shortcut: sc, OnClick: func() { v.actionOpenInExternalEditor(slot) },
+		})
+	}
+	if hasDisk {
+		if len(openWithSub) > 0 {
+			openWithSub = append(openWithSub, widget.MenuItem{Separator: true})
+		}
+		pSnap := v.curEntry.Path
+		openWithSub = append(openWithSub, widget.MenuItem{
+			Text: i18n.Tr("选择其他程序…"), OnClick: func() { go OpenWithSystemDialog(pSnap) },
+		})
+	}
+
+	wallpaperSub := []widget.MenuItem{
+		{Text: i18n.Tr("填充 (Fill)"), OnClick: func() { v.actionWallpaperPos(WallpaperFill, i18n.Tr("填充")) }},
+		{Text: i18n.Tr("适应 (Fit)"), OnClick: func() { v.actionWallpaperPos(WallpaperFit, i18n.Tr("适应")) }},
+		{Text: i18n.Tr("拉伸 (Stretch)"), OnClick: func() { v.actionWallpaperPos(WallpaperStretch, i18n.Tr("拉伸")) }},
+		{Text: i18n.Tr("平铺 (Tile)"), OnClick: func() { v.actionWallpaperPos(WallpaperTile, i18n.Tr("平铺")) }},
+		{Text: i18n.Tr("居中 (Center)"), OnClick: func() { v.actionWallpaperPos(WallpaperCenter, i18n.Tr("居中")) }},
+		{Text: i18n.Tr("多屏跨区 (Span)"), OnClick: func() { v.actionWallpaperPos(WallpaperSpan, i18n.Tr("多屏跨区")) }},
+	}
+
 	items := []widget.MenuItem{
 		{Text: i18n.Tr("复制图像"), Shortcut: "Ctrl+C", Icon: icons.Copy, Disabled: !hasImg, OnClick: func() { v.actionCopyImage() }},
+		{Text: i18n.Tr("高级复制"), Disabled: !hasImg, Submenu: advCopySub},
 		{Text: i18n.Tr("复制文件"), Shortcut: "Ctrl+Shift+C", Disabled: !hasDisk, OnClick: func() { v.actionCopyFile(false) }},
 		{Text: i18n.Tr("复制文件路径"), Shortcut: "Ctrl+Alt+C", Disabled: !hasDisk, OnClick: func() { v.actionCopyPath() }},
 		{Text: i18n.Tr("剪切文件"), Shortcut: "Ctrl+X", Disabled: !hasDisk, OnClick: func() { v.actionCopyFile(true) }},
@@ -3046,13 +3287,27 @@ func (v *Window) showContextMenu() {
 		{Separator: true},
 		{Text: i18n.Tr("贴图到屏幕"), Shortcut: "P", Icon: icons.Pin, Disabled: !hasImg, OnClick: func() { v.actionPin() }},
 		{Text: i18n.Tr("识别文字 (OCR)"), Shortcut: "O", Icon: icons.OCR, Disabled: !hasImg, OnClick: func() { v.actionOCR() }},
+		{Text: i18n.Tr("识别二维码 / 条码"), Shortcut: "Q", Icon: icons.QRCode, Disabled: !hasImg, OnClick: func() { v.actionScanBarcode() }},
 		{Text: i18n.Tr("图片翻译"), Shortcut: "T", Icon: icons.Translate, Disabled: !hasImg, OnClick: func() { v.actionTranslate() }},
 		{Text: i18n.Tr("标注编辑"), Shortcut: "E", Icon: icons.Edit, Disabled: !hasImg, OnClick: func() { v.actionEdit() }},
 		{Text: i18n.Tr("发送到拼图工作台"), Icon: icons.Stitch, Disabled: !hasImg, OnClick: func() { v.actionOpenBench() }},
 		{Text: i18n.Tr("发送到坐标标注 (BBox)"), Shortcut: v.shortcutFor("viewer.bbox", "Shift+B"), Disabled: !hasImg, OnClick: func() { v.actionOpenBBox() }},
 		{Separator: true},
+		{Text: i18n.Tr("颜色通道与色盲模拟"), Submenu: channelSub},
 		{Text: i18n.Tr("视图与窗口模式"), Submenu: modeSub},
 		{Text: i18n.Tr("排序方式"), Submenu: sortSub},
+	}
+	if v.imgSurf.Anim() != nil {
+		items = append(items, widget.MenuItem{
+			Text: i18n.Tr("动图帧操作"),
+			Submenu: []widget.MenuItem{
+				{Text: i18n.Tr("复制当前帧"), OnClick: func() { v.actionCopyImage() }},
+				{Text: i18n.Tr("导出当前帧…"), OnClick: func() { v.actionSave() }},
+				{Text: i18n.Tr("导出全部帧到文件夹…"), OnClick: func() { v.actionExtractAllFrames() }},
+			},
+		})
+	}
+	items = append(items, []widget.MenuItem{
 		{Text: i18n.Tr("另存为…"), Shortcut: "Ctrl+S", Icon: icons.Save, Disabled: !hasImg, OnClick: func() { v.actionSave() }},
 		{Text: i18n.Tr("批量压缩当前文件夹…"), Icon: icons.Sparkles, Disabled: !hasDisk || v.cb.OnOpenBatch == nil, OnClick: func() {
 			if v.cb.OnOpenBatch != nil {
@@ -3070,9 +3325,10 @@ func (v *Window) showContextMenu() {
 		{Text: i18n.Tr("重命名"), Shortcut: "F2", Disabled: !hasDisk, OnClick: func() { v.startRename() }},
 		{Text: i18n.Tr("在资源管理器中显示"), Icon: icons.Folder, Disabled: !hasDisk, OnClick: func() { v.actionReveal() }},
 		{Text: i18n.Tr("文件属性"), Shortcut: "Alt+Enter", Disabled: !hasDisk, OnClick: func() { v.actionProperties() }},
-		{Text: i18n.Tr("设为桌面壁纸"), Disabled: !hasDisk, OnClick: func() { v.actionWallpaper() }},
+		{Text: i18n.Tr("打开方式"), Disabled: !hasImg, Submenu: openWithSub},
+		{Text: i18n.Tr("设为桌面壁纸"), Disabled: !hasDisk, Submenu: wallpaperSub},
 		{Text: i18n.Tr("移至回收站"), Shortcut: "Delete", Icon: icons.Trash, Danger: true, Disabled: !hasDisk, OnClick: func() { v.actionDelete(false) }},
-	}
+	}...)
 	if v.cb.OnOpenSettings != nil {
 		items = append(items, widget.MenuItem{Separator: true}, widget.MenuItem{
 			Text: i18n.Tr("看图器设置与文件关联…"), Icon: icons.Settings, OnClick: v.cb.OnOpenSettings,

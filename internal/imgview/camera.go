@@ -70,6 +70,7 @@ type Camera struct {
 	Zoom      float32 // physical pixel scale (1.0 = 100% actual pixels)
 	PanX      float32 // offset in DIP from viewport center
 	PanY      float32
+	LockPan   bool    // when Mode == ZoomLock, also preserve PanX/PanY across image switches
 	FreePan   bool    // allow panning past image edges (free & built-in, no paywall)
 	MarginDIP float32 // viewport padding DIP when computing Fit/Auto
 	MinZoom   float32
@@ -161,6 +162,10 @@ func (c *Camera) clampZoom(z float32) float32 {
 func (c *Camera) ResetForImage(imgW, imgH, viewW, viewH, dpi float32) {
 	if c.Mode == ZoomLock && c.Zoom > 0 {
 		c.Zoom = c.clampZoom(c.Zoom)
+		if c.LockPan {
+			c.ClampPan(imgW, imgH, viewW, viewH, dpi)
+			return
+		}
 	} else {
 		c.Zoom = c.ComputeModeZoom(imgW, imgH, viewW, viewH, dpi, c.Mode)
 	}
