@@ -41,6 +41,7 @@ SEMVER_RE = re.compile(r"^v?(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)(?P<pre>-[0-
 WIN32_SHIM_C_TEMPLATE = r"""#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 static const wchar_t* skip_argv0(const wchar_t* cmd) {
@@ -56,7 +57,7 @@ static const wchar_t* skip_argv0(const wchar_t* cmd) {
     return p;
 }
 
-int wmain(int argc, wchar_t** argv) {
+int main(int argc, char** argv) {
     wchar_t zigPath[32768];
     DWORD n = GetEnvironmentVariableW(L"ZIG_EXE", zigPath, 32768);
     if (n == 0 || n >= 32768) {
@@ -68,7 +69,7 @@ int wmain(int argc, wchar_t** argv) {
     const wchar_t* tail = skip_argv0(GetCommandLineW());
 #if __IS_CC__
     for (int i = 1; i < argc; i++) {
-        if (wcscmp(argv[i], L"-###") == 0) {
+        if (strcmp(argv[i], "-###") == 0) {
             tail = L" --version";
             break;
         }
@@ -201,12 +202,14 @@ def ensure_zig_shims(
 
     # Content-addressed stamp ensures updated shim templates automatically overwrite stale
     # binaries both on local developer machines (F:\Environment\zig\zcc.exe) and on CI cache hits.
+    # On CI (--export-github-env), ZIG_EXE is exported in the environment and read dynamically
+    # by the shim via GetEnvironmentVariableW(L"ZIG_EXE"), so omit zig_exe path from the stamp.
     stamp_payload = json.dumps(
         {
             "win32": WIN32_SHIM_C_TEMPLATE,
             "posix_cc": POSIX_CC_SHIM_TEMPLATE,
             "posix_tool": POSIX_TOOL_SHIM_TEMPLATE,
-            "zig_exe": str(zig_exe),
+            "zig_exe": "" if export_github_env else str(zig_exe),
             "specs": specs,
         },
         sort_keys=True,
@@ -234,7 +237,9 @@ def ensure_zig_shims(
             escaped_zig = str(zig_exe).replace("\\", "\\\\")
             with tempfile.TemporaryDirectory(dir=str(resolve_temp_base()), prefix="sg_zigshims_") as tmp:
                 tmp_path = Path(tmp)
-                for name, sub, is_cc in to_build:
+
+                def _compile_one_shim(item: tuple[str, str, bool]) -> None:
+                    name, sub, is_cc = item
                     c_file = tmp_path / f"{name}.c"
                     staged_bin = tmp_path / name
                     out_bin = shim_dir / name
@@ -245,15 +250,15 @@ def ensure_zig_shims(
                         .replace("__IS_CC__", "1" if is_cc else "0")
                     )
                     c_file.write_text(src, encoding="utf-8")
+                    # Use default ANSI main() CRT (no -O2 / -municode) so the precompiled MinGW-w64
+                    # CRT in ZIG_GLOBAL_CACHE_DIR is shared 100% with Go's `go env` compiler probe.
                     run_cmd(
                         [
                             str(zig_exe),
                             "cc",
                             "-target",
                             "x86_64-windows-gnu",
-                            "-O2",
                             "-s",
-                            "-municode",
                             "-o",
                             str(staged_bin),
                             str(c_file),
@@ -261,6 +266,13 @@ def ensure_zig_shims(
                         env=base_env,
                     )
                     os.replace(staged_bin, out_bin)
+
+                # Compile the first shim sequentially to populate the MinGW-w64 CRT cache once,
+                # then compile the remaining shims in parallel reusing the warm CRT.
+                _compile_one_shim(to_build[0])
+                if len(to_build) > 1:
+                    with ThreadPoolExecutor(max_workers=len(to_build) - 1) as pool:
+                        list(pool.map(_compile_one_shim, to_build[1:]))
         else:
             for name, sub, is_cc in to_build:
                 out_script = shim_dir / name

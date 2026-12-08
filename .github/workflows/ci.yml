@@ -31,30 +31,41 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Layer 1: Zig compiler binary cache
-      - name: Setup Zig (${{ env.ZIG_VERSION }})
+      # Layer 1 & 2: Unified deterministic Zig compiler + CGO shims + precompiled MinGW-w64 CRT cache.
+      # Keeping zig.exe & zig/lib at a fixed physical path (instead of mlugg/setup-zig's per-run random
+      # UUID directory) preserves 100% of Zig's global-cache CRT manifests across CI & Release runs.
+      - name: Restore Zig toolchain, CGO shims & MinGW CRT cache
+        id: zig-toolchain-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig-toolchain-${{ env.ZIG_VERSION }}
+          key: zig-toolchain-${{ runner.os }}-${{ env.ZIG_VERSION }}-v2
+
+      - name: Download Zig (${{ env.ZIG_VERSION }}) (on cache miss)
+        if: steps.zig-toolchain-cache.outputs.cache-hit != 'true'
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-          use-cache: true
+          use-cache: false
 
-      # Layer 2: Zig CGO shims + precompiled MinGW-w64 GNU CRT cache
-      - name: Restore Zig GNU shims & CRT global cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/zig-gnu-cache
-          key: zig-gnu-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.py') }}
-          restore-keys: |
-            zig-gnu-${{ runner.os }}-${{ env.ZIG_VERSION }}-
+      - name: Pin Zig physical directory (on cache miss)
+        if: steps.zig-toolchain-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          ZIG_SRC_DIR="$(dirname "$(command -v zig)")"
+          mkdir -p "${RUNNER_TEMP}/zig-toolchain-${ZIG_VERSION}"
+          rm -rf "${RUNNER_TEMP}/zig-toolchain-${ZIG_VERSION}/zig"
+          mv "${ZIG_SRC_DIR}" "${RUNNER_TEMP}/zig-toolchain-${ZIG_VERSION}/zig"
 
       - name: Configure Zig CGO toolchain via Python
         shell: bash
         run: |
           python build.py \
             --setup-only \
-            --shim-dir "${RUNNER_TEMP}/zig-gnu-cache/shims" \
-            --cache-dir "${RUNNER_TEMP}/zig-gnu-cache/global-cache" \
-            --local-cache-dir "${RUNNER_TEMP}/zig-gnu-cache/local-cache" \
+            --zig-dir "${RUNNER_TEMP}/zig-toolchain-${ZIG_VERSION}/zig" \
+            --shim-dir "${RUNNER_TEMP}/zig-toolchain-${ZIG_VERSION}/shims" \
+            --cache-dir "${RUNNER_TEMP}/zig-toolchain-${ZIG_VERSION}/global-cache" \
+            --local-cache-dir "${RUNNER_TEMP}/zig-local-cache" \
             --export-github-env
 
       # Layer 3: Final stripped libsnipglyph_native.a static archive cache (skips Cargo Fat-LTO on Go-only commits)
