@@ -42,6 +42,7 @@ var (
 	procIsWindowVisible       = modUser32.NewProc("IsWindowVisible")
 	procBeginPaint            = modUser32.NewProc("BeginPaint")
 	procEndPaint              = modUser32.NewProc("EndPaint")
+	procValidateRect          = modUser32.NewProc("ValidateRect")
 	procSetCapture            = modUser32.NewProc("SetCapture")
 	procReleaseCapture        = modUser32.NewProc("ReleaseCapture")
 	procTrackMouseEvent       = modUser32.NewProc("TrackMouseEvent")

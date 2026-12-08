@@ -59,6 +59,7 @@ type PinWindow struct {
 
 	// Image / Formula / Dynamic rendering state
 	baseImg  *image.NRGBA
+	compBuf  *image.NRGBA
 	doc      *annotate.Document
 	bmp      *com.ID2D1Bitmap1
 	bmpDirty bool
@@ -83,6 +84,7 @@ type PinWindow struct {
 	playing     bool
 	playSpeed   float64
 	lastTick    time.Time
+	dynTimer    *time.Timer
 
 	// Windows Live Window Pin state
 	liveMirror *liveWindowMirror
@@ -266,6 +268,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		OnEvent:     p.handleEvent,
 		OnRender:    p.render,
 		OnDestroy: func() {
+			p.stopDynamicTimer()
 			com.Release(&p.bmp)
 			if p.htmlSess != nil {
 				_ = p.htmlSess.Close()
@@ -2670,16 +2673,23 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 	case KindDynamic:
 		if len(p.frames) > 0 {
 			if p.playing && len(p.frames) > 1 {
-				delay := time.Duration(float64(p.frameDelays[p.frameIdx]) / p.playSpeed)
-				if delay < 16*time.Millisecond {
-					delay = 16 * time.Millisecond
+				if p.lastTick.IsZero() {
+					p.lastTick = now
 				}
+				delay := p.currentDynamicFrameDelay()
 				if now.Sub(p.lastTick) >= delay {
 					p.frameIdx = (p.frameIdx + 1) % len(p.frames)
 					p.lastTick = now
 					p.bmpDirty = true
+					delay = p.currentDynamicFrameDelay()
 				}
-				keepAnim = true
+				rem := delay - now.Sub(p.lastTick)
+				if rem < time.Millisecond {
+					rem = time.Millisecond
+				}
+				p.scheduleDynamicWake(rem)
+			} else {
+				p.stopDynamicTimer()
 			}
 			if p.bmpDirty || p.bmp == nil {
 				frm := p.frames[p.frameIdx]
@@ -2693,7 +2703,7 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 
 	default: // KindImage, KindFormula
 		if p.bmpDirty || p.bmp == nil {
-			if im := p.ExportImage(true); im != nil {
+			if im := p.renderImageForGPU(now); im != nil {
 				_ = p.win.Surface().UpdateBitmapFromNRGBA(&p.bmp, im.Bounds().Dx(), im.Bounds().Dy(), im.Stride, im.Pix)
 			}
 			p.bmpDirty = false
@@ -2910,4 +2920,55 @@ func (p *PinWindow) freezeLiveWindowToImage() {
 	p.bmpDirty = true
 	p.win.Invalidate()
 	p.showHUD("已冻结为静态贴图")
+}
+
+func (p *PinWindow) currentDynamicFrameDelay() time.Duration {
+	if len(p.frameDelays) == 0 {
+		return 33 * time.Millisecond
+	}
+	spd := p.playSpeed
+	if spd <= 0 {
+		spd = 1.0
+	}
+	delay := time.Duration(float64(p.frameDelays[p.frameIdx%len(p.frameDelays)]) / spd)
+	if delay < 16*time.Millisecond {
+		delay = 16 * time.Millisecond
+	}
+	return delay
+}
+
+func (p *PinWindow) scheduleDynamicWake(after time.Duration) {
+	if p.dynTimer == nil {
+		p.dynTimer = time.AfterFunc(after, func() {
+			host.Post(func() {
+				if p.win != nil && !p.win.Closed() && p.playing {
+					p.win.Invalidate()
+				}
+			})
+		})
+		return
+	}
+	p.dynTimer.Reset(after)
+}
+
+func (p *PinWindow) stopDynamicTimer() {
+	if p.dynTimer != nil {
+		p.dynTimer.Stop()
+	}
+}
+
+// renderImageForGPU reuses p.compBuf via annotate.CompositeInto during live stroke drawing
+// when no spatial crop/transform is active, avoiding full-image allocations on every mouse move.
+func (p *PinWindow) renderImageForGPU(now time.Time) *image.NRGBA {
+	if p.baseImg == nil {
+		return nil
+	}
+	if p.rec.Transform.IsIdentity() && !(p.roiMode && !p.roiRect.Empty()) {
+		p.compBuf = annotate.CompositeInto(p.compBuf, p.baseImg, p.doc, annotate.RenderOptions{
+			IncludeWatermark: true,
+			Now:              now,
+		})
+		return p.compBuf
+	}
+	return p.ExportImage(true)
 }

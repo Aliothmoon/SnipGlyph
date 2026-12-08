@@ -84,10 +84,14 @@ type clipPage struct {
 	selBarH    motion.FloatTween
 	selBarInit bool
 
-	tabList []cliphist.Tab
-	tabIdx  int
-	items   []cliphist.Summary
-	rowTop  []float32
+	tabList   []cliphist.Tab
+	tabIdx    int
+	items     []cliphist.Summary
+	rowMeta   []clipRowMeta
+	rowTop    []float32
+	listSeq   uint64
+	detailSeq uint64
+	closed    bool
 	sel     int
 	hot     int
 	hotAct  int // 0=none, 1=pin, 2=translate, 3=edit, 4=delete
@@ -231,6 +235,9 @@ func (p *clipPage) reloadLabels() {
 }
 
 func (p *clipPage) close() {
+	p.closed = true
+	p.listSeq++
+	p.detailSeq++
 	p.clearInlineTranslate()
 	if p.searchTimer != nil {
 		p.searchTimer.Stop()
@@ -300,44 +307,109 @@ func (p *clipPage) loadTabs(keepID int64) error {
 	return nil
 }
 
+type clipRowMeta struct {
+	textLines [2]string
+	lineCount int
+	fileTitle string
+	fileDir   string
+	imgMeta   string
+}
+
+func makeClipRowMeta(it cliphist.Summary, tr *i18n.Catalog) clipRowMeta {
+	var m clipRowMeta
+	switch it.Kind {
+	case cliphist.Image:
+		m.imgMeta = fmt.Sprintf(tr.ClipImageMeta, it.Width, it.Height)
+	case cliphist.Files:
+		firstPath, _, _ := strings.Cut(it.Preview, "\n")
+		title := filepath.Base(firstPath)
+		if it.Count > 1 {
+			title = fmt.Sprintf(tr.ClipFilesMore, title, it.Count)
+		}
+		m.fileTitle = title
+		m.fileDir = filepath.Dir(firstPath)
+	default:
+		lines := cliphist.Preview(it.Preview, 2)
+		m.lineCount = min(2, len(lines))
+		for k := 0; k < m.lineCount; k++ {
+			m.textLines[k] = lines[k]
+		}
+	}
+	return m
+}
+
+func buildClipRowMeta(items []cliphist.Summary, tr *i18n.Catalog) []clipRowMeta {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]clipRowMeta, len(items))
+	for i, it := range items {
+		out[i] = makeClipRowMeta(it, tr)
+	}
+	return out
+}
+
 func (p *clipPage) reload(keepID int64) {
+	p.reloadAt(keepID, 0)
+}
+
+func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 	if p.ws.opts.ClipStore == nil {
 		return
 	}
-	ctx, cancel := storeCtx()
-	defer cancel()
-	items, err := p.ws.opts.ClipStore.List(ctx, p.tabID(), strings.TrimSpace(p.query), clipListLimit)
-	if err != nil {
-		p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
-		p.ws.invalidate()
-		return
-	}
-	p.statusErr = ""
-	p.items = items
-	p.sel = -1
-	if len(items) > 0 {
-		p.sel = 0
-		if keepID != 0 {
-			for i, it := range items {
-				if it.ID == keepID {
-					p.sel = i
-					break
+	p.listSeq++
+	seq := p.listSeq
+	store := p.ws.opts.ClipStore
+	tabID := p.tabID()
+	query := strings.TrimSpace(p.query)
+	tr := i18n.Current()
+
+	go func() {
+		ctx, cancel := storeCtx()
+		items, err := store.List(ctx, tabID, query, clipListLimit)
+		cancel()
+		var meta []clipRowMeta
+		if err == nil {
+			meta = buildClipRowMeta(items, tr)
+		}
+		host.Post(func() {
+			if p.closed || seq != p.listSeq {
+				return
+			}
+			if err != nil {
+				p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
+				p.ws.invalidate()
+				return
+			}
+			p.statusErr = ""
+			p.items = items
+			p.rowMeta = meta
+			p.sel = -1
+			if len(items) > 0 {
+				p.sel = max(0, min(fallbackSel, len(items)-1))
+				if keepID != 0 {
+					for i, it := range items {
+						if it.ID == keepID {
+							p.sel = i
+							break
+						}
+					}
 				}
 			}
-		}
-	}
-	p.hot = -1
-	p.hotAct = 0
-	p.rebuildRowHeights()
-	if keepID == 0 {
-		p.scroller.SetImmediate(0)
-	}
-	p.selBarInit = false
-	if p.sel >= 0 {
-		p.ensureSelVisible(false)
-	}
-	p.loadSelectedDetail()
-	p.ws.invalidate()
+			p.hot = -1
+			p.hotAct = 0
+			p.rebuildRowHeights()
+			if keepID == 0 && fallbackSel == 0 {
+				p.scroller.SetImmediate(0)
+			}
+			p.selBarInit = false
+			if p.sel >= 0 {
+				p.ensureSelVisible(false)
+			}
+			p.loadSelectedDetail()
+			p.ws.invalidate()
+		})
+	}()
 }
 
 func (p *clipPage) selected() (cliphist.Summary, bool) {
@@ -370,6 +442,7 @@ func (p *clipPage) setSel(i int, animate bool) {
 func (p *clipPage) loadSelectedDetail() {
 	sel, ok := p.selected()
 	if !ok || p.ws.opts.ClipStore == nil {
+		p.detailSeq++
 		p.detailID = 0
 		p.detailItem = nil
 		p.clearInlineTranslate()
@@ -392,40 +465,66 @@ func (p *clipPage) loadSelectedDetail() {
 		p.clearInlineTranslate()
 	}
 	p.detailID = sel.ID
+	p.detailItem = nil
 	p.copyBt.Text = i18n.Current().PopupCopy
 	p.copyBt.Icon = icons.None
-	ctx, cancel := storeCtx()
-	it, err := p.ws.opts.ClipStore.Get(ctx, sel.ID)
-	cancel()
-	if err != nil {
-		p.detailItem = nil
-		p.previewEd.SetText(sel.Preview)
-		p.syncDetailButtons()
-		return
-	}
-	p.detailItem = &it
 	com.Release(&p.detailBmp)
 	p.detailW, p.detailH = 0, 0
 	p.detailOrigW, p.detailOrigH = 0, 0
 	p.detailImgR = gfx.Rect{}
-	switch it.Kind {
-	case cliphist.Text:
+
+	// Immediate zero-latency preview from Summary while full SQLite row loads off-thread.
+	if sel.Kind == cliphist.Text || sel.Kind == cliphist.Files {
 		p.previewEd.SetReadOnly(true)
-		p.previewEd.SetText(lf(it.Text))
-	case cliphist.Files:
-		paths := it.Paths()
-		if len(paths) == 1 && IsImageFilePath(paths[0]) {
-			p.previewEd.SetText("")
-			p.decodeDetailFileImageAsync(it.ID, paths[0])
-		} else {
-			p.previewEd.SetReadOnly(true)
-			p.previewEd.SetText(strings.Join(paths, "\n"))
-		}
-	case cliphist.Image:
+		p.previewEd.SetText(lf(sel.Preview))
+	} else {
 		p.previewEd.SetText("")
-		p.decodeDetailImageAsync(it.ID, it.PNG)
 	}
 	p.syncDetailButtons()
+
+	p.detailSeq++
+	seq := p.detailSeq
+	targetID := sel.ID
+	fallbackPreview := sel.Preview
+	store := p.ws.opts.ClipStore
+
+	go func() {
+		ctx, cancel := storeCtx()
+		it, err := store.Get(ctx, targetID)
+		cancel()
+		host.Post(func() {
+			if p.closed || seq != p.detailSeq || p.editing != 0 || p.detailID != targetID {
+				return
+			}
+			if err != nil {
+				p.detailItem = nil
+				p.previewEd.SetText(fallbackPreview)
+				p.syncDetailButtons()
+				p.ws.invalidate()
+				return
+			}
+			p.detailItem = &it
+			switch it.Kind {
+			case cliphist.Text:
+				p.previewEd.SetReadOnly(true)
+				p.previewEd.SetText(lf(it.Text))
+			case cliphist.Files:
+				paths := it.Paths()
+				if len(paths) == 1 && IsImageFilePath(paths[0]) {
+					p.previewEd.SetText("")
+					p.decodeDetailFileImageAsync(it.ID, paths[0])
+				} else {
+					p.previewEd.SetReadOnly(true)
+					p.previewEd.SetText(strings.Join(paths, "\n"))
+				}
+			case cliphist.Image:
+				p.previewEd.SetText("")
+				p.decodeDetailImageAsync(it.ID, it.PNG)
+			}
+			p.syncDetailButtons()
+			p.ws.invalidate()
+		})
+	}()
 }
 
 func (p *clipPage) syncDetailButtons() {
@@ -741,9 +840,9 @@ func (p *clipPage) rebuildRowHeights() {
 	p.rowTop = p.rowTop[:0]
 	y := float32(6)
 	const rowGap float32 = 4
-	for _, it := range p.items {
+	for i, it := range p.items {
 		p.rowTop = append(p.rowTop, y)
-		y += p.itemHeight(it) + rowGap
+		y += p.itemHeight(i, it) + rowGap
 	}
 	p.rowTop = append(p.rowTop, y+2)
 	if !p.listView.Empty() {
@@ -751,7 +850,7 @@ func (p *clipPage) rebuildRowHeights() {
 	}
 }
 
-func (p *clipPage) itemHeight(it cliphist.Summary) float32 {
+func (p *clipPage) itemHeight(idx int, it cliphist.Summary) float32 {
 	const padY float32 = 10
 	const lineH float32 = 19.5
 	switch it.Kind {
@@ -761,6 +860,9 @@ func (p *clipPage) itemHeight(it cliphist.Summary) float32 {
 	case cliphist.Files:
 		return padY*2 + lineH*2
 	default:
+		if idx >= 0 && idx < len(p.rowMeta) && p.rowMeta[idx].lineCount > 0 {
+			return padY*2 + float32(p.rowMeta[idx].lineCount)*lineH
+		}
 		lines := cliphist.Preview(it.Preview, 2)
 		return padY*2 + float32(max(1, len(lines)))*lineH
 	}
@@ -870,10 +972,7 @@ func (p *clipPage) deleteItem(id int64) {
 		return
 	}
 	p.dropThumb(id)
-	p.reload(0)
-	if len(p.items) > 0 {
-		p.setSel(min(nextSel, len(p.items)-1), false)
-	}
+	p.reloadAt(0, nextSel)
 }
 
 func (p *clipPage) moveItem(id, tabID int64) {
@@ -1081,7 +1180,12 @@ func (p *clipPage) endEdit(save bool) {
 	p.previewEd.Focus(p.ws.win, false, true)
 	p.ws.search.Focus(p.ws.win, true, theme.Current().ReducedMotion)
 	p.detailID = 0
-	p.reload(id)
+	if save {
+		p.reload(id)
+	} else {
+		p.loadSelectedDetail()
+		p.ws.invalidate()
+	}
 }
 
 func (p *clipPage) askName(label, initial string, onOK func(string) error) {
@@ -1965,7 +2069,6 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 		if r.H < 48 {
 			c.DrawText(ts, gfx.Rect{X: metaX, Y: r.Y, W: metaW, H: r.H}, tsSt, pal.Ink3)
 			if it.Pinned {
-				tw, _ := c.Device().MeasureText(ts, tsSt, metaW, r.H)
 				px := r.Right() - 12 - tw - 18
 				icons.Draw(c, icons.PinFilled, gfx.Rect{X: px, Y: r.Y + (r.H-12)*0.5, W: 12, H: 12}, pal.Accent)
 				rightLimit = min(rightLimit, px-8)
@@ -1980,6 +2083,12 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 
 	contentX := r.X + 14
 	contentW := max(1, rightLimit-contentX)
+	var meta clipRowMeta
+	if i >= 0 && i < len(p.rowMeta) {
+		meta = p.rowMeta[i]
+	} else {
+		meta = makeClipRowMeta(it, i18n.Current())
+	}
 
 	switch it.Kind {
 	case cliphist.Image:
@@ -1993,32 +2102,27 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 			icons.Draw(c, icons.Image, dst.Inset((tw-18)*0.5, (tht-18)*0.5), pal.Ink3)
 		}
 		lx := dst.Right() + 12
-		c.DrawText(fmt.Sprintf(i18n.Current().ClipImageMeta, it.Width, it.Height),
+		c.DrawText(meta.imgMeta,
 			gfx.Rect{X: lx, Y: r.Y, W: max(1, rightLimit-lx), H: r.H},
 			gfx.TextStyle{Family: th.FontMono, Size: 12, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
 
 	case cliphist.Files:
-		paths := strings.Split(it.Preview, "\n")
-		first := filepath.Base(paths[0])
-		if it.Count > 1 {
-			first = fmt.Sprintf(i18n.Current().ClipFilesMore, first, it.Count)
-		}
 		icons.Draw(c, icons.File, gfx.Rect{X: contentX, Y: r.Y + 12, W: 16, H: 16}, pal.Accent)
 		tx := contentX + 24
 		tw := max(1, rightLimit-tx)
-		c.DrawText(first, gfx.Rect{X: tx, Y: r.Y + 9, W: tw, H: 19}, gfx.TextStyle{
+		c.DrawText(meta.fileTitle, gfx.Rect{X: tx, Y: r.Y + 9, W: tw, H: 19}, gfx.TextStyle{
 			Family: th.FontSans, Size: 13, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink)
-		c.DrawText(filepath.Dir(paths[0]), gfx.Rect{X: tx, Y: r.Y + 29, W: tw, H: 18}, gfx.TextStyle{
+		c.DrawText(meta.fileDir, gfx.Rect{X: tx, Y: r.Y + 29, W: tw, H: 18}, gfx.TextStyle{
 			Family: th.FontMono, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink2)
 
 	default:
-		lines := cliphist.Preview(it.Preview, 2)
 		lineH := float32(19.5)
-		startY := r.Y + (r.H-float32(max(1, len(lines)))*lineH)*0.5
-		for n, textLine := range lines {
-			c.DrawText(textLine, gfx.Rect{X: contentX, Y: startY + float32(n)*lineH, W: contentW, H: lineH}, gfx.TextStyle{
+		nLines := max(1, meta.lineCount)
+		startY := r.Y + (r.H-float32(nLines)*lineH)*0.5
+		for n := 0; n < meta.lineCount; n++ {
+			c.DrawText(meta.textLines[n], gfx.Rect{X: contentX, Y: startY + float32(n)*lineH, W: contentW, H: lineH}, gfx.TextStyle{
 				Family: th.FontSans, Size: 13, VAlign: gfx.VAlignCenter, Ellipsis: true,
 			}, pal.Ink)
 		}

@@ -10,8 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime/debug"
-
+	
 	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/app"
@@ -123,13 +122,13 @@ func run(forcePortable, background bool, scriptInline, scriptFile string) int {
 	if err != nil {
 		return fatal(tr.FatalDataDir, err)
 	}
-	logFile, err := logging.Open(paths.LogDir, "snipglyph.log")
+	logFile, err := logging.OpenRotating(paths.LogDir, "snipglyph.log")
 	if err != nil {
 		return fatal(tr.FatalLogFile, err)
 	}
 	defer logFile.Close()
-	// A GUI-subsystem binary has no visible stderr; send runtime crashes to the log.
-	_ = debug.SetCrashOutput(logFile, debug.CrashOptions{})
+	// A GUI-subsystem binary has no visible stderr; send runtime crashes to the active rotating log.
+	logFile.BindCrashOutput()
 	slog.SetDefault(slog.New(slog.NewTextHandler(logFile, nil)))
 	slog.Info("starting", "version", version, "pid", os.Getpid(),
 		"portable", paths.Portable, "config_dir", paths.ConfigDir, "data_dir", paths.DataDir)

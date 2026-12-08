@@ -365,6 +365,12 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		doc.Watermark = &cp
 	}
 
+	initMode := opts.Mode
+	initQR := opts.QRAutoDetect
+	if opts.SelectOnly {
+		initMode = ModeRect
+		initQR = false
+	}
 	s := &interactiveSession{
 		opts:           opts,
 		f:              f,
@@ -373,13 +379,13 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		uia:            uia,
 		vs:             vs,
 		th:             theme.Current(),
-		mode:           opts.Mode,
+		mode:           initMode,
 		detectMode:     det,
 		showHUD:        true,
 		showHints:      false,
 		showCursor:     opts.ShowCursor,
 		showGrid:       opts.ShowRuleOfThirds,
-		qrEnabled:      opts.QRAutoDetect,
+		qrEnabled:      initQR,
 		cornerRadius:   opts.Effects.CornerRadius,
 		effect:         opts.Effects.Effect,
 		effectInt:      opts.Effects.EffectIntensity,
@@ -506,6 +512,9 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 	}
 
 	if s.canceled {
+		if err := ctx.Err(); err != nil {
+			return SessionResult{}, err
+		}
 		return SessionResult{}, ErrCanceled
 	}
 	if s.outAction == ActionColorCopy || s.outAction == ActionCoordsCopy || s.outAction == ActionQRCopy {
@@ -523,6 +532,18 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		return SessionResult{}, ErrCanceled
 	}
 	screenBounds := sel.Add(vs.Left, vs.Top)
+	if opts.SelectOnly {
+		rawBGRA := s.f.crop(sel)
+		for i := 3; i < len(rawBGRA); i += 4 {
+			rawBGRA[i] = 0xFF
+		}
+		return SessionResult{
+			Action: s.outAction,
+			Bounds: screenBounds,
+			Pix:    rawBGRA,
+			Mode:   ModeRect,
+		}, nil
+	}
 
 	GlobalHistory.PushRect(screenBounds)
 
@@ -1272,6 +1293,9 @@ func (s *interactiveSession) onLButtonUp(x, y int) {
 	// Transition from PreSelect -> Adjusting!
 	// If drag produced only a tiny HiDPI micro-jitter speck (< 8*scale px), restore auto-snapped target!
 	minBox := max(8, int(8*s.scale))
+	if s.opts.SelectOnly {
+		minBox = 1
+	}
 	if s.dragging && (s.sel.Dx() < minBox && s.sel.Dy() < minBox) {
 		if len(s.chain) > 0 && s.level >= 0 && s.level < len(s.chain) {
 			s.setSel(s.chain[s.level], false)
@@ -1279,6 +1303,10 @@ func (s *interactiveSession) onLButtonUp(x, y int) {
 	}
 	s.dragging = false
 	if !s.sel.Empty() {
+		if s.opts.SelectOnly {
+			s.finishWith(ActionNone)
+			return
+		}
 		s.stage = stageAdjusting
 		if s.sel.Dy() > 0 {
 			s.aspectVal = float64(s.sel.Dx()) / float64(s.sel.Dy())

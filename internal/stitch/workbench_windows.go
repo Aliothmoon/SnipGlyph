@@ -73,6 +73,7 @@ type WorkbenchView struct {
 	itemBmps     map[int64]*com.ID2D1Bitmap1
 	itemBmpEpoch uint64
 	baseCache    *image.NRGBA
+	annotCompBuf *image.NRGBA
 	baseDirty    bool
 	annotDirty   bool
 	previewDirty bool
@@ -2327,11 +2328,13 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 					if v.previewEpoch != curEpoch {
 						com.Release(&v.previewBmp)
 					}
-					comp := annotate.Composite(v.baseCache, v.annotDoc, annotate.RenderOptions{
+					v.annotCompBuf = annotate.CompositeInto(v.annotCompBuf, v.baseCache, v.annotDoc, annotate.RenderOptions{
 						IncludeWatermark: true,
 						Now:              now,
 					})
-					_ = surf.UpdateBitmapFromNRGBA(&v.previewBmp, comp.Bounds().Dx(), comp.Bounds().Dy(), comp.Stride, comp.Pix)
+					if v.annotCompBuf != nil {
+						_ = surf.UpdateBitmapFromNRGBA(&v.previewBmp, v.annotCompBuf.Bounds().Dx(), v.annotCompBuf.Bounds().Dy(), v.annotCompBuf.Stride, v.annotCompBuf.Pix)
+					}
 					v.previewEpoch = curEpoch
 					v.annotDirty = false
 				}

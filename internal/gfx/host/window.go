@@ -473,7 +473,8 @@ func (w *Window) CaptureGPU() (*image.RGBA, error) {
 }
 
 // RenderNow synchronously renders one frame immediately (useful before Show so
-// the very first visible pixel is already painted with zero flash).
+// the very first visible pixel is already painted with zero flash) and validates
+// the HWND client rect so Windows does not post a redundant follow-up WM_PAINT.
 func (w *Window) RenderNow() {
 	if w.closed || w.surf == nil {
 		return
@@ -482,6 +483,9 @@ func (w *Window) RenderNow() {
 	if lost {
 		recoverDeviceLost()
 		w.renderFrame(time.Now())
+	}
+	if w.hwnd != 0 {
+		procValidateRect.Call(w.hwnd, 0)
 	}
 	if keep {
 		requestAnyFrame()

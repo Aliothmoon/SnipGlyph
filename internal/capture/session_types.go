@@ -65,6 +65,7 @@ const (
 
 // SessionOptions configures a two-phase interactive capture session.
 type SessionOptions struct {
+	SelectOnly        bool // Immediate region-pick mode used by capture.Select (OCR / Translate / LongShot / Record)
 	Mode              CaptureMode
 	DetectMode        DetectMode
 	ElementMargin     int // -50..999 px

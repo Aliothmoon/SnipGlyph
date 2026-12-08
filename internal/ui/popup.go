@@ -63,6 +63,8 @@ type Popup struct {
 	resultErr     bool
 	directionText string
 	hintText      string
+	heightArmed   bool
+	heightPending float32
 	closing       bool
 	disposed      bool
 
@@ -623,10 +625,19 @@ func (p *Popup) render(c *gfx.Canvas, now time.Time) bool {
 	tr := i18n.Current()
 	keep := false
 
-	// Smooth animated window height glide
+	// Smooth animated window height glide (deferred outside Direct2D BeginDraw via host.Post)
 	if hVal, ha := p.heightAnim.Sample(now); ha {
 		keep = true
-		p.applyWindowHeight(hVal)
+		p.heightPending = hVal
+		if !p.heightArmed {
+			p.heightArmed = true
+			host.Post(func() {
+				p.heightArmed = false
+				if !p.disposed && !p.closing && p.win != nil && !p.win.Closed() {
+					p.applyWindowHeight(p.heightPending)
+				}
+			})
+		}
 	}
 
 	bounds := c.Bounds()

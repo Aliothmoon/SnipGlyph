@@ -22,6 +22,7 @@ type Canvas struct {
 	hDIP        float32
 	dpi         float32
 	clipGeos    []*com.ID2D1RoundedRectangleGeometry
+	clipOwned   []bool
 	xform       []com.D2D1_MATRIX_3X2_F
 }
 
@@ -287,10 +288,33 @@ func (c *Canvas) PopClip() {
 }
 
 func (c *Canvas) PushRoundedClip(r Rect, radius float32) {
-	fac := c.D2DFactory()
-	if fac == nil || c.surf == nil {
+	if c.surf == nil {
 		c.PushClip(r)
 		c.clipGeos = append(c.clipGeos, nil)
+		c.clipOwned = append(c.clipOwned, false)
+		return
+	}
+	if c.dev != nil {
+		if geo, err := c.dev.CachedRoundedGeometry(r.W, r.H, radius); err == nil && geo != nil {
+			c.clipGeos = append(c.clipGeos, geo)
+			c.clipOwned = append(c.clipOwned, false)
+			params := com.D2D1_LAYER_PARAMETERS1{
+				ContentBounds:     r.D2D(),
+				GeometricMask:     &geo.ID2D1Geometry,
+				MaskAntialiasMode: com.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+				MaskTransform:     com.MatrixTranslation(r.X, r.Y),
+				Opacity:           1.0,
+				LayerOptions:      com.D2D1_LAYER_OPTIONS1_NONE,
+			}
+			c.dc.PushLayer1(&params)
+			return
+		}
+	}
+	fac := c.D2DFactory()
+	if fac == nil {
+		c.PushClip(r)
+		c.clipGeos = append(c.clipGeos, nil)
+		c.clipOwned = append(c.clipOwned, false)
 		return
 	}
 	rr := r.Rounded(radius)
@@ -298,9 +322,11 @@ func (c *Canvas) PushRoundedClip(r Rect, radius float32) {
 	if err != nil {
 		c.PushClip(r)
 		c.clipGeos = append(c.clipGeos, nil)
+		c.clipOwned = append(c.clipOwned, false)
 		return
 	}
 	c.clipGeos = append(c.clipGeos, geo)
+	c.clipOwned = append(c.clipOwned, true)
 	params := com.D2D1_LAYER_PARAMETERS1{
 		ContentBounds:     r.D2D(),
 		GeometricMask:     &geo.ID2D1Geometry,
@@ -319,12 +345,19 @@ func (c *Canvas) PopRoundedClip() {
 	}
 	geo := c.clipGeos[n-1]
 	c.clipGeos = c.clipGeos[:n-1]
+	owned := false
+	if len(c.clipOwned) >= n {
+		owned = c.clipOwned[n-1]
+		c.clipOwned = c.clipOwned[:n-1]
+	}
 	if geo == nil {
 		c.PopClip()
 		return
 	}
 	c.dc.PopLayer()
-	com.Release(&geo)
+	if owned {
+		com.Release(&geo)
+	}
 }
 
 func (c *Canvas) PushOpacity(bounds Rect, opacity float32) {

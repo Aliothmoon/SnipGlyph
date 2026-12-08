@@ -25,6 +25,12 @@ type cachedTextLayout struct {
 	h  float32
 }
 
+type roundedGeoKey struct {
+	wHalf   int32
+	hHalf   int32
+	radHalf int32
+}
+
 // TextAlign controls horizontal text alignment.
 type TextAlign uint8
 
@@ -79,9 +85,10 @@ type Device struct {
 	epoch      atomic.Uint64
 	formats    map[TextStyle]*com.IDWriteTextFormat
 	ellipsis   map[TextStyle]*com.IDWriteInlineObject
-	curLayouts map[layoutCacheKey]cachedTextLayout
-	oldLayouts map[layoutCacheKey]cachedTextLayout
-	preferWARP bool
+	curLayouts  map[layoutCacheKey]cachedTextLayout
+	oldLayouts  map[layoutCacheKey]cachedTextLayout
+	roundedGeos map[roundedGeoKey]*com.ID2D1RoundedRectangleGeometry
+	preferWARP  bool
 }
 
 // NewDevice initializes the shared GPU/DirectWrite pipeline.
@@ -89,8 +96,9 @@ func NewDevice(preferWARP bool) (*Device, error) {
 	d := &Device{
 		formats:    make(map[TextStyle]*com.IDWriteTextFormat),
 		ellipsis:   make(map[TextStyle]*com.IDWriteInlineObject),
-		curLayouts: make(map[layoutCacheKey]cachedTextLayout, 256),
-		oldLayouts: make(map[layoutCacheKey]cachedTextLayout),
+		curLayouts:  make(map[layoutCacheKey]cachedTextLayout, 256),
+		oldLayouts:  make(map[layoutCacheKey]cachedTextLayout),
+		roundedGeos: make(map[roundedGeoKey]*com.ID2D1RoundedRectangleGeometry, 64),
 		preferWARP: preferWARP,
 	}
 	if err := d.init(); err != nil {
@@ -344,6 +352,10 @@ func (d *Device) storeCachedLayout(key layoutCacheKey, ent cachedTextLayout) {
 }
 
 func (d *Device) releaseAll() {
+	for k, v := range d.roundedGeos {
+		com.Release(&v)
+		delete(d.roundedGeos, k)
+	}
 	for k, v := range d.curLayouts {
 		com.Release(&v.tl)
 		delete(d.curLayouts, k)
@@ -375,3 +387,39 @@ func (d *Device) releaseAll() {
 }
 
 func (d *Device) Close() { d.releaseAll() }
+
+// CachedRoundedGeometry returns a Device-cached origin-normalized (0,0,w,h)
+// rounded-rectangle geometry (caller MUST NOT Release it; translate via MaskTransform).
+func (d *Device) CachedRoundedGeometry(w, h, radius float32) (*com.ID2D1RoundedRectangleGeometry, error) {
+	if d == nil || d.D2DFactory == nil {
+		return nil, fmt.Errorf("d2d factory unavailable")
+	}
+	key := roundedGeoKey{
+		wHalf:   quantHalfDIP(w),
+		hHalf:   quantHalfDIP(h),
+		radHalf: quantHalfDIP(radius),
+	}
+	if d.roundedGeos == nil {
+		d.roundedGeos = make(map[roundedGeoKey]*com.ID2D1RoundedRectangleGeometry, 64)
+	}
+	if geo, ok := d.roundedGeos[key]; ok && geo != nil {
+		return geo, nil
+	}
+	const maxGeoCache = 256
+	if len(d.roundedGeos) >= maxGeoCache {
+		for k, old := range d.roundedGeos {
+			com.Release(&old)
+			delete(d.roundedGeos, k)
+		}
+	}
+	qw := max(0.5, float32(key.wHalf)*0.5)
+	qh := max(0.5, float32(key.hHalf)*0.5)
+	qr := float32(key.radHalf) * 0.5
+	rr := (Rect{W: qw, H: qh}).Rounded(qr)
+	geo, err := d.D2DFactory.CreateRoundedRectangleGeometry(&rr)
+	if err != nil {
+		return nil, err
+	}
+	d.roundedGeos[key] = geo
+	return geo, nil
+}

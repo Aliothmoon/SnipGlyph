@@ -96,8 +96,12 @@ type Editor struct {
 	clickCount  int
 
 	// Cached DirectWrite layout.
+	contentVer  uint64
 	layout      *com.IDWriteTextLayout
-	layoutKey   string
+	layoutVer   uint64
+	layoutMask  bool
+	layoutLo    int
+	layoutHi    int
 	layoutW     float32
 	layoutSize  float32
 	layoutFam   string
@@ -215,8 +219,8 @@ func (e *Editor) Focus(win *host.Window, on bool, reducedMotion bool) {
 func (e *Editor) resetBlink() { e.blinkBase = time.Now() }
 
 func (e *Editor) invalidateLayout() {
+	e.contentVer++
 	com.Release(&e.layout)
-	e.layoutKey = ""
 }
 
 func (e *Editor) textViewport() gfx.Rect {
@@ -294,20 +298,26 @@ func (e *Editor) ensureLayout(dev *gfx.Device, th *theme.Theme) *com.IDWriteText
 	if !e.cfg.Multiline {
 		maxW = 100000 // single line extends horizontally
 	}
-	disp, compStart, compLen := e.displayRunes()
-	key := string(disp)
+	mask := e.cfg.Password && !e.revealPwd
+	lo, hi := e.selRange()
+	fam := e.fontFamily(th)
+	epoch := dev.Epoch()
+
 	if e.layout != nil &&
-		e.layoutKey == key &&
+		e.layoutVer == e.contentVer &&
+		e.layoutMask == mask &&
+		(len(e.imeComp) == 0 || (e.layoutLo == lo && e.layoutHi == hi)) &&
 		math.Abs(float64(e.layoutW-maxW)) < 0.5 &&
 		e.layoutSize == e.cfg.FontSize &&
-		e.layoutFam == e.fontFamily(th) &&
-		e.layoutEpoch == dev.Epoch() {
+		e.layoutFam == fam &&
+		e.layoutEpoch == epoch {
 		return e.layout
 	}
 	com.Release(&e.layout)
 
+	disp, compStart, compLen := e.displayRunes()
 	style := gfx.TextStyle{
-		Family:      e.fontFamily(th),
+		Family:      fam,
 		Size:        e.cfg.FontSize,
 		Weight:      com.DWRITE_FONT_WEIGHT_REGULAR,
 		Wrap:        e.cfg.Multiline,
@@ -332,11 +342,14 @@ func (e *Editor) ensureLayout(dev *gfx.Device, th *theme.Theme) *com.IDWriteText
 		e.lineH = e.cfg.FontSize * theme.LineHeight
 	}
 	e.layout = tl
-	e.layoutKey = key
+	e.layoutVer = e.contentVer
+	e.layoutMask = mask
+	e.layoutLo = lo
+	e.layoutHi = hi
 	e.layoutW = maxW
 	e.layoutSize = e.cfg.FontSize
-	e.layoutFam = e.fontFamily(th)
-	e.layoutEpoch = dev.Epoch()
+	e.layoutFam = fam
+	e.layoutEpoch = epoch
 	if e.cfg.Multiline {
 		e.scroller.SetBounds(e.contentH, vp.H)
 	}

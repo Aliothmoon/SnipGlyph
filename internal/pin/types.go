@@ -137,8 +137,13 @@ func AutoClassifyClipboard(plainText, htmlText string, img *image.NRGBA, files [
 }
 
 // ApplyImageTransform applies `1..8/0` image processing transforms cleanly.
+// IsIdentity reports whether tr leaves pixels and orientation unchanged.
+func (tr TransformState) IsIdentity() bool {
+	return ((tr.Rot90%4)+4)%4 == 0 && !tr.FlipH && !tr.FlipV && !tr.Grayscale && !tr.Invert && tr.Brightness == 0
+}
+
 func ApplyImageTransform(src *image.NRGBA, tr TransformState) *image.NRGBA {
-	if src == nil || src.Bounds().Empty() {
+	if src == nil || src.Bounds().Empty() || tr.IsIdentity() {
 		return src
 	}
 	sw, sh := src.Bounds().Dx(), src.Bounds().Dy()

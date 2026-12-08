@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 
 func waitOverlay(t *testing.T) win.HWND {
 	t.Helper()
-	cls, _ := windows.UTF16PtrFromString("SnipGlyphCapture")
+	cls, _ := windows.UTF16PtrFromString("SnipGlyphInteractiveCapture")
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		h, _, _ := procFindWindow.Call(uintptr(unsafePointer(cls)), 0)

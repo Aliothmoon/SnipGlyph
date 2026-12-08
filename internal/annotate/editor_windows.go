@@ -301,6 +301,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	btnSave := widget.Button{Kind: widget.ButtonStandard, Icon: icons.Save, Text: "保存"}
 	btnCopy := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Copy, Text: "复制"}
 
+	var compBuf *image.NRGBA
 	renderFinal := func(includeWM bool) *image.NRGBA {
 		return Composite(opts.Base, doc, RenderOptions{IncludeWatermark: includeWM, Now: time.Now()})
 	}
@@ -1111,8 +1112,10 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 			c.StrokeRoundedRect(stage, 8, pal.Stroke, 1)
 
 			if bmpDirty && win.Surface() != nil {
-				comp := renderFinal(true)
-				_ = win.Surface().UpdateBitmapFromNRGBA(&bmp, comp.Bounds().Dx(), comp.Bounds().Dy(), comp.Stride, comp.Pix)
+				compBuf = CompositeInto(compBuf, opts.Base, doc, RenderOptions{IncludeWatermark: true, Now: now})
+				if compBuf != nil {
+					_ = win.Surface().UpdateBitmapFromNRGBA(&bmp, compBuf.Bounds().Dx(), compBuf.Bounds().Dy(), compBuf.Stride, compBuf.Pix)
+				}
 				bmpDirty = false
 			}
 			if bmp != nil {
