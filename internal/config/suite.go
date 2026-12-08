@@ -156,7 +156,7 @@ func DefaultSuiteConfig() SuiteConfig {
 			MouseBindings:        DefaultPinMouseBindings(),
 		},
 		Save: SaveSettings{
-			NameTemplate:  "SnipGlyph_$time$",
+			NameTemplate:  "SnipGlyph_$yyyy-MM-dd_HH-mm-ss$",
 			DefaultFormat: "png",
 			Quality:       92,
 			WriteEXIF:     true,

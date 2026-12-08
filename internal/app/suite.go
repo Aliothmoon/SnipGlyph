@@ -752,10 +752,13 @@ func (a *App) quickSaveStitcher(img *image.NRGBA, st *longshot.Stitcher) string 
 	}
 	w, h := st.Dimensions()
 	name := save.ExpandTemplate(a.cfg.Suite.Save.NameTemplate, save.Meta{Now: time.Now(), Width: w, Height: h}, false)
-	p := filepath.Join(dir, name+".png")
-	if err := st.SaveToFile(p, a.cfg.Suite.Save.Quality); err == nil {
-		toast.Show("已快存长截图: "+filepath.Base(p), image.Rectangle{})
-		return p
+	if ext := strings.ToLower(filepath.Ext(name)); ext != ".png" && ext != ".jpg" && ext != ".jpeg" {
+		name += ".png"
+	}
+	p := filepath.Join(dir, name)
+	if saved, err := st.SaveToFileUnique(p, a.cfg.Suite.Save.Quality); err == nil {
+		toast.Show("已快存长截图: "+filepath.Base(saved), image.Rectangle{})
+		return saved
 	}
 	return ""
 }

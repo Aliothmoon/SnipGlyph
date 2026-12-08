@@ -238,20 +238,55 @@ func (s *LiveSession) recordLoop() {
 		}
 	}
 
+	now := time.Now()
+	var (
+		sysTrack *WASAPITrack
+		micTrack *WASAPITrack
+		inpTrack *InputRecorder
+	)
 	s.mu.Lock()
-	s.startedAt = time.Now()
-	if s.cfg.RecordSystemAudio && s.cfg.Mode == ModeNormal {
-		s.sysAudio = StartWASAPITrack(s.archive.SystemAudioPath(), true)
-		s.archive.Manifest.HasSysAudio = true
-	}
-	if s.cfg.RecordMic && s.cfg.Mode == ModeNormal {
-		s.micAudio = StartWASAPITrack(s.archive.MicAudioPath(), false)
-		s.archive.Manifest.HasMicAudio = true
-	}
-	if s.cfg.RecordInputEvents && s.cfg.Mode == ModeNormal {
-		s.inputRec = StartInputRecorder(s.rect)
-	}
+	arch0 := s.archive
+	cfg0 := s.cfg
+	rect0 := s.rect
 	fps := max(5, s.cfg.FPS)
+	s.mu.Unlock()
+
+	if cfg0.Mode == ModeNormal && arch0 != nil {
+		if cfg0.RecordSystemAudio {
+			sysTrack = StartWASAPITrack(arch0.SystemAudioPath(), true)
+			arch0.mu.Lock()
+			arch0.Manifest.HasSysAudio = true
+			arch0.mu.Unlock()
+		}
+		if cfg0.RecordMic {
+			micTrack = StartWASAPITrack(arch0.MicAudioPath(), false)
+			arch0.mu.Lock()
+			arch0.Manifest.HasMicAudio = true
+			arch0.mu.Unlock()
+		}
+		if cfg0.RecordInputEvents {
+			inpTrack = StartInputRecorderAt(rect0, now)
+		}
+	}
+
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		if sysTrack != nil {
+			_ = sysTrack.Stop()
+		}
+		if micTrack != nil {
+			_ = micTrack.Stop()
+		}
+		if inpTrack != nil {
+			_ = inpTrack.Stop()
+		}
+		return
+	}
+	s.startedAt = now
+	s.sysAudio = sysTrack
+	s.micAudio = micTrack
+	s.inputRec = inpTrack
 	s.mu.Unlock()
 
 	host.Post(func() {
@@ -268,11 +303,12 @@ func (s *LiveSession) recordLoop() {
 
 	// Decouple screen BitBlt capture from zlib compression / disk I/O via a 4-buffer reusable ring.
 	type capturedFrame struct {
-		arch         *SessionArchive
-		tsMs         int64
-		img          *image.NRGBA
-		saveManifest bool
-		retired      []*SessionArchive
+		arch       *SessionArchive
+		tsMs       int64
+		img        *image.NRGBA
+		flushIndex bool
+		checkpoint bool
+		retired    []*SessionArchive
 	}
 	const poolSize = 4
 	rw, rh := s.rect.Right-s.rect.Left, s.rect.Bottom-s.rect.Top
@@ -288,8 +324,11 @@ func (s *LiveSession) recordLoop() {
 		for item := range workCh {
 			if item.arch != nil && item.img != nil {
 				_ = item.arch.AppendFrame(item.tsMs, item.img)
-				if item.saveManifest {
-					_ = item.arch.SaveManifest()
+				if item.flushIndex {
+					_ = item.arch.FlushIndex()
+				}
+				if item.checkpoint {
+					_ = item.arch.SaveCheckpoint()
 				}
 			}
 			if item.img != nil {
@@ -374,11 +413,12 @@ func (s *LiveSession) recordLoop() {
 
 			manifestTick++
 			workCh <- capturedFrame{
-				arch:         arch,
-				tsMs:         tsMs,
-				img:          img,
-				saveManifest: manifestTick%fps == 0,
-				retired:      retired,
+				arch:       arch,
+				tsMs:       tsMs,
+				img:        img,
+				flushIndex: manifestTick%fps == 0,
+				checkpoint: manifestTick%(fps*30) == 0,
+				retired:    retired,
 			}
 		}
 	}
@@ -416,12 +456,19 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 	if micA != nil {
 		_ = micA.Stop()
 	}
-	if inpR != nil {
-		arch.Events = inpR.Stop()
+	if inpR != nil && arch != nil {
+		evs := inpR.Stop()
+		arch.mu.Lock()
+		arch.Events = evs
+		arch.mu.Unlock()
 	}
-	arch.Manifest.Completed = !cancel
-	_ = arch.SaveManifest()
-	_ = arch.Close()
+	if arch != nil {
+		if !cancel {
+			arch.SetRecordingEnded(true)
+			_ = arch.SaveManifest()
+		}
+		_ = arch.Close()
+	}
 
 	host.Do(func() {
 		widget.HidePopupTooltip()
@@ -433,7 +480,11 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 		}
 	})
 
-	if cancel || len(arch.Manifest.Frames) == 0 {
+	if arch == nil {
+		return
+	}
+	_, frameCount := arch.Stats()
+	if cancel || frameCount == 0 {
 		_ = arch.Cleanup()
 		return
 	}
@@ -451,26 +502,9 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 				}
 			})
 		}
-		if outPath != "" {
-			ed := DefaultEditParams(arch.Manifest.DurationMs)
-			ed.Quality = s.cfg.Quality
-			ed.UseHardwareAccel = s.cfg.UseHardwareAccel
-			ed.Overlay.ShowCursor = false
-			ed.Overlay.ShowKeys = false
-			go func() {
-				err := Export(arch, ed, outPath, FormatMP4, nil)
-				_ = arch.Cleanup()
-				if s.cb.OnToast != nil {
-					if err != nil {
-						s.cb.OnToast("快速录屏保存失败: " + err.Error())
-					} else {
-						s.cb.OnToast("已保存快速录屏: " + filepath.Base(outPath))
-					}
-				}
-			}()
-		} else {
-			_ = arch.Cleanup()
-		}
+		go func() {
+			_ = runQuickMP4Export(arch, s.cfg, s.cb, outPath, nil, nil)
+		}()
 		return
 	}
 
@@ -480,27 +514,157 @@ func (s *LiveSession) stopAndFinish(cancel bool) {
 	})
 }
 
+func runQuickMP4Export(
+	arch *SessionArchive,
+	cfg Config,
+	cb Callbacks,
+	outPath string,
+	exportFn func(*SessionArchive, EditParams, string) error,
+	openFallback func(*SessionArchive, Config, Callbacks),
+) error {
+	if openFallback == nil {
+		openFallback = func(a *SessionArchive, c Config, callbacks Callbacks) {
+			host.Post(func() {
+				_, _ = OpenPlaybackEditor(a, c, callbacks)
+			})
+		}
+	}
+	if outPath == "" {
+		// User cancelled the save dialog: preserve source frames and fall back to PlaybackEditor
+		// so they can choose another path/format or close to discard.
+		openFallback(arch, cfg, cb)
+		return nil
+	}
+	durMs, _ := arch.Stats()
+	ed := DefaultEditParams(durMs)
+	ed.Quality = cfg.Quality
+	ed.UseHardwareAccel = cfg.UseHardwareAccel
+	ed.Overlay.ShowCursor = false
+	ed.Overlay.ShowKeys = false
+
+	if exportFn == nil {
+		exportFn = func(a *SessionArchive, params EditParams, dst string) error {
+			return Export(a, params, dst, FormatMP4, nil)
+		}
+	}
+	err := exportFn(arch, ed, outPath)
+	if err != nil {
+		if cb.OnToast != nil {
+			cb.OnToast("快速录屏保存失败，已保留源帧可重新导出: " + err.Error())
+		}
+		openFallback(arch, cfg, cb)
+		return err
+	}
+	_ = arch.MarkCompleted()
+	_ = arch.Cleanup()
+	if cb.OnToast != nil {
+		cb.OnToast("已保存快速录屏: " + filepath.Base(outPath))
+	}
+	return nil
+}
+
 func (s *LiveSession) restartRecording() {
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
 		return
 	}
+	if s.countdownRem > 0 {
+		s.countdownRem = max(0, s.cfg.DelaySec)
+		s.mu.Unlock()
+		if s.hudWin != nil {
+			s.hudWin.Invalidate()
+		}
+		if s.maskWin != nil {
+			s.maskWin.Invalidate()
+		}
+		return
+	}
 	rw, rh := s.rect.Right-s.rect.Left, s.rect.Bottom-s.rect.Top
-	old := s.archive
-	if next, err := CreateArchive(s.cfg.RecoveryRootDir, rw, rh, s.cfg.FPS); err == nil {
-		s.archive = next
-		s.startedAt = time.Now()
-		s.pausedAccum = 0
-		s.paused = false
-		if old != nil {
-			// Hand old archive to the writer goroutine (or stopAndFinish) so Cleanup never races with an in-flight AppendFrame.
-			s.retireOld = append(s.retireOld, old)
+	cfg := s.cfg
+	rect := s.rect
+	oldSys := s.sysAudio
+	oldMic := s.micAudio
+	oldInp := s.inputRec
+	s.sysAudio = nil
+	s.micAudio = nil
+	s.inputRec = nil
+	s.mu.Unlock()
+
+	// Stop old audio & input recorders first so PCM file handles in old.Dir close before Cleanup()
+	// and the package-level input hook is cleanly released before installing the new one.
+	if oldSys != nil {
+		_ = oldSys.Stop()
+	}
+	if oldMic != nil {
+		_ = oldMic.Stop()
+	}
+	if oldInp != nil {
+		_ = oldInp.Stop()
+	}
+
+	next, err := CreateArchive(cfg.RecoveryRootDir, rw, rh, cfg.FPS)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	var (
+		newSys *WASAPITrack
+		newMic *WASAPITrack
+		newInp *InputRecorder
+	)
+	if cfg.Mode == ModeNormal {
+		if cfg.RecordSystemAudio {
+			newSys = StartWASAPITrack(next.SystemAudioPath(), true)
+			next.mu.Lock()
+			next.Manifest.HasSysAudio = true
+			next.mu.Unlock()
+		}
+		if cfg.RecordMic {
+			newMic = StartWASAPITrack(next.MicAudioPath(), false)
+			next.mu.Lock()
+			next.Manifest.HasMicAudio = true
+			next.mu.Unlock()
+		}
+		if cfg.RecordInputEvents {
+			newInp = StartInputRecorderAt(rect, now)
 		}
 	}
+
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		if newSys != nil {
+			_ = newSys.Stop()
+		}
+		if newMic != nil {
+			_ = newMic.Stop()
+		}
+		if newInp != nil {
+			_ = newInp.Stop()
+		}
+		_ = next.Cleanup()
+		return
+	}
+	old := s.archive
+	s.archive = next
+	s.sysAudio = newSys
+	s.micAudio = newMic
+	s.inputRec = newInp
+	s.startedAt = now
+	s.pausedAccum = 0
+	s.paused = false
+	if old != nil {
+		// Hand old archive to the writer goroutine (or stopAndFinish) so Cleanup never races with an in-flight AppendFrame.
+		s.retireOld = append(s.retireOld, old)
+	}
 	s.mu.Unlock()
+
 	if s.hudWin != nil {
 		s.hudWin.Invalidate()
+	}
+	if s.maskWin != nil {
+		s.maskWin.Invalidate()
 	}
 }
 
@@ -626,9 +790,13 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 	s.mu.Lock()
 	rem := s.countdownRem
 	paused := s.paused
-	durMs := s.archive.Manifest.DurationMs
-	nFrames := len(s.archive.Manifest.Frames)
+	arch := s.archive
 	s.mu.Unlock()
+	var durMs int64
+	var nFrames int
+	if arch != nil {
+		durMs, nFrames = arch.Stats()
+	}
 
 	s.hits = s.hits[:0]
 	gripR := gfx.Rect{X: 6, Y: 6, W: 16, H: h - 12}
@@ -804,6 +972,7 @@ func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*Playba
 				pe.archive.UnpinReader()
 			}
 			if doCleanup && pe.archive != nil {
+				_ = pe.archive.MarkCompleted()
 				_ = pe.archive.Cleanup()
 			}
 		},
@@ -1210,7 +1379,8 @@ func (pe *PlaybackEditor) triggerExport(fmtKind ExportFormat, pinDynamic bool) {
 		}
 		pe.mu.Unlock()
 
-		if doCleanup && pe.archive != nil {
+		if doCleanup && err == nil && pe.archive != nil {
+			_ = pe.archive.MarkCompleted()
 			_ = pe.archive.Cleanup()
 			return
 		}

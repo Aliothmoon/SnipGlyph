@@ -1,6 +1,7 @@
 package save
 
 import (
+	"encoding/json"
 	"fmt"
 	"image"
 	"os"
@@ -108,6 +109,7 @@ func (a *AutoSaver) MaybeSave(sessionID string, trig Trigger, img *image.NRGBA, 
 	if err != nil {
 		return "", err
 	}
+	_ = recordAutoSavedFile(finalPath, meta.Now)
 
 	if sessionID != "" {
 		a.mu.Lock()
@@ -131,30 +133,107 @@ func (a *AutoSaver) MaybeSave(sessionID string, trig Trigger, img *image.NRGBA, 
 }
 
 // CleanupOlderFiles removes files in dir (non-recursively) matching ext whose mtime is older than days.
+const autoSaveManifestName = ".snipglyph_autosave_manifest.json"
+
+var autoSaveManifestMu sync.Mutex
+
+type autoSaveManifest struct {
+	Files map[string]int64 `json:"files"`
+}
+
+func loadAutoSaveManifestLocked(dir string) (autoSaveManifest, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, autoSaveManifestName))
+	if err != nil {
+		return autoSaveManifest{}, err
+	}
+	var man autoSaveManifest
+	if err := json.Unmarshal(raw, &man); err != nil {
+		return autoSaveManifest{}, err
+	}
+	return man, nil
+}
+
+func writeAutoSaveManifestLocked(dir string, man autoSaveManifest) error {
+	raw, err := json.Marshal(man)
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, autoSaveManifestName)
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+func recordAutoSavedFile(finalPath string, savedAt time.Time) error {
+	dir := filepath.Dir(finalPath)
+	base := filepath.Base(finalPath)
+	if dir == "" || base == "" || base == "." || base == autoSaveManifestName {
+		return nil
+	}
+	if savedAt.IsZero() {
+		savedAt = time.Now()
+	}
+	autoSaveManifestMu.Lock()
+	defer autoSaveManifestMu.Unlock()
+
+	man, err := loadAutoSaveManifestLocked(dir)
+	if err != nil || man.Files == nil {
+		man.Files = make(map[string]int64)
+	}
+	man.Files[base] = savedAt.Unix()
+	return writeAutoSaveManifestLocked(dir, man)
+}
+
+// CleanupOlderFiles removes only files previously auto-saved by SnipGlyph in dir
+// (tracked in .snipglyph_autosave_manifest.json) matching ext whose mtime is older than days.
+// User files placed in the same folder are never touched.
 func CleanupOlderFiles(dir, ext string, days int, now time.Time) error {
 	if days <= 0 || dir == "" || ext == "" {
 		return nil
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	autoSaveManifestMu.Lock()
+	defer autoSaveManifestMu.Unlock()
+
+	man, err := loadAutoSaveManifestLocked(dir)
+	if err != nil || len(man.Files) == 0 {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		return err
 	}
 	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
 	wantExt := strings.ToLower(ext)
-	for _, e := range entries {
-		if e.IsDir() {
+	dirty := false
+	for name := range man.Files {
+		if name == "" || filepath.Base(name) != name || name == autoSaveManifestName {
+			delete(man.Files, name)
+			dirty = true
 			continue
 		}
-		if strings.ToLower(filepath.Ext(e.Name())) != wantExt {
+		full := filepath.Join(dir, name)
+		info, err := os.Stat(full)
+		if os.IsNotExist(err) {
+			delete(man.Files, name)
+			dirty = true
 			continue
 		}
-		info, err := e.Info()
-		if err != nil {
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if strings.ToLower(filepath.Ext(name)) != wantExt {
 			continue
 		}
 		if info.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+			if rmErr := os.Remove(full); rmErr == nil || os.IsNotExist(rmErr) {
+				delete(man.Files, name)
+				dirty = true
+			}
 		}
+	}
+	if dirty {
+		return writeAutoSaveManifestLocked(dir, man)
 	}
 	return nil
 }

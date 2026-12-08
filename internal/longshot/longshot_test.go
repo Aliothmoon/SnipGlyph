@@ -236,3 +236,63 @@ func TestUltraLongStreamingExport(t *testing.T) {
 		t.Fatalf("expected valid thumbnail and green tracker in ultra-long mode")
 	}
 }
+
+func TestSaveToFileUniqueNeverOverwritesExistingShot(t *testing.T) {
+	tmp := t.TempDir()
+	target := filepath.Join(tmp, "FixedLongShot.png")
+
+	makeOneFrameStitcher := func(col color.NRGBA) *Stitcher {
+		cfg := DefaultConfig()
+		st := NewStitcher(cfg)
+		im := image.NewNRGBA(image.Rect(0, 0, 48, 48))
+		for y := range 48 {
+			for x := range 48 {
+				im.SetNRGBA(x, y, col)
+			}
+		}
+		if res := st.Feed(im); !res.Matched {
+			t.Fatalf("expected initial frame Matched, got %+v", res)
+		}
+		return st
+	}
+
+	st1 := makeOneFrameStitcher(color.NRGBA{R: 220, G: 30, B: 40, A: 255})
+	defer st1.Close()
+	p1, err := st1.SaveToFileUnique(target, 92)
+	if err != nil {
+		t.Fatalf("first SaveToFileUnique: %v", err)
+	}
+	if p1 != target {
+		t.Fatalf("expected first path %q, got %q", target, p1)
+	}
+
+	st2 := makeOneFrameStitcher(color.NRGBA{R: 20, G: 180, B: 240, A: 255})
+	defer st2.Close()
+	p2, err := st2.SaveToFileUnique(target, 92)
+	if err != nil {
+		t.Fatalf("second SaveToFileUnique: %v", err)
+	}
+	if p2 == p1 {
+		t.Fatalf("expected unique second path, got same %q", p2)
+	}
+
+	decodePx := func(p string) color.NRGBA {
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		im, err := png.Decode(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, g, b, a := im.At(10, 10).RGBA()
+		return color.NRGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: uint8(a >> 8)}
+	}
+	if got := decodePx(p1); got.R != 220 || got.G != 30 {
+		t.Fatalf("first image was overwritten! got %+v", got)
+	}
+	if got := decodePx(p2); got.R != 20 || got.G != 180 {
+		t.Fatalf("second image pixel mismatch: got %+v", got)
+	}
+}

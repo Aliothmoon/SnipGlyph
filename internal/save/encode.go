@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"image"
@@ -133,18 +134,46 @@ func WriteImage(targetPath string, img *image.NRGBA, format Format, opts EncodeO
 	if format == "" {
 		format = FormatFromExt(targetPath)
 	}
-	finalPath := ResolveConflict(targetPath, conflict)
-	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 		return "", err
 	}
 	data, err := Encode(img, format, opts)
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(finalPath, data, 0o644); err != nil {
-		return "", err
+	if conflict == ConflictOverwrite {
+		if err := os.WriteFile(targetPath, data, 0o644); err != nil {
+			return "", err
+		}
+		return targetPath, nil
 	}
-	return finalPath, nil
+
+	ext := filepath.Ext(targetPath)
+	stem := strings.TrimSuffix(targetPath, ext)
+	for i := 0; i < 100000; i++ {
+		cand := targetPath
+		if i > 0 {
+			cand = fmt.Sprintf("%s_%d%s", stem, i, ext)
+		}
+		f, openErr := os.OpenFile(cand, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrExist) {
+				continue
+			}
+			return "", openErr
+		}
+		_, wErr := f.Write(data)
+		cErr := f.Close()
+		if wErr != nil {
+			_ = os.Remove(cand)
+			return "", wErr
+		}
+		if cErr != nil {
+			return "", cErr
+		}
+		return cand, nil
+	}
+	return "", fmt.Errorf("exhausted conflict suffix candidates for %s", targetPath)
 }
 
 func nrgbaToBGRA(img *image.NRGBA) []byte {

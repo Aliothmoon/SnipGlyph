@@ -72,17 +72,18 @@ func TestEncodeMultiFormatAndEXIF(t *testing.T) {
 
 func TestAutoSaveDedupAndCleanup(t *testing.T) {
 	dir := t.TempDir()
-	oldFile := filepath.Join(dir, "old.png")
+	// User's own pre-existing image (31 days old) and text file MUST NEVER be deleted by AutoSave cleanup.
+	handmade := filepath.Join(dir, "handmade.png")
 	keepTxt := filepath.Join(dir, "keep.txt")
-	if err := os.WriteFile(oldFile, []byte("old"), 0o644); err != nil {
+	if err := os.WriteFile(handmade, []byte("user-handmade-png"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(keepTxt, []byte("txt"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tenDaysAgo := time.Now().Add(-10 * 24 * time.Hour)
-	_ = os.Chtimes(oldFile, tenDaysAgo, tenDaysAgo)
-	_ = os.Chtimes(keepTxt, tenDaysAgo, tenDaysAgo)
+	thirtyOneDaysAgo := time.Now().Add(-31 * 24 * time.Hour)
+	_ = os.Chtimes(handmade, thirtyOneDaysAgo, thirtyOneDaysAgo)
+	_ = os.Chtimes(keepTxt, thirtyOneDaysAgo, thirtyOneDaysAgo)
 
 	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
 	saver := NewAutoSaver()
@@ -90,29 +91,51 @@ func TestAutoSaveDedupAndCleanup(t *testing.T) {
 		Enabled:      true,
 		PathTemplate: filepath.Join(dir, "Shot_$yyyy-MM-dd$.png"),
 		Conflict:     ConflictSuffix,
-		CleanupDays:  7,
+		CleanupDays:  30,
 		EnabledTypes: map[Trigger]bool{TriggerCopy: true, TriggerPin: true},
 	}
 
-	p1, err := saver.MaybeSave("sess-1", TriggerCopy, img, Meta{}, cfg)
+	// First auto-saved image: backdate its mtime to 31 days ago so the next session cleans it up.
+	pOldAuto, err := saver.MaybeSave("sess-old", TriggerCopy, img, Meta{Now: thirtyOneDaysAgo}, cfg)
+	if err != nil || pOldAuto == "" {
+		t.Fatalf("old autosave failed: %v", err)
+	}
+	_ = os.Chtimes(pOldAuto, thirtyOneDaysAgo, thirtyOneDaysAgo)
+
+	now := time.Now()
+	p1, err := saver.MaybeSave("sess-1", TriggerCopy, img, Meta{Now: now}, cfg)
 	if err != nil || p1 == "" {
 		t.Fatalf("first autosave failed: %v", err)
 	}
 	// Same session should deduplicate.
-	p2, err := saver.MaybeSave("sess-1", TriggerPin, img, Meta{}, cfg)
+	p2, err := saver.MaybeSave("sess-1", TriggerPin, img, Meta{Now: now}, cfg)
 	if err != nil || p2 != p1 {
 		t.Fatalf("expected dedup path %q, got %q err=%v", p1, p2, err)
 	}
-	// New session triggers conflict suffix.
-	p3, err := saver.MaybeSave("sess-2", TriggerCopy, img, Meta{}, cfg)
+	// New session triggers atomic O_EXCL conflict suffix.
+	p3, err := saver.MaybeSave("sess-2", TriggerCopy, img, Meta{Now: now}, cfg)
 	if err != nil || p3 == p1 || !strings.HasSuffix(p3, "_1.png") {
 		t.Fatalf("expected _1.png conflict suffix, got %q err=%v", p3, err)
 	}
-	// Old .png should have been cleaned; old .txt must survive.
-	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
-		t.Fatalf("expected old.png to be deleted")
+
+	// Auto-saved old image must be deleted, while user's handmade.png and keep.txt MUST remain intact!
+	if _, err := os.Stat(pOldAuto); !os.IsNotExist(err) {
+		t.Fatalf("expected expired auto-saved image %q to be deleted", pOldAuto)
+	}
+	if _, err := os.Stat(handmade); err != nil {
+		t.Fatalf("expected user's own handmade.png to survive AutoSave cleanup: %v", err)
 	}
 	if _, err := os.Stat(keepTxt); err != nil {
 		t.Fatalf("expected keep.txt to remain intact: %v", err)
+	}
+}
+
+func TestLegacyTimeTokenExpandsDistinctTimestamps(t *testing.T) {
+	t1 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.Local)
+	t2 := t1.Add(time.Hour)
+	n1 := ExpandTemplate("SnipGlyph_$time$", Meta{Now: t1}, false)
+	n2 := ExpandTemplate("SnipGlyph_$time$", Meta{Now: t2}, false)
+	if n1 == "SnipGlyph_time" || n1 == n2 {
+		t.Fatalf("expected distinct expanded timestamps for $time$, got n1=%q n2=%q", n1, n2)
 	}
 }

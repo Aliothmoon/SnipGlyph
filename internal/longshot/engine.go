@@ -747,32 +747,71 @@ func (s *Stitcher) PreviewThumbnail(maxW, maxH int) (*image.NRGBA, image.Rectang
 // SaveToFile writes the stitched result to PNG or JPEG, supporting streaming ultra-long exports
 // (PNG up to 2,000,000 px, JPG up to 65,000 px) without loading the entire canvas into RAM.
 func (s *Stitcher) SaveToFile(path string, jpgQuality int) error {
+	_, err := s.saveToFile(path, jpgQuality, false)
+	return err
+}
+
+// SaveToFileUnique writes the stitched result to path using exclusive file creation (`O_CREATE|O_EXCL`),
+// appending `_1`, `_2`, ... when a file with the same name already exists so existing captures are never overwritten.
+func (s *Stitcher) SaveToFileUnique(path string, jpgQuality int) (string, error) {
+	return s.saveToFile(path, jpgQuality, true)
+}
+
+func (s *Stitcher) saveToFile(path string, jpgQuality int, unique bool) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	total := s.logicalLenLocked()
 	if total <= 0 || s.crossLen <= 0 {
-		return errors.New("longshot: nothing captured to save")
+		return "", errors.New("longshot: nothing captured to save")
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	isJPG := ext == ".jpg" || ext == ".jpeg"
 
 	if isJPG {
 		if total > MaxJPGDimensionPx || s.crossLen > MaxJPGDimensionPx {
-			return fmt.Errorf("%w: JPEG max dimension is %d px (got %dx%d)", ErrDimensionLimit, MaxJPGDimensionPx, total, s.crossLen)
+			return "", fmt.Errorf("%w: JPEG max dimension is %d px (got %dx%d)", ErrDimensionLimit, MaxJPGDimensionPx, total, s.crossLen)
 		}
 	} else {
 		if total > MaxPNGDimensionPx || s.crossLen > MaxPNGDimensionPx {
-			return fmt.Errorf("%w: PNG max dimension is %d px (got %dx%d)", ErrDimensionLimit, MaxPNGDimensionPx, total, s.crossLen)
+			return "", fmt.Errorf("%w: PNG max dimension is %d px (got %dx%d)", ErrDimensionLimit, MaxPNGDimensionPx, total, s.crossLen)
 		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
+		return "", err
 	}
-	f, err := os.Create(path)
-	if err != nil {
-		return err
+
+	var (
+		f         *os.File
+		err       error
+		finalPath = path
+	)
+	if !unique {
+		f, err = os.Create(path)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		rawExt := filepath.Ext(path)
+		stem := strings.TrimSuffix(path, rawExt)
+		for i := 0; i < 100000; i++ {
+			cand := path
+			if i > 0 {
+				cand = fmt.Sprintf("%s_%d%s", stem, i, rawExt)
+			}
+			f, err = os.OpenFile(cand, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+			if err == nil {
+				finalPath = cand
+				break
+			}
+			if !errors.Is(err, os.ErrExist) {
+				return "", err
+			}
+		}
+		if f == nil {
+			return "", fmt.Errorf("longshot: exhausted unique filename suffixes for %s", path)
+		}
 	}
 	bw := bufio.NewWriterSize(f, 256*1024)
 
@@ -811,13 +850,16 @@ func (s *Stitcher) SaveToFile(path string, jpgQuality int) error {
 	flushErr := bw.Flush()
 	closeErr := f.Close()
 	if encErr != nil {
-		_ = os.Remove(path)
-		return encErr
+		_ = os.Remove(finalPath)
+		return "", encErr
 	}
 	if flushErr != nil {
-		return flushErr
+		return "", flushErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return finalPath, nil
 }
 
 // streamingStitchImage adapts spilled disk rows + active memory tail as an image.Image

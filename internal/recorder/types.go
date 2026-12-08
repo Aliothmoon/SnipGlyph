@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/zlib"
-	"sync"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -257,8 +258,9 @@ type SessionManifest struct {
 	Width       int               `json:"width"`
 	Height      int               `json:"height"`
 	FPS         int               `json:"fps"`
-	DurationMs  int64             `json:"duration_ms"`
-	Completed   bool              `json:"completed"`
+	DurationMs     int64             `json:"duration_ms"`
+	RecordingEnded bool              `json:"recording_ended,omitempty"`
+	Completed      bool              `json:"completed"`
 	HasSysAudio bool              `json:"has_sys_audio"`
 	HasMicAudio bool              `json:"has_mic_audio"`
 	Frames      []FrameIndexEntry `json:"frames"`
@@ -286,6 +288,8 @@ type SessionArchive struct {
 	frameFile *os.File
 	writeBuf  *bufio.Writer
 	writeOff  int64
+	indexFile *os.File
+	indexBuf  *bufio.Writer
 	zw        *zlib.Writer
 	lastPix   []byte
 	packBuf   []byte
@@ -313,6 +317,11 @@ func CreateArchive(rootDir string, width, height, fps int) (*SessionArchive, err
 	if err != nil {
 		return nil, err
 	}
+	idxF, err := os.Create(filepath.Join(dir, "frames.idx"))
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
 	a := &SessionArchive{
 		Dir: dir,
 		Manifest: SessionManifest{
@@ -324,9 +333,11 @@ func CreateArchive(rootDir string, width, height, fps int) (*SessionArchive, err
 		},
 		frameFile:   f,
 		writeBuf:    bufio.NewWriterSize(f, 128*1024),
+		indexFile:   idxF,
+		indexBuf:    bufio.NewWriterSize(idxF, 4096),
 		lastReadOff: -1,
 	}
-	_ = a.SaveManifest()
+	_ = a.SaveCheckpoint()
 	return a, nil
 }
 
@@ -365,14 +376,16 @@ func (a *SessionArchive) AppendFrame(tsMs int64, img *image.NRGBA) error {
 
 	if n := len(a.Manifest.Frames); n > 0 && len(a.lastPix) == needBytes && bytes.Equal(pix, a.lastPix) {
 		prev := a.Manifest.Frames[n-1]
-		a.Manifest.Frames = append(a.Manifest.Frames, FrameIndexEntry{
+		ent := FrameIndexEntry{
 			TimestampMs: tsMs,
 			Offset:      prev.Offset,
 			Length:      prev.Length,
-		})
+		}
+		a.Manifest.Frames = append(a.Manifest.Frames, ent)
 		if tsMs > a.Manifest.DurationMs {
 			a.Manifest.DurationMs = tsMs
 		}
+		_ = a.appendIndexLocked(ent)
 		return nil
 	}
 
@@ -414,14 +427,16 @@ func (a *SessionArchive) AppendFrame(tsMs int64, img *image.NRGBA) error {
 
 	off := a.writeOff
 	a.writeOff += cw.n
-	a.Manifest.Frames = append(a.Manifest.Frames, FrameIndexEntry{
+	ent := FrameIndexEntry{
 		TimestampMs: tsMs,
 		Offset:      off,
 		Length:      cw.n,
-	})
+	}
+	a.Manifest.Frames = append(a.Manifest.Frames, ent)
 	if tsMs > a.Manifest.DurationMs {
 		a.Manifest.DurationMs = tsMs
 	}
+	_ = a.appendIndexLocked(ent)
 	return nil
 }
 
@@ -539,6 +554,8 @@ func (a *SessionArchive) ReadFrameInto(idx int, dst *image.NRGBA) (*image.NRGBA,
 
 // FrameIndexAtMs returns the closest frame index at or before `tsMs`.
 func (a *SessionArchive) FrameIndexAtMs(tsMs int64) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	n := len(a.Manifest.Frames)
 	if n == 0 {
 		return -1
@@ -550,6 +567,38 @@ func (a *SessionArchive) FrameIndexAtMs(tsMs int64) int {
 	return i - 1
 }
 
+// Stats returns a thread-safe snapshot of the recorded duration and frame count.
+func (a *SessionArchive) Stats() (durationMs int64, frameCount int) {
+	if a == nil {
+		return 0, 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Manifest.DurationMs, len(a.Manifest.Frames)
+}
+
+// SetRecordingEnded marks that active frame capture has ended while keeping the archive recoverable until exported or discarded.
+func (a *SessionArchive) SetRecordingEnded(ended bool) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.Manifest.RecordingEnded = ended
+	a.mu.Unlock()
+}
+
+// MarkCompleted marks the session as exported or explicitly discarded so crash-recovery scanning skips it.
+func (a *SessionArchive) MarkCompleted() error {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	a.Manifest.RecordingEnded = true
+	a.Manifest.Completed = true
+	a.mu.Unlock()
+	return a.SaveManifest()
+}
+
 // SystemAudioPath returns the disk path of the system loopback PCM file.
 func (a *SessionArchive) SystemAudioPath() string { return filepath.Join(a.Dir, "system.pcm") }
 
@@ -557,19 +606,117 @@ func (a *SessionArchive) SystemAudioPath() string { return filepath.Join(a.Dir, 
 func (a *SessionArchive) MicAudioPath() string { return filepath.Join(a.Dir, "mic.pcm") }
 
 // SaveManifest writes `manifest.json` and `events.json` for crash recovery.
+const frameIndexRecordSize = 24
+
+func (a *SessionArchive) appendIndexLocked(ent FrameIndexEntry) error {
+	if a.Dir == "" {
+		return nil
+	}
+	if a.indexFile == nil {
+		f, err := os.OpenFile(filepath.Join(a.Dir, "frames.idx"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		a.indexFile = f
+		a.indexBuf = bufio.NewWriterSize(f, 4096)
+	}
+	var rec [frameIndexRecordSize]byte
+	binary.LittleEndian.PutUint64(rec[0:8], uint64(ent.TimestampMs))
+	binary.LittleEndian.PutUint64(rec[8:16], uint64(ent.Offset))
+	binary.LittleEndian.PutUint64(rec[16:24], uint64(ent.Length))
+	_, err := a.indexBuf.Write(rec[:])
+	return err
+}
+
+// FlushIndex flushes newly appended 24-byte frame index records to `frames.idx` in O(1) time.
+func (a *SessionArchive) FlushIndex() error {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.indexBuf != nil {
+		return a.indexBuf.Flush()
+	}
+	return nil
+}
+
+func writeRecorderFileAtomic(dst string, data []byte) error {
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+func (a *SessionArchive) hasCompleteIndexJournalLocked() bool {
+	if a.Dir == "" {
+		return false
+	}
+	wantBytes := int64(len(a.Manifest.Frames)) * frameIndexRecordSize
+	if wantBytes == 0 {
+		_, err := os.Stat(filepath.Join(a.Dir, "frames.idx"))
+		return err == nil
+	}
+	info, err := os.Stat(filepath.Join(a.Dir, "frames.idx"))
+	return err == nil && info.Size() >= wantBytes
+}
+
+// SaveCheckpoint flushes `frames.idx` and atomically writes the lightweight `manifest.json` header
+// (omitting the frame list when `frames.idx` holds the journal) so live recording never rewrites O(N) JSON.
+func (a *SessionArchive) SaveCheckpoint() error {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	if a.indexBuf != nil {
+		_ = a.indexBuf.Flush()
+	}
+	man := a.Manifest
+	if a.hasCompleteIndexJournalLocked() {
+		man.Frames = nil
+	}
+	dir := a.Dir
+	a.mu.Unlock()
+
+	raw, err := json.MarshalIndent(man, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeRecorderFileAtomic(filepath.Join(dir, "manifest.json"), raw)
+}
+
+// SaveManifest atomically writes `manifest.json` and `events.json` for crash recovery.
 func (a *SessionArchive) SaveManifest() error {
-	raw, err := json.MarshalIndent(a.Manifest, "", "  ")
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	if a.indexBuf != nil {
+		_ = a.indexBuf.Flush()
+	}
+	man := a.Manifest
+	if a.hasCompleteIndexJournalLocked() {
+		man.Frames = nil
+	} else {
+		man.Frames = append([]FrameIndexEntry(nil), a.Manifest.Frames...)
+	}
+	evs := append([]InputEvent(nil), a.Events...)
+	dir := a.Dir
+	a.mu.Unlock()
+
+	raw, err := json.MarshalIndent(man, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(a.Dir, "manifest.json"), raw, 0o644); err != nil {
+	if err := writeRecorderFileAtomic(filepath.Join(dir, "manifest.json"), raw); err != nil {
 		return err
 	}
-	evRaw, err := json.Marshal(a.Events)
+	evRaw, err := json.Marshal(evs)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(a.Dir, "events.json"), evRaw, 0o644)
+	return writeRecorderFileAtomic(filepath.Join(dir, "events.json"), evRaw)
 }
 
 // Close closes the open frame file handle without deleting the archive (call Cleanup to delete).
@@ -582,6 +729,12 @@ func (a *SessionArchive) Close() error {
 			firstErr = err
 		}
 		a.writeBuf = nil
+	}
+	if a.indexBuf != nil {
+		if err := a.indexBuf.Flush(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		a.indexBuf = nil
 	}
 	a.zw = nil
 	a.lastPix = nil
@@ -598,6 +751,12 @@ func (a *SessionArchive) Close() error {
 			firstErr = err
 		}
 		a.frameFile = nil
+	}
+	if a.indexFile != nil {
+		if err := a.indexFile.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		a.indexFile = nil
 	}
 	if a.readFile != nil {
 		if err := a.readFile.Close(); err != nil && firstErr == nil {
@@ -627,6 +786,30 @@ func OpenArchive(dir string) (*SessionArchive, error) {
 	var man SessionManifest
 	if err := json.Unmarshal(raw, &man); err != nil {
 		return nil, err
+	}
+	if idxRaw, err := os.ReadFile(filepath.Join(dir, "frames.idx")); err == nil && len(idxRaw) >= frameIndexRecordSize {
+		n := len(idxRaw) / frameIndexRecordSize
+		frames := make([]FrameIndexEntry, 0, n)
+		for i := 0; i < n; i++ {
+			rec := idxRaw[i*frameIndexRecordSize : (i+1)*frameIndexRecordSize]
+			ts := int64(binary.LittleEndian.Uint64(rec[0:8]))
+			off := int64(binary.LittleEndian.Uint64(rec[8:16]))
+			length := int64(binary.LittleEndian.Uint64(rec[16:24]))
+			if off < 0 || length < 0 {
+				break
+			}
+			frames = append(frames, FrameIndexEntry{
+				TimestampMs: ts,
+				Offset:      off,
+				Length:      length,
+			})
+		}
+		if len(frames) >= len(man.Frames) {
+			man.Frames = frames
+			if len(frames) > 0 && frames[len(frames)-1].TimestampMs > man.DurationMs {
+				man.DurationMs = frames[len(frames)-1].TimestampMs
+			}
+		}
 	}
 	var evs []InputEvent
 	if evRaw, err := os.ReadFile(filepath.Join(dir, "events.json")); err == nil {

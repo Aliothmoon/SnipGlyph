@@ -94,9 +94,17 @@ var (
 
 // StartInputRecorder installs low-level mouse & keyboard hooks on a dedicated Win32 message-pump thread.
 func StartInputRecorder(rect capture.Rect) *InputRecorder {
+	return StartInputRecorderAt(rect, time.Now())
+}
+
+// StartInputRecorderAt installs low-level mouse & keyboard hooks synchronized to `startedAt`.
+func StartInputRecorderAt(rect capture.Rect, startedAt time.Time) *InputRecorder {
+	if startedAt.IsZero() {
+		startedAt = time.Now()
+	}
 	r := &InputRecorder{
 		rect:      rect,
-		startTime: time.Now(),
+		startTime: startedAt,
 		readyCh:   make(chan struct{}),
 		doneCh:    make(chan struct{}),
 	}
@@ -107,6 +115,16 @@ func StartInputRecorder(rect capture.Rect) *InputRecorder {
 	go r.runLoop()
 	<-r.readyCh
 	return r
+}
+
+// ElapsedMs returns the current elapsed input recording clock in milliseconds.
+func (r *InputRecorder) ElapsedMs() int64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.elapsedMsLocked()
 }
 
 // SetPaused pauses or resumes recording input timestamps cleanly.

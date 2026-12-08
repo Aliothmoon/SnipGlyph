@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
+	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/native"
 )
 
@@ -431,5 +433,214 @@ func TestMediaFoundationMissingDLLGracefulError(t *testing.T) {
 	})
 	if simErr == nil || !errors.Is(simErr, ErrMediaFoundationUnavailable) {
 		t.Fatalf("expected ErrMediaFoundationUnavailable on Windows N/KN missing mfreadwrite.dll, got %v", simErr)
+	}
+}
+
+func TestQuickMP4ExportFailurePreservesRecoverableFrames(t *testing.T) {
+	tmp := t.TempDir()
+	arch, err := CreateArchive(tmp, 64, 48, 24)
+	if err != nil {
+		t.Fatalf("CreateArchive: %v", err)
+	}
+	defer arch.Cleanup()
+
+	frame := image.NewNRGBA(image.Rect(0, 0, 64, 48))
+	frame.SetNRGBA(10, 10, color.NRGBA{200, 80, 40, 255})
+	if err := arch.AppendFrame(0, frame); err != nil {
+		t.Fatalf("AppendFrame: %v", err)
+	}
+	if err := arch.AppendFrame(42, frame); err != nil {
+		t.Fatalf("AppendFrame 2: %v", err)
+	}
+	arch.SetRecordingEnded(true)
+	if err := arch.SaveManifest(); err != nil {
+		t.Fatalf("SaveManifest: %v", err)
+	}
+	if err := arch.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	var toastMsg string
+	fallbackCalled := false
+	simErr := runQuickMP4Export(
+		arch,
+		Config{Mode: ModeQuickMP4, Quality: QualityStandard},
+		Callbacks{OnToast: func(msg string) { toastMsg = msg }},
+		filepath.Join(tmp, "nonexistent_parent\x00invalid", "out.mp4"),
+		func(_ *SessionArchive, _ EditParams, _ string) error {
+			return errors.New("cannot create destination file")
+		},
+		func(gotArch *SessionArchive, _ Config, _ Callbacks) {
+			fallbackCalled = gotArch == arch
+		},
+	)
+	if simErr == nil {
+		t.Fatalf("expected export failure")
+	}
+	if !fallbackCalled {
+		t.Fatalf("expected fallback editor callback on Quick MP4 failure")
+	}
+	if toastMsg == "" {
+		t.Fatalf("expected failure toast message")
+	}
+	if _, err := os.Stat(filepath.Join(arch.Dir, "frames.zbin")); err != nil {
+		t.Fatalf("expected frames.zbin to survive failed Quick MP4 export: %v", err)
+	}
+	rec := ListRecoverableSessions(tmp)
+	if len(rec) != 1 || rec[0] != arch.Dir {
+		t.Fatalf("expected failed Quick MP4 archive to remain recoverable, got %v", rec)
+	}
+
+	// Now simulate successful re-export: archive must be marked completed and cleaned up.
+	okPath := filepath.Join(tmp, "ok.mp4")
+	if err := runQuickMP4Export(
+		arch,
+		Config{Mode: ModeQuickMP4, Quality: QualityStandard},
+		Callbacks{},
+		okPath,
+		func(_ *SessionArchive, _ EditParams, p string) error {
+			return os.WriteFile(p, []byte("mp4"), 0o644)
+		},
+		nil,
+	); err != nil {
+		t.Fatalf("successful Quick MP4 export failed: %v", err)
+	}
+	if _, err := os.Stat(arch.Dir); !os.IsNotExist(err) {
+		t.Fatalf("expected archive dir to be cleaned up after successful export, stat err=%v", err)
+	}
+}
+
+func TestIncrementalFrameIndexJournalCrashRecoveryAndConcurrentStats(t *testing.T) {
+	tmp := t.TempDir()
+	arch, err := CreateArchive(tmp, 40, 30, 24)
+	if err != nil {
+		t.Fatalf("CreateArchive: %v", err)
+	}
+	defer arch.Cleanup()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 40 {
+			dur, cnt := arch.Stats()
+			if dur < 0 || cnt < 0 {
+				t.Errorf("invalid stats: dur=%d cnt=%d", dur, cnt)
+			}
+		}
+	}()
+
+	for i := range 12 {
+		im := image.NewNRGBA(image.Rect(0, 0, 40, 30))
+		im.SetNRGBA(i, i, color.NRGBA{uint8(i * 20), 100, 200, 255})
+		if err := arch.AppendFrame(int64(i*40), im); err != nil {
+			t.Fatalf("AppendFrame %d: %v", i, err)
+		}
+	}
+	<-done
+
+	// Simulate crash after 1-second index flush WITHOUT calling SaveManifest()!
+	if err := arch.FlushIndex(); err != nil {
+		t.Fatalf("FlushIndex: %v", err)
+	}
+	_ = arch.Close()
+
+	recovered, err := OpenArchive(arch.Dir)
+	if err != nil {
+		t.Fatalf("OpenArchive after index-only flush: %v", err)
+	}
+	dur, cnt := recovered.Stats()
+	if cnt != 12 || dur != 11*40 {
+		t.Fatalf("expected 12 recovered frames (dur=440ms) from frames.idx journal, got cnt=%d dur=%d", cnt, dur)
+	}
+	imLast, ts, err := recovered.ReadFrame(11)
+	if err != nil || ts != 440 || imLast.NRGBAAt(11, 11).R != uint8(11*20) {
+		t.Fatalf("ReadFrame(11) mismatch: err=%v ts=%d px=%+v", err, ts, imLast.NRGBAAt(11, 11))
+	}
+}
+
+func TestRestartRecordingResetsAudioPathsAndInputClock(t *testing.T) {
+	tmp := t.TempDir()
+	arch1, err := CreateArchive(tmp, 80, 60, 24)
+	if err != nil {
+		t.Fatalf("CreateArchive: %v", err)
+	}
+	oldStart := time.Now().Add(-15 * time.Second)
+	inp1 := StartInputRecorderAt(capture.Rect{Left: 0, Top: 0, Right: 80, Bottom: 60}, oldStart)
+	sys1 := &WASAPITrack{outPath: arch1.SystemAudioPath(), stopCh: make(chan struct{}), doneCh: make(chan struct{})}
+	close(sys1.doneCh)
+	mic1 := &WASAPITrack{outPath: arch1.MicAudioPath(), stopCh: make(chan struct{}), doneCh: make(chan struct{})}
+	close(mic1.doneCh)
+
+	sess := &LiveSession{
+		rect: capture.Rect{Left: 0, Top: 0, Right: 80, Bottom: 60},
+		cfg: Config{
+			Mode:              ModeNormal,
+			FPS:               24,
+			RecoveryRootDir:   tmp,
+			RecordSystemAudio: true,
+			RecordMic:         true,
+			RecordInputEvents: true,
+		},
+		archive:   arch1,
+		startedAt: oldStart,
+		sysAudio:  sys1,
+		micAudio:  mic1,
+		inputRec:  inp1,
+		stopCh:    make(chan struct{}),
+		loopDone:  make(chan struct{}),
+	}
+	defer func() {
+		sess.mu.Lock()
+		curArch := sess.archive
+		curSys := sess.sysAudio
+		curMic := sess.micAudio
+		curInp := sess.inputRec
+		ret := sess.retireOld
+		sess.mu.Unlock()
+		if curSys != nil {
+			_ = curSys.Stop()
+		}
+		if curMic != nil {
+			_ = curMic.Stop()
+		}
+		if curInp != nil {
+			_ = curInp.Stop()
+		}
+		if curArch != nil {
+			_ = curArch.Cleanup()
+		}
+		for _, r := range ret {
+			_ = r.Cleanup()
+		}
+	}()
+
+	if got := sess.inputRec.ElapsedMs(); got < 14000 {
+		t.Fatalf("expected old input clock >= 14000ms, got %dms", got)
+	}
+
+	sess.restartRecording()
+
+	sess.mu.Lock()
+	arch2 := sess.archive
+	sys2 := sess.sysAudio
+	mic2 := sess.micAudio
+	inp2 := sess.inputRec
+	videoElapsed := time.Since(sess.startedAt).Milliseconds()
+	sess.mu.Unlock()
+
+	if arch2 == nil || arch2.Dir == arch1.Dir {
+		t.Fatalf("expected new archive directory on restartRecording")
+	}
+	if sys2 == nil || sys2.OutputPath() != arch2.SystemAudioPath() {
+		t.Fatalf("expected sysAudio to point to %q, got %v", arch2.SystemAudioPath(), sys2)
+	}
+	if mic2 == nil || mic2.OutputPath() != arch2.MicAudioPath() {
+		t.Fatalf("expected micAudio to point to %q, got %v", arch2.MicAudioPath(), mic2)
+	}
+	if inp2 == nil || inp2 == inp1 {
+		t.Fatalf("expected fresh InputRecorder on restartRecording")
+	}
+	if inpElapsed := inp2.ElapsedMs(); inpElapsed > 1000 || videoElapsed > 1000 {
+		t.Fatalf("expected reset clocks < 1000ms, got video=%dms input=%dms", videoElapsed, inpElapsed)
 	}
 }

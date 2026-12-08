@@ -115,6 +115,14 @@ func StartWASAPITrack(outPath string, loopback bool) *WASAPITrack {
 	return t
 }
 
+// OutputPath returns the destination PCM file path for this track.
+func (t *WASAPITrack) OutputPath() string {
+	if t == nil {
+		return ""
+	}
+	return t.outPath
+}
+
 // SetPaused pauses or resumes appending captured audio samples.
 func (t *WASAPITrack) SetPaused(p bool) {
 	if t == nil {

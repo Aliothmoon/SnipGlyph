@@ -82,6 +82,8 @@ func expandTimeTokens(s string, now time.Time) string {
 
 func formatTimeSpec(spec string, now time.Time) string {
 	repl := strings.NewReplacer(
+		"time", now.Format("2006-01-02_15-04-05"),
+		"date", now.Format("2006-01-02"),
 		"yyyy", now.Format("2006"),
 		"yy", now.Format("06"),
 		"MM", now.Format("01"),
