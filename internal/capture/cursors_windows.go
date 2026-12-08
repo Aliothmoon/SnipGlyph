@@ -177,15 +177,20 @@ func (s *interactiveSession) desiredCursor(x, y int) win.HCURSOR {
 		}
 		return curHand
 	}
+	if s.hoverBtnID == "st:wm_input" {
+		return curIBeam
+	}
 	if s.anyPanelContains(x, y) {
 		return curArrow
 	}
-	if s.stage == stagePreSelect {
+	if s.colorPickMode || s.stage == stagePreSelect {
 		return curHiCrosshair
 	}
-	// Active text box or selected annotation 4-corner / border gizmo cursor!
+	// Active text box or selected annotation 4-corner / border / × delete gizmo cursor!
 	if part := s.computeHotGizmoPart(x, y); part != annotate.GizmoNone {
 		switch part {
+		case annotate.GizmoDelete:
+			return curHand
 		case annotate.GizmoNW, annotate.GizmoSE:
 			return curSizeNWSE
 		case annotate.GizmoNE, annotate.GizmoSW:

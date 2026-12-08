@@ -510,7 +510,16 @@ func (it *Item) Hit(x, y float32) bool {
 			r := it.Rect.Normalized()
 			return x >= r.X-pad && x <= r.X+r.W+pad && y >= r.Y-pad && y <= r.Y+r.H+pad
 		}
-		return distPointToSeg(x, y, it.Start.X, it.Start.Y, it.End.X, it.End.Y) <= max(pad, it.StrokeWidth/2+4)
+		tol := max(pad, it.StrokeWidth/2+4)
+		if len(it.Points) >= 2 {
+			for i := 0; i+1 < len(it.Points); i++ {
+				if distPointToSeg(x, y, it.Points[i].X, it.Points[i].Y, it.Points[i+1].X, it.Points[i+1].Y) <= tol {
+					return true
+				}
+			}
+			return false
+		}
+		return distPointToSeg(x, y, it.Start.X, it.Start.Y, it.End.X, it.End.Y) <= tol
 	case ToolArrow:
 		if it.HasBend {
 			return distPointToQuadBezier(x, y, it.Start, it.BendPt, it.End) <= max(pad, it.StrokeWidth/2+5)
@@ -642,8 +651,36 @@ func RuneAdvanceWidth(r rune, fontSize float32, bold bool) float32 {
 	return fontSize * factor
 }
 
-// MeasureLineWidth computes the visual advance width of a single line of text.
+var customMeasureLineWidth func(line, fontName string, fontSize float32, bold, italic bool) (float32, bool)
+
+// TextPaddingAndLineHeight returns the unified horizontal/vertical padding and line height
+// shared by MeasureTextBounds, renderSVGTextBox, and DrawInlineTextEditorOverlay.
+func TextPaddingAndLineHeight(fontSize float32, hasBg bool, bgPad float32) (padX, padY, lineH float32) {
+	if fontSize < 8 {
+		fontSize = 8
+	}
+	lineH = fontSize * 1.28
+	if hasBg {
+		p := bgPad
+		if p <= 0 {
+			p = 6
+		}
+		return max(6, p), max(4, p*0.75), lineH
+	}
+	return 2, 1, lineH
+}
+
+// MeasureLineWidth computes the visual advance width of a single line of text
+// using Windows DirectWrite glyph metrics when available (falling back to the tuned LUT).
 func MeasureLineWidth(line string, fontSize float32, bold bool) float32 {
+	if line == "" {
+		return 0
+	}
+	if customMeasureLineWidth != nil {
+		if w, ok := customMeasureLineWidth(line, "Microsoft YaHei UI", fontSize, bold, false); ok {
+			return w
+		}
+	}
 	var w float32
 	for _, r := range line {
 		w += RuneAdvanceWidth(r, fontSize, bold)
@@ -652,19 +689,19 @@ func MeasureLineWidth(line string, fontSize float32, bold bool) float32 {
 }
 
 // MeasureTextBounds computes snug bounding (width, height) in base image pixels for a ToolText item,
-// matching renderSVGTextBox padding & line spacing so CJK background cards never overflow and
-// the 4-corner selection gizmo wraps glyphs tightly.
+// matching renderSVGTextBox padding & DirectWrite metrics so the box hugs typed characters tightly.
 func MeasureTextBounds(text string, fontSize float32, bold, hasBg bool, bgPad float32) (w, h float32) {
 	if fontSize < 8 {
 		fontSize = 8
 	}
-	pad := bgPad
-	if !hasBg || pad <= 0 {
-		pad = 4
-	}
-	if strings.TrimSpace(text) == "" && !strings.Contains(text, "\n") && text == "" {
-		// Compact placeholder box ("输入文字") without oversized empty space.
-		return max(76, fontSize*4.15) + pad*2 + 6, fontSize*1.36 + pad*2 + 2
+	padX, padY, lineH := TextPaddingAndLineHeight(fontSize, hasBg, bgPad)
+	if text == "" {
+		// Compact placeholder ("输入文字") before first character is entered.
+		phW := MeasureLineWidth("输入文字", fontSize*0.88, false)
+		if phW <= 0 {
+			phW = fontSize * 3.6
+		}
+		return phW + padX*2 + 2, lineH + padY*2 + 1
 	}
 	lines := strings.Split(text, "\n")
 	var maxW float32
@@ -673,11 +710,11 @@ func MeasureTextBounds(text string, fontSize float32, bold, hasBg bool, bgPad fl
 			maxW = lw
 		}
 	}
-	if maxW < fontSize*0.8 {
-		maxW = fontSize * 0.8
+	if maxW < fontSize*0.45 {
+		maxW = fontSize * 0.45
 	}
-	w = maxW + pad*2 + 6
-	h = float32(len(lines))*fontSize*1.34 + pad*2 + 2
+	w = maxW + padX*2 + 2
+	h = float32(len(lines))*lineH + padY*2 + 1
 	return w, h
 }
 
@@ -691,7 +728,7 @@ func SyncTextItemBounds(it *Item) {
 	it.Rect.H = h
 }
 
-// GizmoPart identifies which part of an annotation's 4-corner selection rectangle was hit.
+// GizmoPart identifies which part of an annotation's selection rectangle was hit.
 type GizmoPart uint8
 
 const (
@@ -702,6 +739,7 @@ const (
 	GizmoSW
 	GizmoBorder
 	GizmoInside
+	GizmoDelete
 )
 
 // IsCorner reports whether g is one of the 4 corner anchor dots.
@@ -727,7 +765,10 @@ func ItemGizmoBounds(it *Item) RectF {
 			y0, y1 = min(y0, it.BendPt.Y), max(y1, it.BendPt.Y)
 		}
 		return RectF{X: x0, Y: y0, W: max(6, x1-x0), H: max(6, y1-y0)}
-	case ToolPencil, ToolBrokenLine:
+	case ToolPencil, ToolBrokenLine, ToolHighlighter:
+		if it.Tool == ToolHighlighter && it.HighlighterMode == HighlighterRect {
+			return it.Rect.Normalized()
+		}
 		if len(it.Points) == 0 {
 			return it.Rect.Normalized()
 		}
@@ -738,22 +779,7 @@ func ItemGizmoBounds(it *Item) RectF {
 			minY, maxY = min(minY, p.Y), max(maxY, p.Y)
 		}
 		return RectF{X: minX, Y: minY, W: max(6, maxX-minX), H: max(6, maxY-minY)}
-	case ToolHighlighter:
-		if it.HighlighterMode == HighlighterRect {
-			return it.Rect.Normalized()
-		}
-		if len(it.Points) > 0 {
-			minX, maxX := it.Points[0].X, it.Points[0].X
-			minY, maxY := it.Points[0].Y, it.Points[0].Y
-			for _, p := range it.Points[1:] {
-				minX, maxX = min(minX, p.X), max(maxX, p.X)
-				minY, maxY = min(minY, p.Y), max(maxY, p.Y)
-			}
-			return RectF{X: minX, Y: minY, W: max(6, maxX-minX), H: max(6, maxY-minY)}
-		}
-		x0, x1 := min(it.Start.X, it.End.X), max(it.Start.X, it.End.X)
-		y0, y1 := min(it.Start.Y, it.End.Y), max(it.Start.Y, it.End.Y)
-		return RectF{X: x0, Y: y0, W: max(6, x1-x0), H: max(6, y1-y0)}
+
 	case ToolSerial:
 		sz := max(24, it.SerialSize)
 		return RectF{X: it.Start.X - sz*0.5, Y: it.Start.Y - sz*0.5, W: sz, H: sz}
@@ -881,12 +907,62 @@ func ScaleItemFromCorner(orig, dst *Item, corner GizmoPart, origBox RectF, curPt
 			}
 		}
 
+	case ToolHighlighter:
+		nx0, nx1 := min(ax, curPt.X), max(ax, curPt.X)
+		ny0, ny1 := min(ay, curPt.Y), max(ay, curPt.Y)
+		nw, nh := max(4, nx1-nx0), max(4, ny1-ny0)
+		if orig.HighlighterMode == HighlighterRect {
+			dst.Rect = RectF{X: nx0, Y: ny0, W: nw, H: nh}
+			return
+		}
+		if len(orig.Points) > 0 {
+			dst.Points = make([]Pt, len(orig.Points))
+			for i, p := range orig.Points {
+				var fx, fy float32
+				if ob.W > 1 {
+					fx = (p.X - ob.X) / ob.W
+				}
+				if ob.H > 1 {
+					fy = (p.Y - ob.Y) / ob.H
+				}
+				dst.Points[i] = Pt{X: nx0 + fx*nw, Y: ny0 + fy*nh}
+			}
+			dst.Start = dst.Points[0]
+			dst.End = dst.Points[len(dst.Points)-1]
+		} else {
+			scalePt := func(p Pt) Pt {
+				var fx, fy float32
+				if ob.W > 1 {
+					fx = (p.X - ob.X) / ob.W
+				}
+				if ob.H > 1 {
+					fy = (p.Y - ob.Y) / ob.H
+				}
+				return Pt{X: nx0 + fx*nw, Y: ny0 + fy*nh}
+			}
+			dst.Start = scalePt(orig.Start)
+			dst.End = scalePt(orig.End)
+		}
+
 	default:
 		nx0, nx1 := min(ax, curPt.X), max(ax, curPt.X)
 		ny0, ny1 := min(ay, curPt.Y), max(ay, curPt.Y)
 		dst.Rect = RectF{X: nx0, Y: ny0, W: max(4, nx1-nx0), H: max(4, ny1-ny0)}
 		if dst.Tool == ToolMagnifier {
-			dst.LensCenter = Pt{X: dst.Rect.X + dst.Rect.W*0.5, Y: dst.Rect.Y + dst.Rect.H*0.5}
+			origR := orig.Rect.Normalized()
+			dx := orig.LensCenter.X - (origR.X + origR.W*0.5)
+			dy := orig.LensCenter.Y - (origR.Y + origR.H*0.5)
+			sx, sy := float32(1.0), float32(1.0)
+			if origR.W > 1 {
+				sx = dst.Rect.W / origR.W
+			}
+			if origR.H > 1 {
+				sy = dst.Rect.H / origR.H
+			}
+			dst.LensCenter = Pt{
+				X: dst.Rect.X + dst.Rect.W*0.5 + dx*sx,
+				Y: dst.Rect.Y + dst.Rect.H*0.5 + dy*sy,
+			}
 		}
 	}
 }

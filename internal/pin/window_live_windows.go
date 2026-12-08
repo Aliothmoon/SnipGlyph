@@ -95,7 +95,7 @@ func newLiveWindowMirror(dstHWND, srcHWND win.HWND, screenCrop capture.Rect, hid
 	return m, nil
 }
 
-func (m *liveWindowMirror) update(dstW, dstH int, opacity byte, visible bool) {
+func (m *liveWindowMirror) update(dstW, dstH, insetPx int, opacity byte, visible bool) {
 	if m == nil || m.thumb == 0 {
 		return
 	}
@@ -103,9 +103,12 @@ func (m *liveWindowMirror) update(dstW, dstH int, opacity byte, visible bool) {
 	if visible {
 		vis = 1
 	}
+	in := int32(max(0, insetPx))
+	r := max(in+1, int32(dstW)-in)
+	b := max(in+1, int32(dstH)-in)
 	props := dwmThumbnailProperties{
 		dwFlags:       dwmTnpRectDestination | dwmTnpRectSource | dwmTnpOpacity | dwmTnpVisible,
-		rcDestination: win.RECT{Left: 0, Top: 0, Right: int32(dstW), Bottom: int32(dstH)},
+		rcDestination: win.RECT{Left: in, Top: in, Right: r, Bottom: b},
 		rcSource:      m.srcRect,
 		opacity:       opacity,
 		fVisible:      vis,
@@ -124,16 +127,69 @@ func (m *liveWindowMirror) state() (alive, minimized bool) {
 }
 
 // snapshot captures the current live region of srcHWND (for P freeze-to-Image-Pin or rotated fallback).
-func (m *liveWindowMirror) snapshot() *image.NRGBA {
-	if m == nil || !isWindowAlive(m.srcHWND) || win.IsIconic(m.srcHWND) {
+// Modern Win10/11 DirectComposition/WinUI/UWP windows often return blank black pixels from PrintWindow;
+// when that happens, snapshot seamlessly falls back to capturing the live DWM thumbnail directly from screen.
+func (m *liveWindowMirror) snapshot(dstScreen image.Rectangle, insetPx int) *image.NRGBA {
+	if m == nil {
 		return nil
 	}
-	var wr win.RECT
-	win.GetWindowRect(m.srcHWND, &wr)
-	ww, wh := int(wr.Right-wr.Left), int(wr.Bottom-wr.Top)
-	if ww <= 0 || wh <= 0 {
-		return nil
+	alive := isWindowAlive(m.srcHWND)
+	minimized := alive && win.IsIconic(m.srcHWND)
+
+	if alive && !minimized && !m.hiddenSrc {
+		var wr, ext win.RECT
+		win.GetWindowRect(m.srcHWND, &wr)
+		if win.DwmGetWindowAttribute(m.srcHWND, win.DWMWA_EXTENDED_FRAME_BOUNDS, unsafe.Pointer(&ext), uint32(unsafe.Sizeof(ext))) != 0 {
+			ext = wr
+		}
+		offX := max(0, int(ext.Left-wr.Left))
+		offY := max(0, int(ext.Top-wr.Top))
+		ww, wh := int(wr.Right-wr.Left), int(wr.Bottom-wr.Top)
+		if ww > 0 && wh > 0 {
+			if img := m.tryPrintWindow(ww, wh, offX, offY); img != nil {
+				return img
+			}
+		}
 	}
+
+	// Fallback 1: grab the live DWM thumbnail directly from the PinWindow's interior screen rectangle!
+	if !dstScreen.Empty() {
+		in := max(0, insetPx)
+		cr := capture.Rect{
+			Left:   dstScreen.Min.X + in,
+			Top:    dstScreen.Min.Y + in,
+			Right:  dstScreen.Max.X - in,
+			Bottom: dstScreen.Max.Y - in,
+		}
+		if cr.Dx() > 2 && cr.Dy() > 2 {
+			if img, _, err := capture.DirectGrab(cr, false); err == nil && img != nil {
+				return img
+			}
+		}
+	}
+
+	// Fallback 2: grab source window's extended frame screen region directly.
+	if alive && !minimized {
+		var ext win.RECT
+		if win.DwmGetWindowAttribute(m.srcHWND, win.DWMWA_EXTENDED_FRAME_BOUNDS, unsafe.Pointer(&ext), uint32(unsafe.Sizeof(ext))) != 0 {
+			win.GetWindowRect(m.srcHWND, &ext)
+		}
+		cr := capture.Rect{
+			Left:   int(ext.Left + m.srcRect.Left),
+			Top:    int(ext.Top + m.srcRect.Top),
+			Right:  int(ext.Left + m.srcRect.Right),
+			Bottom: int(ext.Top + m.srcRect.Bottom),
+		}
+		if cr.Dx() > 2 && cr.Dy() > 2 {
+			if img, _, err := capture.DirectGrab(cr, false); err == nil && img != nil {
+				return img
+			}
+		}
+	}
+	return nil
+}
+
+func (m *liveWindowMirror) tryPrintWindow(ww, wh, offX, offY int) *image.NRGBA {
 	screenDC := win.GetDC(0)
 	if screenDC == 0 {
 		return nil
@@ -163,27 +219,38 @@ func (m *liveWindowMirror) snapshot() *image.NRGBA {
 	old := win.SelectObject(memDC, win.HGDIOBJ(bmp))
 	defer win.SelectObject(memDC, old)
 
-	procPrintWindow.Call(uintptr(m.srcHWND), uintptr(memDC), pwRenderFullContent)
+	pwOK, _, _ := procPrintWindow.Call(uintptr(m.srcHWND), uintptr(memDC), pwRenderFullContent)
+	if pwOK == 0 {
+		return nil
+	}
 
 	full := unsafe.Slice((*byte)(bits), ww*wh*4)
-	cl := max(0, int(m.srcRect.Left))
-	ct := max(0, int(m.srcRect.Top))
-	cr := min(ww, int(m.srcRect.Right))
-	cb := min(wh, int(m.srcRect.Bottom))
+	cl := max(0, offX+int(m.srcRect.Left))
+	ct := max(0, offY+int(m.srcRect.Top))
+	cr := min(ww, offX+int(m.srcRect.Right))
+	cb := min(wh, offY+int(m.srcRect.Bottom))
 	if cr <= cl || cb <= ct {
 		cl, ct, cr, cb = 0, 0, ww, wh
 	}
 	cw, ch := cr-cl, cb-ct
 	out := image.NewNRGBA(image.Rect(0, 0, cw, ch))
+	nonZeroPixels := 0
 	for y := 0; y < ch; y++ {
 		for x := 0; x < cw; x++ {
 			so := ((ct+y)*ww + (cl + x)) * 4
+			b, g, r := full[so], full[so+1], full[so+2]
+			if (r | g | b) != 0 {
+				nonZeroPixels++
+			}
 			do := y*out.Stride + x*4
-			out.Pix[do] = full[so+2]
-			out.Pix[do+1] = full[so+1]
-			out.Pix[do+2] = full[so]
+			out.Pix[do] = r
+			out.Pix[do+1] = g
+			out.Pix[do+2] = b
 			out.Pix[do+3] = 255
 		}
+	}
+	if nonZeroPixels == 0 {
+		return nil
 	}
 	return out
 }

@@ -765,26 +765,134 @@ func drawPencil(img *image.NRGBA, it *Item) {
 
 func drawHighlighter(img *image.NRGBA, it *Item) {
 	op := itemOpacity(it)
-	if op >= 0.99 && it.Blend == BlendAlpha {
-		op = 0.45
-	}
 	mult := it.Blend == BlendMultiply
+	if op >= 0.99 && !mult {
+		op = 0.42
+	}
+	bw, bh := img.Bounds().Dx(), img.Bounds().Dy()
+	if bw <= 0 || bh <= 0 {
+		return
+	}
+
 	if it.HighlighterMode == HighlighterRect {
 		r := it.Rect.Normalized()
-		x0, y0 := max(0, int(r.X)), max(0, int(r.Y))
-		x1, y1 := min(img.Bounds().Dx()-1, int(r.X+r.W)), min(img.Bounds().Dy()-1, int(r.Y+r.H))
+		if r.W < 1 || r.H < 1 {
+			return
+		}
+		rad := min(7.0, min(r.W, r.H)*0.22)
+		x0 := max(0, int(math.Floor(float64(r.X-1))))
+		y0 := max(0, int(math.Floor(float64(r.Y-1))))
+		x1 := min(bw-1, int(math.Ceil(float64(r.X+r.W+1))))
+		y1 := min(bh-1, int(math.Ceil(float64(r.Y+r.H+1))))
+		cx, cy := r.X+r.W*0.5, r.Y+r.H*0.5
+		hx, hy := max(0, r.W*0.5-rad), max(0, r.H*0.5-rad)
 		for y := y0; y <= y1; y++ {
+			py := float32(y) + 0.5
+			dy := max(float32(0), float32(math.Abs(float64(py-cy)))-hy)
 			for x := x0; x <= x1; x++ {
+				px := float32(x) + 0.5
+				dx := max(float32(0), float32(math.Abs(float64(px-cx)))-hx)
+				dist := float32(math.Sqrt(float64(dx*dx+dy*dy))) - rad
+				cov := clampF32(0.5-dist, 0, 1)
+				if cov <= 0.004 {
+					continue
+				}
 				if mult {
-					setPixelMultiply(img, x, y, it.Color, op)
+					setPixelMultiply(img, x, y, it.Color, op*cov)
 				} else {
-					setPixelAlpha(img, x, y, it.Color, op)
+					setPixelAlpha(img, x, y, it.Color, op*cov)
 				}
 			}
 		}
 		return
 	}
-	drawThickSegment(img, it.Start.X, it.Start.Y, it.End.X, it.End.Y, max(8, it.StrokeWidth), it.Color, op, true, mult)
+
+	// Freehand chisel-nib marker pen: rasterize smooth spline into a single-pass coverage
+	// mask first so overlapping / back-and-forth strokes never double-darken!
+	pts := it.Points
+	if len(pts) >= 4 {
+		pts = catmullRomSpline(pts, 4)
+	} else if len(pts) < 2 {
+		pts = []Pt{it.Start, it.End}
+	}
+
+	sw := max(12, it.StrokeWidth)
+	// Chisel highlighter tip: slightly taller vertically than horizontally like a real angled felt nib.
+	rx := max(3.5, sw*0.32)
+	ry := max(5.0, sw*0.52)
+
+	minX, maxX := pts[0].X, pts[0].X
+	minY, maxY := pts[0].Y, pts[0].Y
+	for _, p := range pts[1:] {
+		minX, maxX = min(minX, p.X), max(maxX, p.X)
+		minY, maxY = min(minY, p.Y), max(maxY, p.Y)
+	}
+	bx0 := max(0, int(math.Floor(float64(minX-rx-2))))
+	by0 := max(0, int(math.Floor(float64(minY-ry-2))))
+	bx1 := min(bw-1, int(math.Ceil(float64(maxX+rx+2))))
+	by1 := min(bh-1, int(math.Ceil(float64(maxY+ry+2))))
+	if bx1 < bx0 || by1 < by0 {
+		return
+	}
+	mw, mh := bx1-bx0+1, by1-by0+1
+	mask := make([]uint8, mw*mh)
+
+	stampChiselSeg := func(ax, ay, cx2, cy2 float32) {
+		sx0 := max(bx0, int(math.Floor(float64(min(ax, cx2)-rx-1.5))))
+		sy0 := max(by0, int(math.Floor(float64(min(ay, cy2)-ry-1.5))))
+		sx1 := min(bx1, int(math.Ceil(float64(max(ax, cx2)+rx+1.5))))
+		sy1 := min(by1, int(math.Ceil(float64(max(ay, cy2)+ry+1.5))))
+		vx, vy := (cx2-ax)/rx, (cy2-ay)/ry
+		vLen2 := vx*vx + vy*vy
+		avgR := (rx + ry) * 0.5
+		for y := sy0; y <= sy1; y++ {
+			py := (float32(y) + 0.5 - ay) / ry
+			rowOff := (y - by0) * mw
+			for x := sx0; x <= sx1; x++ {
+				px := (float32(x) + 0.5 - ax) / rx
+				var t float32
+				if vLen2 > 1e-6 {
+					t = clampF32((px*vx+py*vy)/vLen2, 0, 1)
+				}
+				dx := px - t*vx
+				dy := py - t*vy
+				normDist := float32(math.Sqrt(float64(dx*dx + dy*dy)))
+				pxDist := (normDist - 1.0) * avgR
+				cov := clampF32(0.5-pxDist, 0, 1)
+				if cov > 0 {
+					c8 := uint8(cov*255.0 + 0.5)
+					idx := rowOff + (x - bx0)
+					if c8 > mask[idx] {
+						mask[idx] = c8
+					}
+				}
+			}
+		}
+	}
+
+	if len(pts) == 1 {
+		stampChiselSeg(pts[0].X, pts[0].Y, pts[0].X, pts[0].Y)
+	} else {
+		for i := 0; i+1 < len(pts); i++ {
+			stampChiselSeg(pts[i].X, pts[i].Y, pts[i+1].X, pts[i+1].Y)
+		}
+	}
+
+	for y := by0; y <= by1; y++ {
+		rowOff := (y - by0) * mw
+		for x := bx0; x <= bx1; x++ {
+			c8 := mask[rowOff+(x-bx0)]
+			if c8 == 0 {
+				continue
+			}
+			a := op * (float32(c8) / 255.0)
+			if mult {
+				setPixelMultiply(img, x, y, it.Color, a)
+			} else {
+				setPixelAlpha(img, x, y, it.Color, a)
+			}
+		}
+	}
 }
 
 // ---------- 6. Text & 7. Serial & 13. Watermark (SVG -> resvg system-font crisp raster) ----------
@@ -821,53 +929,143 @@ func drawSerialItem(img *image.NRGBA, it *Item) {
 	op := itemOpacity(it)
 	sz := it.SerialSize
 	if sz <= 0 {
-		sz = 28
+		sz = 30
 	}
-	if it.HasArrow {
-		drawArrow(img, &Item{
-			Tool:        ToolArrow,
-			Start:       it.Start,
-			End:         it.ArrowTip,
-			Color:       it.Color,
-			Opacity:     op,
-			StrokeWidth: max(2, sz*0.12),
-			ArrowShape:  ArrowSolid,
-		})
+	r := sz * 0.5
+	colHex := hexRGB(it.Color)
+	topCol := Color{
+		R: uint8(min(255, int(it.Color.R)+26)),
+		G: uint8(min(255, int(it.Color.G)+26)),
+		B: uint8(min(255, int(it.Color.B)+26)),
+		A: 255,
+	}
+	topHex := hexRGB(topCol)
+
+	lum := 0.299*float64(it.Color.R) + 0.587*float64(it.Color.G) + 0.114*float64(it.Color.B)
+	ringHex := "#FFFFFF"
+	if lum > 228 {
+		ringHex = "#27272A"
 	}
 
-	label := FormatSerialLabel(it.SerialFormat, it.SerialNumber)
 	fg := it.SerialFgColor
 	if fg.A == 0 {
 		if it.SerialStyle == SerialHollowCircle || it.SerialStyle == SerialTextOnly {
 			fg = it.Color
+		} else if lum > 185 {
+			fg = Color{R: 24, G: 24, B: 27, A: 255}
 		} else {
 			fg = Color{R: 255, G: 255, B: 255, A: 255}
 		}
 	}
-	r := sz / 2
-	svgW := int(math.Ceil(float64(sz + 8)))
-	svgH := svgW
-	cx, cy := float32(svgW)/2, float32(svgH)/2
-	colHex := hexRGB(it.Color)
 	fgHex := hexRGB(fg)
-	var shapeSVG string
+
+	// Integrated callout pointer when dragged away from badge center:
+	// - Close range (< 2.8*r): tangent teardrop pin tail rendered seamlessly inside the badge SVG;
+	// - Long range (>= 2.8*r): crisp white-haloed callout arrow starting at badge perimeter (r + 2).
+	useTeardrop := false
+	var tipDX, tipDY, tipDist float32
+	if it.HasArrow {
+		tipDX = it.ArrowTip.X - it.Start.X
+		tipDY = it.ArrowTip.Y - it.Start.Y
+		tipDist = float32(math.Hypot(float64(tipDX), float64(tipDY)))
+		if tipDist > r+4 {
+			if tipDist < r*2.85 && it.SerialStyle != SerialHollowCircle && it.SerialStyle != SerialTextOnly {
+				useTeardrop = true
+			} else {
+				ux, uy := tipDX/tipDist, tipDY/tipDist
+				startPt := Pt{X: it.Start.X + ux*(r+1.5), Y: it.Start.Y + uy*(r+1.5)}
+				sw := max(2.2, sz*0.115)
+				// Subtle white contrast halo behind callout arrow
+				drawArrow(img, &Item{
+					Tool:        ToolArrow,
+					Start:       startPt,
+					End:         it.ArrowTip,
+					Color:       Color{R: 255, G: 255, B: 255, A: 255},
+					Opacity:     op * 0.85,
+					StrokeWidth: sw + 2.0,
+					ArrowShape:  ArrowSolid,
+				})
+				drawArrow(img, &Item{
+					Tool:        ToolArrow,
+					Start:       startPt,
+					End:         it.ArrowTip,
+					Color:       it.Color,
+					Opacity:     op,
+					StrokeWidth: sw,
+					ArrowShape:  ArrowSolid,
+				})
+			}
+		}
+	}
+
+	pad := max(10, sz*0.35)
+	if useTeardrop {
+		pad = tipDist + 8
+	}
+	half := float32(math.Ceil(float64(r + pad)))
+	svgW := int(half * 2)
+	svgH := svgW
+	cx, cy := half, half
+
+	ringW := max(1.6, sz*0.068)
+	var b strings.Builder
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" opacity="%.3f">`, svgW, svgH, op)
+	fmt.Fprintf(&b, `<defs><linearGradient id="sgBg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%%" stop-color="%s"/><stop offset="100%%" stop-color="%s"/></linearGradient></defs>`, topHex, colHex)
+
+	if useTeardrop {
+		ang := math.Atan2(float64(tipDY), float64(tipDX))
+		halfSpread := math.Acos(math.Min(0.92, math.Max(0.28, float64(r/tipDist))))
+		a1, a2 := ang-halfSpread, ang+halfSpread
+		p1x, p1y := cx+r*float32(math.Cos(a1)), cy+r*float32(math.Sin(a1))
+		p2x, p2y := cx+r*float32(math.Cos(a2)), cy+r*float32(math.Sin(a2))
+		tx, ty := cx+tipDX, cy+tipDY
+		so := max(1.2, sz*0.055)
+		fmt.Fprintf(&b, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="#000000" fill-opacity="0.22"/>`, p1x, p1y+so, tx, ty+so, p2x, p2y+so)
+		fmt.Fprintf(&b, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="url(#sgBg)" stroke="%s" stroke-width="%.2f" stroke-linejoin="round"/>`,
+			p1x, p1y, tx, ty, p2x, p2y, ringHex, ringW)
+	}
+
+	shOff := max(1.2, sz*0.06)
 	switch it.SerialStyle {
-	case SerialSolidCircle:
-		shapeSVG = fmt.Sprintf(`<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s"/>`, cx, cy, r, colHex)
-	case SerialOutlinedCircle:
-		shapeSVG = fmt.Sprintf(`<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s" stroke="%s" stroke-width="2"/>`, cx, cy, r-1, colHex, fgHex)
 	case SerialHollowCircle:
-		shapeSVG = fmt.Sprintf(`<circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="%s" stroke-width="2.5"/>`, cx, cy, r-1.5, colHex)
+		hw := max(2.4, sz*0.095)
+		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="#FFFFFF" fill-opacity="0.82"/>`, cx, cy, r-hw*0.5)
+		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="#000000" stroke-opacity="0.20" stroke-width="%.2f"/>`, cx, cy+shOff*0.7, r-hw*0.5, hw+1.2)
+		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="%s" stroke-width="%.2f"/>`, cx, cy, r-hw*0.5, colHex, hw)
 	case SerialRoundedSquare:
-		shapeSVG = fmt.Sprintf(`<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s"/>`, cx-r, cy-r, sz, sz, sz*0.22, colHex)
+		rx := sz * 0.26
+		fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="#000000" fill-opacity="0.24"/>`, cx-r, cy-r+shOff, sz, sz, rx)
+		fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="url(#sgBg)" stroke="%s" stroke-width="%.2f"/>`,
+			cx-r+ringW*0.5, cy-r+ringW*0.5, sz-ringW, sz-ringW, rx, ringHex, ringW)
+	case SerialTextOnly:
+		// Crisp floating text with contrast halo
+	default: // SerialSolidCircle & SerialOutlinedCircle -> unified elevated Fluent pill badge
+		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="#000000" fill-opacity="0.14"/>`, cx, cy+shOff*1.15, r+0.9)
+		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="#000000" fill-opacity="0.24"/>`, cx, cy+shOff*0.75, r)
+		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="url(#sgBg)" stroke="%s" stroke-width="%.2f"/>`, cx, cy, r-ringW*0.45, ringHex, ringW)
+		if useTeardrop {
+			// Seamless inner fill patch over the circle-tail seam so only the outer white perimeter remains!
+			fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="url(#sgBg)"/>`, cx, cy, r-ringW*0.95)
+		}
 	}
+
+	label := FormatSerialLabel(it.SerialFormat, it.SerialNumber)
+	runeCount := len([]rune(label))
 	fs := sz * 0.54
-	if len([]rune(label)) >= 2 {
-		fs *= 0.8
+	if runeCount == 2 {
+		fs = sz * 0.45
+	} else if runeCount >= 3 {
+		fs = sz * 0.37
 	}
-	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" opacity="%.3f">%s<text x="%.1f" y="%.1f" text-anchor="middle" dominant-baseline="central" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-weight="700" font-size="%.1f" fill="%s">%s</text></svg>`,
-		svgW, svgH, op, shapeSVG, cx, cy+0.5, fs, fgHex, html.EscapeString(label))
-	compositeSVGAt(img, []byte(svg), int(math.Round(float64(it.Start.X-cx))), int(math.Round(float64(it.Start.Y-cy))))
+	textStroke := ""
+	if it.SerialStyle == SerialTextOnly {
+		textStroke = fmt.Sprintf(` stroke="%s" stroke-width="2.4" paint-order="stroke"`, ringHex)
+	}
+	// Cap-height baseline calibration (0.355 * fs) centers Western digits/letters and CJK numerals cleanly!
+	ty := cy + fs*0.355
+	fmt.Fprintf(&b, `<text x="%.2f" y="%.2f" text-anchor="middle" font-family="Segoe UI, Bahnschrift, Microsoft YaHei UI, sans-serif" font-weight="700" font-size="%.2f" fill="%s"%s>%s</text></svg>`,
+		cx, ty, fs, fgHex, textStroke, html.EscapeString(label))
+	compositeSVGAt(img, []byte(b.String()), int(math.Round(float64(it.Start.X-cx))), int(math.Round(float64(it.Start.Y-cy))))
 
 	if strings.TrimSpace(it.NoteText) != "" {
 		nx, ny := it.NotePos.X, it.NotePos.Y
@@ -958,14 +1156,11 @@ func renderSVGTextBox(
 	fg Color, hasStroke bool, strokeW float32, strokeCol Color,
 	hasBg bool, bgCol Color, bgOp, bgRad, bgPad, rotDeg, op float32,
 ) {
-	if strings.TrimSpace(text) == "" {
+	if text == "" || (!hasBg && strings.TrimSpace(text) == "") {
 		return
 	}
 	lines := strings.Split(text, "\n")
-	pad := bgPad
-	if !hasBg || pad <= 0 {
-		pad = 4
-	}
+	padX, padY, lineH := TextPaddingAndLineHeight(fontSize, hasBg, bgPad)
 	boxW, boxH := MeasureTextBounds(text, fontSize, bold, hasBg, bgPad)
 	margin := int(math.Ceil(float64(max(boxW, boxH) * 0.5)))
 	svgW := int(math.Ceil(float64(boxW))) + margin*2
@@ -991,15 +1186,15 @@ func renderSVGTextBox(
 	if hasBg {
 		bop := bgOp
 		if bop <= 0 {
-			bop = 0.8
+			bop = 0.85
 		}
 		fmt.Fprintf(&b, `<rect x="%d" y="%d" width="%.1f" height="%.1f" rx="%.1f" fill="%s" fill-opacity="%.3f"/>`,
 			margin, margin, boxW, boxH, bgRad, hexRGB(bgCol), bop)
 	}
 	for i, ln := range lines {
-		ty := float32(margin) + pad + fontSize*1.05 + float32(i)*fontSize*1.32
-		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" font-family="%s, Segoe UI, sans-serif" font-weight="%s" font-style="%s" font-size="%.1f" fill="%s"%s>%s</text>`,
-			float32(margin)+pad+2, ty, html.EscapeString(fontName), weight, style, fontSize, hexRGB(fg), strokeAttr, html.EscapeString(ln))
+		ty := float32(margin) + padY + fontSize*1.02 + float32(i)*lineH
+		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" xml:space="preserve" font-family="%s, Segoe UI, sans-serif" font-weight="%s" font-style="%s" font-size="%.1f" fill="%s"%s>%s</text>`,
+			float32(margin)+padX+1, ty, html.EscapeString(fontName), weight, style, fontSize, hexRGB(fg), strokeAttr, html.EscapeString(ln))
 	}
 	b.WriteString(`</g></svg>`)
 	compositeSVGAt(img, []byte(b.String()), int(math.Round(float64(x)))-margin, int(math.Round(float64(y)))-margin)
@@ -1482,44 +1677,55 @@ func applySpotlights(dst *image.NRGBA, spots []*Item, dimOp float32, stroke bool
 	keepFactor := uint8(clampF32((1.0-op)*256.0+0.5, 0, 255))
 
 	type preSpot struct {
-		r        RectF
-		x0, y0   int
-		x1, y1   int
-		isEllip  bool
-		cx, cy   float32
-		invRx    float32
-		invRy    float32
-		cornerR  float32
-		sharpBox bool
+		r       RectF
+		x0, y0  int
+		x1, y1  int
+		isEllip bool
+		cx, cy  float32
+		rx, ry  float32
+		hx, hy  float32
+		cornerR float32
+		feather float32
 	}
 	ps := make([]preSpot, 0, len(spots))
 	minSpotY, maxSpotY := h, -1
 	for _, sp := range spots {
 		r := sp.Rect.Normalized()
-		sx0 := max(0, int(math.Floor(float64(r.X))))
-		sy0 := max(0, int(math.Floor(float64(r.Y))))
-		sx1 := min(w, int(math.Ceil(float64(r.X+r.W))))
-		sy1 := min(h, int(math.Ceil(float64(r.Y+r.H))))
+		if r.W < 2 || r.H < 2 {
+			continue
+		}
+		rx, ry := max(1, r.W*0.5), max(1, r.H*0.5)
+		feather := clampF32(min(r.W, r.H)*0.11, 8, 20)
+		cr := sp.CornerRad
+		if sp.GeoShape != ShapeEllipse && cr <= 0 {
+			cr = min(14, min(rx, ry))
+		}
+		cr = min(cr, min(rx, ry))
+		sx0 := max(0, int(math.Floor(float64(r.X-feather-2))))
+		sy0 := max(0, int(math.Floor(float64(r.Y-feather-2))))
+		sx1 := min(w, int(math.Ceil(float64(r.X+r.W+feather+2))))
+		sy1 := min(h, int(math.Ceil(float64(r.Y+r.H+feather+2))))
 		if sy0 < minSpotY {
 			minSpotY = sy0
 		}
 		if sy1 > maxSpotY {
 			maxSpotY = sy1
 		}
-		rx, ry := max(1, r.W*0.5), max(1, r.H*0.5)
 		ps = append(ps, preSpot{
-			r:        r,
-			x0:       sx0,
-			y0:       sy0,
-			x1:       sx1,
-			y1:       sy1,
-			isEllip:  sp.GeoShape == ShapeEllipse,
-			cx:       r.X + rx,
-			cy:       r.Y + ry,
-			invRx:    1.0 / rx,
-			invRy:    1.0 / ry,
-			cornerR:  sp.CornerRad,
-			sharpBox: sp.GeoShape != ShapeEllipse && sp.CornerRad <= 0.01,
+			r:       r,
+			x0:      sx0,
+			y0:      sy0,
+			x1:      sx1,
+			y1:      sy1,
+			isEllip: sp.GeoShape == ShapeEllipse,
+			cx:      r.X + rx,
+			cy:      r.Y + ry,
+			rx:      rx,
+			ry:      ry,
+			hx:      max(0, rx-cr),
+			hy:      max(0, ry-cr),
+			cornerR: cr,
+			feather: feather,
 		})
 	}
 
@@ -1559,9 +1765,29 @@ func applySpotlights(dst *image.NRGBA, spots []*Item, dimOp float32, stroke bool
 		}
 	}
 
+	dimPixelPartial := func(row []byte, x int, localDim float32) {
+		o := x * 4
+		if row[o+3] == 255 {
+			kf := uint32(clampF32((1.0-localDim)*256.0+0.5, 0, 256))
+			row[o] = byte((uint32(row[o]) * kf) >> 8)
+			row[o+1] = byte((uint32(row[o+1]) * kf) >> 8)
+			row[o+2] = byte((uint32(row[o+2]) * kf) >> 8)
+		} else {
+			da := float32(row[o+3]) / 255.0
+			outA := localDim + da*(1-localDim)
+			if outA > 1e-6 {
+				scale := da * (1 - localDim) / outA
+				row[o] = byte(clampF32(float32(row[o])*scale, 0, 255))
+				row[o+1] = byte(clampF32(float32(row[o+1])*scale, 0, 255))
+				row[o+2] = byte(clampF32(float32(row[o+2])*scale, 0, 255))
+				row[o+3] = byte(clampF32(outA*255, 0, 255))
+			}
+		}
+	}
+
 	for y := 0; y < h; y++ {
 		row := dst.Pix[y*dst.Stride : y*dst.Stride+w*4]
-		if y < minSpotY || y >= maxSpotY {
+		if y < minSpotY || y >= maxSpotY || len(ps) == 0 {
 			dimSpan(row, 0, w)
 			continue
 		}
@@ -1569,30 +1795,45 @@ func applySpotlights(dst *image.NRGBA, spots []*Item, dimOp float32, stroke bool
 		spanStart := 0
 		for x := 0; x < w; x++ {
 			px := float32(x) + 0.5
-			bright := false
+			maxLit := float32(0)
 			for i := range ps {
 				sp := &ps[i]
 				if x < sp.x0 || x >= sp.x1 || y < sp.y0 || y >= sp.y1 {
 					continue
 				}
+				var sdf float32
 				if sp.isEllip {
-					nx := (px - sp.cx) * sp.invRx
-					ny := (py - sp.cy) * sp.invRy
-					if nx*nx+ny*ny <= 1 {
-						bright = true
-						break
-					}
-				} else if sp.sharpBox || inRoundedRect(px, py, sp.r, sp.cornerR, 0) {
-					bright = true
+					nx := (px - sp.cx) / sp.rx
+					ny := (py - sp.cy) / sp.ry
+					nd := float32(math.Sqrt(float64(nx*nx + ny*ny)))
+					sdf = (nd - 1.0) * min(sp.rx, sp.ry)
+				} else {
+					dx := max(float32(0), float32(math.Abs(float64(px-sp.cx)))-sp.hx)
+					dy := max(float32(0), float32(math.Abs(float64(py-sp.cy)))-sp.hy)
+					sdf = float32(math.Sqrt(float64(dx*dx+dy*dy))) - sp.cornerR
+				}
+				if sdf <= 0 {
+					maxLit = 1.0
 					break
 				}
-			}
-			if bright {
-				if spanStart < x {
-					dimSpan(row, spanStart, x)
+				if sdf < sp.feather {
+					t := 1.0 - sdf/sp.feather
+					lit := t * t * (3.0 - 2.0*t) // smoothstep penumbra
+					if lit > maxLit {
+						maxLit = lit
+					}
 				}
-				spanStart = x + 1
 			}
+			if maxLit <= 0 {
+				continue
+			}
+			if spanStart < x {
+				dimSpan(row, spanStart, x)
+			}
+			if maxLit < 0.999 {
+				dimPixelPartial(row, x, op*(1.0-maxLit))
+			}
+			spanStart = x + 1
 		}
 		if spanStart < w {
 			dimSpan(row, spanStart, w)

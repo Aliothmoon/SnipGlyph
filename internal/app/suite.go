@@ -234,6 +234,17 @@ func (a *App) defaultCaptureOptions() capture.SessionOptions {
 		DetectMode:        det,
 		ElementMargin:     a.cfg.Suite.Capture.ElementMarginPx,
 		ShowCursor:        a.cfg.Suite.Capture.IncludeCursor,
+		WatermarkText:     a.cfg.Suite.Capture.WatermarkText,
+		OnWatermarkTextChange: func(txt string) {
+			ui.Post(func() {
+				if a.cfg.Suite.Capture.WatermarkText != txt {
+					a.cfg.Suite.Capture.WatermarkText = txt
+					if a.opts.ConfigPath != "" {
+						_ = config.Save(a.opts.ConfigPath, a.cfg)
+					}
+				}
+			})
+		},
 		ShowShortcutHints: true,
 		QRAutoDetect:      true,
 		LoupeMode:         "alt",
@@ -312,7 +323,14 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 		}
 	case capture.ActionPin:
 		if res.Image != nil && a.pinMgr != nil {
-			ui.Do(func() { _ = a.pinMgr.PinImage(res.Image, res.Bounds, res.Doc) })
+			pinImg := res.Image
+			pinDoc := res.Doc
+			if res.BaseImage != nil {
+				pinImg = res.BaseImage
+			} else {
+				pinDoc = nil
+			}
+			ui.Do(func() { _ = a.pinMgr.PinImage(pinImg, res.Bounds, pinDoc) })
 		}
 	case capture.ActionWindowPin:
 		if a.pinMgr != nil && res.WindowHWND != 0 {

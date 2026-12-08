@@ -83,7 +83,9 @@ type SessionOptions struct {
 	MiddleClickAction PostAction
 	InitialRect       Rect    // Optional pre-populated screen rectangle (Custom Screenshot / Last Region)
 	DelaySec          float64 // Optional countdown before grabbing screen
-	AutoWatermark     *annotate.WatermarkSpec
+	AutoWatermark         *annotate.WatermarkSpec
+	WatermarkText         string
+	OnWatermarkTextChange func(text string)
 	// Optional OCR provider callback for Auto-Mosaic PII scanning inside the capture overlay.
 	AutoMosaicOCR func(bounds Rect, bgra []byte) []annotate.TextBox
 }
@@ -94,6 +96,7 @@ type SessionResult struct {
 	Bounds     Rect // Screen physical pixel bounds
 	Pix        []byte
 	Image      *image.NRGBA
+	BaseImage  *image.NRGBA
 	Doc        *annotate.Document
 	Mode       CaptureMode
 	WindowHWND win.HWND // Underlying top-level window (for Window Pin Alt+W)

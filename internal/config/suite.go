@@ -55,6 +55,7 @@ type CaptureSettings struct {
 	QuickAnnotPaddingPx     int    `json:"quick_annot_padding_px"`
 	DisableWheelToolResize  bool   `json:"disable_wheel_tool_resize"`
 	ColorFormatIndex        int    `json:"color_format_index"`
+	WatermarkText           string `json:"watermark_text"`
 }
 
 // PinSettings configures the 7-type Pin Window engine & SQLite groups.
@@ -143,6 +144,7 @@ func DefaultSuiteConfig() SuiteConfig {
 			DefaultEffect:         "none",
 			IncludeCursor:         false,
 			ClampAnnotToSelection: true,
+			WatermarkText:         "SnipGlyph $yyyy-MM-dd$",
 		},
 		Pin: PinSettings{
 			RestoreOnStartup:     true,

@@ -121,7 +121,12 @@ func (s *interactiveSession) toolbarTheme(alpha float32) tbSurfaceTheme {
 }
 
 func (s *interactiveSession) hudOpacity() float32 {
-	if s.drawingAnn || (s.pressed && s.dragging && !s.tbDragging) {
+	if s.drawingAnn {
+		if !(s.activeTool == annotate.ToolBrokenLine && s.linePolyMode && !s.pressed) {
+			return 0.18
+		}
+	}
+	if s.pressed && s.dragging && !s.tbDragging {
 		return 0.18
 	}
 	return 1.0
@@ -429,6 +434,7 @@ func (s *interactiveSession) drawInfoBar(cv *gfx.Canvas, sel, mon Rect, ox, oy i
 	var iconPills []infoIconSpec
 	if s.stage != stagePreSelect {
 		iconPills = append(iconPills,
+			infoIconSpec{id: "info:colorpick", label: "选色放大镜模式", shortcut: "K", icon: icons.Palette, active: s.colorPickMode},
 			infoIconSpec{id: "info:cursor", label: "包含鼠标光标", shortcut: "`", icon: icons.Cursor, active: s.showCursor},
 			infoIconSpec{id: "info:aspect", label: "锁定宽高比", icon: icons.Lock, active: s.lockAspect},
 			infoIconSpec{id: "info:round", label: fmt.Sprintf("圆角裁剪 (%dpx)", s.cornerRadius), icon: icons.RoundCorner, active: s.cornerRadius > 0},
@@ -584,8 +590,9 @@ func (s *interactiveSession) drawPropertySubBar(cv *gfx.Canvas, tbR Rect, propY,
 		addText("st:txt_out", "文字描边", "描边", int(40*sc), s.textOutline)
 		addText("st:txt_bg", "背景底卡", "底卡", int(40*sc), s.textBgCard)
 	case annotate.ToolSerial:
-		addText("st:ser_solid", "实心圆标", "●", int(26*sc), s.serialStyle == annotate.SerialSolidCircle)
-		addText("st:ser_ring", "空心圆环", "○", int(26*sc), s.serialStyle == annotate.SerialOutlinedCircle)
+		addText("st:ser_solid", "实心徽章", "●", int(26*sc), s.serialStyle == annotate.SerialSolidCircle || s.serialStyle == annotate.SerialOutlinedCircle)
+		addText("st:ser_ring", "空心圆环", "○", int(26*sc), s.serialStyle == annotate.SerialHollowCircle)
+		addText("st:ser_sq", "圆角方章", "■", int(26*sc), s.serialStyle == annotate.SerialRoundedSquare)
 		addDiv()
 		addText("st:ser_123", "数字序号", "123", int(36*sc), s.serialFmt == annotate.SerialArabic)
 		addText("st:ser_abc", "字母序号", "ABC", int(36*sc), s.serialFmt == annotate.SerialUpperAlpha)
@@ -622,8 +629,8 @@ func (s *interactiveSession) drawPropertySubBar(cv *gfx.Canvas, tbR Rect, propY,
 		addIcon("st:clear_all", "清空全部标注 (可 Ctrl+Z 撤销)", icons.Broom, false)
 	case annotate.ToolSpotlight:
 		showSwatches = false
-		addIcon("st:geo_rect", "矩形聚光灯", icons.Rect, s.geoShape == annotate.ShapeRect)
-		addIcon("st:geo_elli", "椭圆聚光灯", icons.Ellipse, s.geoShape == annotate.ShapeEllipse)
+		addIcon("st:spot_elli", "圆形 / 椭圆聚光灯", icons.Ellipse, s.spotShape == annotate.ShapeEllipse)
+		addIcon("st:spot_rect", "圆角矩形聚光灯", icons.Rect, s.spotShape == annotate.ShapeRect)
 		addDiv()
 		op := s.doc.SpotlightOpacity
 		addText("st:sp_50", "遮罩暗度 50%", "50%", int(38*sc), op <= 0.56)
@@ -643,16 +650,25 @@ func (s *interactiveSession) drawPropertySubBar(cv *gfx.Canvas, tbR Rect, propY,
 	case annotate.ToolWatermark:
 		wm := s.doc.Watermark
 		pos := annotate.WatermarkTile
+		wmTxt := ""
 		if wm != nil {
 			pos = wm.Position
+			wmTxt = wm.Text
 		}
-		addText("st:wm_tile", "全图斜向平铺", "平铺", int(42*sc), pos == annotate.WatermarkTile)
-		addText("st:wm_br", "右下角水印", "右下", int(42*sc), pos == annotate.WatermarkBottomRight)
-		addText("st:wm_ct", "居中水印", "居中", int(42*sc), pos == annotate.WatermarkCenter)
+		if s.typingWatermark {
+			wmTxt = s.textEdit.DisplayString()
+		}
+		addText("st:wm_input", "点击输入自定义水印或图章内容 (Enter 完成)", wmTxt, int(154*sc), s.typingWatermark)
+		addText("st:wm_preset", "切换常用图章预设词条", "模板", int(38*sc), false)
 		addDiv()
-		addText("st:wm_s1", "小字号", "小", int(28*sc), wm != nil && wm.FontSize <= 18)
-		addText("st:wm_s2", "中字号", "中", int(28*sc), wm != nil && wm.FontSize > 18 && wm.FontSize <= 30)
-		addText("st:wm_s3", "大字号", "大", int(28*sc), wm != nil && wm.FontSize > 30)
+		addText("st:wm_tile", "全图斜向平铺", "平铺", int(38*sc), pos == annotate.WatermarkTile)
+		addText("st:wm_br", "右下角图章", "右下", int(38*sc), pos == annotate.WatermarkBottomRight)
+		addText("st:wm_ct", "居中图章", "居中", int(38*sc), pos == annotate.WatermarkCenter)
+		addDiv()
+		addText("st:wm_s1", "小字号", "小", int(26*sc), wm != nil && wm.FontSize <= 18)
+		addText("st:wm_s2", "中字号", "中", int(26*sc), wm != nil && wm.FontSize > 18 && wm.FontSize <= 30)
+		addText("st:wm_s3", "大字号", "大", int(26*sc), wm != nil && wm.FontSize > 30)
+		addIcon("st:wm_clear", "清除水印图章", icons.Trash, false)
 	}
 
 	if showSwatches {
@@ -746,6 +762,26 @@ func (s *interactiveSession) drawPropertySubBar(cv *gfx.Canvas, tbR Rect, propY,
 				dotCol = tt.accent
 			}
 			cv.FillCircle(fr.X+fr.W*0.5, fr.Y+fr.H*0.5, c.dotPx*0.5*sc, dotCol)
+		} else if c.id == "st:wm_input" {
+			fr := gfx.Rect{X: float32(br.Left + ox), Y: float32(br.Top + oy), W: float32(br.Dx()), H: float32(br.Dy())}
+			cv.FillRoundedRect(fr, 5*sc, tt.hoverBg)
+			borderCol := tt.divider
+			if c.active {
+				borderCol = tt.accent
+			}
+			cv.StrokeRoundedRect(fr, 5*sc, borderCol, 1.2*sc)
+			icons.Draw(cv, icons.Edit, gfx.Rect{X: fr.X + 5*sc, Y: fr.Y + (fr.H-13*sc)*0.5, W: 13 * sc, H: 13 * sc}, tt.fgMuted)
+			txtR := gfx.Rect{X: fr.X + 21*sc, Y: fr.Y, W: max(20*sc, fr.W-26*sc), H: fr.H}
+			disp := c.text
+			tcol := tt.fg
+			if disp == "" {
+				disp = "点击输入水印/图章…"
+				tcol = tt.fgMuted
+			} else if c.active && s.caretOn {
+				cur := max(0, min(s.textEdit.Cursor, len(s.textEdit.Runes)))
+				disp = string(s.textEdit.Runes[:cur]) + s.textEdit.IMEComp + "|" + string(s.textEdit.Runes[cur:])
+			}
+			s.drawText(disp, s.tfSmallLeft, txtR, tcol)
 		} else {
 			fr := gfx.Rect{X: float32(br.Left + ox), Y: float32(br.Top + oy), W: float32(br.Dx()), H: float32(br.Dy())}
 			if c.active {
@@ -996,11 +1032,8 @@ func (s *interactiveSession) drawColorLoupe(ox, oy int) {
 		sy := s.mouseY + r - halfR
 		for c := 0; c < cols; c++ {
 			sx := s.mouseX + c - halfC
-			var pr, pg, pb uint8
-			if sx >= 0 && sx < s.f.w && sy >= 0 && sy < s.f.h {
-				idx := (sy*s.f.w + sx) * 4
-				pb, pg, pr = s.f.pix[idx], s.f.pix[idx+1], s.f.pix[idx+2]
-			}
+			pxCol := s.pixelAt(sx, sy)
+			pr, pg, pb := pxCol.R, pxCol.G, pxCol.B
 			cr := com.D2D1_RECT_F{
 				Left: gx + float32(c)*cf, Top: gy + float32(r)*cf,
 				Right: gx + float32(c+1)*cf, Bottom: gy + float32(r+1)*cf,
@@ -1098,7 +1131,7 @@ func (s *interactiveSession) drawShortcutCheatSheet(ox, oy int) {
 		"单击: 锁定默认高亮窗口   右键: 取消选区 / 退出",
 		"双击 / Enter: 复制完成   F3 / Ctrl+T: 贴到屏幕",
 		"Shift+1..9: 标注工具     滚轮: 层级 / 笔画粗细",
-		"`: 包含鼠标光标开关      Tab: 切换窗口/元素检测",
+		"K: 选色放大镜模式        `: 包含鼠标光标开关",
 	}
 	ly := float32(y+oy) + 10*sc
 	for i, ln := range lines {
@@ -1214,6 +1247,8 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		if s.effect != EffectNone && s.effectInt == 0 {
 			s.effectInt = 24
 		}
+	case "info:colorpick":
+		s.toggleColorPickMode()
 	case "info:refresh":
 		s.refreshScreenFrame()
 	case "info:qr":
@@ -1328,14 +1363,38 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		}
 	case "st:ser_solid":
 		s.serialStyle = annotate.SerialSolidCircle
+		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolSerial {
+			sel.SerialStyle = s.serialStyle
+			s.annDirty = true
+		}
 	case "st:ser_ring":
-		s.serialStyle = annotate.SerialOutlinedCircle
+		s.serialStyle = annotate.SerialHollowCircle
+		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolSerial {
+			sel.SerialStyle = s.serialStyle
+			s.annDirty = true
+		}
+	case "st:ser_sq":
+		s.serialStyle = annotate.SerialRoundedSquare
+		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolSerial {
+			sel.SerialStyle = s.serialStyle
+			s.annDirty = true
+		}
 	case "st:ser_123":
 		s.serialFmt = annotate.SerialArabic
+		s.serialNext = max(1, s.doc.NextSerialNumber(s.serialFmt))
+		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolSerial {
+			sel.SerialFormat = s.serialFmt
+			s.annDirty = true
+		}
 	case "st:ser_abc":
 		s.serialFmt = annotate.SerialUpperAlpha
+		s.serialNext = max(1, s.doc.NextSerialNumber(s.serialFmt))
+		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolSerial {
+			sel.SerialFormat = s.serialFmt
+			s.annDirty = true
+		}
 	case "st:ser_dec":
-		if s.serialNext > 0 {
+		if s.serialNext > 1 {
 			s.serialNext--
 		}
 	case "st:ser_inc":
@@ -1382,6 +1441,19 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		s.doc.ClearAllUndoable()
 		s.annDirty = true
 		s.showToast("已清空标注 (Ctrl+Z 可恢复)")
+	case "st:spot_elli":
+		s.spotShape = annotate.ShapeEllipse
+		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolSpotlight {
+			sel.GeoShape = s.spotShape
+			s.annDirty = true
+		}
+	case "st:spot_rect":
+		s.spotShape = annotate.ShapeRect
+		if sel := s.doc.Selected(); sel != nil && sel.Tool == annotate.ToolSpotlight {
+			sel.GeoShape = s.spotShape
+			sel.CornerRad = 14 * s.scale
+			s.annDirty = true
+		}
 	case "st:sp_50":
 		s.doc.SpotlightOpacity = 0.50
 		s.annDirty = true
@@ -1403,6 +1475,17 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		s.magZoom = 3.0
 	case "st:mz:4.0":
 		s.magZoom = 4.0
+	case "st:wm_input":
+		s.startWatermarkEditing()
+	case "st:wm_preset":
+		s.cycleWatermarkPreset()
+	case "st:wm_clear":
+		if s.typingWatermark {
+			s.commitWatermarkEdit()
+		}
+		s.doc.Watermark = nil
+		s.annDirty = true
+		s.showToast("已清除水印图章")
 	case "st:wm_tile":
 		if s.doc.Watermark != nil {
 			s.doc.Watermark.Position = annotate.WatermarkTile

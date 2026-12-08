@@ -225,6 +225,7 @@ type interactiveSession struct {
 	mosaicBrush    bool
 	mosaicStrength int
 	geoShape       annotate.GeometryShape
+	spotShape      annotate.GeometryShape
 	geoFilled      bool
 	arrowShape     annotate.ArrowShape
 	hlMode         annotate.HighlighterMode
@@ -254,9 +255,13 @@ type interactiveSession struct {
 	autoBoxDrag       bool
 	autoBoxStart      annotate.Pt
 	autoBoxCur        annotate.Pt
-	typingText        bool
-	caretOn           bool
-	textEdit          annotate.TextEditBuffer
+	typingText         bool
+	typingWatermark    bool
+	wmPresetIdx        int
+	colorPickMode      bool
+	historyOverrideImg *image.NRGBA
+	caretOn            bool
+	textEdit           annotate.TextEditBuffer
 	toastMsg            string
 	toastUntil          time.Time
 	excludedFromCapture bool
@@ -397,10 +402,12 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		hlColor:        annotate.DefaultHighlighterPalette()[0],
 		strokeWidth:    4,
 		textFontSize:   20,
+		linePolyMode:   true,
 		mosaicMode:     annotate.MosaicPixelate,
 		mosaicBrush:    true,
 		mosaicStrength: 16,
 		geoShape:       annotate.ShapeRect,
+		spotShape:      annotate.ShapeEllipse,
 		arrowShape:     annotate.ArrowSolid,
 		hlMode:         annotate.HighlighterLine,
 		hlBlend:        annotate.BlendMultiply,
@@ -513,10 +520,15 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 	GlobalHistory.PushRect(screenBounds)
 
 	// Build final composited NRGBA image (base + pre-captured frozen cursor + annotations + mask + effects).
-	baseBGRA := s.f.crop(sel)
-	baseImg := BGRAToNRGBA(baseBGRA, sel.Dx(), sel.Dy(), true)
-	if s.showCursor && s.frozenCur != nil {
-		blendFrozenCursor(baseImg, screenBounds, s.frozenCur)
+	var baseImg *image.NRGBA
+	if s.historyOverrideImg != nil && s.historyOverrideImg.Bounds().Dx() == sel.Dx() && s.historyOverrideImg.Bounds().Dy() == sel.Dy() {
+		baseImg = cloneNRGBA(s.historyOverrideImg)
+	} else {
+		baseBGRA := s.f.crop(sel)
+		baseImg = BGRAToNRGBA(baseBGRA, sel.Dx(), sel.Dy(), true)
+		if s.showCursor && s.frozenCur != nil {
+			blendFrozenCursor(baseImg, screenBounds, s.frozenCur)
+		}
 	}
 	includeWM := s.outAction != ActionOCR && s.outAction != ActionTranslate &&
 		s.outAction != ActionTableOCR && s.outAction != ActionFormulaOCR && s.outAction != ActionDocOCR
@@ -554,10 +566,33 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 
 	var targetHWND win.HWND
 	if s.outAction == ActionWindowPin {
-		cx := screenBounds.Left + screenBounds.Dx()/2
-		cy := screenBounds.Top + screenBounds.Dy()/2
-		win.ShowWindow(s.hwnd, win.SW_HIDE)
-		targetHWND = windowUnderScreenPoint(cx, cy, s.hwnd)
+		cxClient := sel.Left + sel.Dx()/2
+		cyClient := sel.Top + sel.Dy()/2
+		myPID := windows.GetCurrentProcessId()
+		for _, w := range s.lay.windows {
+			if w.desktop || w.hwnd == 0 || win.HWND(w.hwnd) == s.hwnd || !w.rect.Contains(cxClient, cyClient) {
+				continue
+			}
+			var pid uint32
+			win.GetWindowThreadProcessId(win.HWND(w.hwnd), &pid)
+			if pid == myPID {
+				continue
+			}
+			targetHWND = win.HWND(w.hwnd)
+			break
+		}
+		if targetHWND == 0 {
+			cx := screenBounds.Left + screenBounds.Dx()/2
+			cy := screenBounds.Top + screenBounds.Dy()/2
+			win.ShowWindow(s.hwnd, win.SW_HIDE)
+			targetHWND = windowUnderScreenPoint(cx, cy, s.hwnd)
+		}
+	}
+
+	hasPolyOrFx := len(s.polys) > 0 || fx.CornerRadius > 0 || fx.Effect != EffectNone || fx.TargetScalePct > 0
+	var cleanBase *image.NRGBA
+	if !hasPolyOrFx {
+		cleanBase = baseImg
 	}
 
 	return SessionResult{
@@ -565,6 +600,7 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		Bounds:     screenBounds,
 		Pix:        finalBGRA,
 		Image:      finalImg,
+		BaseImage:  cleanBase,
 		Doc:        s.doc,
 		Mode:       s.mode,
 		WindowHWND: targetHWND,
@@ -721,7 +757,7 @@ func sessWndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 				s.refreshScreenFrame()
 			}
 		case sessCaretTimerID:
-			if s.typingText {
+			if s.typingText || s.typingWatermark {
 				s.caretOn = !s.caretOn
 				s.invalidateAll()
 			}
@@ -796,7 +832,7 @@ func sessWndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case win.WM_CHAR:
-		if s.typingText {
+		if s.typingText || s.typingWatermark {
 			s.onChar(rune(wParam))
 			return 0
 		}
@@ -806,11 +842,11 @@ func sessWndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 		lParam &^= 0x80000000
 		return win.DefWindowProc(hwnd, msg, wParam, lParam)
 	case 0x010D: // WM_IME_STARTCOMPOSITION
-		if s.typingText {
+		if s.typingText || s.typingWatermark {
 			return 0
 		}
 	case 0x010F: // WM_IME_COMPOSITION
-		if s.typingText {
+		if s.typingText || s.typingWatermark {
 			if lParam == 0 {
 				s.textEdit.ClearIME()
 				s.syncTextDraft()
@@ -829,7 +865,7 @@ func sessWndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 		}
 	case 0x010E: // WM_IME_ENDCOMPOSITION
-		if s.typingText {
+		if s.typingText || s.typingWatermark {
 			s.textEdit.ClearIME()
 			s.syncTextDraft()
 		}
@@ -892,8 +928,33 @@ func (s *interactiveSession) onLButtonDown(x, y int) {
 		return
 	}
 
+	// Color-pick mode: left-click anywhere on the screen copies the pixel color under cursor!
+	if s.colorPickMode {
+		s.outColor = s.formatColor(s.colorUnderCursor())
+		s.finishWith(ActionColorCopy)
+		return
+	}
+
+	if s.typingWatermark {
+		s.commitWatermarkEdit()
+	}
+
 	// 2. Outer border/corner resize handles work in BOTH stageAdjusting AND stageAnnotating!
-	if s.stage != stagePreSelect {
+	if s.stage != stagePreSelect && !s.drawingAnn {
+		// Check Gizmo '×' delete button BEFORE outer border handles so top-right '×' near selection edge always works!
+		if !s.sel.Empty() && s.computeHotGizmoPart(x, y) == annotate.GizmoDelete {
+			if s.typingText && s.draftItem != nil {
+				s.deleteActiveTextDraft()
+				return
+			}
+			if s.doc.DeleteSelected() {
+				s.serialNext = max(1, s.doc.NextSerialNumber(s.serialFmt))
+				s.hotGizmoPart = annotate.GizmoNone
+				s.annDirty = true
+				s.invalidateAll()
+				return
+			}
+		}
 		if bh := s.hitTestBorderHandleOnly(x, y); bh != handleNone {
 			if s.typingText {
 				s.commitTextAnnotation()
@@ -908,12 +969,16 @@ func (s *interactiveSession) onLButtonDown(x, y int) {
 		}
 	}
 
-	// 2b. If actively typing text or an annotation is selected, check 4-corner gizmo resize / active text drag first!
+	// 2b. If actively typing text or an annotation is selected (and NOT currently drawing!), check gizmo resize / drag / delete!
 	if s.stage != stagePreSelect && !s.sel.Empty() {
 		lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
 		cornerTol := 8.5 * s.scale
 		borderTol := 6.5 * s.scale
 		if s.typingText && s.draftItem != nil {
+			if annotate.HitTestGizmoDeleteDIP(s.itemGizmoBoxScreen(s.draftItem), s.scale, 0, float32(x), float32(y)) {
+				s.deleteActiveTextDraft()
+				return
+			}
 			box := annotate.ItemGizmoBounds(s.draftItem)
 			part := annotate.HitTestGizmo(box, lx, ly, cornerTol, borderTol)
 			if part.IsCorner() {
@@ -939,28 +1004,49 @@ func (s *interactiveSession) onLButtonDown(x, y int) {
 			}
 			// Clicked outside active text box -> commit cleanly!
 			s.commitTextAnnotation()
-		} else if sel := s.doc.Selected(); sel != nil {
-			box := annotate.ItemGizmoBounds(sel)
-			part := annotate.HitTestGizmo(box, lx, ly, cornerTol, borderTol)
-			if part.IsCorner() {
-				s.doc.SaveUndo()
-				s.resizingAnnCorner = part
-				s.resizeAnnOrigItem = sel.Clone()
-				s.resizeAnnOrigBox = box
-				win.SetCapture(s.hwnd)
-				s.invalidateAll()
-				return
+		} else if !s.drawingAnn {
+			if sel := s.doc.Selected(); sel != nil {
+				if annotate.HitTestGizmoDeleteDIP(s.itemGizmoBoxScreen(sel), s.scale, 0, float32(x), float32(y)) {
+					s.doc.DeleteSelected()
+					s.serialNext = max(1, s.doc.NextSerialNumber(s.serialFmt))
+					s.hotGizmoPart = annotate.GizmoNone
+					s.annDirty = true
+					s.invalidateAll()
+					return
+				}
+				box := annotate.ItemGizmoBounds(sel)
+				part := annotate.HitTestGizmo(box, lx, ly, cornerTol, borderTol)
+				if part.IsCorner() {
+					s.doc.SaveUndo()
+					s.resizingAnnCorner = part
+					s.resizeAnnOrigItem = sel.Clone()
+					s.resizeAnnOrigBox = box
+					win.SetCapture(s.hwnd)
+					s.invalidateAll()
+					return
+				}
 			}
 		}
 	}
 
-	// 3. If in Annotating stage inside selection, begin annotation draw or re-select!
+	// 3. If in Annotating stage inside selection, begin annotation draw or append polyline vertex!
 	if s.stage == stageAnnotating && s.activeTool != annotate.ToolNone {
 		if s.sel.Contains(x, y) {
-			// Finish multi-vertex polyline if clicking near last vertex, or append next vertex!
 			if s.activeTool == annotate.ToolBrokenLine && s.linePolyMode && s.drawingAnn && s.draftItem != nil {
 				lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
-				s.draftItem.Points = append(s.draftItem.Points, annotate.Pt{X: lx, Y: ly})
+				pts := s.draftItem.Points
+				if len(pts) >= 2 {
+					prev := pts[len(pts)-2]
+					ex, ey := lx, ly
+					if keyDown(win.VK_SHIFT) {
+						ex, ey = snapAngle45(prev.X, prev.Y, lx, ly)
+					}
+					pts[len(pts)-1] = annotate.Pt{X: ex, Y: ey}
+					if math.Hypot(float64(ex-prev.X), float64(ey-prev.Y)) >= 2.5 {
+						pts = append(pts, annotate.Pt{X: ex, Y: ey})
+					}
+					s.draftItem.Points = pts
+				}
 				s.annDirty = true
 				s.invalidateAll()
 				return
@@ -1125,8 +1211,9 @@ func (s *interactiveSession) onLButtonUp(x, y int) {
 		return
 	}
 	if s.drawingAnn {
-		// In multi-vertex Polyline mode, mouse-up keeps drawing until double-click / right-click / Enter.
+		// In multi-vertex Polyline mode, mouse-up releases capture and keeps drawing until double-click / right-click / Enter.
 		if s.activeTool == annotate.ToolBrokenLine && s.linePolyMode {
+			win.ReleaseCapture()
 			return
 		}
 		s.onAnnotateUp(x, y)
@@ -1191,20 +1278,26 @@ func (s *interactiveSession) onLButtonDblClk(x, y int) {
 		return
 	}
 	if s.activeTool == annotate.ToolBrokenLine && s.linePolyMode && s.drawingAnn {
-		s.onAnnotateUp(x, y)
+		s.finishActivePolyline()
 		return
 	}
 	if s.mode == ModePolygon && len(s.activePoly) >= 3 {
 		s.finishPolygon()
 		return
 	}
-	// Double-clicking any existing text annotation (even from Adjusting stage!) re-opens inline text editing in place!
+	// Double-clicking any existing text annotation (or watermark stamp!) re-opens inline text editing in place!
 	if !s.sel.Empty() && s.sel.Contains(x, y) {
 		lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
 		if txtHit := s.doc.HitTestText(lx, ly); txtHit != nil {
 			s.stage = stageAnnotating
 			s.activeTool = annotate.ToolText
 			s.startTextEditing(txtHit)
+			return
+		}
+		if s.doc.Watermark != nil && strings.TrimSpace(s.doc.Watermark.Text) != "" {
+			s.stage = stageAnnotating
+			s.activeTool = annotate.ToolWatermark
+			s.startWatermarkEditing()
 			return
 		}
 	}
@@ -1230,10 +1323,19 @@ func (s *interactiveSession) onRButtonUp(x, y int) {
 		s.invalidateAll()
 		return
 	}
+	if s.colorPickMode {
+		s.colorPickMode = false
+		s.showToast("已退出选色模式")
+		s.invalidateAll()
+		return
+	}
+	if s.typingWatermark {
+		s.commitWatermarkEdit()
+		return
+	}
 	if s.drawingAnn {
-		if s.activeTool == annotate.ToolBrokenLine && s.linePolyMode && s.draftItem != nil && len(s.draftItem.Points) >= 2 {
-			// Right-click finishes multi-segment polyline cleanly
-			s.onAnnotateUp(x, y)
+		if s.activeTool == annotate.ToolBrokenLine && s.linePolyMode && s.draftItem != nil {
+			s.finishActivePolyline()
 			return
 		}
 		s.drawingAnn = false
@@ -1757,18 +1859,22 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 	shift := keyDown(win.VK_SHIFT)
 	alt := keyDown(win.VK_MENU)
 
-	// Text annotation inline typing mode (Enter commits, Shift+Enter inserts newline, arrows move caret, Ctrl+V pastes!).
-	if s.typingText {
+	// Text annotation or watermark inline typing mode (Enter commits, Shift+Enter inserts newline, arrows move caret, Ctrl+V pastes!).
+	if s.typingText || s.typingWatermark {
+		commitFn := s.commitTextAnnotation
+		if s.typingWatermark {
+			commitFn = s.commitWatermarkEdit
+		}
 		switch vk {
 		case win.VK_ESCAPE:
-			s.commitTextAnnotation()
+			commitFn()
 			return true
 		case win.VK_RETURN:
-			if shift {
+			if shift && !s.typingWatermark {
 				s.textEdit.InsertNewline()
 				s.syncTextDraft()
 			} else {
-				s.commitTextAnnotation()
+				commitFn()
 			}
 			return true
 		case win.VK_BACK:
@@ -1808,13 +1914,16 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 		case 'V':
 			if ctrl {
 				if clipTxt, err := winclip.Text(context.Background()); err == nil && clipTxt != "" {
+					if s.typingWatermark {
+						clipTxt = strings.ReplaceAll(strings.TrimSpace(clipTxt), "\n", " ")
+					}
 					s.textEdit.Paste(clipTxt)
 					s.syncTextDraft()
 				}
 				return true
 			}
 		case 'C':
-			if ctrl && s.draftItem != nil && s.textEdit.String() != "" {
+			if ctrl && s.textEdit.String() != "" {
 				_ = winclip.SetText(context.Background(), s.textEdit.String(), winclip.WriteOptions{})
 				return true
 			}
@@ -1830,7 +1939,17 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			s.invalidateAll()
 			return true
 		}
+		if s.colorPickMode {
+			s.colorPickMode = false
+			s.showToast("已退出选色模式")
+			s.invalidateAll()
+			return true
+		}
 		if s.drawingAnn {
+			if s.activeTool == annotate.ToolBrokenLine && s.linePolyMode && s.draftItem != nil && len(s.draftItem.Points) >= 3 {
+				s.finishActivePolyline()
+				return true
+			}
 			s.drawingAnn = false
 			s.draftItem = nil
 			s.doc.Undo()
@@ -1848,7 +1967,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 		return true
 	case win.VK_RETURN:
 		if s.activeTool == annotate.ToolBrokenLine && s.linePolyMode && s.drawingAnn {
-			s.onAnnotateUp(s.mouseX, s.mouseY)
+			s.finishActivePolyline()
 			return true
 		}
 		if !s.sel.Empty() {
@@ -1909,6 +2028,8 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 		return true
 	case win.VK_DELETE, win.VK_BACK:
 		if s.doc.DeleteSelected() {
+			s.serialNext = max(1, s.doc.NextSerialNumber(s.serialFmt))
+			s.hotGizmoPart = annotate.GizmoNone
 			s.annDirty = true
 			s.invalidateAll()
 			return true
@@ -1943,7 +2064,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			s.selectMonitorOrAll()
 			return true
 		}
-		if !alt && !shift && s.stage == stagePreSelect {
+		if !alt && !shift && (s.stage == stagePreSelect || s.colorPickMode || s.shouldShowLoupe()) {
 			s.nudgeCursor(-1, 0)
 			return true
 		}
@@ -1958,7 +2079,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			s.cancel()
 			return true
 		}
-		if !shift && s.stage == stagePreSelect {
+		if !shift && (s.stage == stagePreSelect || s.colorPickMode || s.shouldShowLoupe()) {
 			s.nudgeCursor(0, -1)
 			return true
 		}
@@ -1975,7 +2096,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			}
 			return true
 		}
-		if !alt && !shift && s.stage == stagePreSelect {
+		if !alt && !shift && (s.stage == stagePreSelect || s.colorPickMode || s.shouldShowLoupe()) {
 			s.nudgeCursor(0, 1)
 			return true
 		}
@@ -1986,7 +2107,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			}
 			return true
 		}
-		if !ctrl && !shift && s.stage == stagePreSelect {
+		if !ctrl && !shift && (s.stage == stagePreSelect || s.colorPickMode || s.shouldShowLoupe()) {
 			s.nudgeCursor(1, 0)
 			return true
 		}
@@ -2003,6 +2124,12 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			}
 			return true
 		}
+		if s.shouldShowLoupe() {
+			col := s.colorUnderCursor()
+			s.outColor = s.formatColor(col)
+			s.finishWith(ActionColorCopy)
+			return true
+		}
 		if alt {
 			s.outCoords = s.currentCoordsString()
 			s.finishWith(ActionCoordsCopy)
@@ -2015,9 +2142,9 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			s.invalidateAll()
 			return true
 		}
-		if s.shouldShowLoupe() {
-			s.outColor = s.formatColor(col)
-			s.finishWith(ActionColorCopy)
+	case 'K':
+		if !ctrl && !alt {
+			s.toggleColorPickMode()
 			return true
 		}
 	case 'P':
@@ -2176,6 +2303,9 @@ func (s *interactiveSession) selectTool(tool annotate.ToolKind) {
 	if s.typingText {
 		s.commitTextAnnotation()
 	}
+	if s.typingWatermark {
+		s.commitWatermarkEdit()
+	}
 	if s.drawingAnn {
 		s.drawingAnn = false
 		s.draftItem = nil
@@ -2195,13 +2325,24 @@ func (s *interactiveSession) selectTool(tool annotate.ToolKind) {
 			}
 		}
 	}
+	if s.drawingAnn && s.activeTool == annotate.ToolBrokenLine && s.linePolyMode {
+		s.finishActivePolyline()
+	}
+	s.colorPickMode = false
 	s.activeTool = tool
 	s.stage = stageAnnotating
 	s.doc.SelectedID = 0
+	if tool == annotate.ToolSerial {
+		s.serialNext = max(1, s.doc.NextSerialNumber(s.serialFmt))
+	}
 	if tool == annotate.ToolWatermark {
 		if s.doc.Watermark == nil {
 			wm := annotate.DefaultWatermarkSpec()
-			wm.Text = "SnipGlyph $yyyy-MM-dd$"
+			if strings.TrimSpace(s.opts.WatermarkText) != "" {
+				wm.Text = s.opts.WatermarkText
+			} else {
+				wm.Text = "SnipGlyph $yyyy-MM-dd$"
+			}
 			wm.Color = s.toolColor
 			s.doc.Watermark = &wm
 		}
@@ -2260,8 +2401,9 @@ func (s *interactiveSession) startAsyncAutoMosaicScan() {
 func (s *interactiveSession) onAnnotateDown(x, y int) {
 	lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
 
-	// Watermark modifies doc.Watermark via property bar (clicking canvas should never create junk items).
+	// Clicking inside the canvas while Watermark tool is active focuses inline watermark text editing!
 	if s.activeTool == annotate.ToolWatermark {
+		s.startWatermarkEditing()
 		return
 	}
 
@@ -2376,7 +2518,7 @@ func (s *interactiveSession) onAnnotateDown(x, y int) {
 		SerialFormat:    s.serialFmt,
 		SerialStyle:     s.serialStyle,
 		SerialNumber:    s.serialNext,
-		SerialSize:      max(24, s.strokeWidth*6),
+		SerialSize:      max(28*s.scale, s.strokeWidth*5.8*s.scale),
 		MosaicMode:      s.mosaicMode,
 		MosaicBrush:     s.mosaicBrush,
 		MosaicStrength:  s.mosaicStrength,
@@ -2409,6 +2551,11 @@ func (s *interactiveSession) onAnnotateDown(x, y int) {
 		it.StrokeWidth = max(16, s.strokeWidth*4.5)
 		if s.hlMode == annotate.HighlighterLine {
 			it.Points = []annotate.Pt{{X: lx, Y: ly}}
+		}
+	case annotate.ToolSpotlight:
+		it.GeoShape = s.spotShape
+		if it.GeoShape == annotate.ShapeRect {
+			it.CornerRad = 14 * s.scale
 		}
 	case annotate.ToolSerial:
 		s.serialNext++
@@ -2519,6 +2666,31 @@ func (s *interactiveSession) onAnnotateMove(x, y int) {
 func (s *interactiveSession) onAnnotateUp(_, _ int) {
 	s.drawingAnn = false
 	s.draftItem = nil
+	s.doc.SelectedID = 0
+	win.ReleaseCapture()
+	s.annDirty = true
+	s.invalidateAll()
+}
+
+func (s *interactiveSession) finishActivePolyline() {
+	if s.draftItem != nil && s.draftItem.Tool == annotate.ToolBrokenLine {
+		pts := s.draftItem.Points
+		for len(pts) >= 2 {
+			a, b := pts[len(pts)-2], pts[len(pts)-1]
+			if math.Hypot(float64(b.X-a.X), float64(b.Y-a.Y)) < 2.5 {
+				pts = pts[:len(pts)-1]
+			} else {
+				break
+			}
+		}
+		s.draftItem.Points = pts
+		if len(pts) < 2 {
+			s.doc.Delete(s.draftItem.ID)
+		}
+	}
+	s.drawingAnn = false
+	s.draftItem = nil
+	s.doc.SelectedID = 0
 	win.ReleaseCapture()
 	s.annDirty = true
 	s.invalidateAll()
@@ -2580,6 +2752,18 @@ func (s *interactiveSession) placeTextCaretAt(lx, ly float32) {
 }
 
 func (s *interactiveSession) syncTextDraft() {
+	if s.typingWatermark {
+		if s.doc.Watermark == nil {
+			wm := annotate.DefaultWatermarkSpec()
+			wm.Color = s.toolColor
+			s.doc.Watermark = &wm
+		}
+		s.doc.Watermark.Text = s.textEdit.DisplayString()
+		s.caretOn = true
+		s.annDirty = true
+		s.invalidateAll()
+		return
+	}
 	if s.draftItem == nil {
 		return
 	}
@@ -2591,11 +2775,109 @@ func (s *interactiveSession) syncTextDraft() {
 }
 
 func (s *interactiveSession) onChar(r rune) {
-	if r < 0x20 || s.draftItem == nil {
+	if r < 0x20 || (!s.typingWatermark && s.draftItem == nil) {
 		return
 	}
 	s.textEdit.InsertChar(r)
 	s.syncTextDraft()
+}
+
+func (s *interactiveSession) deleteActiveTextDraft() {
+	procKillTimer.Call(uintptr(s.hwnd), sessCaretTimerID)
+	host.CancelIMEComposition(uintptr(s.hwnd))
+	host.SetIMEEnabled(uintptr(s.hwnd), false)
+	s.textEdit.ClearIME()
+	if s.draftItem != nil {
+		s.doc.Delete(s.draftItem.ID)
+	}
+	s.typingText = false
+	s.textPressInBox = false
+	s.textDraggingBox = false
+	s.caretOn = false
+	s.draftItem = nil
+	s.hotGizmoPart = annotate.GizmoNone
+	s.textEdit.SetText("")
+	s.annDirty = true
+	s.invalidateAll()
+}
+
+var watermarkPresets = []string{
+	"SnipGlyph $yyyy-MM-dd$",
+	"机密 · 严禁外传",
+	"内部资料 仅供参考",
+	"已审核 $yyyy-MM-dd$",
+}
+
+func (s *interactiveSession) startWatermarkEditing() {
+	if s.typingText {
+		s.commitTextAnnotation()
+	}
+	if s.doc.Watermark == nil {
+		wm := annotate.DefaultWatermarkSpec()
+		if strings.TrimSpace(s.opts.WatermarkText) != "" {
+			wm.Text = s.opts.WatermarkText
+		} else {
+			wm.Text = watermarkPresets[0]
+		}
+		wm.Color = s.toolColor
+		s.doc.Watermark = &wm
+	}
+	s.typingWatermark = true
+	s.caretOn = true
+	s.textEdit.SetText(s.doc.Watermark.Text)
+	host.SetIMEEnabled(uintptr(s.hwnd), true)
+	if !s.propPanelR.Empty() {
+		host.SetIMECaret(uintptr(s.hwnd), int32(s.propPanelR.Left+int(16*s.scale)), int32(s.propPanelR.Top), max(18, int32(s.propPanelR.Dy())))
+	}
+	procSetTimer.Call(uintptr(s.hwnd), sessCaretTimerID, 520, 0)
+	s.annDirty = true
+	s.invalidateAll()
+}
+
+func (s *interactiveSession) commitWatermarkEdit() {
+	if !s.typingWatermark {
+		return
+	}
+	procKillTimer.Call(uintptr(s.hwnd), sessCaretTimerID)
+	host.CancelIMEComposition(uintptr(s.hwnd))
+	host.SetIMEEnabled(uintptr(s.hwnd), false)
+	s.textEdit.ClearIME()
+	finalTxt := s.textEdit.String()
+	if s.doc.Watermark != nil {
+		s.doc.Watermark.Text = finalTxt
+		if strings.TrimSpace(finalTxt) != "" {
+			s.opts.WatermarkText = finalTxt
+			if s.opts.OnWatermarkTextChange != nil {
+				s.opts.OnWatermarkTextChange(finalTxt)
+			}
+		}
+	}
+	s.typingWatermark = false
+	s.caretOn = false
+	s.textEdit.SetText("")
+	s.annDirty = true
+	s.invalidateAll()
+}
+
+func (s *interactiveSession) cycleWatermarkPreset() {
+	if s.typingWatermark {
+		s.commitWatermarkEdit()
+	}
+	if s.doc.Watermark == nil {
+		wm := annotate.DefaultWatermarkSpec()
+		wm.Color = s.toolColor
+		s.doc.Watermark = &wm
+	}
+	s.wmPresetIdx = (s.wmPresetIdx + 1) % len(watermarkPresets)
+	txt := watermarkPresets[s.wmPresetIdx]
+	s.doc.Watermark.Text = txt
+	s.opts.WatermarkText = txt
+	if s.opts.OnWatermarkTextChange != nil {
+		s.opts.OnWatermarkTextChange(txt)
+	}
+	s.annDirty = true
+	s.showToast("图章内容: " + txt)
+	s.invalidateAll()
 }
 
 func (s *interactiveSession) commitTextAnnotation() {
@@ -2757,9 +3039,16 @@ func (s *interactiveSession) stepShotHistory(delta int) {
 	rec := shots[s.shotHistIdx]
 	r := rec.Bounds.Add(-s.vs.Left, -s.vs.Top).Intersect(Rect{0, 0, s.f.w, s.f.h})
 	if !r.Empty() {
+		if len(rec.Pix) >= rec.Bounds.Dx()*rec.Bounds.Dy()*4 && r.Dx() == rec.Bounds.Dx() && r.Dy() == rec.Bounds.Dy() {
+			s.historyOverrideImg = BGRAToNRGBA(rec.Pix, rec.Bounds.Dx(), rec.Bounds.Dy(), true)
+		} else {
+			s.historyOverrideImg = nil
+		}
 		s.setSel(r, false)
+		s.annBaseImg = nil
+		s.annDirty = true
 		s.stage = stageAdjusting
-		s.showToast(fmt.Sprintf("截图历史 %d/%d", s.shotHistIdx+1, len(shots)))
+		s.showToast(fmt.Sprintf("已恢复冻结截图历史 %d/%d", s.shotHistIdx+1, len(shots)))
 		s.invalidateAll()
 	}
 }
@@ -2770,6 +3059,7 @@ func (s *interactiveSession) refreshScreenFrame() {
 		// from GDI BitBlt automatically without tearing down or blinking the overlay!
 		nf, err := grab(s.vs)
 		if err == nil && nf != nil {
+			s.historyOverrideImg = nil
 			old := s.f
 			s.f = nf
 			old.close()
@@ -2826,14 +3116,48 @@ func (s *interactiveSession) getQRText() string {
 	return s.qrText
 }
 
+func (s *interactiveSession) pixelAt(mx, my int) color.NRGBA {
+	if s.f == nil || s.f.w <= 0 || s.f.h <= 0 {
+		return color.NRGBA{0, 0, 0, 255}
+	}
+	mx = min(max(mx, 0), s.f.w-1)
+	my = min(max(my, 0), s.f.h-1)
+	if !s.sel.Empty() && s.sel.Contains(mx, my) {
+		rx, ry := mx-s.sel.Left, my-s.sel.Top
+		if s.annWorkImg != nil && !s.annDirty && s.annBaseRect == s.sel &&
+			rx >= 0 && rx < s.annWorkImg.Bounds().Dx() && ry >= 0 && ry < s.annWorkImg.Bounds().Dy() {
+			return s.annWorkImg.NRGBAAt(rx, ry)
+		}
+		if s.historyOverrideImg != nil &&
+			rx >= 0 && rx < s.historyOverrideImg.Bounds().Dx() && ry >= 0 && ry < s.historyOverrideImg.Bounds().Dy() {
+			return s.historyOverrideImg.NRGBAAt(rx, ry)
+		}
+	}
+	idx := (my*s.f.w + mx) * 4
+	return color.NRGBA{R: s.f.pix[idx+2], G: s.f.pix[idx+1], B: s.f.pix[idx], A: 255}
+}
+
 func (s *interactiveSession) colorUnderCursor() color.NRGBA {
 	if !s.hasMouse || s.f == nil {
 		return color.NRGBA{0, 0, 0, 255}
 	}
-	mx := min(max(s.mouseX, 0), s.f.w-1)
-	my := min(max(s.mouseY, 0), s.f.h-1)
-	idx := (my*s.f.w + mx) * 4
-	return color.NRGBA{R: s.f.pix[idx+2], G: s.f.pix[idx+1], B: s.f.pix[idx], A: 255}
+	return s.pixelAt(s.mouseX, s.mouseY)
+}
+
+func (s *interactiveSession) toggleColorPickMode() {
+	if s.typingText {
+		s.commitTextAnnotation()
+	}
+	if s.typingWatermark {
+		s.commitWatermarkEdit()
+	}
+	s.colorPickMode = !s.colorPickMode
+	if s.colorPickMode {
+		s.showToast("选色模式: 左键或 C 复制色值 · Shift 切格式 · WASD 微调 · Esc 退出")
+	} else {
+		s.showToast("已退出选色模式")
+	}
+	s.invalidateAll()
 }
 
 func (s *interactiveSession) cycleColorFormat() {
@@ -2873,7 +3197,7 @@ func (s *interactiveSession) shouldShowLoupe() bool {
 	if s.anyPanelContains(s.mouseX, s.mouseY) {
 		return false
 	}
-	if s.opts.LoupeMode == "always" {
+	if s.colorPickMode || s.opts.LoupeMode == "always" {
 		return true
 	}
 	// Always show loupe during PreSelect AND whenever actively dragging selection/handles!
@@ -2969,6 +3293,9 @@ func (s *interactiveSession) finishWith(act PostAction) {
 	if s.typingText {
 		s.commitTextAnnotation()
 	}
+	if s.typingWatermark {
+		s.commitWatermarkEdit()
+	}
 	s.outAction = act
 	s.done = true
 	win.PostQuitMessage(0)
@@ -2983,7 +3310,7 @@ func (s *interactiveSession) cancel() {
 // ---------- Painting (Frozen Frame + Pre-Captured Cursor + Annotations + Vector Icon Toolbar + Loupe) ----------
 
 func (s *interactiveSession) needsCompositedPreview(r Rect) bool {
-	if len(s.doc.Items) > 0 || s.doc.Watermark != nil || len(s.doc.AutoTargets) > 0 {
+	if s.historyOverrideImg != nil || len(s.doc.Items) > 0 || s.doc.Watermark != nil || len(s.doc.AutoTargets) > 0 {
 		return true
 	}
 	if s.showCursor && s.frozenCur != nil {
@@ -3011,9 +3338,13 @@ func (s *interactiveSession) ensureAnnBitmap(ref win.HDC, r Rect) {
 		s.annDibW, s.annDibH = w, h
 	}
 	if s.annBaseImg == nil || s.annBaseRect != r || s.annShowCursor != s.showCursor {
-		s.annBaseImg = s.f.cropToNRGBA(s.annBaseImg, r)
-		if s.showCursor && s.frozenCur != nil {
-			blendFrozenCursor(s.annBaseImg, r.Add(s.vs.Left, s.vs.Top), s.frozenCur)
+		if s.historyOverrideImg != nil && s.historyOverrideImg.Bounds().Dx() == r.Dx() && s.historyOverrideImg.Bounds().Dy() == r.Dy() {
+			s.annBaseImg = cloneNRGBA(s.historyOverrideImg)
+		} else {
+			s.annBaseImg = s.f.cropToNRGBA(s.annBaseImg, r)
+			if s.showCursor && s.frozenCur != nil {
+				blendFrozenCursor(s.annBaseImg, r.Add(s.vs.Left, s.vs.Top), s.frozenCur)
+			}
 		}
 		s.annBaseRect = r
 		s.annShowCursor = s.showCursor
@@ -3198,34 +3529,72 @@ func (s *interactiveSession) drawSelectionFrame(r Rect) {
 	}
 }
 
+func (s *interactiveSession) itemGizmoBoxScreen(it *annotate.Item) gfx.Rect {
+	if it == nil || s.sel.Empty() {
+		return gfx.Rect{}
+	}
+	b := annotate.ItemGizmoBounds(it)
+	pad := 4.0 * s.scale
+	if it.Tool == annotate.ToolText {
+		if it.TextBg {
+			pad = 3.0 * s.scale
+		} else {
+			pad = 1.5 * s.scale
+		}
+	}
+	return gfx.Rect{
+		X: float32(s.sel.Left) + b.X - pad,
+		Y: float32(s.sel.Top) + b.Y - pad,
+		W: b.W + pad*2,
+		H: b.H + pad*2,
+	}
+}
+
 func (s *interactiveSession) computeHotGizmoPart(x, y int) annotate.GizmoPart {
-	if s.sel.Empty() {
+	if s.sel.Empty() || s.colorPickMode {
 		return annotate.GizmoNone
 	}
 	lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
 	cornerTol := 8.5 * s.scale
 	borderTol := 6.5 * s.scale
 	if s.typingText && s.draftItem != nil {
+		boxScreen := s.itemGizmoBoxScreen(s.draftItem)
+		if annotate.HitTestGizmoDeleteDIP(boxScreen, s.scale, 0, float32(x), float32(y)) {
+			return annotate.GizmoDelete
+		}
 		box := annotate.ItemGizmoBounds(s.draftItem)
 		return annotate.HitTestGizmo(box, lx, ly, cornerTol, borderTol)
 	}
-	if sel := s.doc.Selected(); sel != nil {
-		box := annotate.ItemGizmoBounds(sel)
-		return annotate.HitTestGizmo(box, lx, ly, cornerTol, borderTol)
+	if !s.drawingAnn {
+		if sel := s.doc.Selected(); sel != nil {
+			boxScreen := s.itemGizmoBoxScreen(sel)
+			if annotate.HitTestGizmoDeleteDIP(boxScreen, s.scale, 0, float32(x), float32(y)) {
+				return annotate.GizmoDelete
+			}
+			box := annotate.ItemGizmoBounds(sel)
+			return annotate.HitTestGizmo(box, lx, ly, cornerTol, borderTol)
+		}
 	}
 	return annotate.GizmoNone
 }
 
 func (s *interactiveSession) drawSelectedAnnotationGizmo(cv *gfx.Canvas, sel Rect, ox, oy int) {
 	it := s.doc.Selected()
-	if it == nil || (s.typingText && s.draftItem == it) {
+	if it == nil || s.drawingAnn || (s.typingText && s.draftItem == it) {
 		return
 	}
 	b := annotate.ItemGizmoBounds(it)
 	if b.W <= 0 && b.H <= 0 {
 		return
 	}
-	pad := 4 * s.scale
+	pad := 4.0 * s.scale
+	if it.Tool == annotate.ToolText {
+		if it.TextBg {
+			pad = 3.0 * s.scale
+		} else {
+			pad = 1.5 * s.scale
+		}
+	}
 	boxR := gfx.Rect{
 		X: float32(sel.Left+ox) + b.X - pad,
 		Y: float32(sel.Top+oy) + b.Y - pad,
@@ -3240,7 +3609,10 @@ func (s *interactiveSession) drawActiveTextCaretBox(cv *gfx.Canvas, sel Rect, ox
 		return
 	}
 	b := annotate.ItemGizmoBounds(s.draftItem)
-	pad := 3.5 * s.scale
+	pad := 1.5 * s.scale
+	if s.draftItem.TextBg {
+		pad = 3.0 * s.scale
+	}
 	boxR := gfx.Rect{
 		X: float32(sel.Left+ox) + b.X - pad,
 		Y: float32(sel.Top+oy) + b.Y - pad,
@@ -3248,7 +3620,6 @@ func (s *interactiveSession) drawActiveTextCaretBox(cv *gfx.Canvas, sel Rect, ox
 		H: b.H + pad*2,
 	}
 	cx, cy, lh := annotate.DrawInlineTextEditorOverlay(cv, s.draftItem, boxR, s.scale, &s.textEdit, s.caretOn, s.hotGizmoPart)
-	// Position Windows 11 IME candidate window directly below the live client-coordinate caret!
 	clientX := int32(cx - float32(ox))
 	clientY := int32(cy - float32(oy))
 	host.SetIMECaret(uintptr(s.hwnd), clientX, clientY, max(16, int32(lh)))

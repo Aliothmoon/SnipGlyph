@@ -242,6 +242,10 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		w, h = p.targetWindowPx()
 	}
 
+	backdrop := host.BackdropMica
+	if rec.Kind == KindWindow {
+		backdrop = host.BackdropTransparent
+	}
 	var err error
 	p.win, err = host.NewWindow(host.WindowConfig{
 		Title:       p.windowTitleText(),
@@ -251,7 +255,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		OwnedHidden: rec.TopMost || !m.opts.UnpinnedShowsTaskbar,
 		TopMost:     rec.TopMost,
 		Resizable:   !rec.Locked,
-		Backdrop:    host.BackdropMica,
+		Backdrop:    backdrop,
 		Dark:        th.Dark,
 		Round:       host.RoundSmall,
 		OnDropFiles: func(paths []string) { _ = m.PinFiles(paths) },
@@ -288,7 +292,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 	if rec.Kind == KindWindow && liveSrc != 0 {
 		if lm, err := newLiveWindowMirror(win.HWND(p.win.HWND()), liveSrc, liveCrop, m.opts.HideSourceOnWin); err == nil {
 			p.liveMirror = lm
-			lm.update(w, h, byte(rec.Opacity*255), true)
+			lm.update(w, h, p.liveBorderInsetPx(), byte(rec.Opacity*255), true)
 		}
 	}
 
@@ -379,7 +383,7 @@ func (p *PinWindow) applyOpacity() {
 		procSetLayeredAttr.Call(hwnd, 0, uintptr(byte(math.Round(op*255))), 2)
 	}
 	if p.liveMirror != nil {
-		p.liveMirror.update(p.win.WidthPx(), p.win.HeightPx(), byte(math.Round(op*255)), true)
+		p.liveMirror.update(p.win.WidthPx(), p.win.HeightPx(), p.liveBorderInsetPx(), byte(math.Round(op*255)), true)
 	}
 }
 
@@ -892,7 +896,11 @@ func (p *PinWindow) ExportImage(current bool) *image.NRGBA {
 	switch p.rec.Kind {
 	case KindWindow:
 		if p.liveMirror != nil {
-			img := p.liveMirror.snapshot()
+			var wb image.Rectangle
+			if p.win != nil {
+				wb = p.win.BoundsPx()
+			}
+			img := p.liveMirror.snapshot(wb, p.liveBorderInsetPx())
 			if img != nil && current {
 				return ApplyImageTransform(img, p.rec.Transform)
 			}
@@ -1467,10 +1475,24 @@ func (p *PinWindow) computePinHotGizmo(xDIP, yDIP float32) annotate.GizmoPart {
 	bx, by := p.mapPinToBaseCoords(xDIP, yDIP)
 	cTol, bTol := p.pinGizmoTols()
 	if p.annotTyping && p.annotDraft != nil {
-		return annotate.HitTestGizmo(annotate.ItemGizmoBounds(p.annotDraft), bx, by, cTol, bTol)
+		box := annotate.ItemGizmoBounds(p.annotDraft)
+		padD := float32(1.5)
+		if p.annotDraft.TextBg {
+			padD = 3.0
+		}
+		if annotate.HitTestGizmoDeleteDIP(p.mapBaseBoxToPinDIP(box, padD), 1.0, 0, xDIP, yDIP) {
+			return annotate.GizmoDelete
+		}
+		return annotate.HitTestGizmo(box, bx, by, cTol, bTol)
 	}
-	if sel := p.doc.Selected(); sel != nil {
-		return annotate.HitTestGizmo(annotate.ItemGizmoBounds(sel), bx, by, cTol, bTol)
+	if !p.annotDraw {
+		if sel := p.doc.Selected(); sel != nil {
+			box := annotate.ItemGizmoBounds(sel)
+			if annotate.HitTestGizmoDeleteDIP(p.mapBaseBoxToPinDIP(box, 4.0), 1.0, 0, xDIP, yDIP) {
+				return annotate.GizmoDelete
+			}
+			return annotate.HitTestGizmo(box, bx, by, cTol, bTol)
+		}
 	}
 	return annotate.GizmoNone
 }
@@ -1482,6 +1504,9 @@ func (p *PinWindow) updatePinAnnotHoverCursor(xDIP, yDIP float32) {
 		p.win.Invalidate()
 	}
 	switch part {
+	case annotate.GizmoDelete:
+		p.win.SetCursor(host.CursorHand)
+		return
 	case annotate.GizmoNW, annotate.GizmoSE:
 		p.win.SetCursor(host.CursorSizeNWSE)
 		return
@@ -1518,6 +1543,22 @@ func (p *PinWindow) handlePinAnnotMouseDown(xDIP, yDIP float32) bool {
 	cTol, bTol := p.pinGizmoTols()
 	if p.annotTyping && p.annotDraft != nil {
 		box := annotate.ItemGizmoBounds(p.annotDraft)
+		padD := float32(1.5)
+		if p.annotDraft.TextBg {
+			padD = 3.0
+		}
+		if annotate.HitTestGizmoDeleteDIP(p.mapBaseBoxToPinDIP(box, padD), 1.0, 0, xDIP, yDIP) {
+			id := p.annotDraft.ID
+			p.annotTyping = false
+			p.annotDraft = nil
+			p.annotTextEdit.SetText("")
+			p.win.SetIMEEnabled(false)
+			p.doc.Delete(id)
+			p.annotHotGizmo = annotate.GizmoNone
+			p.bmpDirty = true
+			p.win.Invalidate()
+			return true
+		}
 		part := annotate.HitTestGizmo(box, bx, by, cTol, bTol)
 		if part.IsCorner() {
 			p.doc.SaveUndo()
@@ -1541,8 +1582,16 @@ func (p *PinWindow) handlePinAnnotMouseDown(xDIP, yDIP float32) bool {
 			return true
 		}
 		p.commitPinText()
-	} else if sel := p.doc.Selected(); sel != nil {
+	} else if !p.annotDraw && p.doc.Selected() != nil {
+		sel := p.doc.Selected()
 		box := annotate.ItemGizmoBounds(sel)
+		if annotate.HitTestGizmoDeleteDIP(p.mapBaseBoxToPinDIP(box, 4.0), 1.0, 0, xDIP, yDIP) {
+			p.doc.DeleteSelected()
+			p.annotHotGizmo = annotate.GizmoNone
+			p.bmpDirty = true
+			p.win.Invalidate()
+			return true
+		}
 		part := annotate.HitTestGizmo(box, bx, by, cTol, bTol)
 		if part.IsCorner() {
 			p.doc.SaveUndo()
@@ -1665,6 +1714,7 @@ func (p *PinWindow) handlePinAnnotMouseUp(xDIP, yDIP float32) bool {
 	if p.annotDraw {
 		p.annotDraw = false
 		p.annotDraft = nil
+		p.doc.SelectedID = 0
 		p.win.ReleaseCapture()
 		p.bmpDirty = true
 		p.win.Invalidate()
@@ -1779,7 +1829,11 @@ func (p *PinWindow) handlePinAnnotKeyDown(ev host.Event) bool {
 
 func (p *PinWindow) drawPinAnnotGizmo(c *gfx.Canvas, now time.Time) bool {
 	if p.annotTyping && p.annotDraft != nil {
-		boxR := p.mapBaseBoxToPinDIP(annotate.ItemGizmoBounds(p.annotDraft), 3.5)
+		padD := float32(1.5)
+		if p.annotDraft.TextBg {
+			padD = 3.0
+		}
+		boxR := p.mapBaseBoxToPinDIP(annotate.ItemGizmoBounds(p.annotDraft), padD)
 		caretOn := (now.UnixMilli()/520)%2 == 0
 		cx, cy, lh := annotate.DrawInlineTextEditorOverlay(c, p.annotDraft, boxR, 1.0, &p.annotTextEdit, caretOn, p.annotHotGizmo)
 		p.win.SetIMECaretDIP(cx, cy, max(16, lh))
@@ -1864,12 +1918,13 @@ func (p *PinWindow) startPinAnnotation(xDIP, yDIP float32) {
 		it.Points = []annotate.Pt{{X: bx, Y: by}, {X: bx, Y: by}}
 		it.SmoothStroke = false
 	}
+	if p.annotTool == annotate.ToolSpotlight {
+		it.GeoShape = annotate.ShapeEllipse
+	}
 	p.doc.Add(it)
 	p.annotDraft = it
-	p.annotDraw = p.annotTool != annotate.ToolSerial
-	if p.annotDraw {
-		p.win.SetCapture()
-	}
+	p.annotDraw = true
+	p.win.SetCapture()
 	p.bmpDirty = true
 	p.win.Invalidate()
 	if p.annotBar != nil {
@@ -1893,6 +1948,11 @@ func (p *PinWindow) movePinAnnotation(xDIP, yDIP float32, shift bool) {
 		}
 	case annotate.ToolArrow:
 		it.End = annotate.Pt{X: bx, Y: by}
+	case annotate.ToolSerial:
+		if math.Hypot(float64(bx-it.Start.X), float64(by-it.Start.Y)) > 16 {
+			it.HasArrow = true
+			it.ArrowTip = annotate.Pt{X: bx, Y: by}
+		}
 	default:
 		w, h := bx-it.Start.X, by-it.Start.Y
 		if shift {
@@ -2068,11 +2128,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		}
 	case 'P':
 		if p.rec.Kind == KindWindow && p.liveMirror != nil {
-			if snap := p.liveMirror.snapshot(); snap != nil {
-				b := p.win.BoundsPx()
-				_ = p.mgr.PinImage(snap, capture.Rect{Left: b.Min.X, Top: b.Min.Y, Right: b.Max.X, Bottom: b.Max.Y}, nil)
-				p.Destroy()
-			}
+			p.freezeLiveWindowToImage()
 		}
 	case 0x20: // Space -> Toggle in-place floating icon annotation bar!
 		if p.rec.Kind == KindImage && p.baseImg != nil {
@@ -2221,7 +2277,7 @@ func (p *PinWindow) adjustZoomAround(delta float64, xDIP, yDIP float32) {
 	p.inProgResize = false
 	p.rec.X, p.rec.Y = nx, ny
 	if p.liveMirror != nil {
-		p.liveMirror.update(nw, nh, byte(p.rec.Opacity*255), true)
+		p.liveMirror.update(nw, nh, p.liveBorderInsetPx(), byte(p.rec.Opacity*255), true)
 	}
 	p.repositionCompanionBars()
 	p.showHUD(fmt.Sprintf("缩放: %d%%", int(math.Round(z*100))))
@@ -2240,7 +2296,7 @@ func (p *PinWindow) setZoom(z float64) {
 	p.win.SetBoundsPx(b.Min.X, b.Min.Y, w, h)
 	p.inProgResize = false
 	if p.liveMirror != nil {
-		p.liveMirror.update(w, h, byte(p.rec.Opacity*255), true)
+		p.liveMirror.update(w, h, p.liveBorderInsetPx(), byte(p.rec.Opacity*255), true)
 	}
 	p.repositionCompanionBars()
 	_ = p.mgr.store.SavePin(p.rec)
@@ -2388,7 +2444,7 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 		add("复制动图与当前帧", "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false) })
 		sep()
 	case KindWindow:
-		add("冻结转为静态图像贴图", "P", icons.Image, func() { p.handleKeyDown(host.Event{VK: 'P'}) })
+		add("冻结转为静态图像贴图", "P", icons.Image, func() { p.freezeLiveWindowToImage() })
 		sep()
 	default:
 		add("复制内容", "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false); p.showHUD("已复制") })
@@ -2501,7 +2557,7 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 				Family: th.FontSans, Size: 13, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
 			}, pal.Ink)
 		} else if p.liveMirror != nil {
-			p.liveMirror.update(p.win.WidthPx(), p.win.HeightPx(), byte(p.rec.Opacity*255), true)
+			p.liveMirror.update(p.win.WidthPx(), p.win.HeightPx(), p.liveBorderInsetPx(), byte(p.rec.Opacity*255), true)
 		}
 
 	case KindColor:
@@ -2791,3 +2847,54 @@ func absI(x int) int {
 }
 
 var _ = unsafe.Sizeof(uintptr(0))
+
+func (p *PinWindow) liveBorderInsetPx() int {
+	if p == nil || p.win == nil {
+		return 2
+	}
+	dpi := max(96, p.win.DPI())
+	if p.clickThrough || p.rec.Locked || p.highlighted || p.annotating || (p.mgr != nil && p.mgr.selectedIDs[p.rec.ID]) {
+		return max(2, int(math.Ceil(2.0*float64(dpi)/96.0)))
+	}
+	return max(1, int(math.Ceil(1.0*float64(dpi)/96.0)))
+}
+
+// freezeLiveWindowToImage converts a live KindWindow pin in-place into a static KindImage pin,
+// preserving its exact position, zoom, opacity, topmost/lock state, and highlight frame.
+func (p *PinWindow) freezeLiveWindowToImage() {
+	if p == nil || p.rec.Kind != KindWindow || p.liveMirror == nil || p.win == nil {
+		return
+	}
+	wb := p.win.BoundsPx()
+	snap := p.liveMirror.snapshot(wb, p.liveBorderInsetPx())
+	if snap == nil || snap.Bounds().Empty() {
+		p.showHUD("源窗口不可用，无法冻结")
+		return
+	}
+	if p.mgr != nil && p.mgr.store != nil {
+		if pngBytes, err := save.Encode(snap, save.FormatPNG, save.EncodeOptions{Quality: 100}); err == nil {
+			if blob, err := p.mgr.store.SaveBlob(".png", pngBytes); err == nil {
+				p.rec.BlobPath = blob
+			}
+		}
+	}
+	p.liveMirror.close()
+	p.liveMirror = nil
+
+	p.baseImg = snap
+	p.rec.Kind = KindImage
+	p.rec.Width = snap.Bounds().Dx()
+	p.rec.Height = snap.Bounds().Dy()
+	if wb.Dx() > 0 && p.rec.Width > 0 {
+		p.rec.Zoom = float64(wb.Dx()) / float64(p.rec.Width)
+	}
+	p.rec.Title = ""
+	if p.mgr != nil && p.mgr.store != nil {
+		_ = p.mgr.store.SavePin(p.rec)
+	}
+	th := theme.Current()
+	p.win.SetTheme(th.Dark, host.BackdropMica, th.Palette.WindowBg)
+	p.bmpDirty = true
+	p.win.Invalidate()
+	p.showHUD("已冻结为静态贴图")
+}

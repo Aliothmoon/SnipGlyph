@@ -210,6 +210,51 @@ func DrawSelectionGizmo(cv *gfx.Canvas, boxDIP gfx.Rect, scale float32, hotPart 
 			cv.StrokeCircle(pt.x, pt.y, r, accent, 1.55*scale)
 		}
 	}
+
+	// 4. Exterior top-right '×' close/delete badge (offset clear of GizmoNE resize dot!).
+	dcx, dcy, dr := GizmoDeleteButtonDIP(boxDIP, scale, 0)
+	isDelHot := hotPart == GizmoDelete
+	bgCol := gfx.RGBA(30, 32, 38, 0.92)
+	if isDelHot {
+		dr *= 1.10
+		bgCol = gfx.RGBA(229, 57, 53, 0.98)
+		cv.FillCircle(dcx, dcy, dr+1.8*scale, gfx.RGBA(229, 57, 53, 0.26))
+	} else {
+		cv.FillCircle(dcx, dcy+0.8*scale, dr+0.8*scale, gfx.RGBA(0, 0, 0, 0.30))
+	}
+	cv.FillCircle(dcx, dcy, dr, bgCol)
+	cv.StrokeCircle(dcx, dcy, dr, white, 1.25*scale)
+	arm := 3.1 * scale
+	xsw := 1.55 * scale
+	cv.Line(dcx-arm, dcy-arm, dcx+arm, dcy+arm, white, xsw, true)
+	cv.Line(dcx+arm, dcy-arm, dcx-arm, dcy+arm, white, xsw, true)
+}
+
+// GizmoDeleteButtonDIP returns the center and radius (in DIP/canvas coordinates)
+// of the '×' delete button attached outside the selection gizmo's top-right corner,
+// flipping to bottom-right when too close to minTopDIP.
+func GizmoDeleteButtonDIP(boxDIP gfx.Rect, scale, minTopDIP float32) (cx, cy, radius float32) {
+	if scale <= 0 {
+		scale = 1
+	}
+	r := 8.0 * scale
+	cx = boxDIP.Right() + 9.5*scale
+	cy = boxDIP.Y - 9.5*scale
+	if cy-r < minTopDIP+2*scale {
+		cy = boxDIP.Bottom() + 9.5*scale
+	}
+	return cx, cy, r
+}
+
+// HitTestGizmoDeleteDIP reports whether (xDIP, yDIP) hits the selection gizmo's '×' button.
+func HitTestGizmoDeleteDIP(boxDIP gfx.Rect, scale, minTopDIP, xDIP, yDIP float32) bool {
+	if boxDIP.W <= 0 || boxDIP.H <= 0 {
+		return false
+	}
+	cx, cy, r := GizmoDeleteButtonDIP(boxDIP, scale, minTopDIP)
+	dx, dy := xDIP-cx, yDIP-cy
+	hitR := r + 2.5*max(1, scale)
+	return dx*dx+dy*dy <= hitR*hitR
 }
 
 func drawDashedRect(cv *gfx.Canvas, r gfx.Rect, col gfx.Color, width, dash, gap float32) {
@@ -249,34 +294,24 @@ func DrawInlineTextEditorOverlay(
 	DrawSelectionGizmo(cv, boxDIP, scale, hotPart, true)
 
 	rawBounds := ItemGizmoBounds(it)
-	padDIP := float32(0)
-	if boxDIP.W > rawBounds.W {
-		// Compute visual zoom ratio from inner base bounds to DIP box.
+	outerPad := 1.5 * scale
+	if it.TextBg {
+		outerPad = 3.0 * scale
 	}
-	// Compute zoom ratio between DIP canvas and base image coordinates.
-	// Note: boxDIP was constructed by expanding rawBounds by outerPad on each side;
-	// infer inner content rect directly from proportional center & ratio.
 	visZoom := float32(1.0)
-	if rawBounds.H > 1 && boxDIP.H > 6*scale {
-		// Estimate visZoom cleanly when zoomed in ImageEditor or PinWindow.
-		estInnerH := boxDIP.H - 7.0*scale
-		if estInnerH > 2 {
-			visZoom = estInnerH / rawBounds.H
-		}
+	if rawBounds.W > 1 && boxDIP.W > outerPad*2+2 {
+		visZoom = (boxDIP.W - outerPad*2) / rawBounds.W
+	} else if rawBounds.H > 1 && boxDIP.H > outerPad*2+2 {
+		visZoom = (boxDIP.H - outerPad*2) / rawBounds.H
 	}
-	_ = padDIP
-	padBase := it.TextBgPad
-	if !it.TextBg || padBase <= 0 {
-		padBase = 4
-	}
-	innerX := boxDIP.X + (boxDIP.W-rawBounds.W*visZoom)*0.5 + (padBase+2)*visZoom
-	innerY := boxDIP.Y + (boxDIP.H-rawBounds.H*visZoom)*0.5 + (padBase+1)*visZoom
+	padX, padY, baseLineH := TextPaddingAndLineHeight(it.FontSize, it.TextBg, it.TextBgPad)
+	innerX := boxDIP.X + max(0, (boxDIP.W-rawBounds.W*visZoom)*0.5) + (padX+1)*visZoom
+	innerY := boxDIP.Y + max(0, (boxDIP.H-rawBounds.H*visZoom)*0.5) + padY*visZoom
 	fsVis := max(9*scale, it.FontSize*visZoom)
-	lineH := fsVis * 1.32
+	lineH := baseLineH * visZoom
 
 	if buf == nil || (len(buf.Runes) == 0 && buf.IMEComp == "") {
-		// Compact, clean placeholder without dark veil!
-		phRect := gfx.Rect{X: innerX, Y: innerY, W: max(60*scale, boxDIP.W-8*scale), H: max(lineH, boxDIP.H-4*scale)}
+		phRect := gfx.Rect{X: innerX, Y: innerY, W: max(48*scale, boxDIP.W-4*scale), H: max(lineH, boxDIP.H-2*scale)}
 		cv.DrawText("输入文字", phRect, gfx.TextStyle{
 			Family: "Microsoft YaHei UI",
 			Size:   min(fsVis, max(11*scale, fsVis*0.88)),
@@ -299,19 +334,17 @@ func DrawInlineTextEditorOverlay(
 		caretY = innerY + float32(lineIdx)*lineH
 		caretLineH = lineH
 
-		// Draw crisp accent underline beneath active IME composition segment!
 		if len(compRunes) > 0 {
 			beforeLines := strings.Split(beforeComp, "\n")
 			compLineIdx := len(beforeLines) - 1
 			compStartX := innerX + MeasureLineWidth(beforeLines[compLineIdx], it.FontSize, it.Bold)*visZoom
 			compW := MeasureLineWidth(buf.IMEComp, it.FontSize, it.Bold) * visZoom
-			uy := innerY + float32(compLineIdx)*lineH + fsVis*1.16
+			uy := innerY + float32(compLineIdx)*lineH + fsVis*1.12
 			cv.Line(compStartX, uy, compStartX+max(4*scale, compW), uy, gfx.Hex(0x0485F7, 0.95), 1.5*scale, true)
 		}
 	}
 
 	if caretOn {
-		// Dual-contrast caret (subtle dark halo + crisp item-colored / accent bar) so white text is visible on white!
 		caretCol := gfx.RGBA(it.Color.R, it.Color.G, it.Color.B, 1)
 		cv.Line(caretX, caretY, caretX, caretY+caretLineH, gfx.RGBA(0, 0, 0, 0.45), 2.8*scale, true)
 		cv.Line(caretX, caretY, caretX, caretY+caretLineH, caretCol, 1.7*scale, true)

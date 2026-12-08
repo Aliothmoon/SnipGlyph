@@ -90,7 +90,7 @@ func (s *Surface) attach() error {
 	if err = s.bindBackBuffer(); err != nil {
 		return err
 	}
-	if s.target, err = s.dev.DComp.CreateTargetForHwnd(s.hwnd, false); err != nil {
+	if s.target, err = s.dev.DComp.CreateTargetForHwnd(s.hwnd, true); err != nil {
 		return fmt.Errorf("create dcomp target: %w", err)
 	}
 	if s.visual, err = s.dev.DComp.CreateVisual(); err != nil {
