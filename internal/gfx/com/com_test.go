@@ -195,9 +195,21 @@ func TestDirectXDirect2DDirectWriteCOM(t *testing.T) {
 }
 
 func TestD2D1ViewerCapabilities(t *testing.T) {
-	d3d, d3dCtx, _, err := CreateD3D11Device(false)
+	for _, preferWARP := range []bool{false, true} {
+		name := "auto"
+		if preferWARP {
+			name = "warp"
+		}
+		t.Run(name, func(t *testing.T) {
+			testD2D1ViewerCapabilities(t, preferWARP)
+		})
+	}
+}
+
+func testD2D1ViewerCapabilities(t *testing.T, preferWARP bool) {
+	d3d, d3dCtx, isWarp, err := CreateD3D11Device(preferWARP)
 	if err != nil {
-		t.Skipf("no D3D11 device: %v", err)
+		t.Skipf("no D3D11 device (preferWARP=%v): %v", preferWARP, err)
 	}
 	defer Release(&d3dCtx)
 	defer Release(&d3d)
@@ -227,8 +239,9 @@ func TestD2D1ViewerCapabilities(t *testing.T) {
 	defer Release(&dc)
 
 	maxSz := dc.GetMaximumBitmapSize()
-	if maxSz < 2048 || maxSz > 65536 {
-		t.Fatalf("unexpected GetMaximumBitmapSize = %d", maxSz)
+	// Hardware D3D11 GPUs report 8192/16384; WARP software renderers legitimately report up to 8388608 (2^23).
+	if maxSz < 2048 || maxSz > (1<<24) {
+		t.Fatalf("unexpected GetMaximumBitmapSize = %d (isWarp=%v)", maxSz, isWarp)
 	}
 
 	px := []byte{
@@ -323,5 +336,5 @@ func TestD2D1ViewerCapabilities(t *testing.T) {
 	if hr := dc.EndDraw(); hr.Failed() {
 		t.Fatalf("EndDraw: %v", hr)
 	}
-	t.Logf("D2D1 Viewer Capabilities verified: MaxBitmapSize=%d", maxSz)
+	t.Logf("D2D1 Viewer Capabilities verified: isWarp=%v MaxBitmapSize=%d", isWarp, maxSz)
 }

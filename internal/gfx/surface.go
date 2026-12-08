@@ -213,6 +213,11 @@ func (s *Surface) MaxBitmapSize() int {
 	if m < 2048 {
 		return 2048
 	}
+	// Direct2D WARP software devices report 8,388,608 (2^23); cap at the D3D11
+	// hardware texture limit (16384) so giant images still use virtual tiling.
+	if m > 16384 {
+		return 16384
+	}
 	return m
 }
 
