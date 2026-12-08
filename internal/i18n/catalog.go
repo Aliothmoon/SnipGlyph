@@ -36,6 +36,7 @@ type Catalog struct {
 	NavWorkbench             string
 	NavFormula               string
 	NavBBox                  string
+	NavCompress              string
 	NavTrayWindows           string
 	NavSettings              string
 	WorkspaceSearchAll       string
@@ -306,6 +307,7 @@ var zhCN = Catalog{
 	NavWorkbench:             "图片工作台",
 	NavFormula:               "公式",
 	NavBBox:                  "BBox 坐标",
+	NavCompress:              "批量压缩",
 	NavTrayWindows:           "后台窗口",
 	NavSettings:              "设置",
 	WorkspaceSearchAll:       "搜索当前页面… (Ctrl+F)",
@@ -592,6 +594,7 @@ var enUS = Catalog{
 	NavWorkbench:             "Workbench",
 	NavFormula:               "Formula",
 	NavBBox:                  "BBox",
+	NavCompress:              "Compress",
 	NavTrayWindows:           "Tray Windows",
 	NavSettings:              "Settings",
 	WorkspaceSearchAll:       "Search current page… (Ctrl+F)",

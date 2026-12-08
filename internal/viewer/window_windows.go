@@ -3054,6 +3054,17 @@ func (v *Window) showContextMenu() {
 		{Text: i18n.Tr("视图与窗口模式"), Submenu: modeSub},
 		{Text: i18n.Tr("排序方式"), Submenu: sortSub},
 		{Text: i18n.Tr("另存为…"), Shortcut: "Ctrl+S", Icon: icons.Save, Disabled: !hasImg, OnClick: func() { v.actionSave() }},
+		{Text: i18n.Tr("批量压缩当前文件夹…"), Icon: icons.Sparkles, Disabled: !hasDisk || v.cb.OnOpenBatch == nil, OnClick: func() {
+			if v.cb.OnOpenBatch != nil {
+				dir := v.col.Dir()
+				if dir == "" && v.curEntry.Path != "" {
+					dir = filepath.Dir(v.curEntry.Path)
+				}
+				if dir != "" {
+					v.cb.OnOpenBatch([]string{dir})
+				}
+			}
+		}},
 		{Text: i18n.Tr("打印…"), Shortcut: "Ctrl+P", Disabled: !hasImg, OnClick: func() { v.actionPrint() }},
 		{Separator: true},
 		{Text: i18n.Tr("重命名"), Shortcut: "F2", Disabled: !hasDisk, OnClick: func() { v.startRename() }},

@@ -35,6 +35,7 @@ const (
 	PageStitch
 	PageFormula
 	PageBBox
+	PageCompress
 	PageTrayWindows
 	PageSettings
 )
@@ -135,8 +136,9 @@ type Workspace struct {
 	transP   *translatePage
 	stitchP  *stitchPage
 	formulaP *formulaPage
-	bboxP    *bboxPage
-	trayP    *trayPage
+	bboxP     *bboxPage
+	compressP *compressPage
+	trayP     *trayPage
 	setP     *settingsPage
 
 	// Shell motion & mode state
@@ -228,6 +230,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		{Icon: icons.Image, Label: tr.NavWorkbench},
 		{Icon: icons.Formula, Label: tr.NavFormula},
 		{Icon: icons.Crop, Label: tr.NavBBox},
+		{Icon: icons.Sparkles, Label: tr.NavCompress},
 		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	})
@@ -257,6 +260,10 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 				ws.bboxP.LoadFile(paths[0])
 				return
 			}
+			if ws.page == PageCompress && ws.compressP != nil {
+				ws.compressP.AddPaths(paths)
+				return
+			}
 			if ws.stitchP != nil && ws.stitchP.view != nil {
 				if ws.stitchP.view.AddFiles(paths) > 0 {
 					ws.SelectPage(PageStitch)
@@ -280,6 +287,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	ws.stitchP = newStitchPage(ws)
 	ws.formulaP = newFormulaPage(ws)
 	ws.bboxP = newBBoxPage(ws)
+	ws.compressP = newCompressPage(ws)
 	ws.trayP = newTrayPage(ws)
 	ws.setP = newSettingsPage(ws)
 	if ws.opts.OnOpenBBox == nil {
@@ -383,6 +391,8 @@ func (ws *Workspace) SelectPage(p Page) {
 		ws.search.Focus(ws.win, false, true)
 		ws.formulaP.latexEd.Focus(ws.win, true, th.ReducedMotion)
 	case PageBBox:
+		ws.search.Focus(ws.win, false, true)
+	case PageCompress:
 		ws.search.Focus(ws.win, false, true)
 	case PageTrayWindows:
 		ws.search.Focus(ws.win, false, true)
@@ -549,6 +559,17 @@ func (ws *Workspace) OpenInBBox(img *image.NRGBA, name string) {
 	ws.OpenPage(PageBBox)
 }
 
+// OpenInCompress opens the Workspace on the Batch Compression page preloaded with optional paths.
+func (ws *Workspace) OpenInCompress(paths []string) {
+	if ws.disposed {
+		return
+	}
+	if len(paths) > 0 && ws.compressP != nil {
+		ws.compressP.AddPaths(paths)
+	}
+	ws.OpenPage(PageCompress)
+}
+
 // OpenImageViewer launches SnipGlyph's unified GPU Image Viewer wired to Pin, OCR, Translate, Annotate, Save, Workbench, and BBox callbacks.
 func (ws *Workspace) OpenImageViewer(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int) {
 	if ws.disposed || ws.opts.OnOpenViewer == nil {
@@ -706,6 +727,7 @@ func (ws *Workspace) ReloadLabels() {
 		{Icon: icons.Image, Label: tr.NavWorkbench},
 		{Icon: icons.Formula, Label: tr.NavFormula},
 		{Icon: icons.Crop, Label: tr.NavBBox},
+		{Icon: icons.Sparkles, Label: tr.NavCompress},
 		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	}
@@ -735,6 +757,9 @@ func (ws *Workspace) Dispose() {
 	ws.stitchP.close()
 	ws.formulaP.close()
 	ws.bboxP.close()
+	if ws.compressP != nil {
+		ws.compressP.close()
+	}
 	if ws.trayP != nil {
 		ws.trayP.close()
 	}
@@ -820,6 +845,8 @@ func (ws *Workspace) layout(w, h float32) {
 		ws.formulaP.layout(ws.pageR)
 	case PageBBox:
 		ws.bboxP.layout(ws.pageR)
+	case PageCompress:
+		ws.compressP.layout(ws.pageR)
 	case PageTrayWindows:
 		ws.trayP.layout(ws.pageR)
 	case PageSettings:
@@ -908,9 +935,12 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 				ws.SelectPage(PageBBox)
 				return
 			case '7':
-				ws.SelectPage(PageTrayWindows)
+				ws.SelectPage(PageCompress)
 				return
 			case '8':
+				ws.SelectPage(PageTrayWindows)
+				return
+			case '9':
 				ws.SelectPage(PageSettings)
 				return
 			case 'F':
@@ -990,6 +1020,8 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		pc, pd = ws.formulaP.handleEvent(ev, th)
 	case PageBBox:
 		pc, pd = ws.bboxP.handleEvent(ev, th)
+	case PageCompress:
+		pc, pd = ws.compressP.handleEvent(ev, th)
 	case PageTrayWindows:
 		pc, pd = ws.trayP.handleEvent(ev, th)
 	case PageSettings:
@@ -1069,6 +1101,10 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		if ws.bboxP.draw(c, th, now) {
 			keep = true
 		}
+	case PageCompress:
+		if ws.compressP.draw(c, th, now) {
+			keep = true
+		}
 	case PageTrayWindows:
 		if ws.trayP.draw(c, th, now) {
 			keep = true
@@ -1098,6 +1134,8 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		hint, count, isErr = ws.formulaP.statusSummary()
 	case PageBBox:
 		hint, count, isErr = ws.bboxP.statusSummary()
+	case PageCompress:
+		hint, count, isErr = ws.compressP.statusSummary()
 	case PageTrayWindows:
 		hint, count, isErr = ws.trayP.statusSummary()
 	case PageSettings:

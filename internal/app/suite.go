@@ -171,6 +171,7 @@ func (a *App) initSuite() {
 			OnEdit:         func(img *image.NRGBA) { a.openImageEditor(img, nil) },
 			OnSave:         func(img *image.NRGBA) { a.openModernSave(img) },
 			OnSaveSource:   func(src save.ExportSource) { a.openModernSaveSource(src) },
+			OnOpenBatch:    func(paths []string) { a.openWorkspaceCompress(paths) },
 			OnOpenBench:    func(img *image.NRGBA, _ string) { a.openStitchImages(img) },
 			OnOpenBBox: func(img *image.NRGBA, name string) {
 				if a.ensureWorkspace() == nil && a.workspace != nil {
@@ -915,7 +916,14 @@ func (a *App) openModernSaveSource(src save.ExportSource) {
 		Quality:          a.cfg.Suite.Save.Quality,
 		WriteEXIF:        a.cfg.Suite.Save.WriteEXIF,
 		OnSaved:          func(p string) { toast.Show(i18n.Tr("已保存: ")+filepath.Base(p), image.Rectangle{}) },
+		OnOpenBatch:      func(paths []string) { ui.Post(func() { a.openWorkspaceCompress(paths) }) },
 	})
+}
+
+func (a *App) openWorkspaceCompress(paths []string) {
+	if a.ensureWorkspace() == nil && a.workspace != nil {
+		a.workspace.OpenInCompress(paths)
+	}
 }
 
 func (a *App) recognizeImageText(ctx context.Context, img *image.NRGBA) (string, error) {
