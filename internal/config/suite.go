@@ -448,6 +448,7 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 		mk(t8, "viewer.ocr", "OCR 文字识别", "O"),
 		mk(t8, "viewer.translate", "图像翻译", "T"),
 		mk(t8, "viewer.edit", "标注编辑", "E"),
+		mk(t8, "viewer.bbox", "发送到坐标标注 (BBox)", "Shift+B"),
 		mk(t8, "viewer.copy_color", "复制像素色值", "K"),
 	}
 }

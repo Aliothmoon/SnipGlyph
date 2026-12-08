@@ -170,6 +170,24 @@ func (e *Editor) SelectAll() {
 	e.resetBlink()
 }
 
+// SelectRange selects the rune slice [start, end), clamped safely to current text length.
+func (e *Editor) SelectRange(start, end int) {
+	n := len(e.runes)
+	if start < 0 {
+		start = 0
+	} else if start > n {
+		start = n
+	}
+	if end < start {
+		end = start
+	} else if end > n {
+		end = n
+	}
+	e.anchor = start
+	e.caret = end
+	e.resetBlink()
+}
+
 func (e *Editor) SelectedText() string {
 	lo, hi := e.selRange()
 	if lo == hi {

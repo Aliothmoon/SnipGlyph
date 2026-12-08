@@ -6,6 +6,7 @@ import (
 	"image"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"SnipGlyph/internal/autostart"
@@ -91,6 +92,7 @@ func (a *App) ensureWorkspace() error {
 		},
 		SaveSettings:      a.saveSettings,
 		HotkeyWarnings:    a.hotkeyWarnings,
+		ProbeHotkey:       a.probeHotkey,
 		ListenKeys:        a.pauseHotkeys,
 		TestBaidu:         testBaidu,
 		StitchRecoveryDir: filepath.Join(a.dataDir(), "stitch_recovery"),
@@ -209,7 +211,10 @@ func (a *App) saveSettings(cfg config.Config, autostartOn bool) ([]string, error
 		a.ocr.Close()
 	}
 
-	problems := append(a.registerHotkeys(), a.buildEngines()...)
+	// Re-register hotkeys so inline hotkey conflict indicators stay fresh,
+	// without re-surfacing OS occupancy warnings as Save errors.
+	_ = a.registerHotkeys()
+	problems := a.buildEngines()
 	if err := a.tray.SetMenu(a.menu()); err != nil {
 		slog.Error("rebuild tray menu", "err", err)
 	}
@@ -249,6 +254,35 @@ func checkHotkeys(h config.Hotkeys) error {
 		seen[hk] = act
 	}
 	return nil
+}
+
+const probeHotkeyID = 0x7FFF
+
+// probeHotkey immediately checks whether raw is already occupied by another program
+// without altering SnipGlyph's active bindings. UI thread.
+func (a *App) probeHotkey(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || a.hk == nil {
+		return ""
+	}
+	tr := i18n.Current()
+	hk, err := hotkey.Parse(raw)
+	if err != nil {
+		return tr.TrayHotkeyRegFailed
+	}
+	for _, bound := range a.bound {
+		if bound == hk {
+			return ""
+		}
+	}
+	if err := a.hk.Register(probeHotkeyID, hk); err != nil {
+		if hotkey.IsTaken(err) {
+			return tr.TrayHotkeyTaken
+		}
+		return tr.TrayHotkeyRegFailed
+	}
+	_ = a.hk.Unregister(probeHotkeyID)
+	return ""
 }
 
 // pauseHotkeys releases the hotkeys while the settings window records a

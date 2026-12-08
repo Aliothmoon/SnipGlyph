@@ -66,7 +66,8 @@ type settingsPage struct {
 	animDD        *widget.Dropdown
 
 	// Hotkey controls
-	hotkeys []hotkeyRow
+	hotkeys    []hotkeyRow
+	liveOSWarn []string
 
 	// Translate controls
 	langs      []translate.Lang
@@ -254,7 +255,9 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		{tr.ActionMinimizeToTray, func(h *config.Hotkeys) *string { return &h.MinimizeToTray }},
 		{tr.ActionRestoreAllTray, func(h *config.Hotkeys) *string { return &h.RestoreAllTrayWindows }},
 	}
-	for _, d := range defs {
+	p.liveOSWarn = make([]string, len(defs))
+	for idx, d := range defs {
+		rowIdx := idx
 		hb := widget.NewHotkeyBox("", tr.HotkeyUnset, tr.SettingsKeyHint)
 		hb.OnRecord = func(on bool) {
 			if on {
@@ -271,7 +274,16 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 				ws.opts.ListenKeys(on)
 			}
 		}
-		hb.OnChange = func(string) { markDirty() }
+		hb.OnChange = func(val string) {
+			if rowIdx < len(p.liveOSWarn) {
+				if val != "" && ws.opts.ProbeHotkey != nil {
+					p.liveOSWarn[rowIdx] = ws.opts.ProbeHotkey(val)
+				} else {
+					p.liveOSWarn[rowIdx] = ""
+				}
+			}
+			markDirty()
+		}
 		hb.OnReason = func(reason string) {
 			p.statusText = reason
 			p.statusErr = reason != ""
@@ -578,8 +590,11 @@ func (p *settingsPage) reloadFromConfig() {
 	p.accentDD.Selected = max(0, slices.Index(p.accentModes, cfg.Appearance.Accent))
 	p.animDD.Selected = max(0, slices.Index(p.animModes, cfg.Appearance.Animations))
 
-	for _, hk := range p.hotkeys {
+	for i, hk := range p.hotkeys {
 		hk.box.Value = *hk.ptr(&cfg.Hotkeys)
+		if i < len(p.liveOSWarn) {
+			p.liveOSWarn[i] = ""
+		}
 	}
 
 	p.targetDD.Selected = max(0, slices.Index(p.langs, translate.Lang(cfg.Translate.TargetLang)))
@@ -838,6 +853,9 @@ func (p *settingsPage) save() {
 		p.dirty = false
 		p.previewed = false
 		p.origAppear = cfg.Appearance
+		for i := range p.liveOSWarn {
+			p.liveOSWarn[i] = ""
+		}
 		p.refreshCachedStats(cfg)
 		if len(problems) > 0 {
 			p.statusText = fmt.Sprintf(i18n.Current().SettingsSavedWithProblems, strings.Join(problems, "; "))
@@ -1662,6 +1680,10 @@ func (p *settingsPage) computeHotkeyWarnings() ([]string, int) {
 			continue
 		}
 		firstIdx[key] = i
+		if i < len(p.liveOSWarn) && p.liveOSWarn[i] != "" {
+			warns[i] = p.liveOSWarn[i]
+			continue
+		}
 		if i < len(osWarns) && osWarns[i] != "" && hasSaved {
 			savedVal := strings.TrimSpace(*hk.ptr(&savedCfg.Hotkeys))
 			if strings.EqualFold(v, savedVal) {

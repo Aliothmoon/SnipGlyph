@@ -31,7 +31,9 @@ type Button struct {
 	Kind     ButtonKind
 	Text     string
 	Icon     icons.ID
+	IconSize float32 // optional explicit icon DIP size (0 uses default 16)
 	Tooltip  string
+	Shortcut string // optional keycap shortcut shown in hover tooltip
 	Active   bool
 	Disabled bool
 	Danger   bool // for icon buttons like Close that turn red on hover
@@ -180,7 +182,13 @@ func (b *Button) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 func (b *Button) drawContent(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, fg gfx.Color, weight uint32) {
 	if b.Icon != icons.None && b.Text == "" {
-		sz := min(16, min(r.W, r.H)-8)
+		maxSz := float32(16)
+		pad := float32(8)
+		if b.IconSize > 0 {
+			maxSz = b.IconSize
+			pad = 6
+		}
+		sz := min(maxSz, min(r.W, r.H)-pad)
 		if sz < 10 {
 			sz = 12
 		}

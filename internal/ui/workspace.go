@@ -80,6 +80,7 @@ type WorkspaceOptions struct {
 	AutostartStatus func() bool
 	SaveSettings    func(cfg config.Config, autostart bool) ([]string, error)
 	HotkeyWarnings  func() []string
+	ProbeHotkey     func(raw string) string
 	ListenKeys      func(on bool)
 	TestBaidu       func(ctx context.Context, b config.Baidu) (string, error)
 

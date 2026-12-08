@@ -25,11 +25,13 @@ type AnimPlayer struct {
 	hasFrame bool
 	nextDue  time.Time
 
-	queue   chan imgcodec.AnimFrame
-	stopCh  chan struct{}
-	seekCh  chan int
-	wg      sync.WaitGroup
-	closed  bool
+	queue       chan imgcodec.AnimFrame
+	stopCh      chan struct{}
+	seekWakeCh  chan struct{}
+	pendingSeek int // -1 when none; guarded by mu so rapid drags coalesce losslessly
+	onReady     func()
+	wg          sync.WaitGroup
+	closed      bool
 
 	gpuBmp   *com.ID2D1Bitmap1
 	gpuEpoch uint64
@@ -39,12 +41,13 @@ type AnimPlayer struct {
 // NewAnimPlayer wraps a streaming AnimStream and starts prefetching frames off-thread.
 func NewAnimPlayer(stream imgcodec.AnimStream) *AnimPlayer {
 	p := &AnimPlayer{
-		stream:  stream,
-		playing: true,
-		speed:   1.0,
-		queue:   make(chan imgcodec.AnimFrame, animRingSize),
-		stopCh:  make(chan struct{}),
-		seekCh:  make(chan int, 2),
+		stream:      stream,
+		playing:     true,
+		speed:       1.0,
+		queue:       make(chan imgcodec.AnimFrame, animRingSize),
+		stopCh:      make(chan struct{}),
+		seekWakeCh:  make(chan struct{}, 1),
+		pendingSeek: -1,
 	}
 	// Synchronously pull frame 0 so first paint has pixels immediately.
 	if f, err := stream.NextFrame(); err == nil && len(f.BGRA) > 0 {
@@ -58,14 +61,37 @@ func NewAnimPlayer(stream imgcodec.AnimStream) *AnimPlayer {
 	return p
 }
 
+// SetOnFrameReady registers a callback fired whenever an async Seek/Step frame finishes decoding.
+func (p *AnimPlayer) SetOnFrameReady(fn func()) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.onReady = fn
+	p.mu.Unlock()
+}
+
+func (p *AnimPlayer) takePendingSeek() (int, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pendingSeek < 0 {
+		return -1, false
+	}
+	idx := p.pendingSeek
+	p.pendingSeek = -1
+	return idx, true
+}
+
 func (p *AnimPlayer) decodeLoop() {
 	defer p.wg.Done()
 	for {
-		// Prioritize pending seek requests before decoding sequential frames.
+		// Prioritize pending coalesced seek requests before decoding sequential frames.
 		select {
 		case <-p.stopCh:
 			return
-		case idx := <-p.seekCh:
+		default:
+		}
+		if idx, ok := p.takePendingSeek(); ok {
 			// Drain stale buffered frames
 			for len(p.queue) > 0 {
 				select {
@@ -79,10 +105,13 @@ func (p *AnimPlayer) decodeLoop() {
 				p.hasFrame = true
 				p.gpuDirty = true
 				p.nextDue = time.Now().Add(p.scaledDelay(f.Delay))
+				cb := p.onReady
 				p.mu.Unlock()
+				if cb != nil {
+					cb()
+				}
 			}
 			continue
-		default:
 		}
 
 		// Prefetch next frame and enqueue (interruptible by stop or seek)
@@ -91,17 +120,15 @@ func (p *AnimPlayer) decodeLoop() {
 			select {
 			case <-p.stopCh:
 				return
+			case <-p.seekWakeCh:
+				continue
 			case <-time.After(50 * time.Millisecond):
 				continue
 			}
 		}
 		select {
 		case p.queue <- f:
-		case idx := <-p.seekCh:
-			select {
-			case p.seekCh <- idx:
-			default:
-			}
+		case <-p.seekWakeCh:
 		case <-p.stopCh:
 			return
 		}
@@ -268,6 +295,30 @@ func (p *AnimPlayer) Height() int {
 	return p.stream.Height()
 }
 
+// Seek jumps directly to frame index idx (clamped to [0, FrameCount-1]) without changing play/pause state.
+// Rapid consecutive calls (e.g. timeline dragging) coalesce cleanly so the decode worker always jumps to the latest frame.
+func (p *AnimPlayer) Seek(idx int) {
+	if p == nil || p.stream == nil {
+		return
+	}
+	n := p.stream.FrameCount()
+	if n <= 1 {
+		return
+	}
+	if idx < 0 {
+		idx = 0
+	} else if idx >= n {
+		idx = n - 1
+	}
+	p.mu.Lock()
+	p.pendingSeek = idx
+	p.mu.Unlock()
+	select {
+	case p.seekWakeCh <- struct{}{}:
+	default:
+	}
+}
+
 // Step pauses playback and seeks forward or backward by delta frames.
 func (p *AnimPlayer) Step(delta int) {
 	if p == nil || p.stream == nil {
@@ -279,20 +330,16 @@ func (p *AnimPlayer) Step(delta int) {
 	}
 	p.mu.Lock()
 	p.playing = false
-	target := ((p.curFrame.Index + delta) % n + n) % n
+	base := p.curFrame.Index
+	if p.pendingSeek >= 0 {
+		base = p.pendingSeek
+	}
+	target := ((base + delta) % n + n) % n
+	p.pendingSeek = target
 	p.mu.Unlock()
 	select {
-	case p.seekCh <- target:
+	case p.seekWakeCh <- struct{}{}:
 	default:
-		// Replace stale pending seek
-		select {
-		case <-p.seekCh:
-		default:
-		}
-		select {
-		case p.seekCh <- target:
-		default:
-		}
 	}
 }
 

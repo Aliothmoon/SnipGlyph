@@ -112,6 +112,19 @@ const (
 	Bold
 	RoundCorner
 	ShadowEffect
+
+	// Dedicated Image Viewer Fluent 2 Vector Icons
+	ZoomIn
+	ZoomOut
+	RotateCCW
+	RotateCW
+	FlipH
+	FlipV
+	Checker
+	Fullscreen
+	Frameless
+	Filmstrip
+	BBox
 )
 
 // Draw paints icon id centered inside dst with color col at 1.35 DIP stroke.
@@ -606,6 +619,86 @@ func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
 		line(5.2, 13.4, 12.4, 13.4)
 		line(12.4, 13.4, 13.4, 12.4)
 		line(13.4, 12.4, 13.4, 5.2)
+	case ZoomIn:
+		circle(6.8, 6.8, 4.6, false)
+		line(10.2, 10.2, 13.8, 13.8)
+		line(4.7, 6.8, 8.9, 6.8)
+		line(6.8, 4.7, 6.8, 8.9)
+	case ZoomOut:
+		circle(6.8, 6.8, 4.6, false)
+		line(10.2, 10.2, 13.8, 13.8)
+		line(4.7, 6.8, 8.9, 6.8)
+	case RotateCCW:
+		// Open circular arc sweeping CCW to top-left + crisp arrowhead
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{3.8, 6.0}, {4.9, 3.8}, {7.4, 2.8}, {10.2, 3.3},
+			{12.4, 5.2}, {13.2, 8.0}, {12.4, 10.8}, {10.2, 12.7},
+			{7.4, 13.2}, {4.9, 12.2},
+		}, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{2.6, 3.2}, {3.6, 6.2}, {6.6, 5.6},
+		}, false)
+	case RotateCW:
+		// Open circular arc sweeping CW to top-right + crisp arrowhead
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{12.2, 6.0}, {11.1, 3.8}, {8.6, 2.8}, {5.8, 3.3},
+			{3.6, 5.2}, {2.8, 8.0}, {3.6, 10.8}, {5.8, 12.7},
+			{8.6, 13.2}, {11.1, 12.2},
+		}, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{13.4, 3.2}, {12.4, 6.2}, {9.4, 5.6},
+		}, false)
+	case FlipH:
+		// Vertical center mirror line + filled left triangle + stroked right triangle
+		line(8.0, 2.4, 8.0, 13.6)
+		drawPolyline(c, ox, oy, scale, sw, col, true, [][2]float32{
+			{6.0, 4.0}, {2.2, 12.2}, {6.0, 12.2},
+		}, true)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{10.0, 4.2}, {13.6, 12.0}, {10.0, 12.0},
+		}, true)
+	case FlipV:
+		// Horizontal center mirror line + filled top triangle + stroked bottom triangle
+		line(2.4, 8.0, 13.6, 8.0)
+		drawPolyline(c, ox, oy, scale, sw, col, true, [][2]float32{
+			{4.0, 6.0}, {12.2, 2.2}, {12.2, 6.0},
+		}, true)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{4.2, 10.0}, {12.0, 13.6}, {12.0, 10.0},
+		}, true)
+	case Checker:
+		// Crisp 2x2 transparency checkerboard inside rounded frame
+		rrect(2.4, 2.4, 11.2, 11.2, 1.8, false)
+		rrect(3.2, 3.2, 4.8, 4.8, 0.4, true)
+		rrect(8.0, 8.0, 4.8, 4.8, 0.4, true)
+	case Fullscreen:
+		// Four outward corner expansion brackets
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{{2.6, 6.2}, {2.6, 2.6}, {6.2, 2.6}}, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{{9.8, 2.6}, {13.4, 2.6}, {13.4, 6.2}}, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{{2.6, 9.8}, {2.6, 13.4}, {6.2, 13.4}}, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{{9.8, 13.4}, {13.4, 13.4}, {13.4, 9.8}}, false)
+	case Frameless:
+		// Borderless floating canvas with subtle corner ticks + inner card
+		rrect(4.2, 4.2, 7.6, 7.6, 1.4, false)
+		line(2.2, 3.2, 2.2, 5.2)
+		line(2.2, 10.8, 2.2, 12.8)
+		line(13.8, 3.2, 13.8, 5.2)
+		line(13.8, 10.8, 13.8, 12.8)
+	case Filmstrip:
+		// Main preview frame on top + 3 thumbnail tiles on bottom
+		rrect(2.2, 2.2, 11.6, 7.2, 1.4, false)
+		rrect(2.2, 11.0, 3.2, 2.8, 0.7, true)
+		rrect(6.4, 11.0, 3.2, 2.8, 0.7, true)
+		rrect(10.6, 11.0, 3.2, 2.8, 0.7, true)
+	case BBox:
+		// Coordinate bounding-box frame with 4 solid corner handles + center crosshair
+		rrect(3.4, 3.4, 9.2, 9.2, 1.0, false)
+		rrect(1.8, 1.8, 2.8, 2.8, 0.6, true)
+		rrect(11.4, 1.8, 2.8, 2.8, 0.6, true)
+		rrect(1.8, 11.4, 2.8, 2.8, 0.6, true)
+		rrect(11.4, 11.4, 2.8, 2.8, 0.6, true)
+		line(8.0, 6.0, 8.0, 10.0)
+		line(6.0, 8.0, 10.0, 8.0)
 	}
 }
 
