@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tailscale/win"
+	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/cliphist"
 	"SnipGlyph/internal/i18n"
@@ -146,26 +147,68 @@ func (a *App) toggleClipPanel() {
 
 // pasteClip pastes an item into the window that was in front of the panel.
 // UI thread.
+var (
+	user32ClipWin      = windows.NewLazySystemDLL("user32.dll")
+	procIsWindowClip   = user32ClipWin.NewProc("IsWindow")
+)
+
+func isValidWindow(hwnd win.HWND) bool {
+	if hwnd == 0 {
+		return false
+	}
+	r, _, _ := procIsWindowClip.Call(uintptr(hwnd))
+	return r != 0
+}
+
+func executeVerifiedPaste(
+	prev win.HWND,
+	isWin func(win.HWND) bool,
+	setFG func(win.HWND) bool,
+	getFG func() win.HWND,
+	waitRel func(context.Context) error,
+	sendPaste func() error,
+) bool {
+	if prev == 0 || !isWin(prev) {
+		return false
+	}
+	setFG(prev)
+	for deadline := time.Now().Add(500 * time.Millisecond); isWin(prev) && getFG() != prev && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !isWin(prev) || getFG() != prev {
+		slog.Warn("paste aborted: target window did not regain foreground", "hwnd", prev)
+		return false
+	}
+	// Shift may still be down from Shift+Enter.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := waitRel(ctx); err != nil {
+		slog.Warn("paste: keys held", "err", err)
+		return false
+	}
+	// Re-verify immediately before sending Ctrl+V in case target closed or focus moved while releasing keys.
+	if !isWin(prev) || getFG() != prev {
+		slog.Warn("paste aborted: target window lost focus during key release", "hwnd", prev)
+		return false
+	}
+	if err := sendPaste(); err != nil {
+		slog.Warn("paste", "err", err)
+		return false
+	}
+	return true
+}
+
 func (a *App) pasteClip(id int64, plain bool) {
 	prev := a.clipPrev
 	a.putClip(id, plain, func() {
-		if prev == 0 {
-			return
-		}
-		win.SetForegroundWindow(prev)
-		for deadline := time.Now().Add(500 * time.Millisecond); win.GetForegroundWindow() != prev && time.Now().Before(deadline); {
-			time.Sleep(10 * time.Millisecond)
-		}
-		// Shift may still be down from Shift+Enter.
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := input.WaitReleased(ctx, 2*time.Second); err != nil {
-			slog.Warn("paste: keys held", "err", err)
-			return
-		}
-		if err := input.Ctrl('V'); err != nil {
-			slog.Warn("paste", "err", err)
-		}
+		executeVerifiedPaste(
+			prev,
+			isValidWindow,
+			win.SetForegroundWindow,
+			win.GetForegroundWindow,
+			func(ctx context.Context) error { return input.WaitReleased(ctx, 2*time.Second) },
+			func() error { return input.Ctrl('V') },
+		)
 	})
 }
 

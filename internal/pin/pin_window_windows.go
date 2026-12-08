@@ -160,6 +160,11 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 	if rec.Opacity <= 0 {
 		rec.Opacity = 1.0
 	}
+	if (doc == nil || len(doc.Items) == 0) && rec.AnnotJSON != "" {
+		if loadedDoc, err := annotate.UnmarshalDocumentJSON(rec.AnnotJSON); err == nil && loadedDoc != nil {
+			doc = loadedDoc
+		}
+	}
 	if doc == nil {
 		doc = annotate.NewDocument()
 	}
@@ -403,7 +408,20 @@ func (p *PinWindow) SetHidden(hide bool) {
 		p.rec.State = StateOpen
 		p.win.FadeShow(false, th.ReducedMotion)
 	}
+	p.syncAnnotRecord()
 	_ = p.mgr.store.SavePin(p.rec)
+}
+
+func (p *PinWindow) syncAnnotRecord() bool {
+	if p == nil || p.rec == nil || p.doc == nil {
+		return false
+	}
+	next := p.doc.MarshalPersistedJSON()
+	if next == p.rec.AnnotJSON {
+		return false
+	}
+	p.rec.AnnotJSON = next
+	return true
 }
 
 func (p *PinWindow) CloseToHistory() {
@@ -417,6 +435,7 @@ func (p *PinWindow) CloseToHistory() {
 	p.setAnnotating(false)
 	p.rec.State = StateClosed
 	p.rec.ClosedAt = time.Now()
+	p.syncAnnotRecord()
 	_ = p.mgr.store.SavePin(p.rec)
 	p.mgr.unregisterPin(p.rec.ID)
 	if p.win != nil && !p.win.Closed() {
@@ -549,6 +568,9 @@ func (p *PinWindow) setAnnotating(on bool) {
 			p.win.SetIMEEnabled(false)
 		}
 		p.closeAnnotBar()
+		if p.syncAnnotRecord() && p.mgr != nil && p.mgr.store != nil {
+			_ = p.mgr.store.SavePin(p.rec)
+		}
 	}
 	p.syncWindowChrome()
 	if p.win != nil && !p.win.Closed() {
@@ -1050,7 +1072,8 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			}
 		}
 		p.repositionCompanionBars()
-		_ = p.mgr.store.SavePin(p.rec)
+		p.syncAnnotRecord()
+	_ = p.mgr.store.SavePin(p.rec)
 		return
 
 	case host.EventMouseLeave:
@@ -1265,7 +1288,8 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			if p.dragging {
 				p.dragging = false
 				p.win.ReleaseCapture()
-				_ = p.mgr.store.SavePin(p.rec)
+				p.syncAnnotRecord()
+	_ = p.mgr.store.SavePin(p.rec)
 			} else if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && ev.Y > 22 {
 				_ = p.htmlSess.Pointer(native.PointerUp, int32(ev.X), int32(ev.Y-22), 0, 0)
 				p.htmlDirty = true
@@ -2056,7 +2080,8 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		}
 		p.rec.Shadow = !p.rec.Shadow
 		p.syncWindowChrome()
-		_ = p.mgr.store.SavePin(p.rec)
+		p.syncAnnotRecord()
+	_ = p.mgr.store.SavePin(p.rec)
 		p.win.Invalidate()
 	case 'W':
 		if ev.Mods.Ctrl {
@@ -2065,7 +2090,8 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		}
 		p.rec.Shadow = !p.rec.Shadow
 		p.syncWindowChrome()
-		_ = p.mgr.store.SavePin(p.rec)
+		p.syncAnnotRecord()
+	_ = p.mgr.store.SavePin(p.rec)
 		p.win.Invalidate()
 	case 'D':
 		if ev.Mods.Ctrl {
@@ -2082,7 +2108,8 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		}
 		p.rec.TopMost = !p.rec.TopMost
 		p.win.SetTopMost(p.rec.TopMost)
-		_ = p.mgr.store.SavePin(p.rec)
+		p.syncAnnotRecord()
+	_ = p.mgr.store.SavePin(p.rec)
 		if p.rec.TopMost {
 			p.showHUD("已置顶")
 		} else {
@@ -2091,7 +2118,8 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 	case 'L':
 		p.rec.Locked = !p.rec.Locked
 		p.syncWindowChrome()
-		_ = p.mgr.store.SavePin(p.rec)
+		p.syncAnnotRecord()
+	_ = p.mgr.store.SavePin(p.rec)
 		if p.rec.Locked {
 			p.showHUD("已锁定 (右键解锁)")
 		} else {
@@ -2100,7 +2128,8 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 	case 'A':
 		if p.rec.Kind == KindImage {
 			p.rec.AlphaMode = AlphaMode((int(p.rec.AlphaMode) + 1) % 3)
-			_ = p.mgr.store.SavePin(p.rec)
+			p.syncAnnotRecord()
+	_ = p.mgr.store.SavePin(p.rec)
 			p.win.Invalidate()
 		}
 	case 'B':
@@ -2127,7 +2156,8 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		}
 		if p.rec.Kind == KindText {
 			p.rec.IgnoreFmt = !p.rec.IgnoreFmt
-			_ = p.mgr.store.SavePin(p.rec)
+			p.syncAnnotRecord()
+	_ = p.mgr.store.SavePin(p.rec)
 			p.win.Invalidate()
 		}
 	case 'P':
@@ -2285,6 +2315,7 @@ func (p *PinWindow) adjustZoomAround(delta float64, xDIP, yDIP float32) {
 	}
 	p.repositionCompanionBars()
 	p.showHUD(fmt.Sprintf("缩放: %d%%", int(math.Round(z*100))))
+	p.syncAnnotRecord()
 	_ = p.mgr.store.SavePin(p.rec)
 }
 
@@ -2303,6 +2334,7 @@ func (p *PinWindow) setZoom(z float64) {
 		p.liveMirror.update(w, h, p.liveBorderInsetPx(), byte(p.rec.Opacity*255), true)
 	}
 	p.repositionCompanionBars()
+	p.syncAnnotRecord()
 	_ = p.mgr.store.SavePin(p.rec)
 }
 
@@ -2310,6 +2342,7 @@ func (p *PinWindow) adjustOpacity(delta float64) {
 	p.rec.Opacity = max(0.10, min(1.0, p.rec.Opacity+delta))
 	p.applyOpacity()
 	p.showHUD(fmt.Sprintf("不透明度: %d%%", int(math.Round(p.rec.Opacity*100))))
+	p.syncAnnotRecord()
 	_ = p.mgr.store.SavePin(p.rec)
 }
 
@@ -2913,7 +2946,8 @@ func (p *PinWindow) freezeLiveWindowToImage() {
 	}
 	p.rec.Title = ""
 	if p.mgr != nil && p.mgr.store != nil {
-		_ = p.mgr.store.SavePin(p.rec)
+		p.syncAnnotRecord()
+	_ = p.mgr.store.SavePin(p.rec)
 	}
 	th := theme.Current()
 	p.win.SetTheme(th.Dark, host.BackdropMica, th.Palette.WindowBg)

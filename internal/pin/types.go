@@ -93,8 +93,9 @@ type PinRecord struct {
 	Transform TransformState `json:"transform"`
 	TextBody  string         `json:"text_body"` // Plain text, color string, or LaTeX formula
 	HTMLBody  string         `json:"html_body"` // Rich CF_HTML / Markdown
-	BlobPath  string         `json:"blob_path"` // Internal copy of PNG / GIF / WebP / APNG
-	Files     []string       `json:"files"`     // Path references for KindFile
+	BlobPath  string         `json:"blob_path"`            // Internal copy of PNG / GIF / WebP / APNG
+	AnnotJSON string         `json:"annot_json,omitempty"` // Persisted vector/mosaic annotations for KindImage
+	Files     []string       `json:"files"`                // Path references for KindFile
 	CreatedAt time.Time      `json:"created_at"`
 	ClosedAt  time.Time      `json:"closed_at"`
 }

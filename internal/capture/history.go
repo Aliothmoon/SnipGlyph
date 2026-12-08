@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// DefaultMaxShotBytes bounds resident memory retained by GlobalHistory to 128 MiB
+// (~16 full 1080p frames or 4 full 4K frames, down from up to 3.09 GiB unbounded).
+const DefaultMaxShotBytes int64 = 128 << 20
+
 // ShotRecord stores a completed capture frame and its screen bounds for `,`/`.` history replay.
 type ShotRecord struct {
 	Bounds    Rect
@@ -12,11 +16,12 @@ type ShotRecord struct {
 	CreatedAt time.Time
 }
 
-// History holds bounded in-memory capture image history and selection-rect history
-//.
+// History holds bounded in-memory capture image history and selection-rect history.
 type History struct {
 	mu       sync.RWMutex
 	maxShots int
+	maxBytes int64
+	curBytes int64
 	maxRects int
 	shots    []ShotRecord
 	rects    []Rect
@@ -25,44 +30,84 @@ type History struct {
 // GlobalHistory is the shared process-wide capture & selection-rect history.
 var GlobalHistory = NewHistory(100, 100)
 
-// NewHistory creates a capture history store with given retention limits.
+// NewHistory creates a capture history store with given count retention limits
+// and the default 128 MiB pixel memory cap.
 func NewHistory(maxShots, maxRects int) *History {
 	return &History{
 		maxShots: max(0, maxShots),
+		maxBytes: DefaultMaxShotBytes,
 		maxRects: max(0, maxRects),
 	}
 }
 
-// SetLimits updates retention limits and immediately trims excess older entries.
+// SetLimits updates count retention limits and immediately evicts excess older entries.
 func (h *History) SetLimits(maxShots, maxRects int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.maxShots = max(0, maxShots)
 	h.maxRects = max(0, maxRects)
-	if len(h.shots) > h.maxShots {
-		h.shots = append([]ShotRecord(nil), h.shots[len(h.shots)-h.maxShots:]...)
-	}
+	h.trimShotsLocked()
 	if len(h.rects) > h.maxRects {
 		h.rects = append([]Rect(nil), h.rects[len(h.rects)-h.maxRects:]...)
 	}
 }
 
-// PushShot records a screenshot (deep-copying pix so callers can reuse buffers).
+// SetByteLimit updates the maximum total pixel bytes retained across screenshot history
+// (0 disables the byte cap, enforcing only maxShots) and immediately evicts oldest entries.
+func (h *History) SetByteLimit(maxBytes int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.maxBytes = max(0, maxBytes)
+	h.trimShotsLocked()
+}
+
+// ByteSize returns the current total pixel byte size held in screenshot history.
+func (h *History) ByteSize() int64 {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.curBytes
+}
+
+func (h *History) trimShotsLocked() {
+	if h.maxShots == 0 {
+		clear(h.shots)
+		h.shots = nil
+		h.curBytes = 0
+		return
+	}
+	drop := 0
+	for len(h.shots)-drop > h.maxShots || (h.maxBytes > 0 && h.curBytes > h.maxBytes && drop < len(h.shots)) {
+		h.curBytes -= int64(len(h.shots[drop].Pix))
+		drop++
+	}
+	if h.curBytes < 0 {
+		h.curBytes = 0
+	}
+	if drop > 0 {
+		keep := len(h.shots) - drop
+		copy(h.shots[:keep], h.shots[drop:])
+		// Zero trailing ShotRecords so evicted pixel slices are never pinned by the backing array.
+		clear(h.shots[keep:])
+		h.shots = h.shots[:keep]
+	}
+}
+
+// PushShot records a screenshot (deep-copying pix so callers can reuse buffers)
+// and evicts oldest frames whenever either the count limit or total byte limit is exceeded.
 func (h *History) PushShot(bounds Rect, pix []byte) {
 	if bounds.Empty() || len(pix) == 0 {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.maxShots <= 0 {
+	if h.maxShots <= 0 || (h.maxBytes > 0 && int64(len(pix)) > h.maxBytes) {
 		return
 	}
 	cp := make([]byte, len(pix))
 	copy(cp, pix)
 	h.shots = append(h.shots, ShotRecord{Bounds: bounds, Pix: cp, CreatedAt: time.Now()})
-	if len(h.shots) > h.maxShots {
-		h.shots = h.shots[len(h.shots)-h.maxShots:]
-	}
+	h.curBytes += int64(len(cp))
+	h.trimShotsLocked()
 }
 
 // PushRect records a finalized selection rectangle (deduping consecutive duplicates).
@@ -80,7 +125,10 @@ func (h *History) PushRect(r Rect) {
 	}
 	h.rects = append(h.rects, r)
 	if len(h.rects) > h.maxRects {
-		h.rects = h.rects[len(h.rects)-h.maxRects:]
+		keep := h.maxRects
+		drop := len(h.rects) - keep
+		copy(h.rects[:keep], h.rects[drop:])
+		h.rects = h.rects[:keep]
 	}
 }
 
@@ -112,11 +160,13 @@ func (h *History) Shots() []ShotRecord {
 	return out
 }
 
-// ClearShots deletes all stored screenshot history records.
+// ClearShots deletes all stored screenshot history records and releases pixel memory.
 func (h *History) ClearShots() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	clear(h.shots)
 	h.shots = nil
+	h.curBytes = 0
 }
 
 // ClearRects deletes all stored selection-rectangle history records.

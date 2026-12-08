@@ -3,6 +3,7 @@ package stitch
 import (
 	"image"
 	"image/color"
+	"path/filepath"
 	"testing"
 
 	"SnipGlyph/internal/annotate"
@@ -227,5 +228,60 @@ func TestCropTransformAndWorkbenchAnnotations(t *testing.T) {
 	}
 	if caps := v.Document().Capabilities(); caps.Width != 120 || caps.Height != 80 {
 		t.Fatalf("after undo rotate: got %dx%d want 120x80", caps.Width, caps.Height)
+	}
+}
+
+func TestRotateUndoRedoInvalidatesRecoveryAndItemImageIdentity(t *testing.T) {
+	recDir := filepath.Join(t.TempDir(), "stitch_rec_rot")
+	doc := NewDocument()
+	orig := solidImg(16, 8, color.NRGBA{40, 120, 230, 255})
+	orig.SetNRGBA(15, 0, color.NRGBA{255, 20, 20, 255})
+	it := doc.AddImage(orig, "wide", "")
+	origID, origRev, origPtr := it.ID, it.Rev, it.Image
+
+	if err := doc.SaveRecoveryState(recDir); err != nil {
+		t.Fatalf("initial SaveRecoveryState: %v", err)
+	}
+
+	// Rotate 90° CW in place: ID stays 1, Rev bumps, Image pointer changes, dimensions become 8x16!
+	if !doc.TransformCanvasOrSelected(TransformRotateCW) {
+		t.Fatalf("TransformRotateCW failed")
+	}
+	if doc.Items[0].ID != origID {
+		t.Fatalf("expected item ID %d preserved, got %d", origID, doc.Items[0].ID)
+	}
+	if doc.Items[0].Rev == origRev || doc.Items[0].Image == origPtr {
+		t.Fatalf("expected bumped Rev and new *image.NRGBA pointer after rotate")
+	}
+	if err := doc.SaveRecoveryState(recDir); err != nil {
+		t.Fatalf("rotated SaveRecoveryState: %v", err)
+	}
+
+	restoredRot, err := LoadRecoveryState(recDir)
+	if err != nil {
+		t.Fatalf("LoadRecoveryState after rotate: %v", err)
+	}
+	if len(restoredRot.Items) != 1 {
+		t.Fatalf("expected 1 restored item, got %d", len(restoredRot.Items))
+	}
+	gotB := restoredRot.Items[0].Image.Bounds()
+	if gotB.Dx() != 8 || gotB.Dy() != 16 {
+		t.Fatalf("expected rotated recovery PNG 8x16, got %dx%d", gotB.Dx(), gotB.Dy())
+	}
+
+	// Undo back to 16x8 and persist recovery -> recovery must now reload 16x8!
+	if !doc.Undo() {
+		t.Fatalf("Undo failed")
+	}
+	if err := doc.SaveRecoveryState(recDir); err != nil {
+		t.Fatalf("undone SaveRecoveryState: %v", err)
+	}
+	restoredUndo, err := LoadRecoveryState(recDir)
+	if err != nil {
+		t.Fatalf("LoadRecoveryState after undo: %v", err)
+	}
+	undoB := restoredUndo.Items[0].Image.Bounds()
+	if undoB.Dx() != 16 || undoB.Dy() != 8 {
+		t.Fatalf("expected undone recovery PNG 16x8, got %dx%d", undoB.Dx(), undoB.Dy())
 	}
 }

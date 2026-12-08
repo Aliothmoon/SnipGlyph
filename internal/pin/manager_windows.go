@@ -208,6 +208,7 @@ func (m *Manager) PinImage(img *image.NRGBA, screenBounds capture.Rect, doc *ann
 		TopMost:   true,
 		Shadow:    true,
 		BlobPath:  blob,
+		AnnotJSON: doc.MarshalPersistedJSON(),
 		CreatedAt: time.Now(),
 	}
 	if err := m.store.SavePin(rec); err != nil {

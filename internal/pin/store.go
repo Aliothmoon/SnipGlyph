@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS pins (
 	text_body TEXT NOT NULL DEFAULT '',
 	html_body TEXT NOT NULL DEFAULT '',
 	blob_path TEXT NOT NULL DEFAULT '',
+	annot_json TEXT NOT NULL DEFAULT '',
 	files_json TEXT NOT NULL DEFAULT '[]',
 	created_at INTEGER NOT NULL,
 	closed_at INTEGER NOT NULL DEFAULT 0
@@ -83,6 +84,8 @@ CREATE INDEX IF NOT EXISTS idx_pins_group_state_created ON pins(group_id, state,
 		_ = db.Close()
 		return nil, fmt.Errorf("init pin schema: %w", err)
 	}
+	// Seamless migration for pre-existing pins.db created before annot_json was added.
+	_, _ = db.Exec(`ALTER TABLE pins ADD COLUMN annot_json TEXT NOT NULL DEFAULT ''`)
 
 	if maxHistoryPerGroup < 0 {
 		maxHistoryPerGroup = 100
@@ -322,12 +325,12 @@ func (s *Store) SavePin(rec *PinRecord) error {
 
 	if rec.ID == 0 {
 		res, err := s.db.Exec(`
-INSERT INTO pins(group_id, kind, state, title, x, y, width, height, zoom, opacity, topmost, locked, shadow, ignore_fmt, alpha_mode, transform_json, text_body, html_body, blob_path, files_json, created_at, closed_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+INSERT INTO pins(group_id, kind, state, title, x, y, width, height, zoom, opacity, topmost, locked, shadow, ignore_fmt, alpha_mode, transform_json, text_body, html_body, blob_path, annot_json, files_json, created_at, closed_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			rec.GroupID, string(rec.Kind), string(rec.State), rec.Title,
 			rec.X, rec.Y, rec.Width, rec.Height, rec.Zoom, rec.Opacity,
 			b2i(rec.TopMost), b2i(rec.Locked), b2i(rec.Shadow), b2i(rec.IgnoreFmt),
-			int(rec.AlphaMode), string(trJSON), rec.TextBody, rec.HTMLBody, rec.BlobPath, string(filesJSON),
+			int(rec.AlphaMode), string(trJSON), rec.TextBody, rec.HTMLBody, rec.BlobPath, rec.AnnotJSON, string(filesJSON),
 			rec.CreatedAt.UnixMilli(), closedMs,
 		)
 		if err != nil {
@@ -337,12 +340,12 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	} else {
 		_, err := s.db.Exec(`
 UPDATE pins SET group_id=?, state=?, title=?, x=?, y=?, width=?, height=?, zoom=?, opacity=?,
-  topmost=?, locked=?, shadow=?, ignore_fmt=?, alpha_mode=?, transform_json=?, text_body=?, html_body=?, blob_path=?, files_json=?, closed_at=?
+  topmost=?, locked=?, shadow=?, ignore_fmt=?, alpha_mode=?, transform_json=?, text_body=?, html_body=?, blob_path=?, annot_json=?, files_json=?, closed_at=?
 WHERE id=?`,
 			rec.GroupID, string(rec.State), rec.Title,
 			rec.X, rec.Y, rec.Width, rec.Height, rec.Zoom, rec.Opacity,
 			b2i(rec.TopMost), b2i(rec.Locked), b2i(rec.Shadow), b2i(rec.IgnoreFmt),
-			int(rec.AlphaMode), string(trJSON), rec.TextBody, rec.HTMLBody, rec.BlobPath, string(filesJSON), closedMs, rec.ID,
+			int(rec.AlphaMode), string(trJSON), rec.TextBody, rec.HTMLBody, rec.BlobPath, rec.AnnotJSON, string(filesJSON), closedMs, rec.ID,
 		)
 		if err != nil {
 			return err
@@ -367,7 +370,7 @@ func (s *Store) DestroyPin(id int64) error {
 func (s *Store) ListUnclosed(groupID int64) ([]PinRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.queryPinsLocked(`SELECT id, group_id, kind, state, title, x, y, width, height, zoom, opacity, topmost, locked, shadow, ignore_fmt, alpha_mode, transform_json, text_body, html_body, blob_path, files_json, created_at, closed_at FROM pins WHERE group_id = ? AND state IN ('open','hidden') ORDER BY id ASC`, groupID)
+	return s.queryPinsLocked(`SELECT id, group_id, kind, state, title, x, y, width, height, zoom, opacity, topmost, locked, shadow, ignore_fmt, alpha_mode, transform_json, text_body, html_body, blob_path, annot_json, files_json, created_at, closed_at FROM pins WHERE group_id = ? AND state IN ('open','hidden') ORDER BY id ASC`, groupID)
 }
 
 // PopLastClosed retrieves and re-opens the next closed pin in groupID according to restoreByCreated.
@@ -378,7 +381,7 @@ func (s *Store) PopLastClosed(groupID int64, restoreByCreated bool) (PinRecord, 
 	if restoreByCreated {
 		order = "created_at DESC, id DESC"
 	}
-	list, err := s.queryPinsLocked(fmt.Sprintf(`SELECT id, group_id, kind, state, title, x, y, width, height, zoom, opacity, topmost, locked, shadow, ignore_fmt, alpha_mode, transform_json, text_body, html_body, blob_path, files_json, created_at, closed_at FROM pins WHERE group_id = ? AND state = 'closed' ORDER BY %s LIMIT 1`, order), groupID)
+	list, err := s.queryPinsLocked(fmt.Sprintf(`SELECT id, group_id, kind, state, title, x, y, width, height, zoom, opacity, topmost, locked, shadow, ignore_fmt, alpha_mode, transform_json, text_body, html_body, blob_path, annot_json, files_json, created_at, closed_at FROM pins WHERE group_id = ? AND state = 'closed' ORDER BY %s LIMIT 1`, order), groupID)
 	if err != nil || len(list) == 0 {
 		return PinRecord{}, false, err
 	}
@@ -471,7 +474,7 @@ func (s *Store) queryPinsLocked(query string, args...any) ([]PinRecord, error) {
 			&rec.ID, &rec.GroupID, &kindStr, &stateStr, &rec.Title,
 			&rec.X, &rec.Y, &rec.Width, &rec.Height, &rec.Zoom, &rec.Opacity,
 			&top, &lock, &shad, &ign, &alphaMode,
-			&trJSON, &rec.TextBody, &rec.HTMLBody, &rec.BlobPath, &filesJSON,
+			&trJSON, &rec.TextBody, &rec.HTMLBody, &rec.BlobPath, &rec.AnnotJSON, &filesJSON,
 			&createdMs, &closedMs,
 		); err != nil {
 			return nil, err

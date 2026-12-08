@@ -68,12 +68,17 @@ type WorkbenchView struct {
 	opts     WorkbenchOptions
 
 	// Cached per-item GPU bitmaps + composited annotation GPU bitmap
-	previewBmp   *com.ID2D1Bitmap1
-	previewEpoch uint64
-	itemBmps     map[int64]*com.ID2D1Bitmap1
-	itemBmpEpoch uint64
-	baseCache    *image.NRGBA
-	annotCompBuf *image.NRGBA
+	previewBmp         *com.ID2D1Bitmap1
+	dragPreviewBmp     *com.ID2D1Bitmap1
+	previewEpoch       uint64
+	itemBmps           map[int64]*com.ID2D1Bitmap1
+	itemBmpImgs        map[int64]*image.NRGBA
+	itemBmpEpoch       uint64
+	baseCache          *image.NRGBA
+	baseDragSmall      *image.NRGBA
+	annotCompBuf       *image.NRGBA
+	annotDragBuf       *image.NRGBA
+	wasInteractiveDrag bool
 	baseDirty    bool
 	annotDirty   bool
 	previewDirty bool
@@ -403,10 +408,12 @@ func (v *WorkbenchView) Release() {
 	}
 	v.saveMu.Unlock()
 	com.Release(&v.previewBmp)
+	com.Release(&v.dragPreviewBmp)
 	for id, bmp := range v.itemBmps {
 		com.Release(&bmp)
 		delete(v.itemBmps, id)
 	}
+	v.itemBmpImgs = nil
 }
 
 // AddImages appends images to the workbench and marks preview dirty.
@@ -2317,31 +2324,76 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			v.previewScale = sc
 
 			if v.hasAnnotations() && caps.CanCopyEdit && surf != nil {
+				interactiveDrag := v.drawingAnn || v.movingAnn || v.textDragBox || v.resizingPart != annotate.GizmoNone
+				if v.wasInteractiveDrag && !interactiveDrag {
+					// Mouse drag just ended: promote preview back to full 1:1 canvas resolution.
+					v.annotDirty = true
+				}
+				v.wasInteractiveDrag = interactiveDrag
+
 				if v.baseDirty || v.baseCache == nil {
 					if rendered, err := v.doc.Render(); err == nil {
 						v.baseCache = rendered
+						v.baseDragSmall = nil
 						v.baseDirty = false
 						v.annotDirty = true
 					}
 				}
-				if (v.annotDirty || v.previewBmp == nil || v.previewEpoch != curEpoch) && v.baseCache != nil {
-					if v.previewEpoch != curEpoch {
-						com.Release(&v.previewBmp)
-					}
-					v.annotCompBuf = annotate.CompositeInto(v.annotCompBuf, v.baseCache, v.annotDoc, annotate.RenderOptions{
-						IncludeWatermark: true,
-						Now:              now,
-					})
-					if v.annotCompBuf != nil {
-						_ = surf.UpdateBitmapFromNRGBA(&v.previewBmp, v.annotCompBuf.Bounds().Dx(), v.annotCompBuf.Bounds().Dy(), v.annotCompBuf.Stride, v.annotCompBuf.Pix)
-					}
+				if v.previewEpoch != curEpoch {
+					com.Release(&v.previewBmp)
+					com.Release(&v.dragPreviewBmp)
 					v.previewEpoch = curEpoch
-					v.annotDirty = false
+					v.annotDirty = true
 				}
-				if v.previewBmp != nil {
-					c.DrawBitmap(v.previewBmp, v.previewRect, 1.0, false)
+
+				const dragPreviewCapPx = 960
+				useScaledDrag := false
+				if interactiveDrag && v.baseCache != nil {
+					bw, bh := v.baseCache.Bounds().Dx(), v.baseCache.Bounds().Dy()
+					if max(bw, bh) > dragPreviewCapPx {
+						useScaledDrag = true
+						if v.baseDragSmall == nil {
+							dsc := float64(dragPreviewCapPx) / float64(max(bw, bh))
+							sw := max(1, int(math.Round(float64(bw)*dsc)))
+							sh := max(1, int(math.Round(float64(bh)*dsc)))
+							v.baseDragSmall = image.NewNRGBA(image.Rect(0, 0, sw, sh))
+							blitScaledOver(v.baseDragSmall, v.baseCache, 0, 0, sw, sh)
+						}
+						if v.annotDirty || v.dragPreviewBmp == nil {
+							sw, sh := v.baseDragSmall.Bounds().Dx(), v.baseDragSmall.Bounds().Dy()
+							sx := float32(sw) / float32(max(1, bw))
+							sy := float32(sh) / float32(max(1, bh))
+							v.annotDragBuf = annotate.CompositeScaledInto(v.annotDragBuf, v.baseDragSmall, v.annotDoc, sx, sy, annotate.RenderOptions{
+								IncludeWatermark: true,
+								Now:              now,
+							})
+							if v.annotDragBuf != nil {
+								_ = surf.UpdateBitmapFromNRGBA(&v.dragPreviewBmp, sw, sh, v.annotDragBuf.Stride, v.annotDragBuf.Pix)
+							}
+							v.annotDirty = false
+						}
+						if v.dragPreviewBmp != nil {
+							c.DrawBitmap(v.dragPreviewBmp, v.previewRect, 1.0, false)
+						}
+					}
+				}
+				if !useScaledDrag && v.baseCache != nil {
+					if v.annotDirty || v.previewBmp == nil {
+						v.annotCompBuf = annotate.CompositeInto(v.annotCompBuf, v.baseCache, v.annotDoc, annotate.RenderOptions{
+							IncludeWatermark: true,
+							Now:              now,
+						})
+						if v.annotCompBuf != nil {
+							_ = surf.UpdateBitmapFromNRGBA(&v.previewBmp, v.annotCompBuf.Bounds().Dx(), v.annotCompBuf.Bounds().Dy(), v.annotCompBuf.Stride, v.annotCompBuf.Pix)
+						}
+						v.annotDirty = false
+					}
+					if v.previewBmp != nil {
+						c.DrawBitmap(v.previewBmp, v.previewRect, 1.0, false)
+					}
 				}
 			} else {
+				v.wasInteractiveDrag = false
 				// Fast per-item Direct2D GPU composition when no annotations are active
 				if v.itemBmps == nil || v.itemBmpEpoch != curEpoch {
 					for id, bmp := range v.itemBmps {
@@ -2349,12 +2401,23 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 						delete(v.itemBmps, id)
 					}
 					v.itemBmps = make(map[int64]*com.ID2D1Bitmap1, len(itemsCopy))
+					v.itemBmpImgs = make(map[int64]*image.NRGBA, len(itemsCopy))
 					v.itemBmpEpoch = curEpoch
+				}
+				if v.itemBmpImgs == nil {
+					v.itemBmpImgs = make(map[int64]*image.NRGBA, len(itemsCopy))
 				}
 				alive := make(map[int64]struct{}, len(itemsCopy))
 				for _, it := range itemsCopy {
 					alive[it.ID] = struct{}{}
-					if _, ok := v.itemBmps[it.ID]; !ok && it.Image != nil && surf != nil {
+					bmp, ok := v.itemBmps[it.ID]
+					if ok && v.itemBmpImgs[it.ID] != it.Image {
+						com.Release(&bmp)
+						delete(v.itemBmps, it.ID)
+						delete(v.itemBmpImgs, it.ID)
+						ok = false
+					}
+					if !ok && it.Image != nil && surf != nil {
 						tex := it.Image
 						if tex.Bounds().Dx() > 2048 || tex.Bounds().Dy() > 2048 {
 							rsc := min(2048.0/float64(tex.Bounds().Dx()), 2048.0/float64(tex.Bounds().Dy()))
@@ -2364,8 +2427,9 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 							blitScaledOver(small, tex, 0, 0, tw, tht)
 							tex = small
 						}
-						if bmp, err := surf.NewBitmapFromNRGBA(tex.Bounds().Dx(), tex.Bounds().Dy(), tex.Pix); err == nil && bmp != nil {
-							v.itemBmps[it.ID] = bmp
+						if newBmp, err := surf.NewBitmapFromNRGBA(tex.Bounds().Dx(), tex.Bounds().Dy(), tex.Pix); err == nil && newBmp != nil {
+							v.itemBmps[it.ID] = newBmp
+							v.itemBmpImgs[it.ID] = it.Image
 						}
 					}
 				}
@@ -2373,6 +2437,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 					if _, ok := alive[id]; !ok {
 						com.Release(&bmp)
 						delete(v.itemBmps, id)
+						delete(v.itemBmpImgs, id)
 					}
 				}
 				v.previewDirty = false

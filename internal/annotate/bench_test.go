@@ -152,3 +152,62 @@ func BenchmarkCompositeMultiLayer_1080p(b *testing.B) {
 		_ = Composite(base, doc, RenderOptions{})
 	}
 }
+
+func BenchmarkCompositeMultiLayer_1080p_PreviewDrag(b *testing.B) {
+	smallBase := makeTestCanvas(960, 540)
+	doc := NewDocument()
+	doc.SpotlightOpacity = 0.45
+	doc.Items = []*Item{
+		{
+			ID:          1,
+			Tool:        ToolGeometry,
+			GeoShape:    ShapeRect,
+			Rect:        RectF{X: 120, Y: 100, W: 540, H: 320},
+			CornerRad:   12,
+			StrokeWidth: 4,
+			Color:       Color{R: 232, G: 39, B: 39, A: 255},
+			Opacity:     1,
+		},
+		{
+			ID:          2,
+			Tool:        ToolArrow,
+			ArrowShape:  ArrowStraight,
+			Start:       Pt{X: 200, Y: 820},
+			End:         Pt{X: 1450, Y: 260},
+			StrokeWidth: 5,
+			Color:       Color{R: 4, G: 133, B: 247, A: 245},
+			Opacity:     1,
+		},
+		{
+			ID:          3,
+			Tool:        ToolPencil,
+			StrokeWidth: 4,
+			Color:       Color{R: 34, G: 180, B: 75, A: 255},
+			Opacity:     1,
+			Points:      makeBrushPoints(90, 1920, 1080),
+		},
+		{
+			ID:          4,
+			Tool:        ToolMagnifier,
+			MagShape:    ShapeEllipse,
+			MagZoom:     2.0,
+			Rect:        RectF{X: 1200, Y: 540, W: 240, H: 240},
+			LensCenter:  Pt{X: 1320, Y: 660},
+			Start:       Pt{X: 800, Y: 400},
+			Color:       Color{R: 4, G: 133, B: 247, A: 255},
+			StrokeWidth: 3,
+		},
+		{
+			ID:        5,
+			Tool:      ToolSpotlight,
+			Rect:      RectF{X: 300, Y: 200, W: 700, H: 460},
+			CornerRad: 10,
+		},
+	}
+	var dst *image.NRGBA
+	dst = CompositeScaledInto(dst, smallBase, doc, 0.5, 0.5, RenderOptions{})
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		dst = CompositeScaledInto(dst, smallBase, doc, 0.5, 0.5, RenderOptions{})
+	}
+}

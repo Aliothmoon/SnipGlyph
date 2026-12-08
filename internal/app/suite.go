@@ -361,20 +361,15 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 		}
 	case capture.ActionPin:
 		if res.Image != nil && a.pinMgr != nil {
-			pinImg := res.Image
-			pinDoc := res.Doc
-			if res.BaseImage != nil {
-				pinImg = res.BaseImage
-			} else {
-				pinDoc = nil
-			}
+			pinImg, pinDoc := resolveBaseAndDoc(res.Image, res.BaseImage, res.Doc)
 			ui.Do(func() { _ = a.pinMgr.PinImage(pinImg, res.Bounds, pinDoc) })
 		}
 	case capture.ActionWindowPin:
 		if a.pinMgr != nil && res.WindowHWND != 0 {
 			ui.Do(func() { _ = a.pinMgr.PinWindowRegion(res.WindowHWND, res.Bounds) })
 		} else if res.Image != nil && a.pinMgr != nil {
-			ui.Do(func() { _ = a.pinMgr.PinImage(res.Image, res.Bounds, res.Doc) })
+			pinImg, pinDoc := resolveBaseAndDoc(res.Image, res.BaseImage, res.Doc)
+			ui.Do(func() { _ = a.pinMgr.PinImage(pinImg, res.Bounds, pinDoc) })
 		}
 	case capture.ActionSave:
 		if res.Image != nil {
@@ -418,7 +413,8 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 		}
 	case capture.ActionEdit:
 		if res.Image != nil {
-			ui.Do(func() { a.openImageEditor(res.Image, res.Doc) })
+			editImg, editDoc := resolveBaseAndDoc(res.Image, res.BaseImage, res.Doc)
+			ui.Do(func() { a.openImageEditor(editImg, editDoc) })
 		}
 	case capture.ActionColorCopy:
 		if res.ColorText != "" {
@@ -763,22 +759,41 @@ func (a *App) quickSaveStitcher(img *image.NRGBA, st *longshot.Stitcher) string 
 	return ""
 }
 
+func resolveBaseAndDoc(finalImg, baseImg *image.NRGBA, doc *annotate.Document) (*image.NRGBA, *annotate.Document) {
+	if baseImg != nil {
+		return baseImg, doc
+	}
+	return finalImg, nil
+}
+
 func (a *App) openImageEditor(img *image.NRGBA, doc *annotate.Document) {
 	if img == nil {
 		return
 	}
 	_, _ = annotate.OpenImageEditor(annotate.EditorOptions{
-		Title:    "SnipGlyph 图像标注编辑",
-		Base:     img,
-		Doc:      doc,
-		OnCopy:   func(out *image.NRGBA) { winclip.SetImageAsync(out, true, nil) },
-		OnSave:   func(out *image.NRGBA) { a.openModernSave(out) },
-		OnPin:    func(out *image.NRGBA, d *annotate.Document) { a.pinImageSimple(out) },
-		OnDocOCR: func(out *image.NRGBA) { _, _ = recog.OpenDocumentWindow(out, a.buildAIClient(), a.recogCallbacks()) },
+		Title:  "SnipGlyph 图像标注编辑",
+		Base:   img,
+		Doc:    doc,
+		OnCopy: func(out *image.NRGBA) { winclip.SetImageAsync(out, true, nil) },
+		OnSave: func(out *image.NRGBA) {
+			ui.Post(func() { a.openModernSave(out) })
+		},
+		OnPin: func(base *image.NRGBA, d *annotate.Document) {
+			ui.Post(func() { a.pinImageWithDoc(base, d) })
+		},
+		OnDocOCR: func(out *image.NRGBA) {
+			aiCli := a.buildAIClient()
+			cbs := a.recogCallbacks()
+			ui.Post(func() { _, _ = recog.OpenDocumentWindow(out, aiCli, cbs) })
+		},
 	})
 }
 
 func (a *App) pinImageSimple(img *image.NRGBA) {
+	a.pinImageWithDoc(img, nil)
+}
+
+func (a *App) pinImageWithDoc(img *image.NRGBA, doc *annotate.Document) {
 	if img == nil || a.pinMgr == nil {
 		return
 	}
@@ -789,8 +804,10 @@ func (a *App) pinImageSimple(img *image.NRGBA) {
 		Right:  mon.Left + 80 + img.Bounds().Dx(),
 		Bottom: mon.Top + 80 + img.Bounds().Dy(),
 	}
-	_ = a.pinMgr.PinImage(img, r, nil)
+	_ = a.pinMgr.PinImage(img, r, doc)
 }
+
+
 
 func (a *App) openStitchImages(imgs ...*image.NRGBA) {
 	if err := a.ensureWorkspace(); err != nil {

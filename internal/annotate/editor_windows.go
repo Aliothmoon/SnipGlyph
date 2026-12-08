@@ -302,9 +302,6 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	btnCopy := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Copy, Text: "复制"}
 
 	var compBuf *image.NRGBA
-	renderFinal := func(includeWM bool) *image.NRGBA {
-		return Composite(opts.Base, doc, RenderOptions{IncludeWatermark: includeWM, Now: time.Now()})
-	}
 
 	saveNormalSize := func() {
 		if win != nil && !win.Closed() && !win.Maximized() && !win.Minimized() {
@@ -346,28 +343,38 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		bmpDirty = true
 		win.Invalidate()
 	}
-	btnCopy.OnClick = func() {
+	snapshotDoc := func() (*image.NRGBA, *Document) {
 		commitText()
+		return opts.Base, doc.Clone()
+	}
+	btnCopy.OnClick = func() {
+		baseImg, snap := snapshotDoc()
 		if opts.OnCopy != nil {
-			go opts.OnCopy(renderFinal(true))
+			go func() {
+				opts.OnCopy(Composite(baseImg, snap, RenderOptions{IncludeWatermark: true, Now: time.Now()}))
+			}()
 		}
 	}
 	btnSave.OnClick = func() {
-		commitText()
+		baseImg, snap := snapshotDoc()
 		if opts.OnSave != nil {
-			go opts.OnSave(renderFinal(true))
+			go func() {
+				opts.OnSave(Composite(baseImg, snap, RenderOptions{IncludeWatermark: true, Now: time.Now()}))
+			}()
 		}
 	}
 	btnPin.OnClick = func() {
-		commitText()
+		baseImg, snap := snapshotDoc()
 		if opts.OnPin != nil {
-			go opts.OnPin(opts.Base, doc)
+			go opts.OnPin(baseImg, snap)
 		}
 	}
 	btnDocOCR.OnClick = func() {
-		commitText()
+		baseImg, snap := snapshotDoc()
 		if opts.OnDocOCR != nil {
-			go opts.OnDocOCR(renderFinal(false))
+			go func() {
+				opts.OnDocOCR(Composite(baseImg, snap, RenderOptions{IncludeWatermark: false, Now: time.Now()}))
+			}()
 		}
 	}
 

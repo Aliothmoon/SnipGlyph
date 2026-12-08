@@ -1,6 +1,7 @@
 package annotate
 
 import (
+	"encoding/json"
 	"math"
 	"slices"
 	"strconv"
@@ -63,6 +64,76 @@ func NewDocument() *Document {
 		EditMode:         ReEditEnabled,
 		RenumberOnDelete: true,
 	}
+}
+
+// Clone returns a deep copy of the Document's annotations, watermark, and auto-mosaic targets
+// suitable for passing across goroutines without sharing mutable slice state.
+func (d *Document) Clone() *Document {
+	if d == nil {
+		return nil
+	}
+	cp := *d
+	cp.SelectedID = 0
+	cp.undoStack = nil
+	cp.redoStack = nil
+	snap := d.cloneSnapshot()
+	cp.Items = snap.items
+	cp.Watermark = snap.watermark
+	cp.AutoTargets = snap.targets
+	return &cp
+}
+
+// MarshalPersistedJSON serializes a Document's visual layers (items, watermark, auto-mosaic targets)
+// for SQLite persistence. Returns "" when the document has no visual annotations.
+func (d *Document) MarshalPersistedJSON() string {
+	if d == nil {
+		return ""
+	}
+	hasMaskedAuto := false
+	for _, tgt := range d.AutoTargets {
+		if tgt.Masked {
+			hasMaskedAuto = true
+			break
+		}
+	}
+	if len(d.Items) == 0 && d.Watermark == nil && !hasMaskedAuto {
+		return ""
+	}
+	cp := d.Clone()
+	cp.SelectedID = 0
+	cp.Hidden = false
+	raw, err := json.Marshal(cp)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// UnmarshalDocumentJSON reconstructs a persisted Document from JSON and advances the global
+// item ID allocator past all restored item IDs so future annotations never collide.
+func UnmarshalDocumentJSON(raw string) (*Document, error) {
+	if strings.TrimSpace(raw) == "" {
+		return NewDocument(), nil
+	}
+	doc := NewDocument()
+	if err := json.Unmarshal([]byte(raw), doc); err != nil {
+		return nil, err
+	}
+	doc.SelectedID = 0
+	doc.Hidden = false
+	var maxID uint64
+	for _, it := range doc.Items {
+		if it != nil && it.ID > maxID {
+			maxID = it.ID
+		}
+	}
+	for maxID > 0 {
+		cur := nextItemID.Load()
+		if cur >= maxID || nextItemID.CompareAndSwap(cur, maxID) {
+			break
+		}
+	}
+	return doc, nil
 }
 
 func (d *Document) cloneSnapshot() docSnapshot {

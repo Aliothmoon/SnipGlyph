@@ -63,3 +63,36 @@ func TestChainAt(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryEnforcesByteCapAndEvictsOldestFirst(t *testing.T) {
+	h := NewHistory(100, 100)
+	const frameBytes = 1 << 20 // 1 MiB per frame
+	h.SetByteLimit(4 * frameBytes)
+
+	for i := 0; i < 10; i++ {
+		buf := make([]byte, frameBytes)
+		buf[0] = byte(i + 1)
+		h.PushShot(Rect{Left: 0, Top: 0, Right: 512, Bottom: 512}, buf)
+	}
+
+	shots := h.Shots()
+	if len(shots) != 4 {
+		t.Fatalf("expected byte cap to retain 4 shots, got %d", len(shots))
+	}
+	if h.ByteSize() != 4*frameBytes {
+		t.Fatalf("expected ByteSize %d, got %d", 4*frameBytes, h.ByteSize())
+	}
+	// Surviving shots must be the 4 most recent (7, 8, 9, 10).
+	for idx, wantTag := range []byte{7, 8, 9, 10} {
+		if shots[idx].Pix[0] != wantTag {
+			t.Fatalf("shot[%d] tag = %d, want %d", idx, shots[idx].Pix[0], wantTag)
+		}
+	}
+
+	// Tightening byte cap dynamically immediately evicts oldest remaining entries.
+	h.SetByteLimit(2 * frameBytes)
+	shots = h.Shots()
+	if len(shots) != 2 || shots[0].Pix[0] != 9 || shots[1].Pix[0] != 10 {
+		t.Fatalf("unexpected shots after dynamic SetByteLimit: len=%d", len(shots))
+	}
+}

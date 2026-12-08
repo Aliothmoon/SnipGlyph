@@ -26,6 +26,84 @@ func Composite(base *image.NRGBA, doc *Document, opts RenderOptions) *image.NRGB
 	return CompositeInto(nil, base, doc, opts)
 }
 
+// CompositeScaledInto renders doc scaled by (sx, sy) onto scaledBase (reusing dst if dimensions match).
+// Used for sub-4ms interactive preview dragging on high-resolution canvases while preserving full-res export.
+func CompositeScaledInto(dst, scaledBase *image.NRGBA, doc *Document, sx, sy float32, opts RenderOptions) *image.NRGBA {
+	if scaledBase == nil {
+		return nil
+	}
+	if doc == nil || doc.Hidden || (sx == 1 && sy == 1) || sx <= 0 || sy <= 0 {
+		return CompositeInto(dst, scaledBase, doc, opts)
+	}
+	savg := (sx + sy) * 0.5
+	scaledDoc := *doc
+	scaledDoc.Items = make([]*Item, len(doc.Items))
+	scalePt := func(p Pt) Pt { return Pt{X: p.X * sx, Y: p.Y * sy} }
+	scaleRect := func(r RectF) RectF { return RectF{X: r.X * sx, Y: r.Y * sy, W: r.W * sx, H: r.H * sy} }
+
+	for i, it := range doc.Items {
+		if it == nil {
+			continue
+		}
+		cp := *it
+		cp.Rect = scaleRect(it.Rect)
+		cp.Start = scalePt(it.Start)
+		cp.End = scalePt(it.End)
+		cp.BendPt = scalePt(it.BendPt)
+		cp.ArrowTip = scalePt(it.ArrowTip)
+		cp.NotePos = scalePt(it.NotePos)
+		cp.LensCenter = scalePt(it.LensCenter)
+		if len(it.Points) > 0 {
+			cp.Points = make([]Pt, len(it.Points))
+			for j, pt := range it.Points {
+				cp.Points[j] = scalePt(pt)
+			}
+		}
+		cp.StrokeWidth = max(1, it.StrokeWidth*savg)
+		cp.CornerRad = it.CornerRad * savg
+		if it.FontSize > 0 {
+			cp.FontSize = max(6, it.FontSize*savg)
+		}
+		if it.CommentSize > 0 {
+			cp.CommentSize = max(6, it.CommentSize*savg)
+		}
+		if it.TextStrokeW > 0 {
+			cp.TextStrokeW = max(0.5, it.TextStrokeW*savg)
+		}
+		cp.TextBgRadius = it.TextBgRadius * savg
+		cp.TextBgPad = it.TextBgPad * savg
+		if it.SerialSize > 0 {
+			cp.SerialSize = max(8, it.SerialSize*savg)
+		}
+		if it.MosaicStrength > 0 {
+			cp.MosaicStrength = max(2, int(math.Round(float64(it.MosaicStrength)*float64(savg))))
+		}
+		scaledDoc.Items[i] = &cp
+	}
+	if len(doc.AutoTargets) > 0 {
+		scaledDoc.AutoTargets = make([]AutoMosaicTarget, len(doc.AutoTargets))
+		for i, t := range doc.AutoTargets {
+			t.Rect = scaleRect(t.Rect)
+			scaledDoc.AutoTargets[i] = t
+		}
+	}
+	if doc.AutoStrength > 0 {
+		scaledDoc.AutoStrength = max(2, int(math.Round(float64(doc.AutoStrength)*float64(savg))))
+	}
+	scaledDoc.SpotlightStrokeW = max(1, doc.SpotlightStrokeW*savg)
+	if doc.Watermark != nil {
+		wm := *doc.Watermark
+		if wm.FontSize > 0 {
+			wm.FontSize = max(6, int(math.Round(float64(wm.FontSize)*float64(savg))))
+		}
+		if wm.Spacing > 0 {
+			wm.Spacing = max(4, int(math.Round(float64(wm.Spacing)*float64(savg))))
+		}
+		scaledDoc.Watermark = &wm
+	}
+	return CompositeInto(dst, scaledBase, &scaledDoc, opts)
+}
+
 // CompositeInto renders all annotations in doc onto dst (reusing dst if dimensions match,
 // eliminating full-frame heap allocations during live interactive drawing).
 func CompositeInto(dst, base *image.NRGBA, doc *Document, opts RenderOptions) *image.NRGBA {

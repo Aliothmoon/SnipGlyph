@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"SnipGlyph/internal/annotate"
 )
 
 func TestPinStoreGroupsLifecycleAndPruning(t *testing.T) {
@@ -108,5 +110,86 @@ func TestAutoClassifyAndTransformsAndDOCX(t *testing.T) {
 
 	if !strings.Contains(ExtractPureOMML(`<a14:m><m:oMathPara><m:oMath/></m:oMathPara></a14:m>`), "<m:oMathPara>") {
 		t.Fatal("ExtractPureOMML failed to unwrap <a14:m>")
+	}
+}
+
+func TestPinMosaicAndAnnotationPersistenceOnRestore(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), FileName)
+	st, err := OpenStore(dbPath, 10)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer st.Close()
+
+	// Base image has bright red sensitive pixels inside (10..30, 10..30).
+	base := image.NewNRGBA(image.Rect(0, 0, 48, 48))
+	for y := range 48 {
+		for x := range 48 {
+			col := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+			if x >= 10 && x < 30 && y >= 10 && y < 30 {
+				col = color.NRGBA{R: 240, G: 20, B: 20, A: 255}
+			}
+			base.SetNRGBA(x, y, col)
+		}
+	}
+
+	// Cover sensitive region with an opaque black redaction rectangle + mosaic item.
+	doc := annotate.NewDocument()
+	doc.Add(&annotate.Item{
+		Tool:           annotate.ToolMosaic,
+		MosaicMode:     annotate.MosaicPixelate,
+		MosaicStrength: 16,
+		Rect:           annotate.RectF{X: 0, Y: 0, W: 48, H: 48},
+	})
+	doc.Add(&annotate.Item{
+		Tool:        annotate.ToolGeometry,
+		GeoShape:    annotate.ShapeRect,
+		Filled:      true,
+		Color:       annotate.Color{R: 12, G: 12, B: 12, A: 255},
+		Opacity:     1.0,
+		StrokeWidth: 2,
+		Rect:        annotate.RectF{X: 8, Y: 8, W: 24, H: 24},
+	})
+
+	rec := &PinRecord{
+		GroupID:   st.DefaultGroupID(),
+		Kind:      KindImage,
+		State:     StateOpen,
+		Width:     48,
+		Height:    48,
+		AnnotJSON: doc.MarshalPersistedJSON(),
+	}
+	if rec.AnnotJSON == "" {
+		t.Fatalf("expected non-empty persisted AnnotJSON")
+	}
+	if err := st.SavePin(rec); err != nil {
+		t.Fatalf("SavePin open: %v", err)
+	}
+
+	// Verify startup ListUnclosed preserves AnnotJSON.
+	unclosed, err := st.ListUnclosed(st.DefaultGroupID())
+	if err != nil || len(unclosed) != 1 || unclosed[0].AnnotJSON == "" {
+		t.Fatalf("ListUnclosed lost AnnotJSON: err=%v list=%+v", err, unclosed)
+	}
+
+	// Simulate closing pin and restoring with Ctrl+3 (PopLastClosed).
+	rec.State = StateClosed
+	rec.ClosedAt = time.Now()
+	if err := st.SavePin(rec); err != nil {
+		t.Fatalf("SavePin closed: %v", err)
+	}
+	restoredRec, ok, err := st.PopLastClosed(st.DefaultGroupID(), false)
+	if err != nil || !ok {
+		t.Fatalf("PopLastClosed failed: ok=%v err=%v", ok, err)
+	}
+	restoredDoc, err := annotate.UnmarshalDocumentJSON(restoredRec.AnnotJSON)
+	if err != nil || len(restoredDoc.Items) != 2 {
+		t.Fatalf("UnmarshalDocumentJSON failed: err=%v items=%d", err, len(restoredDoc.Items))
+	}
+
+	comp := annotate.Composite(base, restoredDoc, annotate.RenderOptions{})
+	px := comp.NRGBAAt(18, 18)
+	if px.R > 30 || px.G != 12 || px.B != 12 {
+		t.Fatalf("redacted region leaked after pin restore! got pixel %+v", px)
 	}
 }

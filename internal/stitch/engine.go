@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sort"
 	"sync"
 )
@@ -101,6 +102,7 @@ func (m Margin) Effective() (top, right, bottom, left int) {
 // Item represents a single image placed in the stitching document.
 type Item struct {
 	ID         int64        `json:"id"`
+	Rev        uint64       `json:"rev,omitempty"`
 	Label      string       `json:"label"`
 	SourcePath string       `json:"source_path,omitempty"`
 	Image      *image.NRGBA `json:"-"`
@@ -152,6 +154,7 @@ type docSnapshot struct {
 
 type itemSnap struct {
 	ID         int64
+	Rev        uint64
 	Label      string
 	SourcePath string
 	Image      *image.NRGBA
@@ -164,8 +167,9 @@ type itemSnap struct {
 type Document struct {
 	mu sync.Mutex
 
-	nextID int64
-	Items  []*Item
+	nextID  int64
+	nextRev uint64
+	Items   []*Item
 
 	Layout      LayoutMode
 	Align       AlignMode
@@ -223,6 +227,7 @@ func (d *Document) captureSnapshotLocked() docSnapshot {
 	for i, it := range d.Items {
 		sn.Items[i] = itemSnap{
 			ID:         it.ID,
+			Rev:        it.Rev,
 			Label:      it.Label,
 			SourcePath: it.SourcePath,
 			Image:      it.Image,
@@ -248,8 +253,14 @@ func (d *Document) restoreSnapshotLocked(sn docSnapshot) {
 	d.BgColor = sn.BgColor
 	d.Items = make([]*Item, len(sn.Items))
 	for i, s := range sn.Items {
+		rev := s.Rev
+		if rev == 0 {
+			d.nextRev++
+			rev = d.nextRev
+		}
 		d.Items[i] = &Item{
 			ID:         s.ID,
+			Rev:        rev,
 			Label:      s.Label,
 			SourcePath: s.SourcePath,
 			Image:      s.Image,
@@ -337,8 +348,10 @@ func (d *Document) CropCanvas(rect image.Rectangle) (image.Rectangle, bool) {
 	defer d.mu.Unlock()
 	d.pushUndoLocked()
 	d.nextID++
+	d.nextRev++
 	d.Items = []*Item{{
 		ID:     d.nextID,
+		Rev:    d.nextRev,
 		Label:  "裁剪画布",
 		Image:  cropped,
 		Width:  float64(r.Dx()),
@@ -387,6 +400,8 @@ func (d *Document) TransformCanvasOrSelected(op TransformOp) bool {
 				continue
 			}
 			it.Image = applyTransformNRGBA(it.Image, op)
+			d.nextRev++
+			it.Rev = d.nextRev
 			it.Width = float64(it.Image.Bounds().Dx())
 			it.Height = float64(it.Image.Bounds().Dy())
 		}
@@ -406,8 +421,10 @@ func (d *Document) TransformCanvasOrSelected(op TransformOp) bool {
 	defer d.mu.Unlock()
 	d.pushUndoLocked()
 	d.nextID++
+	d.nextRev++
 	d.Items = []*Item{{
 		ID:     d.nextID,
+		Rev:    d.nextRev,
 		Label:  "变换画布",
 		Image:  xf,
 		Width:  float64(xf.Bounds().Dx()),
@@ -506,11 +523,13 @@ func (d *Document) AddImage(img *image.NRGBA, label, sourcePath string) *Item {
 	defer d.mu.Unlock()
 	d.pushUndoLocked()
 	d.nextID++
+	d.nextRev++
 	if label == "" {
 		label = fmt.Sprintf("图片 %d", d.nextID)
 	}
 	it := &Item{
 		ID:         d.nextID,
+		Rev:        d.nextRev,
 		Label:      label,
 		SourcePath: sourcePath,
 		Image:      img,
@@ -1380,6 +1399,7 @@ type recoveryManifest struct {
 
 type recoveryItemRec struct {
 	ID         int64   `json:"id"`
+	Rev        uint64  `json:"rev,omitempty"`
 	Label      string  `json:"label"`
 	SourcePath string  `json:"source_path"`
 	BlobFile   string  `json:"blob_file"`
@@ -1412,22 +1432,39 @@ func (d *Document) SaveRecoveryState(dir string) error {
 		BgColor:          d.BgColor,
 		CloseAfterExport: d.CloseAfterExport,
 	}
+	keepBlobs := make(map[string]struct{}, len(d.Items))
 	for _, it := range d.Items {
-		blobName := fmt.Sprintf("item_%d.png", it.ID)
+		if it.Rev == 0 {
+			d.nextRev++
+			it.Rev = d.nextRev
+		}
+		blobName := fmt.Sprintf("item_%d_r%d.png", it.ID, it.Rev)
+		keepBlobs[blobName] = struct{}{}
 		blobPath := filepath.Join(dir, blobName)
 		if _, err := os.Stat(blobPath); err != nil {
-			f, err := os.Create(blobPath)
+			tmpBlob := blobPath + ".tmp"
+			f, err := os.Create(tmpBlob)
 			if err != nil {
 				return err
 			}
 			encErr := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(f, it.Image)
-			_ = f.Close()
+			closeErr := f.Close()
 			if encErr != nil {
+				_ = os.Remove(tmpBlob)
 				return encErr
+			}
+			if closeErr != nil {
+				_ = os.Remove(tmpBlob)
+				return closeErr
+			}
+			if err := os.Rename(tmpBlob, blobPath); err != nil {
+				_ = os.Remove(tmpBlob)
+				return err
 			}
 		}
 		man.Items = append(man.Items, recoveryItemRec{
 			ID:         it.ID,
+			Rev:        it.Rev,
 			Label:      it.Label,
 			SourcePath: it.SourcePath,
 			BlobFile:   blobName,
@@ -1441,7 +1478,27 @@ func (d *Document) SaveRecoveryState(dir string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0o644)
+	manPath := filepath.Join(dir, "manifest.json")
+	tmpMan := manPath + ".tmp"
+	if err := os.WriteFile(tmpMan, raw, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpMan, manPath); err != nil {
+		_ = os.Remove(tmpMan)
+		return err
+	}
+	// Prune superseded item_*.png revisions after manifest.json is atomically updated.
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if !e.IsDir() && strings.HasPrefix(name, "item_") && strings.HasSuffix(name, ".png") {
+				if _, keep := keepBlobs[name]; !keep {
+					_ = os.Remove(filepath.Join(dir, name))
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // HasRecoveryState reports whether an uncleaned stitching session exists in `dir`.
@@ -1486,8 +1543,16 @@ func LoadRecoveryState(dir string) (*Document, error) {
 		if rec.ID > doc.nextID {
 			doc.nextID = rec.ID
 		}
+		rev := rec.Rev
+		if rev == 0 {
+			doc.nextRev++
+			rev = doc.nextRev
+		} else if rev > doc.nextRev {
+			doc.nextRev = rev
+		}
 		doc.Items = append(doc.Items, &Item{
 			ID:         rec.ID,
+			Rev:        rev,
 			Label:      rec.Label,
 			SourcePath: rec.SourcePath,
 			Image:      nrgba,

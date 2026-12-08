@@ -23,6 +23,13 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	case "crash":
 		os.Exit(3)
+	case "slow_hello":
+		time.Sleep(350 * time.Millisecond)
+		os.Exit(0)
+	case "slow_serve":
+		_, _ = os.Stdout.WriteString(`{"source":"mock","version":"1.0"}` + "\n")
+		time.Sleep(350 * time.Millisecond)
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -111,4 +118,49 @@ func TestClientRejectsBadImage(t *testing.T) {
 	if _, err := c.Recognize(context.Background(), loadPNG(t, "testdata/selftest.png")); err != nil {
 		t.Fatalf("worker unusable after bad request: %v", err)
 	}
+}
+
+func TestClientContextTimeoutCoversHandshakeAndQueue(t *testing.T) {
+	// 1. Worker delays handshake by 350ms; a 25ms request context MUST return DeadlineExceeded promptly (<160ms).
+	c1 := NewClient(workerCmd("slow_hello"), time.Minute)
+	defer c1.Close()
+
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel1()
+	t0 := time.Now()
+	_, err := c1.Recognize(ctx1, Image{Width: 1, Height: 1, Pix: make([]byte, 4)})
+	elapsed1 := time.Since(t0)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded during slow handshake, got %v", err)
+	}
+	if elapsed1 > 200*time.Millisecond {
+		t.Fatalf("handshake timeout took too long: %v (want <= 200ms)", elapsed1)
+	}
+
+	// 2. While request A holds the worker for 350ms, queued request B with a 25ms timeout MUST exit at ~25ms!
+	c2 := NewClient(workerCmd("slow_serve"), time.Minute)
+	defer c2.Close()
+
+	doneA := make(chan struct{})
+	go func() {
+		defer close(doneA)
+		ctxA, cancelA := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancelA()
+		_, _ = c2.Recognize(ctxA, Image{Width: 1, Height: 1, Pix: make([]byte, 4)})
+	}()
+	// Give A a moment to acquire the worker queue slot.
+	time.Sleep(15 * time.Millisecond)
+
+	ctxB, cancelB := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancelB()
+	tB := time.Now()
+	_, errB := c2.Recognize(ctxB, Image{Width: 1, Height: 1, Pix: make([]byte, 4)})
+	elapsedB := time.Since(tB)
+	if !errors.Is(errB, context.DeadlineExceeded) {
+		t.Fatalf("expected queued request B to return context.DeadlineExceeded, got %v", errB)
+	}
+	if elapsedB > 120*time.Millisecond {
+		t.Fatalf("queued timeout took too long: %v (want <= 120ms)", elapsedB)
+	}
+	<-doneA
 }
