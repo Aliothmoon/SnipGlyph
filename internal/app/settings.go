@@ -70,6 +70,7 @@ func (a *App) ensureWorkspace() error {
 		TriggerScreenshotOCR:       func() { a.trigger(ScreenshotOCR) },
 		TriggerScreenshotTranslate: func() { a.trigger(ScreenshotTranslate) },
 		TriggerScreenshotFormula:   func() { go a.screenshotFormulaToWorkspace() },
+		TriggerScreenshotBBox:      func() { go a.screenshotToBBox() },
 		RecognizeFormulaImage:      a.recognizeFormulaStrings,
 		OnPinFormula: func(latex string) {
 			if a.pinMgr != nil {

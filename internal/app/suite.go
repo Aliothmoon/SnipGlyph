@@ -841,6 +841,36 @@ func (a *App) screenshotFormulaToWorkspace() {
 	})
 }
 
+func (a *App) screenshotToBBox() {
+	if !a.busy.CompareAndSwap(false, true) {
+		return
+	}
+	defer a.busy.Store(false)
+
+	if a.floatBall != nil {
+		a.floatBall.SetCaptureActive(true)
+		defer a.floatBall.SetCaptureActive(false)
+	}
+	a.prepareDesktopForCapture()
+
+	shot, err := capture.Select(ui.Context())
+	if err != nil {
+		ui.Do(func() {
+			if a.workspace != nil {
+				a.workspace.OpenPage(ui.PageBBox)
+			}
+		})
+		return
+	}
+	b := shot.Bounds
+	im := capture.BGRAToNRGBA(shot.Pix, b.Dx(), b.Dy(), false)
+	ui.Do(func() {
+		if a.ensureWorkspace() == nil && a.workspace != nil {
+			a.workspace.OpenInBBox(im, fmt.Sprintf("截图_%dx%d.png", b.Dx(), b.Dy()))
+		}
+	})
+}
+
 // ---------- script.Host Implementation (All ~36 snipglyph.* JS APIs) ----------
 
 type appScriptHost struct {

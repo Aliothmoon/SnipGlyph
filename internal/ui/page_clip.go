@@ -628,6 +628,20 @@ func (p *clipPage) sendItemToWorkbench(targetID int64) {
 	}()
 }
 
+func (p *clipPage) sendItemToBBox(targetID int64) {
+	go func() {
+		im, title, err := p.loadFullClipImage(targetID)
+		if err != nil || im == nil {
+			return
+		}
+		Post(func() {
+			if p.ws != nil && !p.ws.disposed {
+				p.ws.OpenInBBox(im, filepath.Base(title))
+			}
+		})
+	}()
+}
+
 func (p *clipPage) copyPreview() {
 	if p.detailItem == nil {
 		return
@@ -1198,6 +1212,7 @@ func (p *clipPage) openItemMenu(idx int) {
 		items = append(items,
 			widget.MenuItem{Text: "查看图片", Icon: icons.Eye, OnClick: func() { p.openItemInViewer(itemID) }},
 			widget.MenuItem{Text: "发送到图片工作台", Icon: icons.Stitch, OnClick: func() { p.sendItemToWorkbench(itemID) }},
+			widget.MenuItem{Text: "发送到 BBox 坐标工具", Icon: icons.Crop, OnClick: func() { p.sendItemToBBox(itemID) }},
 		)
 	}
 	items = append(items, widget.MenuItem{Separator: true})
