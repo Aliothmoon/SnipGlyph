@@ -4,7 +4,6 @@ package ui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -20,7 +19,6 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
-	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
@@ -30,23 +28,37 @@ import (
 
 const baiduSignupURL = "https://fanyi-api.baidu.com"
 
+// Settings apply as they change. A click settles at once; typing waits for a pause so a
+// half-typed value is not saved on every keystroke.
+const (
+	settingsSaveSoon  = 250 * time.Millisecond
+	settingsSaveTyped = 900 * time.Millisecond
+	settingsStatusTTL = 3 * time.Second
+)
+
+// Indices into settingsPage.hotkeys that other rows refer to.
+const (
+	hkRestoreClosedPin = 10
+	hkQuickLauncher    = 14
+)
+
 type hotkeyRow struct {
 	label string
+	icon  icons.ID
 	ptr   func(*config.Hotkeys) *string
 	box   *widget.HotkeyBox
 }
 
-// settingsPage is the unified Settings view inside Workspace. It uses a single
-// horizontal Argus TabStrip (General / Appearance / Hotkeys / Translate) so it
-// never creates a nested double-sidebar inside the main Workspace NavRail.
+// settingsPage is the Settings view inside Workspace: a horizontal TabStrip over a list of
+// grouped setting cards (see settingRow). Every change is saved automatically.
 type settingsPage struct {
-	ws         *Workspace
-	origAppear config.Appearance
-	subTabs    *widget.TabStrip
-	tabSlide   motion.FloatTween
-	scroller   motion.SmoothScroller
+	ws       *Workspace
+	subTabs  *widget.TabStrip
+	tabSlide motion.FloatTween
+	scroller motion.SmoothScroller
+	rows     []settingRow // rows of the active tab as last laid out
 
-	// General controls
+	// General
 	langCodes        []i18n.Lang
 	langDD           *widget.Dropdown
 	autoTog          *widget.Toggle
@@ -68,34 +80,33 @@ type settingsPage struct {
 	idxSummary       LauncherIndexSummary
 	idxSummaryLoaded bool
 
-	// Appearance controls (live preview!)
+	// Appearance (previewed live)
 	themeModes    []string
-	themeDD       *widget.Dropdown
+	themeSeg      *widget.SegmentedControl
 	backdropModes []string
-	backdropDD    *widget.Dropdown
-	accentModes   []string
-	accentDD      *widget.Dropdown
+	backdropSeg   *widget.SegmentedControl
+	accentTog     *widget.Toggle
 	animModes     []string
-	animDD        *widget.Dropdown
+	animSeg       *widget.SegmentedControl
 
-	// Hotkey controls
+	// Hotkeys
 	hotkeys    []hotkeyRow
 	liveOSWarn []string
 
-	// Translate controls
+	// Translate
 	langs      []translate.Lang
 	targetDD   *widget.Dropdown
 	baiduID    *text.Editor
 	baiduKey   *text.Editor
 	applyKeyBt widget.Button
-	proxyDD    *widget.Dropdown
+	proxySeg   *widget.SegmentedControl
 	proxyURL   *text.Editor
 	testBt     widget.Button
 	testStatus string
 	testErr    bool
 	testing    bool
 
-	// Sub-tab 4: Capture / Pin / Recorder / FloatBall / GlobalMouse
+	// Capture, pin, long shot, desktop and recorder
 	uiaTog        *widget.Toggle
 	incCurTog     *widget.Toggle
 	clampAnnTog   *widget.Toggle
@@ -114,14 +125,15 @@ type settingsPage struct {
 	saveFmtModes  []string
 	saveFmtDD     *widget.Dropdown
 	lsEntryModes  []string
-	lsEntryDD     *widget.Dropdown
+	lsEntrySeg    *widget.SegmentedControl
 	pinOrderModes []string
-	pinOrderDD    *widget.Dropdown
+	pinOrderSeg   *widget.SegmentedControl
 	ignoreProcEd  *text.Editor
 	hwTestBt      widget.Button
 	hwTestMsg     string
+	hwTestOK      bool
 
-	// Sub-tab 5: Pluggable AI Providers & .sgconf Migration
+	// AI providers and .sgconf migration
 	aiProvModes []string
 	aiProvDD    *widget.Dropdown
 	aiBaseURL   *text.Editor
@@ -132,7 +144,7 @@ type settingsPage struct {
 	expConfBt   widget.Button
 	impConfBt   widget.Button
 
-	// Sub-tab 6: Built-in GPU Image Viewer & Windows File Associations
+	// Image viewer and file associations
 	viewerMultiTog     *widget.Toggle
 	viewerFreePanTog   *widget.Toggle
 	viewerFilmstripTog *widget.Toggle
@@ -141,7 +153,7 @@ type settingsPage struct {
 	viewerZoomModes    []string
 	viewerZoomDD       *widget.Dropdown
 	viewerWheelModes   []string
-	viewerWheelDD      *widget.Dropdown
+	viewerWheelSeg     *widget.SegmentedControl
 	viewerCacheVals    []int
 	viewerCacheDD      *widget.Dropdown
 	viewerRegBt        widget.Button
@@ -151,22 +163,21 @@ type settingsPage struct {
 	viewerAssocOwned   int
 	viewerAssocTotal   int
 
-	// Action bar
-	saveBt            widget.Button
-	resetBt           widget.Button
+	// Autosave and status (shown in the workspace status bar)
+	pending           bool // a change waits for its autosave
+	saveGen           int  // bumped to cancel a queued autosave
 	statusText        string
 	statusErr         bool
-	statusOK          bool
-	dirty             bool
-	previewed         bool
+	statusGen         int
 	nonDefaultCount   int
+	shortcutCount     int
+	savedClipLimit    int
 	shortcutConflicts []config.ShortcutConflict
 
 	// Layout rects (DIP)
 	bounds      gfx.Rect
 	tabBarR     gfx.Rect
 	contentRect gfx.Rect
-	footerRect  gfx.Rect
 }
 
 func newSettingsPage(ws *Workspace) *settingsPage {
@@ -178,12 +189,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		subTabs:  widget.NewTabStrip(),
 		tabSlide: motion.NewFloatTween(0),
 	}
-	p.subTabs.SetTabs([]string{
-		tr.SettingsGeneral,
-		tr.SettingsAppearance,
-		tr.SettingsHotkeys,
-		tr.SettingsTranslate, i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"), i18n.Tr("看图器"),
-	}, 0, th)
+	p.subTabs.SetTabs(settingsTabLabels(), 0, th)
 	p.subTabs.OnSelect = func(idx int) {
 		if idx == 0 {
 			p.refreshIndexStatusAsync()
@@ -193,144 +199,127 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		}
 		p.closeAllDropdowns()
 		p.stopAllHotkeyRec()
+		p.blurEditors()
+		p.flush()
 		p.scroller.SetImmediate(0)
 		p.tabSlide.SetImmediate(14)
 		p.tabSlide.To(0, motion.DurPageSlide, motion.EaseEnter, theme.Current().ReducedMotion)
 		ws.invalidate()
 	}
 
-	markDirty := func() {
-		p.dirty = true
-		p.statusOK = false
-		p.statusErr = false
-		p.statusText = i18n.Current().SettingsUnsaved
-		ws.invalidate()
+	soon := func() { p.scheduleSave(settingsSaveSoon) }
+	newTog := func(on bool) *widget.Toggle {
+		t := widget.NewToggle(on)
+		t.OnChange = func(bool) { soon() }
+		return t
+	}
+	newEd := func(cfg text.Config) *text.Editor {
+		cfg.OnChange = func(string) { p.scheduleSave(settingsSaveTyped) }
+		cfg.OnSubmit = func(string) { p.flush() }
+		return text.New(cfg)
+	}
+	newDD := func(items []string, sel int) *widget.Dropdown {
+		d := widget.NewDropdown(items, sel)
+		d.OnChange = func(int) { soon() }
+		return d
+	}
+	newSeg := func(items []string) *widget.SegmentedControl {
+		s := widget.NewSegmentedControl(items, 0)
+		s.OnChange = func(int) { soon() }
+		return s
+	}
+	setStatusFromErr := func(prefix string, err error, okMsg string) {
+		if err != nil {
+			p.setStatus(prefix+err.Error(), true)
+		} else {
+			p.setStatus(okMsg, false)
+		}
 	}
 
-	// Sub-tab 0: General
+	// General
 	p.langCodes = []i18n.Lang{i18n.Auto, i18n.ZhCN, i18n.En}
-	p.langDD = widget.NewDropdown([]string{tr.LangAuto, tr.LangZhCN, tr.LangEn}, 0)
-	p.langDD.OnChange = func(int) { markDirty() }
+	p.langDD = newDD([]string{tr.LangAuto, tr.LangZhCN, tr.LangEn}, 0)
+	p.autoTog = newTog(false)
+	p.histTog = newTog(true)
+	p.clipTog = newTog(true)
+	p.clipLimitEd = newEd(text.Config{Placeholder: strconv.Itoa(cliphist.DefaultLimit)})
+	p.trayLiveTog = newTog(true)
+	p.launcherTog = newTog(true)
+	p.launcherIdxTog = newTog(true)
+	p.fsHiddenTog = newTog(false)
+	p.fsSystemTog = newTog(false)
+	p.fsPinyinTog = newTog(true)
+	p.fsExcludeEd = newEd(text.Config{Placeholder: `C:\Windows\WinSxS; D:\Temp`})
 
-	p.autoTog = widget.NewToggle(false)
-	p.autoTog.OnChange = func(bool) { markDirty() }
-	p.histTog = widget.NewToggle(true)
-	p.histTog.OnChange = func(bool) { markDirty() }
-	p.clipTog = widget.NewToggle(true)
-	p.clipTog.OnChange = func(bool) { markDirty() }
-	p.clipLimitEd = text.New(text.Config{
-		Placeholder: strconv.Itoa(cliphist.DefaultLimit),
-		OnChange:    func(string) { markDirty() },
-	})
-	p.trayLiveTog = widget.NewToggle(true)
-	p.trayLiveTog.OnChange = func(bool) { markDirty() }
-	p.launcherTog = widget.NewToggle(true)
-	p.launcherTog.OnChange = func(bool) { markDirty() }
-	p.launcherIdxTog = widget.NewToggle(true)
-	p.launcherIdxTog.OnChange = func(bool) { markDirty() }
-	p.fsHiddenTog = widget.NewToggle(false)
-	p.fsHiddenTog.OnChange = func(bool) { markDirty() }
-	p.fsSystemTog = widget.NewToggle(false)
-	p.fsSystemTog.OnChange = func(bool) { markDirty() }
-	p.fsPinyinTog = widget.NewToggle(true)
-	p.fsPinyinTog.OnChange = func(bool) { markDirty() }
-	p.fsExcludeEd = text.New(text.Config{
-		Placeholder: `C:\Windows\WinSxS; D:\Temp`,
-		OnChange:    func(string) { markDirty() },
-	})
-
-	p.launcherOpenBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("打开启动器"), OnClick: func() {
+	p.launcherOpenBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
 		if ws.opts.OnOpenLauncher != nil {
 			ws.opts.OnOpenLauncher()
 		}
 	}}
-	p.idxInstallBt = widget.Button{Kind: widget.ButtonPrimary, Text: i18n.Tr("安装索引服务"), OnClick: func() {
+	p.idxInstallBt = widget.Button{Kind: widget.ButtonPrimary, OnClick: func() {
 		if ws.opts.OnInstallIndexService == nil {
 			return
 		}
-		if err := ws.opts.OnInstallIndexService(); err != nil {
-			p.statusText = i18n.Tr("启动安装失败：") + err.Error()
-			p.statusErr = true
-			p.statusOK = false
-		} else {
-			p.statusText = i18n.Tr("请在弹出的系统确认窗口中确认操作…")
-			p.statusErr = false
-			p.statusOK = true
-			go func() {
-				time.Sleep(1800 * time.Millisecond)
-				p.refreshIndexStatusAsync()
-			}()
+		err := ws.opts.OnInstallIndexService()
+		setStatusFromErr(i18n.Tr("启动安装失败："), err, i18n.Tr("请在弹出的系统确认窗口中确认操作…"))
+		if err == nil {
+			time.AfterFunc(1800*time.Millisecond, p.refreshIndexStatusAsync)
 		}
-		ws.invalidate()
 	}}
-	p.idxUninstallBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("卸载服务"), OnClick: func() {
+	p.idxUninstallBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
 		if ws.opts.OnUninstallIndexService == nil {
 			return
 		}
-		if err := ws.opts.OnUninstallIndexService(); err != nil {
-			p.statusText = i18n.Tr("卸载服务失败：") + err.Error()
-			p.statusErr = true
-			p.statusOK = false
-		} else {
-			p.statusText = i18n.Tr("请在弹出的系统确认窗口中确认卸载…")
-			p.statusErr = false
-			p.statusOK = true
-			go func() {
-				time.Sleep(1500 * time.Millisecond)
-				p.refreshIndexStatusAsync()
-			}()
+		err := ws.opts.OnUninstallIndexService()
+		setStatusFromErr(i18n.Tr("卸载服务失败："), err, i18n.Tr("请在弹出的系统确认窗口中确认卸载…"))
+		if err == nil {
+			time.AfterFunc(1500*time.Millisecond, p.refreshIndexStatusAsync)
 		}
-		ws.invalidate()
 	}}
-	p.idxRefreshBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("刷新状态"), OnClick: func() {
-		p.refreshIndexStatusAsync()
-	}}
-	p.shortcutRegBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("注册 / 管理快捷项"), OnClick: func() {
+	p.idxRefreshBt = widget.Button{Kind: widget.ButtonStandard, OnClick: p.refreshIndexStatusAsync}
+	p.shortcutRegBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
 		if ws.opts.OnOpenLauncherRegister != nil {
 			ws.opts.OnOpenLauncherRegister()
 		}
 	}}
 
-	// Sub-tab 1: Appearance & Motion (live preview!)
+	// Appearance: preview at once, save shortly after.
 	p.themeModes = []string{"auto", "light", "dark"}
-	p.themeDD = widget.NewDropdown([]string{tr.ThemeAuto, tr.ThemeLight, tr.ThemeDark}, 0)
 	p.backdropModes = []string{"mica", "acrylic", "opaque"}
-	p.backdropDD = widget.NewDropdown([]string{tr.BackdropMica, tr.BackdropAcrylic, tr.BackdropOpaque}, 0)
-	p.accentModes = []string{"system", "default"}
-	p.accentDD = widget.NewDropdown([]string{tr.AccentSystem, tr.AccentDefault}, 0)
 	p.animModes = []string{"auto", "on", "off"}
-	p.animDD = widget.NewDropdown([]string{tr.AnimAuto, tr.AnimOn, tr.AnimOff}, 0)
-
-	livePreview := func(int) {
-		p.previewed = true
+	p.themeSeg = newSeg(nil)
+	p.backdropSeg = newSeg(nil)
+	p.animSeg = newSeg(nil)
+	p.accentTog = newTog(true)
+	preview := func() {
 		ApplyAppearance(p.currentAppearance())
-		markDirty()
+		soon()
 	}
-	p.themeDD.OnChange = livePreview
-	p.backdropDD.OnChange = livePreview
-	p.accentDD.OnChange = livePreview
-	p.animDD.OnChange = livePreview
+	p.themeSeg.OnChange = func(int) { preview() }
+	p.backdropSeg.OnChange = func(int) { preview() }
+	p.animSeg.OnChange = func(int) { preview() }
+	p.accentTog.OnChange = func(bool) { preview() }
 
-	// Sub-tab 2: Hotkeys
+	// Hotkeys
 	defs := []struct {
-		label string
-		ptr   func(*config.Hotkeys) *string
+		icon icons.ID
+		ptr  func(*config.Hotkeys) *string
 	}{
-		{tr.ActionScreenshotOCR, func(h *config.Hotkeys) *string { return &h.ScreenshotOCR }},
-		{tr.ActionSilentOCR, func(h *config.Hotkeys) *string { return &h.SilentOCR }},
-		{tr.ActionScreenshotTranslate, func(h *config.Hotkeys) *string { return &h.ScreenshotTranslate }},
-		{tr.ActionSelectionTranslate, func(h *config.Hotkeys) *string { return &h.SelectionTranslate }},
-		{tr.ActionInputTranslate, func(h *config.Hotkeys) *string { return &h.InputTranslate }},
-		{tr.ActionClipboardHistory, func(h *config.Hotkeys) *string { return &h.ClipboardHistory }},
-		{i18n.Tr("区域截图"), func(h *config.Hotkeys) *string { return &h.InteractiveCapture }},
-		{i18n.Tr("自定义截图"), func(h *config.Hotkeys) *string { return &h.CustomCapture }},
-		{i18n.Tr("截图并直接复制"), func(h *config.Hotkeys) *string { return &h.CaptureAndCopy }},
-		{i18n.Tr("贴图 (剪贴板)"), func(h *config.Hotkeys) *string { return &h.PinClipboard }},
-		{i18n.Tr("恢复最近关闭贴图"), func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }},
-		{i18n.Tr("切换贴图分组"), func(h *config.Hotkeys) *string { return &h.SwitchPinGroup }},
-		{tr.ActionMinimizeToTray, func(h *config.Hotkeys) *string { return &h.MinimizeToTray }},
-		{tr.ActionRestoreAllTray, func(h *config.Hotkeys) *string { return &h.RestoreAllTrayWindows }},
-		{tr.ActionQuickLauncher, func(h *config.Hotkeys) *string { return &h.QuickLauncher }},
+		{icons.OCR, func(h *config.Hotkeys) *string { return &h.ScreenshotOCR }},
+		{icons.Text, func(h *config.Hotkeys) *string { return &h.SilentOCR }},
+		{icons.Translate, func(h *config.Hotkeys) *string { return &h.ScreenshotTranslate }},
+		{icons.Cursor, func(h *config.Hotkeys) *string { return &h.SelectionTranslate }},
+		{icons.Keyboard, func(h *config.Hotkeys) *string { return &h.InputTranslate }},
+		{icons.Clipboard, func(h *config.Hotkeys) *string { return &h.ClipboardHistory }},
+		{icons.Camera, func(h *config.Hotkeys) *string { return &h.InteractiveCapture }},
+		{icons.Crop, func(h *config.Hotkeys) *string { return &h.CustomCapture }},
+		{icons.Copy, func(h *config.Hotkeys) *string { return &h.CaptureAndCopy }},
+		{icons.Pin, func(h *config.Hotkeys) *string { return &h.PinClipboard }},
+		{icons.Undo, func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }},
+		{icons.Refresh, func(h *config.Hotkeys) *string { return &h.SwitchPinGroup }},
+		{icons.Minimize, func(h *config.Hotkeys) *string { return &h.MinimizeToTray }},
+		{icons.Restore, func(h *config.Hotkeys) *string { return &h.RestoreAllTrayWindows }},
+		{icons.Search, func(h *config.Hotkeys) *string { return &h.QuickLauncher }},
 	}
 	p.liveOSWarn = make([]string, len(defs))
 	for idx, d := range defs {
@@ -352,145 +341,86 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 			}
 		}
 		hb.OnChange = func(val string) {
-			if rowIdx < len(p.liveOSWarn) {
-				if val != "" && ws.opts.ProbeHotkey != nil {
-					p.liveOSWarn[rowIdx] = ws.opts.ProbeHotkey(val)
-				} else {
-					p.liveOSWarn[rowIdx] = ""
-				}
+			if val != "" && ws.opts.ProbeHotkey != nil {
+				p.liveOSWarn[rowIdx] = ws.opts.ProbeHotkey(val)
+			} else {
+				p.liveOSWarn[rowIdx] = ""
 			}
-			markDirty()
+			p.scheduleSave(0)
 		}
-		hb.OnReason = func(reason string) {
-			p.statusText = reason
-			p.statusErr = reason != ""
-			p.statusOK = false
-			ws.invalidate()
-		}
-		p.hotkeys = append(p.hotkeys, hotkeyRow{label: d.label, ptr: d.ptr, box: hb})
+		hb.OnReason = func(reason string) { p.setStatus(reason, reason != "") }
+		p.hotkeys = append(p.hotkeys, hotkeyRow{icon: d.icon, ptr: d.ptr, box: hb})
 	}
 
-	// Sub-tab 3: Translate
+	// Translate
 	p.langs = translate.Targets
-	langNames := make([]string, len(p.langs))
-	for i, l := range p.langs {
-		langNames[i] = l.Name()
-	}
-	p.targetDD = widget.NewDropdown(langNames, 0)
-	p.targetDD.OnChange = func(int) { markDirty() }
-
-	p.baiduID = text.New(text.Config{
-		Placeholder: "2024xxxxxxxx",
-		OnChange:    func(string) { markDirty() },
-	})
-	p.baiduKey = text.New(text.Config{
-		Password:    true,
-		PasswordEye: true,
-		Placeholder: "••••••••••••••••",
-		OnChange:    func(string) { markDirty() },
-	})
-	p.applyKeyBt = widget.Button{
-		Kind:    widget.ButtonHyperlink,
-		Text:    tr.BaiduApplyKey,
-		OnClick: func() { openURL(baiduSignupURL) },
-	}
-
-	p.proxyDD = widget.NewDropdown([]string{tr.ProxySystem, tr.ProxyDirect, tr.ProxyCustom}, 0)
-	p.proxyURL = text.New(text.Config{
-		Placeholder: "http://127.0.0.1:7890",
-		OnChange:    func(string) { markDirty() },
-	})
-	p.proxyDD.OnChange = func(i int) {
-		p.proxyURL.SetReadOnly(i != 2)
-		if i == 2 && ws.win != nil {
-			p.proxyURL.Focus(ws.win, true, theme.Current().ReducedMotion)
+	p.targetDD = newDD(nil, 0)
+	p.baiduID = newEd(text.Config{Placeholder: "2024xxxxxxxx"})
+	p.baiduKey = newEd(text.Config{Password: true, PasswordEye: true, Placeholder: "••••••••••••••••"})
+	p.applyKeyBt = widget.Button{Kind: widget.ButtonHyperlink, OnClick: func() { openURL(baiduSignupURL) }}
+	p.proxySeg = newSeg(nil)
+	p.proxyURL = newEd(text.Config{Placeholder: "http://127.0.0.1:7890"})
+	p.proxySeg.OnChange = func(i int) {
+		if i == 2 {
+			if ws.win != nil {
+				p.proxyURL.Focus(ws.win, true, theme.Current().ReducedMotion)
+			}
+			if strings.TrimSpace(p.proxyURL.Text()) == "" {
+				return // saved once an address is typed
+			}
 		}
-		markDirty()
+		soon()
 	}
+	p.testBt = widget.Button{Kind: widget.ButtonStandard, OnClick: p.runTestBaidu}
 
-	p.testBt = widget.Button{
-		Kind:    widget.ButtonStandard,
-		Icon:    icons.Globe,
-		Text:    tr.SettingsTest,
-		OnClick: p.runTestBaidu,
-	}
-
-	p.saveBt = widget.Button{
-		Kind:    widget.ButtonPrimary,
-		Icon:    icons.Check,
-		Text:    tr.SettingsSave,
-		OnClick: p.save,
-	}
-	p.resetBt = widget.Button{
-		Kind:    widget.ButtonStandard,
-		Icon:    icons.Refresh,
-		Text:    tr.SettingsReset,
-		OnClick: p.resetChanges,
-	}
-
-	// Sub-tab 4: Capture / Pin / Recorder / FloatBall / GlobalMouse
-	p.uiaTog = widget.NewToggle(true)
-	p.uiaTog.OnChange = func(bool) { markDirty() }
-	p.incCurTog = widget.NewToggle(false)
-	p.incCurTog.OnChange = func(bool) { markDirty() }
-	p.clampAnnTog = widget.NewToggle(true)
-	p.clampAnnTog.OnChange = func(bool) { markDirty() }
-	p.remToolTog = widget.NewToggle(false)
-	p.remToolTog.OnChange = func(bool) { markDirty() }
-	p.noWheelSzTog = widget.NewToggle(false)
-	p.noWheelSzTog.OnChange = func(bool) { markDirty() }
-	p.pinRestTog = widget.NewToggle(true)
-	p.pinRestTog.OnChange = func(bool) { markDirty() }
-	p.pinTaskTog = widget.NewToggle(true)
-	p.pinTaskTog.OnChange = func(bool) { markDirty() }
-	p.autoShrinkTog = widget.NewToggle(true)
-	p.autoShrinkTog.OnChange = func(bool) { markDirty() }
-	p.lsTrimTog = widget.NewToggle(true)
-	p.lsTrimTog.OnChange = func(bool) { markDirty() }
-	p.fbTog = widget.NewToggle(false)
-	p.fbTog.OnChange = func(bool) { markDirty() }
-	p.gmTog = widget.NewToggle(true)
-	p.gmTog.OnChange = func(bool) { markDirty() }
-	p.mixNumTog = widget.NewToggle(true)
-	p.mixNumTog.OnChange = func(bool) { markDirty() }
-	p.gamePauseTog = widget.NewToggle(true)
-	p.gamePauseTog.OnChange = func(bool) { markDirty() }
+	// Capture, pin, long shot, desktop and recorder
+	p.uiaTog = newTog(true)
+	p.incCurTog = newTog(false)
+	p.clampAnnTog = newTog(true)
+	p.remToolTog = newTog(false)
+	p.noWheelSzTog = newTog(false)
+	p.pinRestTog = newTog(true)
+	p.pinTaskTog = newTog(true)
+	p.autoShrinkTog = newTog(true)
+	p.lsTrimTog = newTog(true)
+	p.fbTog = newTog(false)
+	p.gmTog = newTog(true)
+	p.mixNumTog = newTog(true)
+	p.gamePauseTog = newTog(true)
 	p.saveFmtModes = []string{"png", "jpg", "webp", "bmp", "tiff"}
-	p.saveFmtDD = widget.NewDropdown([]string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}, 0)
-	p.saveFmtDD.OnChange = func(int) { markDirty() }
+	p.saveFmtDD = newDD(nil, 0)
 	p.lsEntryModes = []string{"vertical", "horizontal", "manual"}
-	p.lsEntryDD = widget.NewDropdown([]string{i18n.Tr("纵向滚动"), i18n.Tr("横向滚动"), i18n.Tr("手动拼接")}, 0)
-	p.lsEntryDD.OnChange = func(int) { markDirty() }
+	p.lsEntrySeg = newSeg(nil)
 	p.pinOrderModes = []string{"closed", "created"}
-	p.pinOrderDD = widget.NewDropdown([]string{i18n.Tr("按最近关闭"), i18n.Tr("按创建时间")}, 0)
-	p.pinOrderDD.OnChange = func(int) { markDirty() }
-	p.ignoreProcEd = text.New(text.Config{
-		Placeholder: "keepass.exe, 1password.exe",
-		OnChange:    func(string) { markDirty() },
-	})
+	p.pinOrderSeg = newSeg(nil)
+	p.ignoreProcEd = newEd(text.Config{Placeholder: "keepass.exe, 1password.exe"})
 	p.prtscTog = widget.NewToggle(false)
 	p.prtscTog.OnChange = func(on bool) {
-		markDirty()
 		if ws.opts.OnPrtScTakeover != nil {
 			_ = ws.opts.OnPrtScTakeover(on)
 		}
+		soon()
 	}
 	p.expMenuTog = widget.NewToggle(false)
 	p.expMenuTog.OnChange = func(on bool) {
-		markDirty()
 		if ws.opts.OnExplorerMenu != nil {
 			_ = ws.opts.OnExplorerMenu(on)
 		}
+		soon()
 	}
-	p.hwTestBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("测试 GPU 录屏加速"), OnClick: func() {
-		if ws.opts.OnTestHWAccel == nil {
+	p.hwTestBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
+		if ws.opts.OnTestHWAccel == nil || p.hwTestBt.Disabled {
 			return
 		}
 		p.hwTestMsg = i18n.Tr("测试中...")
+		p.hwTestOK = false
+		p.hwTestBt.Disabled = true
 		ws.invalidate()
 		go func() {
 			err := ws.opts.OnTestHWAccel()
 			Post(func() {
+				p.hwTestBt.Disabled = false
+				p.hwTestOK = err == nil
 				if err == nil {
 					p.hwTestMsg = i18n.Tr("GPU 硬件加速可用")
 				} else {
@@ -501,110 +431,95 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		}()
 	}}
 
-	// Sub-tab 5: AI Providers & .sgconf Export/Import
+	// AI providers and .sgconf migration
 	p.aiProvModes = []string{"openai", "baidu", "youdao"}
-	p.aiProvDD = widget.NewDropdown([]string{i18n.Tr("OpenAI 兼容接口"), i18n.Tr("百度翻译"), i18n.Tr("有道智云")}, 0)
-	p.aiProvDD.OnChange = func(int) { markDirty() }
-	p.aiBaseURL = text.New(text.Config{Placeholder: "https://api.openai.com/v1", OnChange: func(string) { markDirty() }})
-	p.aiModel = text.New(text.Config{Placeholder: "gpt-4o-mini", OnChange: func(string) { markDirty() }})
-	p.aiKey = text.New(text.Config{Placeholder: i18n.Tr("API Key（本地服务可留空）"), Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
-	p.aiAppID = text.New(text.Config{Placeholder: i18n.Tr("应用 App ID（有道智云 / 百度）"), OnChange: func(string) { markDirty() }})
-	p.aiAppSecret = text.New(text.Config{Placeholder: i18n.Tr("应用密钥 App Secret"), Password: true, PasswordEye: true, OnChange: func(string) { markDirty() }})
-	p.expConfBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("导出 .sgconf"), OnClick: func() {
-		cfg, err := p.collect()
+	p.aiProvDD = newDD(nil, 0)
+	p.aiBaseURL = newEd(text.Config{Placeholder: "https://api.openai.com/v1"})
+	p.aiModel = newEd(text.Config{Placeholder: "gpt-4o-mini"})
+	p.aiKey = newEd(text.Config{Placeholder: i18n.Tr("API Key（本地服务可留空）"), Password: true, PasswordEye: true})
+	p.aiAppID = newEd(text.Config{Placeholder: i18n.Tr("应用 App ID（有道智云 / 百度）")})
+	p.aiAppSecret = newEd(text.Config{Placeholder: i18n.Tr("应用密钥 App Secret"), Password: true, PasswordEye: true})
+	p.expConfBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
+		p.flush()
+		cfg, _ := p.collect()
+		data, err := config.ExportSparseConfig(cfg)
 		if err != nil {
+			p.setStatus(err.Error(), true)
 			return
 		}
-		if data, err := config.ExportSparseConfig(cfg); err == nil {
-			if path, ok, _ := save.ShowClassicSaveDialog("", "snipglyph.sgconf"); ok {
-				_ = os.WriteFile(path, data, 0o644)
-				p.statusText = i18n.Tr("配置已导出")
-				p.statusOK = true
-				ws.invalidate()
-			}
+		if path, ok, _ := save.ShowClassicSaveDialog("", "snipglyph.sgconf"); ok {
+			setStatusFromErr("", os.WriteFile(path, data, 0o644), i18n.Tr("配置已导出"))
 		}
 	}}
-	p.impConfBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("导入 .sgconf"), OnClick: func() {
-		if path, ok, _ := save.ShowOpenFileDialog("", i18n.Tr("导入 .sgconf 配置"), i18n.Tr("SnipGlyph 配置文件 (*.sgconf;*.json)"), "*.sgconf;*.json"); ok {
-			if raw, err := os.ReadFile(path); err == nil {
-				if merged, err := config.ImportSparseConfig(p.currentConfig(), raw); err == nil && ws.opts.SaveSettings != nil {
-					_, _ = ws.opts.SaveSettings(merged, p.autoTog.Checked)
-					p.reloadFromConfig()
-					p.statusText = i18n.Tr("配置已导入并生效")
-					p.statusOK = true
-					ws.invalidate()
-				}
-			}
+	p.impConfBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
+		path, ok, _ := save.ShowOpenFileDialog("", i18n.Tr("导入 .sgconf 配置"), i18n.Tr("SnipGlyph 配置文件 (*.sgconf;*.json)"), "*.sgconf;*.json")
+		if !ok || ws.opts.SaveSettings == nil {
+			return
 		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			p.setStatus(err.Error(), true)
+			return
+		}
+		merged, err := config.ImportSparseConfig(p.currentConfig(), raw)
+		if err != nil {
+			p.setStatus(err.Error(), true)
+			return
+		}
+		p.cancelPending() // the imported file wins over unsaved edits
+		if _, err := ws.opts.SaveSettings(merged, p.autoTog.Checked); err != nil {
+			p.setStatus(fmt.Sprintf(i18n.Current().SettingsNotSaved, err.Error()), true)
+			return
+		}
+		p.reloadFromConfig()
+		p.setStatus(i18n.Tr("配置已导入并生效"), false)
 	}}
 
-	// Sub-tab 6: Built-in GPU Image Viewer
-	p.viewerMultiTog = widget.NewToggle(false)
-	p.viewerMultiTog.OnChange = func(bool) { markDirty() }
-	p.viewerFreePanTog = widget.NewToggle(true)
-	p.viewerFreePanTog.OnChange = func(bool) { markDirty() }
-	p.viewerFilmstripTog = widget.NewToggle(true)
-	p.viewerFilmstripTog.OnChange = func(bool) { markDirty() }
-	p.viewerWatchTog = widget.NewToggle(true)
-	p.viewerWatchTog.OnChange = func(bool) { markDirty() }
-	p.viewerICCTog = widget.NewToggle(true)
-	p.viewerICCTog.OnChange = func(bool) { markDirty() }
-
+	// Image viewer
+	p.viewerMultiTog = newTog(false)
+	p.viewerFreePanTog = newTog(true)
+	p.viewerFilmstripTog = newTog(true)
+	p.viewerWatchTog = newTog(true)
+	p.viewerICCTog = newTog(true)
 	p.viewerZoomModes = []string{"auto", "fit", "lock", "fill", "width", "height", "actual"}
-	p.viewerZoomDD = widget.NewDropdown([]string{
-		i18n.Tr("自动适应"), i18n.Tr("适应窗口"), i18n.Tr("锁定缩放"),
-		i18n.Tr("填充窗口"), i18n.Tr("适应宽度"), i18n.Tr("适应高度"), i18n.Tr("实际像素 1:1"),
-	}, 0)
-	p.viewerZoomDD.OnChange = func(int) { markDirty() }
-
+	p.viewerZoomDD = newDD(nil, 0)
 	p.viewerWheelModes = []string{"zoom", "nav"}
-	p.viewerWheelDD = widget.NewDropdown([]string{i18n.Tr("缩放视图"), i18n.Tr("切换上下张")}, 0)
-	p.viewerWheelDD.OnChange = func(int) { markDirty() }
-
+	p.viewerWheelSeg = newSeg(nil)
 	p.viewerCacheVals = []int{128, 256, 512, 1024}
-	p.viewerCacheDD = widget.NewDropdown([]string{"128 MB", "256 MB", "512 MB", "1024 MB"}, 1)
-	p.viewerCacheDD.OnChange = func(int) { markDirty() }
-
-	p.viewerRegBt = widget.Button{Kind: widget.ButtonPrimary, Text: i18n.Tr("设为默认看图器"), OnClick: func() {
+	p.viewerCacheDD = newDD([]string{"128 MB", "256 MB", "512 MB", "1024 MB"}, 1)
+	p.viewerRegBt = widget.Button{Kind: widget.ButtonPrimary, OnClick: func() {
 		if ws.opts.OnRegisterViewerAssoc == nil {
 			return
 		}
-		if err := ws.opts.OnRegisterViewerAssoc(); err != nil {
-			p.statusText = i18n.Tr("注册失败：") + err.Error()
-			p.statusErr = true
-			p.statusOK = false
-		} else {
-			p.refreshViewerAssoc()
-			p.statusText = i18n.Tr("已注册，请在系统默认应用中确认")
-			p.statusErr = false
-			p.statusOK = true
-		}
-		ws.invalidate()
+		err := ws.opts.OnRegisterViewerAssoc()
+		p.refreshViewerAssoc()
+		setStatusFromErr(i18n.Tr("注册失败："), err, i18n.Tr("已注册，请在系统默认应用中确认"))
 	}}
-	p.viewerUnregBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("取消关联"), OnClick: func() {
+	p.viewerUnregBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
 		if ws.opts.OnUnregisterViewerAssoc == nil {
 			return
 		}
-		if err := ws.opts.OnUnregisterViewerAssoc(); err != nil {
-			p.statusText = i18n.Tr("取消关联失败：") + err.Error()
-			p.statusErr = true
-			p.statusOK = false
-		} else {
-			p.refreshViewerAssoc()
-			p.statusText = i18n.Tr("已取消看图器文件关联")
-			p.statusErr = false
-			p.statusOK = true
-		}
-		ws.invalidate()
+		err := ws.opts.OnUnregisterViewerAssoc()
+		p.refreshViewerAssoc()
+		setStatusFromErr(i18n.Tr("取消关联失败："), err, i18n.Tr("已取消看图器文件关联"))
 	}}
-	p.viewerOpenBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("打开看图器"), OnClick: func() {
+	p.viewerOpenBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
 		if ws.opts.OnOpenViewerFiles != nil {
 			ws.opts.OnOpenViewerFiles(nil)
 		}
 	}}
 
+	p.reloadLabels()
 	p.reloadFromConfig()
 	return p
+}
+
+func settingsTabLabels() []string {
+	tr := i18n.Current()
+	return []string{
+		tr.SettingsGeneral, tr.SettingsAppearance, tr.SettingsHotkeys, tr.SettingsTranslate,
+		i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"), i18n.Tr("看图器"),
+	}
 }
 
 func (p *settingsPage) currentConfig() config.Config {
@@ -616,6 +531,11 @@ func (p *settingsPage) currentConfig() config.Config {
 
 func (p *settingsPage) refreshCachedStats(cfg config.Config) {
 	p.nonDefaultCount = len(config.NonDefaultPaths(cfg))
+	p.shortcutCount = len(cfg.Launcher.Shortcuts)
+	p.savedClipLimit = cfg.Clipboard.Limit
+	if p.savedClipLimit <= 0 {
+		p.savedClipLimit = cliphist.DefaultLimit
+	}
 	p.shortcutConflicts = config.DetectShortcutConflicts(cfg.Suite.BuiltInShortcuts)
 	p.refreshViewerAssoc()
 }
@@ -654,30 +574,29 @@ func (p *settingsPage) syncIndexServiceButton() {
 	p.idxInstallBt.Kind = widget.ButtonPrimary
 }
 
+// reloadFromConfig shows the saved configuration, first saving any change still waiting.
 func (p *settingsPage) reloadFromConfig() {
+	p.flush()
 	cfg := p.currentConfig()
 	autoOn := false
 	if p.ws.opts.AutostartStatus != nil {
 		autoOn = p.ws.opts.AutostartStatus()
 	}
-	p.origAppear = cfg.Appearance
-	p.previewed = false
-	p.dirty = false
+	p.cancelPending()
 	p.statusText = ""
 	p.statusErr = false
-	p.statusOK = false
 	p.refreshCachedStats(cfg)
 
-	p.langDD.Selected = max(0, slices.Index(p.langCodes, i18n.Parse(cfg.Language)))
 	instant := &theme.Theme{ReducedMotion: true}
+	pickSeg := func(s *widget.SegmentedControl, modes []string, v string) {
+		s.SetSelected(max(0, slices.Index(modes, strings.ToLower(v))), instant)
+	}
+
+	p.langDD.Selected = max(0, slices.Index(p.langCodes, i18n.Parse(cfg.Language)))
 	p.autoTog.SetChecked(autoOn, instant)
 	p.histTog.SetChecked(cfg.History.Enabled, instant)
 	p.clipTog.SetChecked(cfg.Clipboard.Enabled, instant)
-	clipLim := cfg.Clipboard.Limit
-	if clipLim <= 0 {
-		clipLim = cliphist.DefaultLimit
-	}
-	p.clipLimitEd.SetText(strconv.Itoa(clipLim))
+	p.clipLimitEd.SetText(strconv.Itoa(p.savedClipLimit))
 	p.trayLiveTog.SetChecked(cfg.Suite.TrayMin.LivePreview, instant)
 	p.launcherTog.SetChecked(cfg.Launcher.Enabled, instant)
 	p.launcherIdxTog.SetChecked(cfg.Launcher.UseIndexService, instant)
@@ -687,36 +606,30 @@ func (p *settingsPage) reloadFromConfig() {
 	p.fsExcludeEd.SetText(strings.Join(cfg.Launcher.ExcludeFolders, "; "))
 	p.refreshIndexStatusAsync()
 
-	p.themeDD.Selected = max(0, slices.Index(p.themeModes, cfg.Appearance.Theme))
-	p.backdropDD.Selected = max(0, slices.Index(p.backdropModes, cfg.Appearance.Backdrop))
-	p.accentDD.Selected = max(0, slices.Index(p.accentModes, cfg.Appearance.Accent))
-	p.animDD.Selected = max(0, slices.Index(p.animModes, cfg.Appearance.Animations))
+	pickSeg(p.themeSeg, p.themeModes, cfg.Appearance.Theme)
+	pickSeg(p.backdropSeg, p.backdropModes, cfg.Appearance.Backdrop)
+	pickSeg(p.animSeg, p.animModes, cfg.Appearance.Animations)
+	p.accentTog.SetChecked(cfg.Appearance.Accent != "default", instant)
 
 	for i, hk := range p.hotkeys {
 		hk.box.Value = *hk.ptr(&cfg.Hotkeys)
-		if i < len(p.liveOSWarn) {
-			p.liveOSWarn[i] = ""
-		}
+		p.liveOSWarn[i] = ""
 	}
 
 	p.targetDD.Selected = max(0, slices.Index(p.langs, translate.Lang(cfg.Translate.TargetLang)))
 	p.baiduID.SetText(cfg.Translate.Baidu.AppID)
 	p.baiduKey.SetText(string(cfg.Translate.Baidu.Key))
-
-	proxyIdx := 0
-	customURL := ""
+	proxyIdx, customURL := 0, ""
 	switch cfg.Translate.Baidu.Proxy {
 	case "":
-		proxyIdx = 0
 	case "direct":
 		proxyIdx = 1
 	default:
 		proxyIdx = 2
 		customURL = cfg.Translate.Baidu.Proxy
 	}
-	p.proxyDD.Selected = proxyIdx
+	p.proxySeg.SetSelected(proxyIdx, instant)
 	p.proxyURL.SetText(customURL)
-	p.proxyURL.SetReadOnly(proxyIdx != 2)
 
 	p.uiaTog.SetChecked(cfg.Suite.Capture.AutoDetectElements, instant)
 	p.incCurTog.SetChecked(cfg.Suite.Capture.IncludeCursor, instant)
@@ -734,8 +647,8 @@ func (p *settingsPage) reloadFromConfig() {
 	p.prtscTog.SetChecked(cfg.Suite.PrtScTakeover, instant)
 	p.expMenuTog.SetChecked(cfg.Suite.ExplorerContextMenu, instant)
 	p.saveFmtDD.Selected = max(0, slices.Index(p.saveFmtModes, strings.ToLower(cfg.Suite.Save.DefaultFormat)))
-	p.lsEntryDD.Selected = max(0, slices.Index(p.lsEntryModes, cfg.Suite.LongShot.EntryBehavior))
-	p.pinOrderDD.Selected = max(0, slices.Index(p.pinOrderModes, cfg.Suite.Pin.RestoreOrder))
+	pickSeg(p.lsEntrySeg, p.lsEntryModes, cfg.Suite.LongShot.EntryBehavior)
+	pickSeg(p.pinOrderSeg, p.pinOrderModes, cfg.Suite.Pin.RestoreOrder)
 	p.ignoreProcEd.SetText(strings.Join(cfg.Suite.ProcessIgnoreList, ", "))
 	p.aiProvDD.Selected = max(0, slices.Index(p.aiProvModes, cfg.Suite.AI.Provider))
 	p.aiBaseURL.SetText(cfg.Suite.AI.BaseURL)
@@ -750,7 +663,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.viewerWatchTog.SetChecked(cfg.Suite.Viewer.WatchDirectory, instant)
 	p.viewerICCTog.SetChecked(cfg.Suite.Viewer.ColorManagement, instant)
 	p.viewerZoomDD.Selected = max(0, slices.Index(p.viewerZoomModes, strings.ToLower(cfg.Suite.Viewer.DefaultZoomMode)))
-	p.viewerWheelDD.Selected = max(0, slices.Index(p.viewerWheelModes, strings.ToLower(cfg.Suite.Viewer.WheelAction)))
+	pickSeg(p.viewerWheelSeg, p.viewerWheelModes, cfg.Suite.Viewer.WheelAction)
 	cacheIdx := slices.Index(p.viewerCacheVals, cfg.Suite.Viewer.CacheMemoryMB)
 	if cacheIdx < 0 {
 		cacheIdx = 1
@@ -761,20 +674,13 @@ func (p *settingsPage) reloadFromConfig() {
 func (p *settingsPage) reloadLabels() {
 	tr := i18n.Current()
 	th := theme.Current()
-	p.subTabs.SetTabs([]string{
-		tr.SettingsGeneral,
-		tr.SettingsAppearance,
-		tr.SettingsHotkeys,
-		tr.SettingsTranslate, i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"), i18n.Tr("看图器"),
-	}, p.subTabs.Active, th)
+	p.subTabs.SetTabs(settingsTabLabels(), p.subTabs.Active, th)
 
 	p.langDD.Items = []string{tr.LangAuto, tr.LangZhCN, tr.LangEn}
-	p.themeDD.Items = []string{tr.ThemeAuto, tr.ThemeLight, tr.ThemeDark}
-	p.backdropDD.Items = []string{tr.BackdropMica, tr.BackdropAcrylic, tr.BackdropOpaque}
-	p.accentDD.Items = []string{tr.AccentSystem, tr.AccentDefault}
-	p.animDD.Items = []string{tr.AnimAuto, tr.AnimOn, tr.AnimOff}
-	p.proxyDD.Items = []string{tr.ProxySystem, tr.ProxyDirect, tr.ProxyCustom}
-
+	p.themeSeg.Items = []string{tr.ThemeAuto, tr.ThemeLight, tr.ThemeDark}
+	p.backdropSeg.Items = []string{tr.BackdropMica, tr.BackdropAcrylic, tr.BackdropOpaque}
+	p.animSeg.Items = []string{tr.AnimAuto, tr.AnimOn, tr.AnimOff}
+	p.proxySeg.Items = []string{tr.ProxySystem, tr.ProxyDirect, tr.ProxyCustom}
 	langNames := make([]string, len(p.langs))
 	for i, l := range p.langs {
 		langNames[i] = l.Name()
@@ -782,32 +688,32 @@ func (p *settingsPage) reloadLabels() {
 	p.targetDD.Items = langNames
 
 	hkLabels := []string{
-		tr.ActionScreenshotOCR,
-		tr.ActionSilentOCR,
-		tr.ActionScreenshotTranslate,
-		tr.ActionSelectionTranslate,
-		tr.ActionInputTranslate,
-		tr.ActionClipboardHistory, i18n.Tr("区域截图"), i18n.Tr("自定义截图"), i18n.Tr("截图并直接复制"), i18n.Tr("贴图 (剪贴板)"), i18n.Tr("恢复最近关闭贴图"), i18n.Tr("切换贴图分组"), tr.ActionMinimizeToTray,
-		tr.ActionRestoreAllTray,
-		tr.ActionQuickLauncher,
+		tr.ActionScreenshotOCR, tr.ActionSilentOCR, tr.ActionScreenshotTranslate,
+		tr.ActionSelectionTranslate, tr.ActionInputTranslate, tr.ActionClipboardHistory,
+		i18n.Tr("区域截图"), i18n.Tr("自定义截图"), i18n.Tr("截图并直接复制"),
+		i18n.Tr("贴图 (剪贴板)"), i18n.Tr("恢复最近关闭贴图"), i18n.Tr("切换贴图分组"),
+		tr.ActionMinimizeToTray, tr.ActionRestoreAllTray, tr.ActionQuickLauncher,
 	}
 	for i := range p.hotkeys {
-		if i < len(hkLabels) {
-			p.hotkeys[i].label = hkLabels[i]
-		}
+		p.hotkeys[i].label = hkLabels[i]
 		p.hotkeys[i].box.EmptyLabel = tr.HotkeyUnset
 		p.hotkeys[i].box.PromptLabel = tr.SettingsKeyHint
 	}
 
 	p.applyKeyBt.Text = tr.BaiduApplyKey
 	p.testBt.Text = tr.SettingsTest
-	p.saveBt.Text = tr.SettingsSave
-	p.resetBt.Text = tr.SettingsReset
+	p.saveFmtDD.Items = []string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}
+	p.lsEntrySeg.Items = []string{i18n.Tr("纵向滚动"), i18n.Tr("横向滚动"), i18n.Tr("手动拼接")}
+	p.pinOrderSeg.Items = []string{i18n.Tr("按最近关闭"), i18n.Tr("按创建时间")}
+	p.hwTestBt.Text = i18n.Tr("立即检测")
+	p.aiProvDD.Items = []string{i18n.Tr("OpenAI 兼容接口"), i18n.Tr("百度翻译"), i18n.Tr("有道智云")}
+	p.expConfBt.Text = i18n.Tr("导出 .sgconf")
+	p.impConfBt.Text = i18n.Tr("导入 .sgconf")
 	p.viewerZoomDD.Items = []string{
 		i18n.Tr("自动适应"), i18n.Tr("适应窗口"), i18n.Tr("锁定缩放"),
 		i18n.Tr("填充窗口"), i18n.Tr("适应宽度"), i18n.Tr("适应高度"), i18n.Tr("实际像素 1:1"),
 	}
-	p.viewerWheelDD.Items = []string{i18n.Tr("缩放视图"), i18n.Tr("切换上下张")}
+	p.viewerWheelSeg.Items = []string{i18n.Tr("缩放视图"), i18n.Tr("切换上下张")}
 	p.viewerRegBt.Text = i18n.Tr("设为默认看图器")
 	p.viewerUnregBt.Text = i18n.Tr("取消关联")
 	p.viewerOpenBt.Text = i18n.Tr("打开看图器")
@@ -818,45 +724,39 @@ func (p *settingsPage) reloadLabels() {
 	p.shortcutRegBt.Text = i18n.Tr("注册 / 管理快捷项")
 }
 
-func (p *settingsPage) revertPreviewIfUnsaved() {
-	if p.previewed && p.dirty {
-		ApplyAppearance(p.origAppear)
-		p.previewed = false
-	}
-}
-
-func (p *settingsPage) resetChanges() {
-	p.closeAllDropdowns()
-	p.stopAllHotkeyRec()
-	p.revertPreviewIfUnsaved()
-	p.reloadFromConfig()
-	p.ws.invalidate()
+func pickMode(modes []string, i int) string {
+	return modes[max(0, min(i, len(modes)-1))]
 }
 
 func (p *settingsPage) currentAppearance() config.Appearance {
+	accent := "default"
+	if p.accentTog.Checked {
+		accent = "system"
+	}
 	return config.Appearance{
-		Theme:      p.themeModes[max(0, min(p.themeDD.Selected, len(p.themeModes)-1))],
-		Backdrop:   p.backdropModes[max(0, min(p.backdropDD.Selected, len(p.backdropModes)-1))],
-		Accent:     p.accentModes[max(0, min(p.accentDD.Selected, len(p.accentModes)-1))],
-		Animations: p.animModes[max(0, min(p.animDD.Selected, len(p.animModes)-1))],
+		Theme:      pickMode(p.themeModes, p.themeSeg.Selected),
+		Backdrop:   pickMode(p.backdropModes, p.backdropSeg.Selected),
+		Accent:     accent,
+		Animations: pickMode(p.animModes, p.animSeg.Selected),
 	}
 }
 
-func (p *settingsPage) collect() (config.Config, error) {
+// collect builds the configuration the form shows. A field that does not validate keeps
+// its saved value and is reported in problems, so one half-typed field never blocks the
+// rest of the form from saving.
+func (p *settingsPage) collect() (config.Config, []string) {
 	tr := i18n.Current()
 	cfg := p.currentConfig()
+	var problems []string
 	cfg.Language = string(p.langCodes[max(0, min(p.langDD.Selected, len(p.langCodes)-1))])
 	cfg.Appearance = p.currentAppearance()
 	cfg.History.Enabled = p.histTog.Checked
 	cfg.Clipboard.Enabled = p.clipTog.Checked
-	rawClipLim := strings.TrimSpace(p.clipLimitEd.Text())
-	if rawClipLim == "" {
+	if raw := strings.TrimSpace(p.clipLimitEd.Text()); raw == "" {
 		cfg.Clipboard.Limit = cliphist.DefaultLimit
+	} else if lim, err := strconv.Atoi(raw); err != nil || lim < 10 || lim > 1000000 {
+		problems = append(problems, tr.SettingsClipboardLimitErr)
 	} else {
-		lim, err := strconv.Atoi(rawClipLim)
-		if err != nil || lim < 10 || lim > 1000000 {
-			return cfg, errors.New(tr.SettingsClipboardLimitErr)
-		}
 		cfg.Clipboard.Limit = lim
 	}
 	cfg.Suite.TrayMin.LivePreview = p.trayLiveTog.Checked
@@ -873,20 +773,21 @@ func (p *settingsPage) collect() (config.Config, error) {
 		cfg.Translate.TargetLang = string(p.langs[p.targetDD.Selected])
 	}
 	b := &cfg.Translate.Baidu
-	b.AppID = strings.TrimSpace(p.baiduID.Text())
-	b.Key = config.Secret(strings.TrimSpace(p.baiduKey.Text()))
-	if (b.AppID == "") != (b.Key == "") {
-		return cfg, errors.New(tr.SettingsNeedBothCreds)
+	if id, key := strings.TrimSpace(p.baiduID.Text()), strings.TrimSpace(p.baiduKey.Text()); (id == "") != (key == "") {
+		problems = append(problems, tr.SettingsNeedBothCreds)
+	} else {
+		b.AppID, b.Key = id, config.Secret(key)
 	}
-	switch p.proxyDD.Selected {
+	switch p.proxySeg.Selected {
 	case 0:
 		b.Proxy = ""
 	case 1:
 		b.Proxy = "direct"
 	case 2:
-		b.Proxy = strings.TrimSpace(p.proxyURL.Text())
-		if b.Proxy == "" {
-			return cfg, errors.New(tr.SettingsNeedProxy)
+		if u := strings.TrimSpace(p.proxyURL.Text()); u != "" {
+			b.Proxy = u
+		} else {
+			problems = append(problems, tr.SettingsNeedProxy)
 		}
 	}
 	cfg.Suite.Capture.AutoDetectElements = p.uiaTog.Checked
@@ -897,10 +798,10 @@ func (p *settingsPage) collect() (config.Config, error) {
 	cfg.Suite.Pin.RestoreOnStartup = p.pinRestTog.Checked
 	cfg.Suite.Pin.UnpinnedShowsTaskbar = p.pinTaskTog.Checked
 	cfg.Suite.Pin.AutoShrinkOversized = p.autoShrinkTog.Checked
-	cfg.Suite.Pin.RestoreOrder = p.pinOrderModes[max(0, min(p.pinOrderDD.Selected, len(p.pinOrderModes)-1))]
+	cfg.Suite.Pin.RestoreOrder = pickMode(p.pinOrderModes, p.pinOrderSeg.Selected)
 	cfg.Suite.LongShot.AutoTrim = p.lsTrimTog.Checked
-	cfg.Suite.LongShot.EntryBehavior = p.lsEntryModes[max(0, min(p.lsEntryDD.Selected, len(p.lsEntryModes)-1))]
-	cfg.Suite.Save.DefaultFormat = p.saveFmtModes[max(0, min(p.saveFmtDD.Selected, len(p.saveFmtModes)-1))]
+	cfg.Suite.LongShot.EntryBehavior = pickMode(p.lsEntryModes, p.lsEntrySeg.Selected)
+	cfg.Suite.Save.DefaultFormat = pickMode(p.saveFmtModes, p.saveFmtDD.Selected)
 	cfg.Suite.FloatBall.Enabled = p.fbTog.Checked
 	cfg.Suite.FloatBall.PermanentlyClosed = !p.fbTog.Checked
 	cfg.Suite.GlobalMouse.Enabled = p.gmTog.Checked
@@ -916,7 +817,7 @@ func (p *settingsPage) collect() (config.Config, error) {
 		}
 	}
 	cfg.Suite.ProcessIgnoreList = ignoreList
-	cfg.Suite.AI.Provider = p.aiProvModes[max(0, min(p.aiProvDD.Selected, len(p.aiProvModes)-1))]
+	cfg.Suite.AI.Provider = pickMode(p.aiProvModes, p.aiProvDD.Selected)
 	cfg.Suite.AI.BaseURL = strings.TrimSpace(p.aiBaseURL.Text())
 	cfg.Suite.AI.Model = strings.TrimSpace(p.aiModel.Text())
 	cfg.Suite.AI.APIKey = config.Secret(strings.TrimSpace(p.aiKey.Text()))
@@ -927,46 +828,72 @@ func (p *settingsPage) collect() (config.Config, error) {
 	cfg.Suite.Viewer.ShowFilmstrip = p.viewerFilmstripTog.Checked
 	cfg.Suite.Viewer.WatchDirectory = p.viewerWatchTog.Checked
 	cfg.Suite.Viewer.ColorManagement = p.viewerICCTog.Checked
-	cfg.Suite.Viewer.DefaultZoomMode = p.viewerZoomModes[max(0, min(p.viewerZoomDD.Selected, len(p.viewerZoomModes)-1))]
-	cfg.Suite.Viewer.WheelAction = p.viewerWheelModes[max(0, min(p.viewerWheelDD.Selected, len(p.viewerWheelModes)-1))]
+	cfg.Suite.Viewer.DefaultZoomMode = pickMode(p.viewerZoomModes, p.viewerZoomDD.Selected)
+	cfg.Suite.Viewer.WheelAction = pickMode(p.viewerWheelModes, p.viewerWheelSeg.Selected)
 	cfg.Suite.Viewer.CacheMemoryMB = p.viewerCacheVals[max(0, min(p.viewerCacheDD.Selected, len(p.viewerCacheVals)-1))]
-	return cfg, nil
+	return cfg, problems
+}
+
+// scheduleSave saves the form after d unless another change comes first.
+func (p *settingsPage) scheduleSave(d time.Duration) {
+	p.pending = true
+	p.saveGen++
+	gen := p.saveGen
+	time.AfterFunc(d, func() {
+		Post(func() {
+			if !p.ws.disposed && p.pending && gen == p.saveGen {
+				p.save()
+			}
+		})
+	})
+}
+
+// flush saves a change still waiting for its autosave.
+func (p *settingsPage) flush() {
+	if p.pending {
+		p.save()
+	}
+}
+
+func (p *settingsPage) cancelPending() {
+	p.pending = false
+	p.saveGen++
+}
+
+// setStatus shows msg in the status bar. Confirmations fade back to the hint after a few
+// seconds; errors stay until the next change.
+func (p *settingsPage) setStatus(msg string, isErr bool) {
+	p.statusText = msg
+	p.statusErr = isErr
+	p.statusGen++
+	gen := p.statusGen
+	if !isErr && msg != "" {
+		time.AfterFunc(settingsStatusTTL, func() {
+			Post(func() {
+				if gen == p.statusGen && !p.ws.disposed {
+					p.statusText = ""
+					p.ws.invalidate()
+				}
+			})
+		})
+	}
+	p.ws.invalidate()
 }
 
 func (p *settingsPage) save() {
 	tr := i18n.Current()
-	cfg, err := p.collect()
-	if err != nil {
-		p.statusText = err.Error()
-		p.statusErr = true
-		p.statusOK = false
-		p.ws.invalidate()
-		return
-	}
+	p.cancelPending()
+	cfg, problems := p.collect()
+	var saveProblems []string
 	if p.ws.opts.SaveSettings != nil {
-		problems, err := p.ws.opts.SaveSettings(cfg, p.autoTog.Checked)
+		var err error
+		saveProblems, err = p.ws.opts.SaveSettings(cfg, p.autoTog.Checked)
 		if err != nil {
-			p.statusText = fmt.Sprintf(tr.SettingsNotSaved, err.Error())
-			p.statusErr = true
-			p.statusOK = false
-			p.ws.invalidate()
+			p.setStatus(fmt.Sprintf(tr.SettingsNotSaved, err.Error()), true)
 			return
 		}
-		p.dirty = false
-		p.previewed = false
-		p.origAppear = cfg.Appearance
 		for i := range p.liveOSWarn {
 			p.liveOSWarn[i] = ""
-		}
-		p.refreshCachedStats(cfg)
-		if len(problems) > 0 {
-			p.statusText = fmt.Sprintf(i18n.Current().SettingsSavedWithProblems, strings.Join(problems, "; "))
-			p.statusErr = true
-			p.statusOK = false
-		} else {
-			p.statusText = i18n.Current().SettingsSavedOK
-			p.statusErr = false
-			p.statusOK = true
 		}
 		p.ws.SyncRecording(cfg.Clipboard.Enabled, cfg.History.Enabled)
 		if p.ws.clipP != nil {
@@ -976,16 +903,17 @@ func (p *settingsPage) save() {
 			p.ws.trayP.syncLiveToggle(cfg.Suite.TrayMin.LivePreview)
 		}
 		p.ws.transP.syncEngines()
-		p.ws.invalidate()
-		return
 	}
-	p.dirty = false
-	p.previewed = false
-	p.origAppear = cfg.Appearance
-	p.statusText = tr.SettingsSavedOK
-	p.statusErr = false
-	p.statusOK = true
-	p.ws.invalidate()
+	p.refreshCachedStats(cfg)
+	switch {
+	case len(problems) > 0:
+		p.setStatus(problems[0], true)
+	case len(saveProblems) > 0:
+		msg := fmt.Sprintf(tr.SettingsSavedWithProblems, strings.Join(saveProblems, "; "))
+		p.setStatus(strings.ReplaceAll(msg, "\n", " "), true)
+	default:
+		p.setStatus(tr.SettingsSavedOK, false)
+	}
 }
 
 func (p *settingsPage) runTestBaidu() {
@@ -993,17 +921,29 @@ func (p *settingsPage) runTestBaidu() {
 		return
 	}
 	tr := i18n.Current()
-	cfg, err := p.collect()
-	if err != nil {
-		p.testStatus = err.Error()
+	fail := func(msg string) {
+		p.testStatus = msg
 		p.testErr = true
 		p.ws.invalidate()
-		return
 	}
-	if !cfg.Translate.Baidu.Configured() {
-		p.testStatus = tr.SettingsNeedCredsFirst
-		p.testErr = true
-		p.ws.invalidate()
+	// Test what is typed, even if it is not saved yet.
+	b := p.currentConfig().Translate.Baidu
+	b.AppID = strings.TrimSpace(p.baiduID.Text())
+	b.Key = config.Secret(strings.TrimSpace(p.baiduKey.Text()))
+	switch p.proxySeg.Selected {
+	case 0:
+		b.Proxy = ""
+	case 1:
+		b.Proxy = "direct"
+	case 2:
+		b.Proxy = strings.TrimSpace(p.proxyURL.Text())
+		if b.Proxy == "" {
+			fail(tr.SettingsNeedProxy)
+			return
+		}
+	}
+	if !b.Configured() {
+		fail(tr.SettingsNeedCredsFirst)
 		return
 	}
 	p.testing = true
@@ -1014,7 +954,7 @@ func (p *settingsPage) runTestBaidu() {
 
 	go func() {
 		ctx, cancel := context.WithTimeout(Context(), 15*time.Second)
-		got, err := p.ws.opts.TestBaidu(ctx, cfg.Translate.Baidu)
+		got, err := p.ws.opts.TestBaidu(ctx, b)
 		cancel()
 		Post(func() {
 			if p.ws.disposed {
@@ -1035,20 +975,7 @@ func (p *settingsPage) runTestBaidu() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.themeDD, p.backdropDD, p.accentDD, p.animDD, p.targetDD, p.proxyDD, p.saveFmtDD, p.lsEntryDD, p.pinOrderDD, p.aiProvDD, p.viewerZoomDD, p.viewerWheelDD, p.viewerCacheDD}
-}
-
-func (p *settingsPage) allViewerToggles() []*widget.Toggle {
-	return []*widget.Toggle{p.viewerMultiTog, p.viewerFreePanTog, p.viewerFilmstripTog, p.viewerWatchTog, p.viewerICCTog}
-}
-
-func (p *settingsPage) allSuiteToggles() []*widget.Toggle {
-	return []*widget.Toggle{
-		p.uiaTog, p.incCurTog, p.clampAnnTog, p.remToolTog, p.noWheelSzTog,
-		p.pinRestTog, p.pinTaskTog, p.autoShrinkTog, p.lsTrimTog,
-		p.fbTog, p.gmTog, p.mixNumTog,
-		p.gamePauseTog, p.prtscTog, p.expMenuTog,
-	}
+	return []*widget.Dropdown{p.langDD, p.targetDD, p.saveFmtDD, p.aiProvDD, p.viewerZoomDD, p.viewerCacheDD}
 }
 
 // parseFolderList splits a `;`-separated folder list, dropping blanks and trailing
@@ -1071,6 +998,14 @@ func (p *settingsPage) allEditors() []*text.Editor {
 	return []*text.Editor{p.clipLimitEd, p.fsExcludeEd, p.baiduID, p.baiduKey, p.proxyURL, p.ignoreProcEd, p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret}
 }
 
+func (p *settingsPage) blurEditors() {
+	for _, ed := range p.allEditors() {
+		if ed.Focused() {
+			ed.Focus(p.ws.win, false, true)
+		}
+	}
+}
+
 func (p *settingsPage) closeAllDropdowns() {
 	th := theme.Current()
 	for _, dd := range p.allDropdowns() {
@@ -1087,6 +1022,13 @@ func (p *settingsPage) stopAllHotkeyRec() {
 	}
 }
 
+// leave runs when the page is hidden: it closes popups and saves what is still waiting.
+func (p *settingsPage) leave() {
+	p.closeAllDropdowns()
+	p.stopAllHotkeyRec()
+	p.flush()
+}
+
 func (p *settingsPage) close() {
 	p.stopAllHotkeyRec()
 	for _, ed := range p.allEditors() {
@@ -1095,188 +1037,248 @@ func (p *settingsPage) close() {
 }
 
 func (p *settingsPage) statusSummary() (hint, count string, isErr bool) {
-	// Action bar directly above the bottom status bar already displays p.statusText.
-	return "", "", false
+	hint = p.statusText
+	if hint == "" {
+		hint = i18n.Tr("更改会自动保存")
+	}
+	if p.nonDefaultCount > 0 {
+		count = i18n.Trf("已修改 %d 项", p.nonDefaultCount)
+	}
+	return hint, count, p.statusErr && p.statusText != ""
 }
 
 func (p *settingsPage) layout(r gfx.Rect) {
 	p.bounds = r
 	const tabH float32 = 36
-	const footH float32 = 48
-
 	p.tabBarR = gfx.Rect{X: r.X, Y: r.Y, W: r.W, H: tabH}
 	p.subTabs.Bounds = p.tabBarR
-	p.contentRect = gfx.Rect{X: r.X, Y: p.tabBarR.Bottom() + 8, W: r.W, H: max(120, r.H-tabH-footH-12)}
-	p.footerRect = gfx.Rect{X: r.X, Y: r.Bottom() - footH, W: r.W, H: footH}
-
-	p.saveBt.Bounds = gfx.Rect{X: p.footerRect.Right() - 124, Y: p.footerRect.Y + 8, W: 124, H: 32}
-	p.resetBt.Bounds = gfx.Rect{X: p.saveBt.Bounds.X - 96 - 8, Y: p.footerRect.Y + 8, W: 96, H: 32}
-
+	p.contentRect = gfx.Rect{X: r.X, Y: p.tabBarR.Bottom() + 8, W: r.W, H: max(120, r.H-tabH-8)}
 	p.layoutControls()
 }
 
+// layoutControls rebuilds the rows of the active tab and places them at the current
+// scroll offset. Only these rows receive events, so controls of other tabs stay inert.
 func (p *settingsPage) layoutControls() {
-	// Reset hidden controls so stale rects never intercept clicks on another sub-tab.
-	for _, dd := range p.allDropdowns() {
-		dd.Bounds = gfx.Rect{}
+	dev := host.Device()
+	if dev == nil {
+		return
 	}
-	p.autoTog.Bounds, p.histTog.Bounds, p.clipTog.Bounds, p.trayLiveTog.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
-	p.launcherTog.Bounds, p.launcherIdxTog.Bounds = gfx.Rect{}, gfx.Rect{}
-	p.fsHiddenTog.Bounds, p.fsSystemTog.Bounds, p.fsPinyinTog.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
-	p.launcherOpenBt.Bounds, p.idxInstallBt.Bounds, p.idxUninstallBt.Bounds, p.idxRefreshBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
-	p.shortcutRegBt.Bounds = gfx.Rect{}
-	for _, hk := range p.hotkeys {
-		hk.box.Bounds = gfx.Rect{}
-	}
-	for _, ed := range p.allEditors() {
-		ed.SetBounds(gfx.Rect{})
-	}
-	p.applyKeyBt.Bounds = gfx.Rect{}
-	p.testBt.Bounds = gfx.Rect{}
-	for _, tg := range p.allSuiteToggles() {
-		tg.Bounds = gfx.Rect{}
-	}
-	for _, tg := range p.allViewerToggles() {
-		tg.Bounds = gfx.Rect{}
-	}
-	p.hwTestBt.Bounds, p.expConfBt.Bounds, p.impConfBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
-	p.viewerRegBt.Bounds, p.viewerUnregBt.Bounds, p.viewerOpenBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
-
+	p.rows = p.buildRows(p.rows[:0])
 	r := p.contentRect
 	x := r.X + 2
 	w := max(220, motion.ContentRect(r).W-2) // cards stop at the scrollbar gutter
 	y := r.Y + 6 - p.scroller.Offset() + p.tabSlide.Value()
+	h := placeSettingRows(p.rows, x, y, w, dev, theme.Current())
+	p.scroller.SetBounds(h+20, r.H)
+}
+
+// buildRows lists the rows of the active tab.
+func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
+	tr := i18n.Current()
+	pal := theme.Current().Palette
+	add := func(r settingRow) { rows = append(rows, r) }
+	header := func(s string, btns ...*widget.Button) { rows = append(rows, settingRow{header: s, btns: btns}) }
+	btns := func(b ...*widget.Button) []*widget.Button { return b }
 
 	switch p.subTabs.Active {
 	case 0: // General
-		p.langDD.Bounds = gfx.Rect{X: x + w - 190 - 16, Y: y + 11, W: 190, H: 32}
-		y += 62
-		p.autoTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		y += 58
-		p.histTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		y += 58
-		p.clipTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		y += 58
-		p.clipLimitEd.SetBounds(gfx.Rect{X: x + w - 128 - 16, Y: y + 11, W: 128, H: 32})
-		y += 58
-		p.trayLiveTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		y += 66 // section header gap
-		y += 26 // section header height
-		p.launcherTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		y += 58
-		p.launcherIdxTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		y += 58
-		p.fsHiddenTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		y += 58
-		p.fsSystemTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		y += 58
-		p.fsPinyinTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		y += 58
-		p.fsExcludeEd.SetBounds(gfx.Rect{X: x + w - 300 - 16, Y: y + 11, W: 300, H: 32})
-		y += 58
-		// Index service status card (height 92) with action buttons on bottom row
-		btnY := y + 48
-		bx := x + 16
-		p.launcherOpenBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 102, H: 30}
-		bx += 110
-		p.idxInstallBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 156, H: 30}
-		bx += 164
-		p.idxUninstallBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 108, H: 30}
-		bx += 116
-		p.idxRefreshBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 100, H: 30}
-		y += 100
-		p.shortcutRegBt.Bounds = gfx.Rect{X: x + w - 146 - 16, Y: y + 12, W: 146, H: 30}
-		p.scroller.SetBounds(980, r.H)
+		header(i18n.Tr("通用"))
+		add(settingRow{icon: icons.Globe, title: tr.SettingsLanguage, desc: i18n.Tr("跟随系统，或指定界面显示的语言"), dd: p.langDD})
+		add(settingRow{icon: icons.Power, title: tr.SettingsAutostart, desc: i18n.Tr("登录 Windows 后在托盘中静默运行"), tog: p.autoTog})
+		add(settingRow{icon: icons.Eye, title: tr.SettingsTrayLivePreview, desc: tr.SettingsTrayLivePreviewDesc, tog: p.trayLiveTog})
 
-	case 1: // Appearance & Motion
-		p.themeDD.Bounds = gfx.Rect{X: x + w - 200 - 16, Y: y + 11, W: 200, H: 32}
-		y += 60
-		p.backdropDD.Bounds = gfx.Rect{X: x + w - 200 - 16, Y: y + 11, W: 200, H: 32}
-		y += 60
-		p.accentDD.Bounds = gfx.Rect{X: x + w - 200 - 16, Y: y + 11, W: 200, H: 32}
-		y += 60
-		p.animDD.Bounds = gfx.Rect{X: x + w - 200 - 16, Y: y + 11, W: 200, H: 32}
-		p.scroller.SetBounds(260, r.H)
+		header(i18n.Tr("历史与剪贴板"))
+		clipLimit := p.savedClipLimit
+		if v, err := strconv.Atoi(strings.TrimSpace(p.clipLimitEd.Text())); err == nil && v >= 10 && v <= 1000000 {
+			clipLimit = v
+		}
+		add(settingRow{icon: icons.History, title: fmt.Sprintf(tr.SettingsSaveHistory, history.DefaultLimit), desc: i18n.Tr("保留截图识字与翻译的结果，可在「历史」页查找"), tog: p.histTog})
+		add(settingRow{icon: icons.Clipboard, title: fmt.Sprintf(tr.SettingsSaveClipboard, clipLimit), desc: i18n.Tr("记录复制过的文本、图片与文件"), tog: p.clipTog})
+		add(settingRow{icon: icons.Serial, title: tr.SettingsClipboardLimit, desc: tr.SettingsClipboardLimitDesc, ed: p.clipLimitEd, ctrlW: 120})
+
+		header(i18n.Tr("快捷启动器"))
+		launchDesc := i18n.Tr("尚未设置呼出快捷键")
+		if v := p.hotkeys[hkQuickLauncher].box.Value; v != "" {
+			launchDesc = i18n.Trf("按 %s 搜索应用、文件与命令", v)
+		}
+		add(settingRow{icon: icons.Search, title: i18n.Tr("启用快捷启动器"), desc: launchDesc, btns: btns(&p.launcherOpenBt), tog: p.launcherTog})
+		add(settingRow{icon: icons.Plus, title: i18n.Tr("快捷启动项"), desc: i18n.Trf("已注册 %d 项", p.shortcutCount), btns: btns(&p.shortcutRegBt)})
+
+		header(i18n.Tr("文件搜索"))
+		add(settingRow{icon: icons.File, title: i18n.Tr("启用全盘文件搜索"), desc: i18n.Tr("未开启服务时，仅搜索桌面、文档、下载等常用目录"), tog: p.launcherIdxTog})
+		idxDesc := i18n.Tr("常用目录模式 · 正在扫描…")
+		dot := pal.Ink3
+		if p.idxSummaryLoaded {
+			if p.idxSummary.ServiceOnline {
+				dot = pal.Success
+				idxDesc = i18n.Trf("全盘搜索已就绪 · 已收录 %s 个文件", formatIntWithCommas(p.idxSummary.TotalEntries))
+			} else if !p.idxSummary.Scanning {
+				idxDesc = i18n.Trf("常用目录模式 · 已收录 %s 个文件（安装服务后可秒搜全盘）", formatIntWithCommas(p.idxSummary.TotalEntries))
+			}
+		}
+		idxBtns := btns(&p.idxRefreshBt)
+		if p.idxSummaryLoaded && p.idxSummary.ServiceOnline {
+			idxBtns = append(idxBtns, &p.idxUninstallBt)
+		}
+		idxBtns = append(idxBtns, &p.idxInstallBt)
+		add(settingRow{icon: icons.Database, title: i18n.Tr("索引服务"), desc: idxDesc, dot: dot, btns: idxBtns})
+		add(settingRow{icon: icons.EyeOff, title: i18n.Tr("不显示隐藏文件"), desc: i18n.Tr("同时略过隐藏文件夹中的全部内容"), tog: p.fsHiddenTog})
+		add(settingRow{icon: icons.Lock, title: i18n.Tr("不显示系统文件"), desc: i18n.Tr("同时略过系统文件夹中的全部内容"), tog: p.fsSystemTog})
+		add(settingRow{icon: icons.Text, title: i18n.Tr("拼音匹配文件名"), desc: i18n.Tr("输入全拼或首字母即可找到中文文件名，如 wjj 找到「文件夹」"), tog: p.fsPinyinTog})
+		add(settingRow{icon: icons.Folder, title: i18n.Tr("排除的文件夹"), desc: i18n.Tr("这些文件夹及其内容不出现在搜索结果中，用分号分隔"), ed: p.fsExcludeEd, ctrlW: 280})
+
+	case 1: // Appearance & motion
+		header(i18n.Tr("外观"))
+		add(settingRow{icon: icons.Palette, title: tr.SettingsTheme, desc: i18n.Tr("浅色、深色，或跟随 Windows 设置"), seg: p.themeSeg})
+		add(settingRow{icon: icons.Monitor, title: tr.SettingsBackdrop, desc: i18n.Tr("主窗口与弹出面板的背景效果"), seg: p.backdropSeg})
+		add(settingRow{icon: icons.EllipseFilled, title: tr.AccentSystem, desc: i18n.Tr("使用 Windows 个性化中的主题色；关闭则使用默认蓝色"), tog: p.accentTog})
+		header(i18n.Tr("动效"))
+		add(settingRow{icon: icons.Sparkles, title: tr.SettingsAnimations, desc: i18n.Tr("跟随系统时，遵从 Windows 的「动画效果」开关"), seg: p.animSeg})
 
 	case 2: // Hotkeys
-		_, warnCount := p.computeHotkeyWarnings()
-		y += 24
-		extraH := float32(0)
-		if warnCount > 0 {
-			y += 44
-			extraH = 44
+		warns, n := p.computeHotkeyWarnings()
+		add(settingRow{plain: tr.SettingsKeyHint})
+		if n > 0 {
+			add(settingRow{icon: icons.Warning, warn: true,
+				title: i18n.Trf("检测到 %d 项快捷键冲突或被其他程序占用", n),
+				desc:  i18n.Tr("点击标红的项重新录制，Backspace 可清除")})
 		}
-		for _, hk := range p.hotkeys {
-			hk.box.Bounds = gfx.Rect{X: x + w - 224 - 14, Y: y + 9, W: 224, H: 32}
-			y += 54
+		groups := []struct {
+			title string
+			idx   []int
+		}{
+			{i18n.Tr("截图与识别"), []int{6, 7, 8, 0, 1}},
+			{i18n.Tr("翻译"), []int{2, 3, 4}},
+			{i18n.Tr("贴图"), []int{9, 10, 11}},
+			{i18n.Tr("窗口与工具"), []int{5, 12, 13, 14}},
 		}
-		p.scroller.SetBounds(float32(len(p.hotkeys)*54+48)+extraH, r.H)
+		for _, g := range groups {
+			header(g.title)
+			for _, i := range g.idx {
+				hk := p.hotkeys[i]
+				hk.box.Warning = warns[i]
+				add(settingRow{icon: hk.icon, title: hk.label, desc: warns[i], warn: warns[i] != "", hk: hk.box})
+			}
+		}
 
 	case 3: // Translate
-		p.targetDD.Bounds = gfx.Rect{X: x + w - 190 - 16, Y: y + 13, W: 190, H: 32}
-		y += 70
-		p.applyKeyBt.Bounds = gfx.Rect{X: x + w - 92 - 14, Y: y + 10, W: 92, H: 26}
-		inputX := x + 112
-		inputW := max(140, w-128)
-		p.baiduID.SetBounds(gfx.Rect{X: inputX, Y: y + 46, W: inputW, H: 32})
-		p.baiduKey.SetBounds(gfx.Rect{X: inputX, Y: y + 88, W: inputW, H: 32})
-		p.proxyDD.Bounds = gfx.Rect{X: inputX, Y: y + 130, W: 150, H: 32}
-		p.proxyURL.SetBounds(gfx.Rect{X: inputX + 158, Y: y + 130, W: max(80, inputW-158), H: 32})
-		p.testBt.Bounds = gfx.Rect{X: inputX, Y: y + 174, W: 100, H: 32}
-		p.scroller.SetBounds(320, r.H)
-
-	case 4: // Capture / Pin / FloatBall / GlobalMouse / Recorder
-		togs := p.allSuiteToggles()
-		for _, tg := range togs {
-			tg.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 15, W: 44, H: 22}
-			y += 56
+		header(i18n.Tr("翻译"))
+		add(settingRow{icon: icons.Translate, title: tr.SettingsTargetLang, desc: tr.SettingsTargetNote, dd: p.targetDD})
+		header(tr.BaiduName, &p.applyKeyBt)
+		add(settingRow{icon: icons.Document, title: tr.BaiduAppID, desc: i18n.Tr("在百度翻译开放平台的管理控制台中查看"), ed: p.baiduID, ctrlW: 260})
+		add(settingRow{icon: icons.Key, title: tr.BaiduKey, ed: p.baiduKey, ctrlW: 260})
+		add(settingRow{icon: icons.Globe, title: tr.SettingsProxy, desc: i18n.Tr("访问百度翻译接口时使用的网络代理"), seg: p.proxySeg})
+		if p.proxySeg.Selected == 2 {
+			add(settingRow{icon: icons.Edit, title: i18n.Tr("代理地址"), ed: p.proxyURL, ctrlW: 260})
 		}
-		dds := []*widget.Dropdown{p.saveFmtDD, p.lsEntryDD, p.pinOrderDD}
-		for _, dd := range dds {
-			dd.Bounds = gfx.Rect{X: x + w - 180 - 16, Y: y + 11, W: 180, H: 32}
-			y += 58
+		testRow := settingRow{icon: icons.Check, title: i18n.Tr("连接测试"), desc: i18n.Tr("用当前填写的凭据翻译一句话，检查密钥与网络"), btns: btns(&p.testBt)}
+		if p.testStatus != "" {
+			testRow.desc = p.testStatus
+			switch {
+			case p.testing:
+				testRow.dot = pal.Ink3
+			case p.testErr:
+				testRow.dot = pal.Danger
+			default:
+				testRow.dot = pal.Success
+			}
 		}
-		p.ignoreProcEd.SetBounds(gfx.Rect{X: x + w - 240 - 16, Y: y + 11, W: 240, H: 32})
-		y += 60
-		p.hwTestBt.Bounds = gfx.Rect{X: x + 16, Y: y + 10, W: 156, H: 32}
-		p.scroller.SetBounds(float32(len(togs)*56+len(dds)*58+60+76), r.H)
+		add(testRow)
 
-	case 5: // Pluggable AI Providers & .sgconf Migration
-		p.aiProvDD.Bounds = gfx.Rect{X: x + w - 220 - 16, Y: y + 11, W: 220, H: 32}
-		y += 62
-		inputX := x + 112
-		inputW := max(140, w-128)
+	case 4: // Capture & pin
+		if n := len(p.shortcutConflicts); n > 0 {
+			// "Esc (Exit capture / Close pin); K (…)": each key with the actions sharing it.
+			parts := make([]string, 0, n)
+			for _, c := range p.shortcutConflicts {
+				labels := make([]string, 0, len(c.Items))
+				for _, it := range c.Items {
+					labels = append(labels, i18n.Tr(it.Label))
+				}
+				parts = append(parts, fmt.Sprintf("%s (%s)", c.Binding, strings.Join(labels, " / ")))
+			}
+			add(settingRow{icon: icons.Warning, warn: true, title: i18n.Trf("检测到 %d 项快捷键冲突", n), desc: strings.Join(parts, "; ")})
+		}
+		header(i18n.Tr("截图"))
+		add(settingRow{icon: icons.BBox, title: i18n.Tr("自动识别窗口与控件"), desc: i18n.Tr("截图时自动高亮鼠标指向的窗口或控件"), tog: p.uiaTog})
+		add(settingRow{icon: icons.Cursor, title: i18n.Tr("截图默认包含鼠标光标"), desc: i18n.Tr("开启后在截图结果中保留鼠标指针"), tog: p.incCurTog})
+		add(settingRow{icon: icons.Crop, title: i18n.Tr("标注限制在选区内"), desc: i18n.Tr("关闭后点击选区外可自动扩展截图范围"), tog: p.clampAnnTog})
+		add(settingRow{icon: icons.Pencil, title: i18n.Tr("记住上次使用的标注工具"), desc: i18n.Tr("下次截图时默认选中上次使用的标注工具"), tog: p.remToolTog})
+		add(settingRow{icon: icons.Mouse, title: i18n.Tr("禁用滚轮调整画笔粗细"), desc: i18n.Tr("防止标注时误滚滑轮改变线宽或字号"), tog: p.noWheelSzTog})
+		add(settingRow{icon: icons.Save, title: i18n.Tr("默认保存图像格式"), desc: i18n.Tr("用于快速保存与另存为默认格式"), dd: p.saveFmtDD})
+		add(settingRow{icon: icons.Keyboard, title: i18n.Tr("使用 PrintScreen 键截图"), desc: i18n.Tr("接管系统默认截图键"), tog: p.prtscTog})
+
+		header(i18n.Tr("长截图"))
+		add(settingRow{icon: icons.LongShot, title: i18n.Tr("长截图入口方向"), desc: i18n.Tr("进入长截图时的默认滚动拼接模式"), seg: p.lsEntrySeg})
+		add(settingRow{icon: icons.TrimBottom, title: i18n.Tr("长截图往回滚动时自动裁剪"), desc: i18n.Tr("向上回滚时自动去除多余拼接部分"), tog: p.lsTrimTog})
+
+		header(i18n.Tr("贴图"))
+		orderDesc := i18n.Tr("恢复已关闭贴图时的弹出顺序")
+		if v := p.hotkeys[hkRestoreClosedPin].box.Value; v != "" {
+			orderDesc = i18n.Trf("按 %s 恢复已关闭贴图时的弹出顺序", v)
+		}
+		add(settingRow{icon: icons.Pin, title: i18n.Tr("启动时恢复未关闭的贴图"), desc: i18n.Tr("自动重新打开上次退出时保留在屏幕上的贴图"), tog: p.pinRestTog})
+		add(settingRow{icon: icons.Topmost, title: i18n.Tr("取消置顶的贴图显示在任务栏"), desc: i18n.Tr("便于通过任务栏或 Alt+Tab 切换贴图窗口"), tog: p.pinTaskTog})
+		add(settingRow{icon: icons.ZoomOut, title: i18n.Tr("超大贴图自动缩放适配屏幕"), desc: i18n.Tr("图片超出当前屏幕 85% 时自动按比例缩小展示"), tog: p.autoShrinkTog})
+		add(settingRow{icon: icons.History, title: i18n.Tr("贴图恢复顺序"), desc: orderDesc, seg: p.pinOrderSeg})
+		add(settingRow{icon: icons.Menu, title: i18n.Tr("添加到文件资源管理器右键菜单"), desc: i18n.Tr("右键图片或文件即可安全贴到屏幕"), tog: p.expMenuTog})
+
+		header(i18n.Tr("桌面与手势"))
+		add(settingRow{icon: icons.RecordDot, title: i18n.Tr("显示桌面悬浮球"), desc: i18n.Tr("停靠在屏幕边缘，可快速截图或拖入文件贴图"), tog: p.fbTog})
+		add(settingRow{icon: icons.Arrow, title: i18n.Tr("启用全局鼠标手势"), desc: i18n.Tr("按住 Win 键拖拽鼠标即可快捷贴图、复制或识字"), tog: p.gmTog})
+		add(settingRow{icon: icons.Serial, title: i18n.Tr("小键盘按键与主键盘通用"), desc: i18n.Tr("数字小键盘 0-9 和 +/- 等效主键盘快捷键"), tog: p.mixNumTog})
+		add(settingRow{icon: icons.Pause, title: i18n.Tr("全屏应用或游戏中暂停快捷键与手势"), desc: i18n.Tr("防止全屏运行游戏或演示时误触"), tog: p.gamePauseTog})
+		add(settingRow{icon: icons.EyeOff, title: i18n.Tr("进程忽略名单"), desc: i18n.Tr("逗号分隔进程名（不记录这些程序的剪贴板并忽略全局手势）"), ed: p.ignoreProcEd})
+
+		header(i18n.Tr("录屏"))
+		hwRow := settingRow{icon: icons.RecordVideo, title: i18n.Tr("GPU 硬件加速"), desc: i18n.Tr("检测显卡能否为录屏编码；不可用时自动改用软件编码"), btns: btns(&p.hwTestBt)}
+		if p.hwTestMsg != "" {
+			hwRow.desc = p.hwTestMsg
+			switch {
+			case p.hwTestBt.Disabled:
+				hwRow.dot = pal.Ink3
+			case p.hwTestOK:
+				hwRow.dot = pal.Success
+			default:
+				hwRow.dot = theme.Current().Hue(3) // amber: works, but slower
+			}
+		}
+		add(hwRow)
+
+	case 5: // AI & migration
+		header(i18n.Tr("AI 服务"))
+		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("AI 识别与翻译服务"), desc: i18n.Tr("用于表格、公式、文档识别、图片翻译及流式翻译"), dd: p.aiProvDD})
 		if p.aiProvDD.Selected == 0 {
-			p.aiBaseURL.SetBounds(gfx.Rect{X: inputX, Y: y + 12, W: inputW, H: 32})
-			p.aiModel.SetBounds(gfx.Rect{X: inputX, Y: y + 54, W: inputW, H: 32})
-			p.aiKey.SetBounds(gfx.Rect{X: inputX, Y: y + 96, W: inputW, H: 32})
-			y += 156
+			add(settingRow{icon: icons.Globe, title: i18n.Tr("接口地址"), ed: p.aiBaseURL, ctrlW: 280})
+			add(settingRow{icon: icons.Document, title: i18n.Tr("模型"), ed: p.aiModel, ctrlW: 280})
+			add(settingRow{icon: icons.Key, title: "API Key", ed: p.aiKey, ctrlW: 280})
 		} else {
-			p.aiAppID.SetBounds(gfx.Rect{X: inputX, Y: y + 12, W: inputW, H: 32})
-			p.aiAppSecret.SetBounds(gfx.Rect{X: inputX, Y: y + 54, W: inputW, H: 32})
-			y += 116
+			add(settingRow{icon: icons.Document, title: "App ID", ed: p.aiAppID, ctrlW: 280})
+			add(settingRow{icon: icons.Key, title: "App Secret", ed: p.aiAppSecret, ctrlW: 280})
 		}
-		p.expConfBt.Bounds = gfx.Rect{X: x + 16, Y: y + 12, W: 132, H: 32}
-		p.impConfBt.Bounds = gfx.Rect{X: x + 158, Y: y + 12, W: 132, H: 32}
-		p.scroller.SetBounds(300, r.H)
+		header(i18n.Tr("配置迁移"))
+		add(settingRow{icon: icons.File, title: i18n.Tr("导入与导出配置"), desc: i18n.Trf("已修改 %d 项设置（导出不包含密钥）", p.nonDefaultCount), btns: btns(&p.impConfBt, &p.expConfBt)})
 
-	case 6: // Built-in GPU Image Viewer
-		p.viewerRegBt.Bounds = gfx.Rect{X: x + 16, Y: y + 48, W: 148, H: 32}
-		p.viewerUnregBt.Bounds = gfx.Rect{X: x + 174, Y: y + 48, W: 100, H: 32}
-		p.viewerOpenBt.Bounds = gfx.Rect{X: x + 284, Y: y + 48, W: 112, H: 32}
-		y += 102
-		vtogs := p.allViewerToggles()
-		for _, tg := range vtogs {
-			tg.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 15, W: 44, H: 22}
-			y += 56
+	case 6: // Image viewer
+		header(i18n.Tr("文件关联"))
+		assocRow := settingRow{icon: icons.Image, title: i18n.Tr("Windows 默认看图器"), desc: i18n.Tr("尚未关联；设为默认无需管理员权限"), dot: pal.Ink3, btns: btns(&p.viewerOpenBt, &p.viewerRegBt)}
+		if p.viewerAssocReg {
+			assocRow.desc = i18n.Trf("已关联 · 默认打开 %d/%d 种常见格式", p.viewerAssocOwned, p.viewerAssocTotal)
+			assocRow.dot = pal.Success
+			assocRow.btns = btns(&p.viewerOpenBt, &p.viewerUnregBt, &p.viewerRegBt)
 		}
-		vdds := []*widget.Dropdown{p.viewerZoomDD, p.viewerWheelDD, p.viewerCacheDD}
-		for _, dd := range vdds {
-			dd.Bounds = gfx.Rect{X: x + w - 180 - 16, Y: y + 11, W: 180, H: 32}
-			y += 58
-		}
-		p.scroller.SetBounds(float32(102+len(vtogs)*56+len(vdds)*58+24), r.H)
+		add(assocRow)
+		header(i18n.Tr("浏览"))
+		add(settingRow{icon: icons.Restore, title: i18n.Tr("多窗口模式"), desc: i18n.Tr("关闭时复用单个看图窗口"), tog: p.viewerMultiTog})
+		add(settingRow{icon: icons.GripDots, title: i18n.Tr("自由拖动画布"), desc: i18n.Tr("允许在任意缩放比例下平移图片"), tog: p.viewerFreePanTog})
+		add(settingRow{icon: icons.Filmstrip, title: i18n.Tr("显示底部缩略图条"), desc: i18n.Tr("浏览目录时显示快速导航胶片条"), tog: p.viewerFilmstripTog})
+		add(settingRow{icon: icons.Refresh, title: i18n.Tr("监视目录文件变更"), desc: i18n.Tr("图片增删改时自动同步当前列表"), tog: p.viewerWatchTog})
+		add(settingRow{icon: icons.Palette, title: i18n.Tr("ICC 色彩管理"), desc: i18n.Tr("按图片内嵌色彩配置文件还原显示"), tog: p.viewerICCTog})
+		header(i18n.Tr("缩放与性能"))
+		add(settingRow{icon: icons.ZoomIn, title: i18n.Tr("默认缩放模式"), desc: i18n.Tr("打开图片时的初始缩放方式"), dd: p.viewerZoomDD})
+		add(settingRow{icon: icons.Mouse, title: i18n.Tr("鼠标滚轮行为"), seg: p.viewerWheelSeg})
+		add(settingRow{icon: icons.Database, title: i18n.Tr("预加载内存上限"), desc: i18n.Tr("预读相邻图片可占用的内存"), dd: p.viewerCacheDD})
 	}
+	return rows
 }
 
 func (p *settingsPage) handleOverlay(ev host.Event, th *theme.Theme) bool {
@@ -1308,10 +1310,15 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 	dirty := false
 
 	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
+		blurred := false
 		for _, ed := range p.allEditors() {
-			if !ed.Bounds().Contains(ev.X, ev.Y) {
+			if ed.Focused() && !ed.Bounds().Contains(ev.X, ev.Y) {
 				ed.Focus(p.ws.win, false, th.ReducedMotion)
+				blurred = true
 			}
+		}
+		if blurred {
+			p.flush() // leaving a field saves it without waiting for the typing pause
 		}
 	}
 
@@ -1326,543 +1333,72 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		dirty = true
 	}
 
-	for _, bt := range []*widget.Button{&p.saveBt, &p.resetBt, &p.applyKeyBt, &p.testBt, &p.hwTestBt, &p.expConfBt, &p.impConfBt, &p.viewerRegBt, &p.viewerUnregBt, &p.viewerOpenBt, &p.launcherOpenBt, &p.idxInstallBt, &p.idxUninstallBt, &p.idxRefreshBt, &p.shortcutRegBt} {
-		if c, d := bt.HandleEvent(p.ws.win, ev, th); c {
-			return true, true
-		} else if d {
-			dirty = true
-		}
+	if c, d := handleSettingRows(p.rows, p.ws.win, ev, th); c {
+		return true, true
+	} else if d {
+		dirty = true
 	}
 
-	for _, dd := range p.allDropdowns() {
-		if c, d := dd.HandleEvent(p.ws.win, ev, th); c {
-			return true, true
-		} else if d {
-			dirty = true
-		}
+	var ptrKind uint8
+	switch ev.Kind {
+	case host.EventMouseMove:
+		ptrKind = 1
+	case host.EventMouseLeave:
+		ptrKind = 2
+	case host.EventMouseDown:
+		ptrKind = 3
+	case host.EventMouseUp:
+		ptrKind = 4
 	}
-
-	allTogs := append([]*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.trayLiveTog, p.launcherTog, p.launcherIdxTog, p.fsHiddenTog, p.fsSystemTog, p.fsPinyinTog}, p.allSuiteToggles()...)
-	allTogs = append(allTogs, p.allViewerToggles()...)
-	for _, tog := range allTogs {
-		if c, d := tog.HandleEvent(p.ws.win, ev, th); c {
-			return true, true
-		} else if d {
-			dirty = true
-		}
-	}
-
-	for _, hk := range p.hotkeys {
-		if c, d := hk.box.HandleEvent(p.ws.win, ev, th); c {
-			return true, true
-		} else if d {
-			dirty = true
-		}
-	}
-
-	for _, ed := range p.allEditors() {
-		if c, d := ed.HandleEvent(p.ws.win, ev, th); c {
-			return true, true
-		} else if d {
-			dirty = true
-		}
-	}
-
-	{
-		var ptrKind uint8
-		switch ev.Kind {
-		case host.EventMouseMove:
-			ptrKind = 1
-		case host.EventMouseLeave:
-			ptrKind = 2
-		case host.EventMouseDown:
-			ptrKind = 3
-		case host.EventMouseUp:
-			ptrKind = 4
-		}
-		if ptrKind != 0 {
-			cBar, dBar := p.scroller.HandlePointer(ptrKind, ev.Button == host.ButtonLeft, ev.X, ev.Y, p.contentRect, now, th.ReducedMotion, func(capOn bool) {
-				if p.ws.win != nil {
-					if capOn {
-						p.ws.win.SetCapture()
-					} else {
-						p.ws.win.ReleaseCapture()
-					}
+	if ptrKind != 0 {
+		cBar, dBar := p.scroller.HandlePointer(ptrKind, ev.Button == host.ButtonLeft, ev.X, ev.Y, p.contentRect, now, th.ReducedMotion, func(capOn bool) {
+			if p.ws.win != nil {
+				if capOn {
+					p.ws.win.SetCapture()
+				} else {
+					p.ws.win.ReleaseCapture()
 				}
-			})
-			if dBar {
-				dirty = true
 			}
-			if cBar {
-				if p.ws.win != nil {
-					p.ws.win.SetCursor(host.CursorArrow)
-				}
-				return true, true
+		})
+		if dBar {
+			dirty = true
+		}
+		if cBar {
+			if p.ws.win != nil {
+				p.ws.win.SetCursor(host.CursorArrow)
 			}
+			return true, true
 		}
 	}
 	if ev.Kind == host.EventMouseWheel && !ev.Horizontal && p.contentRect.Contains(ev.X, ev.Y) {
 		p.scroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
 		dirty = true
 	}
-
 	return false, dirty
 }
 
 func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
-	pal := th.Palette
-	tr := i18n.Current()
 	keep := false
-
-	_, scrollAnim := p.scroller.Update(now)
-	_, slideAnim := p.tabSlide.Sample(now)
-	if scrollAnim || slideAnim {
+	if _, a := p.scroller.Update(now); a {
+		keep = true
+	}
+	if _, a := p.tabSlide.Sample(now); a {
 		keep = true
 	}
 	p.layoutControls()
 
-	// Horizontal sub-tabs strip (no double sidebar!)
 	if p.subTabs.Draw(c, th, now) {
 		keep = true
 	}
-
-	// Scrollable setting cards
 	c.PushClip(p.contentRect)
-	r := p.contentRect
-	x := r.X + 2
-	w := max(220, motion.ContentRect(r).W-2) // cards stop at the scrollbar gutter
-	y := r.Y + 6 - p.scroller.Offset() + p.tabSlide.Value()
-
-	drawSettingRow := func(rowY, rowH float32, title, desc string, rightReserve float32) {
-		cardR := gfx.Rect{X: x, Y: rowY, W: w, H: rowH}
-		c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
-		labelW := max(80, w-rightReserve-24)
-		if desc == "" {
-			c.DrawText(title, gfx.Rect{X: cardR.X + 16, Y: cardR.Y, W: labelW, H: rowH}, gfx.TextStyle{
-				Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
-			}, pal.Ink)
-		} else {
-			c.DrawText(title, gfx.Rect{X: cardR.X + 16, Y: cardR.Y + 9, W: labelW, H: 20}, gfx.TextStyle{
-				Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
-			}, pal.Ink)
-			c.DrawText(desc, gfx.Rect{X: cardR.X + 16, Y: cardR.Y + 29, W: labelW, H: 18}, gfx.TextStyle{
-				Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
-			}, pal.Ink2)
-		}
+	if drawSettingRows(c, th, p.rows, p.contentRect, now) {
+		keep = true
 	}
-
-	switch p.subTabs.Active {
-	case 0: // General
-		drawSettingRow(y, 54, tr.SettingsLanguage, "", 218)
-		if p.langDD.Draw(c, th, now) {
-			keep = true
-		}
-		y += 62
-		drawSettingRow(y, 54, tr.SettingsAutostart, "", 74)
-		if p.autoTog.Draw(c, th, now) {
-			keep = true
-		}
-		y += 58
-		drawSettingRow(y, 54, fmt.Sprintf(tr.SettingsSaveHistory, history.DefaultLimit), "", 74)
-		if p.histTog.Draw(c, th, now) {
-			keep = true
-		}
-		y += 58
-		clipLimit := p.currentConfig().Clipboard.Limit
-		if v, err := strconv.Atoi(strings.TrimSpace(p.clipLimitEd.Text())); err == nil && v >= 10 && v <= 1000000 {
-			clipLimit = v
-		}
-		if clipLimit <= 0 {
-			clipLimit = cliphist.DefaultLimit
-		}
-		drawSettingRow(y, 54, fmt.Sprintf(tr.SettingsSaveClipboard, clipLimit), "", 74)
-		if p.clipTog.Draw(c, th, now) {
-			keep = true
-		}
-		y += 58
-		drawSettingRow(y, 54, tr.SettingsClipboardLimit, tr.SettingsClipboardLimitDesc, 156)
-		if p.clipLimitEd.Draw(c, th, now) {
-			keep = true
-		}
-		y += 58
-		drawSettingRow(y, 54, tr.SettingsTrayLivePreview, tr.SettingsTrayLivePreviewDesc, 74)
-		if p.trayLiveTog.Draw(c, th, now) {
-			keep = true
-		}
-		y += 66
-		c.DrawText(i18n.Tr("快捷启动与文件搜索"), gfx.Rect{X: x + 2, Y: y, W: w, H: 20}, gfx.TextStyle{
-			Family: th.FontSans, Size: 12, Weight: 500, VAlign: gfx.VAlignCenter,
-		}, pal.Ink2)
-		y += 26
-		drawSettingRow(y, 54, i18n.Tr("启用快捷启动器"), "", 74)
-		if p.launcherTog.Draw(c, th, now) {
-			keep = true
-		}
-		y += 58
-		drawSettingRow(y, 54, i18n.Tr("启用全盘文件搜索"), i18n.Tr("未开启服务时，仅搜索桌面、文档、下载等常用目录"), 74)
-		if p.launcherIdxTog.Draw(c, th, now) {
-			keep = true
-		}
-		y += 58
-		drawSettingRow(y, 54, i18n.Tr("不显示隐藏文件"), i18n.Tr("同时略过隐藏文件夹中的全部内容"), 74)
-		if p.fsHiddenTog.Draw(c, th, now) {
-			keep = true
-		}
-		y += 58
-		drawSettingRow(y, 54, i18n.Tr("不显示系统文件"), i18n.Tr("同时略过系统文件夹中的全部内容"), 74)
-		if p.fsSystemTog.Draw(c, th, now) {
-			keep = true
-		}
-		y += 58
-		drawSettingRow(y, 54, i18n.Tr("拼音匹配文件名"), i18n.Tr("输入全拼或首字母即可找到中文文件名，如 wjj 找到「文件夹」"), 74)
-		if p.fsPinyinTog.Draw(c, th, now) {
-			keep = true
-		}
-		y += 58
-		drawSettingRow(y, 54, i18n.Tr("排除的文件夹"), i18n.Tr("这些文件夹及其内容不出现在搜索结果中，用分号分隔"), 330)
-		if p.fsExcludeEd.Draw(c, th, now) {
-			keep = true
-		}
-		y += 58
-		// Index service live status & management card
-		idxCard := gfx.Rect{X: x, Y: y, W: w, H: 92}
-		c.DrawFluentSurface(idxCard, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
-		idxDesc := i18n.Tr("常用目录模式 · 正在扫描…")
-		dotCol := pal.Ink3
-		if p.idxSummaryLoaded {
-			if p.idxSummary.ServiceOnline {
-				dotCol = pal.Success
-				idxDesc = i18n.Trf("全盘搜索已就绪 · 已收录 %s 个文件", formatIntWithCommas(p.idxSummary.TotalEntries))
-			} else if !p.idxSummary.Scanning {
-				idxDesc = i18n.Trf("常用目录模式 · 已收录 %s 个文件（安装服务后可秒搜全盘）", formatIntWithCommas(p.idxSummary.TotalEntries))
-			}
-		}
-		c.FillCircle(idxCard.X+20, idxCard.Y+24, 4, dotCol)
-		c.DrawText(idxDesc, gfx.Rect{X: idxCard.X + 32, Y: idxCard.Y + 12, W: idxCard.W - 48, H: 24}, gfx.TextStyle{
-			Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
-		}, pal.Ink)
-		if p.launcherOpenBt.Draw(c, th, now) {
-			keep = true
-		}
-		if p.idxInstallBt.Draw(c, th, now) {
-			keep = true
-		}
-		if p.idxUninstallBt.Draw(c, th, now) {
-			keep = true
-		}
-		if p.idxRefreshBt.Draw(c, th, now) {
-			keep = true
-		}
-		y += 100
-		scCount := len(p.currentConfig().Launcher.Shortcuts)
-		drawSettingRow(y, 54, i18n.Tr("快捷启动项"), i18n.Trf("已注册 %d 项", scCount), 178)
-		if p.shortcutRegBt.Draw(c, th, now) {
-			keep = true
-		}
-
-	case 1: // Appearance & Motion
-		drawSettingRow(y, 54, tr.SettingsTheme, "", 228)
-		if p.themeDD.Draw(c, th, now) {
-			keep = true
-		}
-		y += 60
-		drawSettingRow(y, 54, tr.SettingsBackdrop, "", 228)
-		if p.backdropDD.Draw(c, th, now) {
-			keep = true
-		}
-		y += 60
-		drawSettingRow(y, 54, tr.SettingsAccent, "", 228)
-		if p.accentDD.Draw(c, th, now) {
-			keep = true
-		}
-		y += 60
-		drawSettingRow(y, 54, tr.SettingsAnimations, "", 228)
-		if p.animDD.Draw(c, th, now) {
-			keep = true
-		}
-
-	case 2: // Hotkeys
-		warns, warnCount := p.computeHotkeyWarnings()
-		c.DrawText(tr.SettingsKeyHint, gfx.Rect{X: x + 2, Y: y - 2, W: w, H: 20}, gfx.TextStyle{
-			Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter,
-		}, pal.Ink2)
-		y += 24
-		if warnCount > 0 {
-			banR := gfx.Rect{X: x, Y: y, W: w, H: 36}
-			c.FillRoundedRect(banR, theme.RadiusCard, pal.Danger.WithAlpha(0.12))
-			c.StrokeRoundedRect(banR, theme.RadiusCard, pal.Danger.WithAlpha(0.45), 1)
-			icons.Draw(c, icons.Warning, gfx.Rect{X: banR.X + 12, Y: banR.Y + 10, W: 16, H: 16}, pal.Danger)
-			c.DrawText(i18n.Trf("检测到 %d 项快捷键冲突或被其他程序占用，请点击对应项更换", warnCount), gfx.Rect{X: banR.X + 34, Y: banR.Y, W: max(80, banR.W-46), H: banR.H},
-				gfx.TextStyle{Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true},
-				pal.Danger)
-			y += 44
-		}
-		for i, hk := range p.hotkeys {
-			wmsg := ""
-			if i < len(warns) {
-				wmsg = warns[i]
-			}
-			hk.box.Warning = wmsg
-			if wmsg == "" {
-				drawSettingRow(y, 50, hk.label, "", 248)
-			} else {
-				cardR := gfx.Rect{X: x, Y: y, W: w, H: 50}
-				c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Danger.WithAlpha(0.45), pal.Bevel, th.Dark)
-				labelW := max(80, w-248-24)
-				c.DrawText(hk.label, gfx.Rect{X: cardR.X + 16, Y: cardR.Y + 7, W: labelW, H: 19}, gfx.TextStyle{
-					Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
-				}, pal.Ink)
-				c.DrawText("⚠ "+wmsg, gfx.Rect{X: cardR.X + 16, Y: cardR.Y + 26, W: labelW, H: 17}, gfx.TextStyle{
-					Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
-				}, pal.Danger)
-			}
-			if hk.box.Draw(c, th, now) {
-				keep = true
-			}
-			y += 54
-		}
-
-	case 3: // Translate
-		drawSettingRow(y, 58, tr.SettingsTargetLang, tr.SettingsTargetNote, 218)
-		if p.targetDD.Draw(c, th, now) {
-			keep = true
-		}
-		y += 70
-
-		cardR := gfx.Rect{X: x, Y: y, W: w, H: 222}
-		c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
-		c.DrawText(tr.BaiduName, gfx.Rect{X: x + 16, Y: y + 10, W: 240, H: 26}, gfx.TextStyle{
-			Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
-		}, pal.Ink)
-		if p.applyKeyBt.Draw(c, th, now) {
-			keep = true
-		}
-		lblStyle := gfx.TextStyle{Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter}
-		c.DrawText(tr.BaiduAppID, gfx.Rect{X: x + 16, Y: y + 46, W: 90, H: 32}, lblStyle, pal.Ink2)
-		if p.baiduID.Draw(c, th, now) {
-			keep = true
-		}
-		c.DrawText(tr.BaiduKey, gfx.Rect{X: x + 16, Y: y + 88, W: 90, H: 32}, lblStyle, pal.Ink2)
-		if p.baiduKey.Draw(c, th, now) {
-			keep = true
-		}
-		c.DrawText(tr.SettingsProxy, gfx.Rect{X: x + 16, Y: y + 130, W: 90, H: 32}, lblStyle, pal.Ink2)
-		if p.proxyDD.Draw(c, th, now) {
-			keep = true
-		}
-		if p.proxyURL.Draw(c, th, now) {
-			keep = true
-		}
-		if p.testBt.Draw(c, th, now) {
-			keep = true
-		}
-		if p.testStatus != "" {
-			tc := pal.Success
-			if p.testErr {
-				tc = pal.Danger
-			} else if p.testing {
-				tc = pal.Ink2
-			}
-			c.DrawText(p.testStatus, gfx.Rect{X: p.testBt.Bounds.Right() + 12, Y: y + 174, W: max(40, cardR.Right()-(p.testBt.Bounds.Right()+24)), H: 32}, gfx.TextStyle{
-				Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Ellipsis: true,
-			}, tc)
-		}
-
-	case 4: // Capture / Pin / Recorder / FloatBall / GlobalMouse
-		rows := []struct {
-			title, desc string
-			tog         *widget.Toggle
-		}{
-			{i18n.Tr("自动识别窗口与控件"), i18n.Tr("截图时自动高亮鼠标指向的窗口或控件"), p.uiaTog},
-			{i18n.Tr("截图默认包含鼠标光标"), i18n.Tr("开启后在截图结果中保留鼠标指针"), p.incCurTog},
-			{i18n.Tr("标注限制在选区内"), i18n.Tr("关闭后点击选区外可自动扩展截图范围"), p.clampAnnTog},
-			{i18n.Tr("记住上次使用的标注工具"), i18n.Tr("下次截图时默认选中上次使用的标注工具"), p.remToolTog},
-			{i18n.Tr("禁用滚轮调整画笔粗细"), i18n.Tr("防止标注时误滚滑轮改变线宽或字号"), p.noWheelSzTog},
-			{i18n.Tr("启动时恢复未关闭的贴图"), i18n.Tr("自动重新打开上次退出时保留在屏幕上的贴图"), p.pinRestTog},
-			{i18n.Tr("取消置顶的贴图显示在任务栏"), i18n.Tr("便于通过任务栏或 Alt+Tab 切换贴图窗口"), p.pinTaskTog},
-			{i18n.Tr("超大贴图自动缩放适配屏幕"), i18n.Tr("图片超出当前屏幕 85% 时自动按比例缩小展示"), p.autoShrinkTog},
-			{i18n.Tr("长截图往回滚动时自动裁剪"), i18n.Tr("向上回滚时自动去除多余拼接部分"), p.lsTrimTog},
-			{i18n.Tr("显示桌面悬浮球"), i18n.Tr("停靠在屏幕边缘，可快速截图或拖入文件贴图"), p.fbTog},
-			{i18n.Tr("启用全局鼠标手势"), i18n.Tr("按住 Win 键拖拽鼠标即可快捷贴图、复制或识字"), p.gmTog},
-			{i18n.Tr("小键盘按键与主键盘通用"), i18n.Tr("数字小键盘 0-9 和 +/- 等效主键盘快捷键"), p.mixNumTog},
-			{i18n.Tr("全屏应用或游戏中暂停快捷键与手势"), i18n.Tr("防止全屏运行游戏或演示时误触"), p.gamePauseTog},
-			{i18n.Tr("使用 PrintScreen 键截图"), i18n.Tr("接管系统默认截图键"), p.prtscTog},
-			{i18n.Tr("添加到文件资源管理器右键菜单"), i18n.Tr("右键图片或文件即可安全贴到屏幕"), p.expMenuTog},
-		}
-		for _, rw := range rows {
-			drawSettingRow(y, 50, rw.title, rw.desc, 74)
-			if rw.tog.Draw(c, th, now) {
-				keep = true
-			}
-			y += 56
-		}
-		ddRows := []struct {
-			title, desc string
-			dd          *widget.Dropdown
-		}{
-			{i18n.Tr("默认保存图像格式"), i18n.Tr("用于快速保存与另存为默认格式"), p.saveFmtDD},
-			{i18n.Tr("长截图入口方向"), i18n.Tr("进入长截图时的默认滚动拼接模式"), p.lsEntryDD},
-			{i18n.Tr("贴图恢复顺序"), i18n.Tr("按 Ctrl+3 恢复已关闭贴图时的弹出顺序"), p.pinOrderDD},
-		}
-		for _, rw := range ddRows {
-			drawSettingRow(y, 52, rw.title, rw.desc, 206)
-			if rw.dd.Draw(c, th, now) {
-				keep = true
-			}
-			y += 58
-		}
-		drawSettingRow(y, 54, i18n.Tr("进程忽略名单"), i18n.Tr("逗号分隔进程名（不记录这些程序的剪贴板并忽略全局手势）"), 268)
-		if p.ignoreProcEd.Draw(c, th, now) {
-			keep = true
-		}
-		y += 60
-		if p.hwTestBt.Draw(c, th, now) {
-			keep = true
-		}
-		conflicts := p.shortcutConflicts
-		summary := p.hwTestMsg
-		if len(conflicts) > 0 {
-			cMsg := i18n.Trf("检测到 %d 项快捷键冲突", len(conflicts))
-			if summary != "" {
-				summary += " · " + cMsg
-			} else {
-				summary = cMsg
-			}
-		}
-		if summary != "" {
-			c.DrawText(summary, gfx.Rect{X: p.hwTestBt.Bounds.Right() + 12, Y: y + 10, W: max(80, w-200), H: 32},
-				gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
-		}
-
-	case 5: // Pluggable AI Providers & .sgconf Migration
-		drawSettingRow(y, 54, i18n.Tr("AI 识别与翻译服务"), i18n.Tr("用于表格、公式、文档识别、图片翻译及流式翻译"), 240)
-		if p.aiProvDD.Draw(c, th, now) {
-			keep = true
-		}
-		y += 62
-		lblStyle := gfx.TextStyle{Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter}
-		if p.aiProvDD.Selected == 0 {
-			cardR := gfx.Rect{X: x, Y: y, W: w, H: 146}
-			c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
-			c.DrawText("Base URL", gfx.Rect{X: x + 16, Y: y + 12, W: 90, H: 32}, lblStyle, pal.Ink2)
-			if p.aiBaseURL.Draw(c, th, now) {
-				keep = true
-			}
-			c.DrawText("Model", gfx.Rect{X: x + 16, Y: y + 54, W: 90, H: 32}, lblStyle, pal.Ink2)
-			if p.aiModel.Draw(c, th, now) {
-				keep = true
-			}
-			c.DrawText("API Key", gfx.Rect{X: x + 16, Y: y + 96, W: 90, H: 32}, lblStyle, pal.Ink2)
-			if p.aiKey.Draw(c, th, now) {
-				keep = true
-			}
-			y += 156
-		} else {
-			cardR := gfx.Rect{X: x, Y: y, W: w, H: 104}
-			c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
-			c.DrawText("App ID", gfx.Rect{X: x + 16, Y: y + 12, W: 90, H: 32}, lblStyle, pal.Ink2)
-			if p.aiAppID.Draw(c, th, now) {
-				keep = true
-			}
-			c.DrawText("App Secret", gfx.Rect{X: x + 16, Y: y + 54, W: 90, H: 32}, lblStyle, pal.Ink2)
-			if p.aiAppSecret.Draw(c, th, now) {
-				keep = true
-			}
-			y += 116
-		}
-		drawSettingRow(y, 56, "", "", 0)
-		if p.expConfBt.Draw(c, th, now) {
-			keep = true
-		}
-		if p.impConfBt.Draw(c, th, now) {
-			keep = true
-		}
-		nd := p.nonDefaultCount
-		c.DrawText(i18n.Trf("已修改 %d 项设置（导出不包含密钥）", nd), gfx.Rect{X: p.impConfBt.Bounds.Right() + 12, Y: y + 12, W: max(80, w-316), H: 32},
-			gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
-
-	case 6: // Built-in GPU Image Viewer
-		cardR := gfx.Rect{X: x, Y: y, W: w, H: 92}
-		c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
-		c.DrawText(i18n.Tr("Windows 默认看图器（免管理员权限）"), gfx.Rect{X: x + 16, Y: y + 10, W: max(120, w-32), H: 18},
-			gfx.TextStyle{Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink)
-		assocSub := i18n.Tr("尚未注册到系统默认应用")
-		if p.viewerAssocReg {
-			assocSub = i18n.Trf("已注册 · 当前默认接管 %d/%d 项常见格式", p.viewerAssocOwned, p.viewerAssocTotal)
-		}
-		c.DrawText(assocSub, gfx.Rect{X: x + 16, Y: y + 29, W: max(120, w-32), H: 16},
-			gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
-		if p.viewerRegBt.Draw(c, th, now) {
-			keep = true
-		}
-		if p.viewerUnregBt.Draw(c, th, now) {
-			keep = true
-		}
-		if p.viewerOpenBt.Draw(c, th, now) {
-			keep = true
-		}
-		y += 102
-
-		viewerToggleRows := []struct {
-			t   string
-			sub string
-			tg  *widget.Toggle
-		}{
-			{i18n.Tr("多窗口模式"), i18n.Tr("关闭时复用单个看图窗口"), p.viewerMultiTog},
-			{i18n.Tr("自由拖动画布"), i18n.Tr("允许在任意缩放比例下平移图片"), p.viewerFreePanTog},
-			{i18n.Tr("显示底部缩略图条"), i18n.Tr("浏览目录时显示快速导航胶片条"), p.viewerFilmstripTog},
-			{i18n.Tr("监视目录文件变更"), i18n.Tr("图片增删改时自动同步当前列表"), p.viewerWatchTog},
-			{i18n.Tr("ICC 色彩管理"), i18n.Tr("按图片内嵌色彩配置文件还原显示"), p.viewerICCTog},
-		}
-		for _, r := range viewerToggleRows {
-			drawSettingRow(y, 50, r.t, r.sub, 72)
-			if r.tg.Draw(c, th, now) {
-				keep = true
-			}
-			y += 56
-		}
-		viewerDDRows := []struct {
-			t  string
-			dd *widget.Dropdown
-		}{
-			{i18n.Tr("默认缩放模式"), p.viewerZoomDD},
-			{i18n.Tr("鼠标滚轮行为"), p.viewerWheelDD},
-			{i18n.Tr("预加载内存上限"), p.viewerCacheDD},
-		}
-		for _, r := range viewerDDRows {
-			drawSettingRow(y, 52, r.t, "", 208)
-			if r.dd.Draw(c, th, now) {
-				keep = true
-			}
-			y += 58
-		}
-	}
-
 	if thumb, ok := p.scroller.ThumbRect(p.contentRect); ok {
 		op, _ := p.scroller.BarState()
-		c.FillRoundedRect(thumb, thumb.W*0.5, pal.ScrollThumb.MulAlpha(op))
+		c.FillRoundedRect(thumb, thumb.W*0.5, th.Palette.ScrollThumb.MulAlpha(op))
 	}
 	c.PopClip()
-
-	// Bottom page action bar
-	c.Line(p.footerRect.X, p.footerRect.Y, p.footerRect.Right(), p.footerRect.Y, pal.Stroke, 1, false)
-	if p.statusText != "" {
-		sc := pal.Ink2
-		if p.statusErr {
-			sc = pal.Danger
-		} else if p.statusOK {
-			sc = pal.Success
-		}
-		c.DrawText(p.statusText, gfx.Rect{X: p.footerRect.X + 4, Y: p.footerRect.Y, W: max(40, p.resetBt.Bounds.X-p.footerRect.X-16), H: p.footerRect.H}, gfx.TextStyle{
-			Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
-		}, sc)
-	}
-	if p.resetBt.Draw(c, th, now) {
-		keep = true
-	}
-	if p.saveBt.Draw(c, th, now) {
-		keep = true
-	}
 	return keep
 }
 
@@ -1894,7 +1430,7 @@ func (p *settingsPage) computeHotkeyWarnings() ([]string, int) {
 			continue
 		}
 		firstIdx[key] = i
-		if i < len(p.liveOSWarn) && p.liveOSWarn[i] != "" {
+		if p.liveOSWarn[i] != "" {
 			warns[i] = p.liveOSWarn[i]
 			continue
 		}

@@ -383,9 +383,7 @@ func (ws *Workspace) SelectPage(p Page) {
 	th := theme.Current()
 	prev := ws.page
 	if prev == PageSettings && p != PageSettings {
-		ws.setP.revertPreviewIfUnsaved()
-		ws.setP.closeAllDropdowns()
-		ws.setP.stopAllHotkeyRec()
+		ws.setP.leave()
 	}
 	if prev == PageTrayWindows && p != PageTrayWindows && ws.trayP != nil {
 		ws.trayP.hideLivePreview()
@@ -635,9 +633,7 @@ func (ws *Workspace) hideMode(immediate bool) {
 	widget.DismissActiveMenu()
 	ws.tooltip.Dismiss()
 	if ws.page == PageSettings {
-		ws.setP.revertPreviewIfUnsaved()
-		ws.setP.closeAllDropdowns()
-		ws.setP.stopAllHotkeyRec()
+		ws.setP.leave()
 	}
 	if ws.trayP != nil {
 		ws.trayP.hideLivePreview()
@@ -793,6 +789,7 @@ func (ws *Workspace) Dispose() {
 	if ws.disposed {
 		return
 	}
+	ws.setP.flush() // save a settings change still waiting, while the other pages are alive
 	ws.disposed = true
 	if ws.unsubGPU != nil {
 		ws.unsubGPU()

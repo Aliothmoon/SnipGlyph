@@ -245,6 +245,35 @@ func TestWorkspaceUnifiedAllPagesGPU(t *testing.T) {
 	time.Sleep(350 * time.Millisecond)
 	Do(func() {
 		snapWindowIfRequested(t, ws.win, "workspace_settings_translate.png")
+	})
+	for tab, name := range map[int]string{4: "capture", 5: "ai", 6: "viewer"} {
+		Do(func() {
+			ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, tab, theme.Current())
+			ws.setP.subTabs.OnSelect(tab)
+		})
+		time.Sleep(350 * time.Millisecond)
+		Do(func() { snapWindowIfRequested(t, ws.win, "workspace_settings_"+name+".png") })
+	}
+	// A narrow window stacks controls that no longer fit beside their text.
+	Do(func() {
+		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 0, theme.Current())
+		ws.setP.subTabs.OnSelect(0)
+		ws.win.ResizeDIP(660, 720)
+	})
+	time.Sleep(350 * time.Millisecond)
+	Do(func() {
+		ws.setP.scroller.SetImmediate(900)
+		ws.invalidate()
+	})
+	time.Sleep(200 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_settings_narrow.png")
+		ws.win.ResizeDIP(workspaceDefaultW, workspaceDefaultH)
+		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 3, theme.Current())
+		ws.setP.subTabs.OnSelect(3)
+	})
+	time.Sleep(350 * time.Millisecond)
+	Do(func() {
 		// Collapse NavRail + switch to Light Mica live preview!
 		ws.toggleNavCollapse()
 		ApplyAppearance(config.Appearance{Theme: "light", Backdrop: "mica", Accent: "system", Animations: "auto"})
@@ -258,6 +287,88 @@ func TestWorkspaceUnifiedAllPagesGPU(t *testing.T) {
 
 	if savedCfg == nil || !savedAuto || savedCfg.Translate.Baidu.AppID != "test_id" {
 		t.Fatalf("unexpected saved settings: cfg=%+v auto=%v", savedCfg, savedAuto)
+	}
+}
+
+func TestSettingsAutosaveGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	saves := 0
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			CurrentConfig: func() config.Config { return cfg },
+			SaveSettings: func(c config.Config, _ bool) ([]string, error) {
+				saves++
+				cfg = c
+				return nil, nil
+			},
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageSettings)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	flip := func(tg *widget.Toggle) {
+		tg.SetChecked(!tg.Checked, theme.Current())
+		tg.OnChange(tg.Checked)
+	}
+
+	// 1. Quick repeated clicks settle into one save shortly after the last one.
+	var hist0 bool
+	Do(func() {
+		hist0 = cfg.History.Enabled
+		flip(ws.setP.histTog)
+		flip(ws.setP.histTog)
+		flip(ws.setP.histTog)
+	})
+	time.Sleep(3 * settingsSaveSoon)
+	var n int
+	var histNow bool
+	Do(func() { n, histNow = saves, cfg.History.Enabled })
+	if n != 1 || histNow == hist0 {
+		t.Fatalf("after three clicks: saves=%d history=%v, want 1 save with history=%v", n, histNow, !hist0)
+	}
+
+	// 2. A field that does not validate keeps its saved value and does not block the rest.
+	var limit0 int
+	var clip0 bool
+	Do(func() {
+		limit0, clip0 = cfg.Clipboard.Limit, cfg.Clipboard.Enabled
+		ws.setP.clipLimitEd.SetText("5")
+		flip(ws.setP.clipTog)
+	})
+	time.Sleep(3 * settingsSaveSoon)
+	var limitNow int
+	var clipNow, statusErr bool
+	var status string
+	Do(func() {
+		limitNow, clipNow = cfg.Clipboard.Limit, cfg.Clipboard.Enabled
+		status, statusErr = ws.setP.statusText, ws.setP.statusErr
+	})
+	if limitNow != limit0 || clipNow == clip0 {
+		t.Fatalf("invalid limit: limit=%d clip=%v, want limit=%d clip=%v", limitNow, clipNow, limit0, !clip0)
+	}
+	if !statusErr || status != i18n.Current().SettingsClipboardLimitErr {
+		t.Fatalf("status = %q (err=%v), want the clipboard limit error", status, statusErr)
+	}
+
+	// 3. Leaving the page saves an edit still waiting for the typing pause.
+	Do(func() {
+		ws.setP.clipLimitEd.SetText("500")
+		ws.setP.scheduleSave(settingsSaveTyped)
+		ws.SelectPage(PageClipboard)
+		limitNow = cfg.Clipboard.Limit
+	})
+	if limitNow != 500 {
+		t.Fatalf("limit after leaving = %d, want 500", limitNow)
 	}
 }
 

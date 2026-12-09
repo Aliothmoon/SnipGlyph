@@ -1,0 +1,342 @@
+//go:build windows
+
+package ui
+
+import (
+	"math"
+	"time"
+
+	"SnipGlyph/internal/fluent/icons"
+	"SnipGlyph/internal/fluent/text"
+	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/host"
+)
+
+// settingRow is one line of a settings tab: a section header, a plain note, or a card
+// with an icon, a title, an optional description and its controls on the right. A tab is
+// a list of rows, so layout, drawing and hit-testing all read the same geometry.
+type settingRow struct {
+	header string // section header; may carry trailing link buttons in btns
+	plain  string // a muted note line without a card
+
+	icon  icons.ID
+	title string
+	desc  string
+	warn  bool      // the row reports a problem: red outline, icon and description
+	dot   gfx.Color // optional status dot before the description
+
+	// Controls, laid out left to right: one of ed/dd/seg/hk, then btns, then tog.
+	ed    *text.Editor
+	dd    *widget.Dropdown
+	seg   *widget.SegmentedControl
+	hk    *widget.HotkeyBox
+	btns  []*widget.Button
+	tog   *widget.Toggle
+	ctrlW float32 // width of ed/dd/hk; 0 picks a default
+
+	// Filled by placeSettingRows.
+	rect    gfx.Rect
+	textH   float32 // height of the title and description block
+	descH   float32
+	textW   float32
+	stacked bool // the controls sit on their own line under the text
+}
+
+const (
+	setPadX      = theme.Gap4
+	setIconSize  = float32(18)
+	setTextX     = setPadX + setIconSize + theme.Gap4
+	setTitleH    = float32(20)
+	setDescLineH = float32(16)
+	setCtrlH     = float32(32)
+	setMinTextW  = float32(150)
+)
+
+func setTitleStyle(th *theme.Theme) gfx.TextStyle {
+	return gfx.TextStyle{Family: th.FontSans, Size: 13, VAlign: gfx.VAlignCenter, Ellipsis: true}
+}
+
+func setDescStyle(th *theme.Theme) gfx.TextStyle {
+	return gfx.TextStyle{Family: th.FontSans, Size: 11.5, Wrap: true, Ellipsis: true, LineSpacing: setDescLineH}
+}
+
+func ceilf(v float32) float32 { return float32(math.Ceil(float64(v))) }
+
+// controlWidths returns the width of every control of r in left-to-right order.
+func (r *settingRow) controlWidths(dev *gfx.Device, th *theme.Theme) []float32 {
+	var ws []float32
+	switch {
+	case r.ed != nil:
+		w := r.ctrlW
+		if w <= 0 {
+			w = 240
+		}
+		ws = append(ws, w)
+	case r.dd != nil:
+		w := r.ctrlW
+		if w <= 0 {
+			st := gfx.TextStyle{Family: th.FontSans, Size: theme.BaseFontSize}
+			for _, it := range r.dd.Items {
+				iw, _ := dev.MeasureText(it, st, 400, 24)
+				w = max(w, iw)
+			}
+			w = min(260, max(140, ceilf(w)+48))
+		}
+		ws = append(ws, w)
+	case r.seg != nil:
+		st := gfx.TextStyle{Family: th.FontSans, Size: 12, Weight: theme.LabelWeight}
+		var lw float32
+		for _, it := range r.seg.Items {
+			iw, _ := dev.MeasureText(it, st, 300, 24)
+			lw = max(lw, iw)
+		}
+		ws = append(ws, max(150, float32(len(r.seg.Items))*(ceilf(lw)+28)+6))
+	case r.hk != nil:
+		w := r.ctrlW
+		if w <= 0 {
+			w = 224
+		}
+		ws = append(ws, w)
+	}
+	for _, b := range r.btns {
+		ws = append(ws, uiBtnWidth(b))
+	}
+	if r.tog != nil {
+		ws = append(ws, 44)
+	}
+	return ws
+}
+
+// placeSettingRows lays rows out top to bottom from y in a column of width w and sets the
+// bounds of every control. It returns the height the rows take.
+func placeSettingRows(rows []settingRow, x, y, w float32, dev *gfx.Device, th *theme.Theme) float32 {
+	top := y
+	for i := range rows {
+		r := &rows[i]
+		switch {
+		case r.header != "":
+			if i > 0 {
+				y += 18
+			}
+			r.rect = gfx.Rect{X: x, Y: y, W: w, H: 26}
+			bx := x + w - 4
+			for j := len(r.btns) - 1; j >= 0; j-- {
+				bw := uiBtnWidth(r.btns[j])
+				r.btns[j].Bounds = gfx.Rect{X: bx - bw, Y: y, W: bw, H: 26}
+				bx -= bw + theme.Gap2
+			}
+			y += 26 + 6
+			continue
+		case r.plain != "":
+			_, h := dev.MeasureText(r.plain, gfx.TextStyle{Family: th.FontSans, Size: 12, Wrap: true}, w-4, 200)
+			r.rect = gfx.Rect{X: x, Y: y, W: w, H: ceilf(h) + 4}
+			y += r.rect.H + 6
+			continue
+		}
+
+		widths := r.controlWidths(dev, th)
+		var ctrlW float32
+		for k, cw := range widths {
+			if k > 0 {
+				ctrlW += theme.Gap2
+			}
+			ctrlW += cw
+		}
+		full := w - setTextX - setPadX
+		r.textW = full
+		if ctrlW > 0 {
+			r.textW = full - ctrlW - theme.Gap6
+		}
+		r.stacked = r.textW < setMinTextW
+		if r.stacked {
+			r.textW = full
+		}
+
+		r.descH = 0
+		if r.desc != "" {
+			dw := r.textW
+			if r.dot.A > 0 {
+				dw -= 12
+			}
+			_, h := dev.MeasureText(r.desc, setDescStyle(th), max(40, dw), 400)
+			r.descH = min(ceilf(h), setDescLineH*2) // at most two lines
+		}
+		r.textH = setTitleH + r.descH
+		h := max(56, r.textH+28)
+		if r.stacked && ctrlW > 0 {
+			h = r.textH + 24 + theme.Gap3 + setCtrlH
+		}
+		r.rect = gfx.Rect{X: x, Y: y, W: w, H: h}
+
+		// Controls: right-aligned on the card's centre line, or left-aligned under the text.
+		cx := x + w - setPadX - ctrlW
+		cy := y + (h-setCtrlH)*0.5
+		if r.stacked {
+			cx = x + setTextX
+			cy = y + 12 + r.textH + theme.Gap3
+		}
+		k := 0
+		next := func() (float32, float32) {
+			cw := widths[k]
+			px := cx
+			cx += cw + theme.Gap2
+			k++
+			return px, cw
+		}
+		switch {
+		case r.ed != nil:
+			px, cw := next()
+			r.ed.SetBounds(gfx.Rect{X: px, Y: cy, W: cw, H: setCtrlH})
+		case r.dd != nil:
+			px, cw := next()
+			r.dd.Bounds = gfx.Rect{X: px, Y: cy, W: cw, H: setCtrlH}
+		case r.seg != nil:
+			px, cw := next()
+			r.seg.Bounds = gfx.Rect{X: px, Y: cy, W: cw, H: setCtrlH}
+		case r.hk != nil:
+			px, cw := next()
+			r.hk.Bounds = gfx.Rect{X: px, Y: cy, W: cw, H: setCtrlH}
+		}
+		for _, b := range r.btns {
+			px, cw := next()
+			b.Bounds = gfx.Rect{X: px, Y: cy, W: cw, H: setCtrlH}
+		}
+		if r.tog != nil {
+			px, _ := next()
+			r.tog.Bounds = gfx.Rect{X: px, Y: cy + (setCtrlH-22)*0.5, W: 44, H: 22}
+		}
+		y += h + theme.Gap1
+	}
+	return y - top
+}
+
+// drawSettingRows paints rows placed by placeSettingRows; rows outside clip are skipped.
+func drawSettingRows(c *gfx.Canvas, th *theme.Theme, rows []settingRow, clip gfx.Rect, now time.Time) bool {
+	pal := th.Palette
+	keep := false
+	draw := func(d interface {
+		Draw(*gfx.Canvas, *theme.Theme, time.Time) bool
+	}) {
+		if d.Draw(c, th, now) {
+			keep = true
+		}
+	}
+	for i := range rows {
+		r := &rows[i]
+		if r.rect.Bottom() < clip.Y || r.rect.Y > clip.Bottom() {
+			continue
+		}
+		switch {
+		case r.header != "":
+			c.DrawText(r.header, gfx.Rect{X: r.rect.X + 2, Y: r.rect.Y, W: r.rect.W - 4, H: r.rect.H}, gfx.TextStyle{
+				Family: th.FontSans, Size: 13.5, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter, Ellipsis: true,
+			}, pal.Ink)
+			for _, b := range r.btns {
+				draw(b)
+			}
+			continue
+		case r.plain != "":
+			c.DrawText(r.plain, r.rect.Inset(2, 2), gfx.TextStyle{Family: th.FontSans, Size: 12, Wrap: true}, pal.Ink2)
+			continue
+		}
+
+		stroke := pal.Stroke
+		if r.warn {
+			stroke = pal.Danger.WithAlpha(0.5)
+		}
+		c.DrawFluentSurface(r.rect, theme.RadiusCard, pal.Layer, stroke, pal.Bevel, th.Dark)
+
+		// Icon and text centre on the text block: the whole card, or its top part when the
+		// controls are stacked underneath.
+		blockH := r.rect.H
+		if r.stacked && r.hasControls() {
+			blockH = r.textH + 24
+		}
+		if r.icon != icons.None {
+			col := pal.Ink
+			if r.warn {
+				col = pal.Danger
+			}
+			icons.Draw(c, r.icon, gfx.Rect{X: r.rect.X + setPadX, Y: r.rect.Y + (blockH-setIconSize)*0.5, W: setIconSize, H: setIconSize}, col)
+		}
+		tx := r.rect.X + setTextX
+		ty := r.rect.Y + (blockH-r.textH)*0.5
+		c.DrawText(r.title, gfx.Rect{X: tx, Y: ty, W: max(1, r.textW), H: setTitleH}, setTitleStyle(th), pal.Ink)
+		if r.desc != "" {
+			dx := tx
+			if r.dot.A > 0 {
+				c.FillCircle(tx+3.5, ty+setTitleH+setDescLineH*0.5, 3.5, r.dot)
+				dx += 12
+			}
+			col := pal.Ink2
+			if r.warn {
+				col = pal.Danger
+			}
+			c.DrawText(r.desc, gfx.Rect{X: dx, Y: ty + setTitleH, W: max(1, tx+r.textW-dx), H: r.descH}, setDescStyle(th), col)
+		}
+
+		switch {
+		case r.ed != nil:
+			draw(r.ed)
+		case r.dd != nil:
+			draw(r.dd)
+		case r.seg != nil:
+			draw(r.seg)
+		case r.hk != nil:
+			draw(r.hk)
+		}
+		for _, b := range r.btns {
+			draw(b)
+		}
+		if r.tog != nil {
+			draw(r.tog)
+		}
+	}
+	return keep
+}
+
+func (r *settingRow) hasControls() bool {
+	return r.ed != nil || r.dd != nil || r.seg != nil || r.hk != nil || len(r.btns) > 0 || r.tog != nil
+}
+
+// handleSettingRows routes ev to the controls of rows, stopping at the first consumer.
+func handleSettingRows(rows []settingRow, win *host.Window, ev host.Event, th *theme.Theme) (consumed, dirty bool) {
+	type handler interface {
+		HandleEvent(*host.Window, host.Event, *theme.Theme) (bool, bool)
+	}
+	try := func(h handler) bool {
+		c, d := h.HandleEvent(win, ev, th)
+		if d {
+			dirty = true
+		}
+		return c
+	}
+	for i := range rows {
+		r := &rows[i]
+		for _, b := range r.btns {
+			if try(b) {
+				return true, true
+			}
+		}
+		var ctl handler
+		switch {
+		case r.ed != nil:
+			ctl = r.ed
+		case r.dd != nil:
+			ctl = r.dd
+		case r.seg != nil:
+			ctl = r.seg
+		case r.hk != nil:
+			ctl = r.hk
+		}
+		if ctl != nil && try(ctl) {
+			return true, true
+		}
+		if r.tog != nil && try(r.tog) {
+			return true, true
+		}
+	}
+	return false, dirty
+}

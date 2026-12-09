@@ -126,6 +126,13 @@ const (
 	Filmstrip
 	BBox
 	Compress
+
+	// Settings row icons
+	Power
+	Database
+	Mouse
+	Key
+	Monitor
 )
 
 // Draw paints icon id centered inside dst with color col at standard 1.38 DIP stroke.
@@ -718,6 +725,39 @@ func DrawWeighted(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color, strokeScale
 		line(8.0, 14.2, 8.0, 10.2)
 		line(5.8, 12.2, 8.0, 10.2)
 		line(10.2, 12.2, 8.0, 10.2)
+	case Power:
+		// An open ring with a stroke through the gap at the top.
+		arc := make([][2]float32, 0, 16)
+		for i := 0; i <= 15; i++ {
+			a := (-55.0 + 290.0*float64(i)/15.0) * math.Pi / 180
+			arc = append(arc, [2]float32{8.0 + 5.2*float32(math.Cos(a)), 8.6 + 5.2*float32(math.Sin(a))})
+		}
+		drawPolyline(c, ox, oy, scale, sw, col, false, arc, false)
+		line(8.0, 2.0, 8.0, 7.6)
+	case Database:
+		ellipse(8.0, 4.2, 4.8, 1.8, false)
+		line(3.2, 4.2, 3.2, 11.8)
+		line(12.8, 4.2, 12.8, 11.8)
+		for _, cy := range []float32{8.0, 11.8} {
+			half := make([][2]float32, 0, 10)
+			for i := 0; i <= 9; i++ {
+				a := math.Pi * float64(i) / 9
+				half = append(half, [2]float32{8.0 + 4.8*float32(math.Cos(a)), cy + 1.8*float32(math.Sin(a))})
+			}
+			drawPolyline(c, ox, oy, scale, sw, col, false, half, false)
+		}
+	case Mouse:
+		rrect(4.4, 2.2, 7.2, 11.6, 3.6, false)
+		line(8.0, 2.4, 8.0, 6.2)
+	case Key:
+		circle(5.4, 10.6, 2.8, false)
+		line(7.4, 8.6, 13.0, 3.0)
+		line(11.2, 4.8, 12.8, 6.4)
+		line(9.4, 6.6, 10.8, 8.0)
+	case Monitor:
+		rrect(2.0, 2.8, 12.0, 8.4, 1.4, false)
+		line(8.0, 11.2, 8.0, 13.4)
+		line(5.2, 13.4, 10.8, 13.4)
 	}
 }
 
