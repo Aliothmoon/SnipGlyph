@@ -86,8 +86,11 @@ func (a *App) buildEngines() []string {
 			Provider: ai.ProviderOpenAI,
 			BaseURL:  ac.BaseURL,
 			APIKey:   string(ac.APIKey),
-			Model:    model,
-			Proxy:    t.Baidu.Proxy,
+			Model:          model,
+			Proxy:          t.Baidu.Proxy,
+			Vision:         ac.Vision,
+			Reasoning:      ac.Reasoning,
+			MaxConcurrency: ac.MaxConcurrency,
 		})
 		a.engines = append(a.engines, &aiTranslateEngine{
 			name:   "AI (" + model + ")",

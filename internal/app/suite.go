@@ -1189,10 +1189,13 @@ func (a *App) buildAIClient() *ai.Client {
 		Provider:  prov,
 		BaseURL:   ac.BaseURL,
 		APIKey:    string(ac.APIKey),
-		Model:     ac.Model,
-		AppID:     ac.AppID,
-		AppSecret: string(ac.AppSecret),
-		Proxy:     a.cfg.Translate.Baidu.Proxy,
+		Model:          ac.Model,
+		AppID:          ac.AppID,
+		AppSecret:      string(ac.AppSecret),
+		Proxy:          a.cfg.Translate.Baidu.Proxy,
+		Vision:         ac.Vision,
+		Reasoning:      ac.Reasoning,
+		MaxConcurrency: ac.MaxConcurrency,
 	})
 }
 

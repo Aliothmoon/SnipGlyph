@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/autostart"
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/history"
@@ -126,6 +127,22 @@ func (a *App) ensureWorkspace() error {
 		OnTestHWAccel:     recorder.TestHardwareAccel,
 		MCPCallCount:      func() int64 { return a.mcpCalls.Load() },
 		TestCloudProfile:  testCloudProfile,
+		FetchAIModels: func(ctx context.Context, baseURL, apiKey, proxy string) ([]string, error) {
+			cli := ai.NewClient(ai.Config{Provider: ai.ProviderOpenAI, BaseURL: baseURL, APIKey: apiKey, Proxy: proxy, TimeoutSec: 15})
+			return cli.FetchModels(ctx)
+		},
+		TriggerHotkeyAction: func(rowIdx int) {
+			if rowIdx >= 0 && rowIdx < len(allActions) {
+				act := allActions[rowIdx]
+				if a.workspace != nil {
+					switch act {
+					case ScreenshotOCR, SilentOCR, ScreenshotTranslate, InteractiveCapture, CustomCapture, CaptureAndCopy:
+						a.workspace.HideImmediate()
+					}
+				}
+				a.trigger(act)
+			}
+		},
 		OnPrtScTakeover:   hook.SetPrtScTakeover,
 		OnExplorerMenu:    func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },
 		OnOpenViewer:      a.openViewerMemory,

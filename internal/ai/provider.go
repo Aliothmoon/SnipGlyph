@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -42,9 +43,12 @@ type Config struct {
 	Model      string       `json:"model"`      // Default: gpt-4o-mini (or qwen2.5-vl / llama3.2-vision on Ollama)
 	AppID      string       `json:"app_id"`     // Baidu / Youdao AppID
 	AppSecret  string       `json:"app_secret"` // Baidu / Youdao Secret Key
-	Proxy      string       `json:"proxy,omitempty"`
-	HTTP       *http.Client `json:"-"`
-	TimeoutSec int          `json:"timeout_sec"`
+	Proxy          string       `json:"proxy,omitempty"`
+	HTTP           *http.Client `json:"-"`
+	TimeoutSec     int          `json:"timeout_sec"`
+	Vision         bool         `json:"vision,omitempty"`
+	Reasoning      bool         `json:"reasoning,omitempty"`
+	MaxConcurrency int          `json:"max_concurrency,omitempty"`
 }
 
 // DefaultConfig returns sensible defaults ready for OpenAI-compatible or local Ollama endpoints.
@@ -282,6 +286,7 @@ var (
 type Client struct {
 	cfg  Config
 	http *http.Client
+	sem  chan struct{}
 }
 
 // NewClient constructs a pluggable AI/translation Client.
@@ -289,12 +294,20 @@ func NewClient(cfg Config) *Client {
 	if cfg.TimeoutSec <= 0 {
 		cfg.TimeoutSec = 45
 	}
+	cfg.BaseURL = NormalizeOpenAIBaseURL(cfg.BaseURL)
 	if cfg.BaseURL == "" && cfg.Provider == ProviderOpenAI {
 		cfg.BaseURL = "https://api.openai.com/v1"
 	}
 	if cfg.Model == "" && cfg.Provider == ProviderOpenAI {
 		cfg.Model = "gpt-4o-mini"
 	}
+	maxConc := cfg.MaxConcurrency
+	if maxConc <= 0 {
+		maxConc = 4
+	} else if maxConc > 16 {
+		maxConc = 16
+	}
+	cfg.MaxConcurrency = maxConc
 	hc := cfg.HTTP
 	if hc == nil {
 		if c, err := netx.Client(cfg.Proxy); err == nil && c != nil {
@@ -308,6 +321,7 @@ func NewClient(cfg Config) *Client {
 	return &Client{
 		cfg:  cfg,
 		http: hc,
+		sem:  make(chan struct{}, maxConc),
 	}
 }
 
@@ -498,10 +512,14 @@ func (c *Client) RecognizeDocument(ctx context.Context, img *image.NRGBA) (Docum
 // ---------- OpenAI-Compatible Multimodal Chat Completions ----------
 
 func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.NRGBA) (string, error) {
-	base := strings.TrimRight(c.cfg.BaseURL, "/")
+	base := NormalizeOpenAIBaseURL(c.cfg.BaseURL)
 	if base == "" {
 		return "", ErrUnconfigured
 	}
+	if err := c.acquireSlot(ctx); err != nil {
+		return "", err
+	}
+	defer c.releaseSlot()
 	// Allow keyless local/LAN endpoints (Ollama, LM Studio, vLLM, llama.cpp); require APIKey for remote endpoints.
 	if !IsLocalEndpoint(base) && strings.TrimSpace(c.cfg.APIKey) == "" {
 		return "", ErrUnconfigured
@@ -568,17 +586,25 @@ func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.N
 	if len(parsed.Choices) == 0 {
 		return "", errors.New("ai: empty choices in completion response")
 	}
-	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
+	out := strings.TrimSpace(parsed.Choices[0].Message.Content)
+	if c.cfg.Reasoning {
+		out = StripReasoningThink(out)
+	}
+	return out, nil
 }
 
 // chatCompletionStream requests SSE tokens from an OpenAI-compatible /chat/completions endpoint,
 // calling partial with accumulated text on each delta, and falls back gracefully if the server
 // replies with a non-streaming JSON body.
 func (c *Client) chatCompletionStream(ctx context.Context, prompt string, partial func(string)) (string, error) {
-	base := strings.TrimRight(c.cfg.BaseURL, "/")
+	base := NormalizeOpenAIBaseURL(c.cfg.BaseURL)
 	if base == "" {
 		return "", ErrUnconfigured
 	}
+	if err := c.acquireSlot(ctx); err != nil {
+		return "", err
+	}
+	defer c.releaseSlot()
 	if !IsLocalEndpoint(base) && strings.TrimSpace(c.cfg.APIKey) == "" {
 		return "", ErrUnconfigured
 	}
@@ -906,4 +932,109 @@ func normalizeTableRows(res *TableResult) {
 			res.Rows[i] = append(res.Rows[i], "")
 		}
 	}
+}
+
+// NormalizeOpenAIBaseURL trims trailing slashes and strips redundant /chat/completions,
+// /completions, or /models suffixes so pasted endpoint URLs work seamlessly.
+func NormalizeOpenAIBaseURL(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	for _, suf := range []string{"/chat/completions", "/completions", "/models"} {
+		if strings.HasSuffix(lower, suf) {
+			s = strings.TrimRight(s[:len(s)-len(suf)], "/")
+			break
+		}
+	}
+	return s
+}
+
+// StripReasoningThink removes <think>...</think> reasoning blocks emitted by reasoning models.
+func StripReasoningThink(s string) string {
+	for {
+		lo := strings.ToLower(s)
+		i := strings.Index(lo, "<think>")
+		if i < 0 {
+			break
+		}
+		j := strings.Index(lo[i:], "</think>")
+		if j < 0 {
+			s = s[:i]
+			break
+		}
+		s = s[:i] + s[i+j+len("</think>"):]
+	}
+	return strings.TrimSpace(s)
+}
+
+func (c *Client) acquireSlot(ctx context.Context) error {
+	if c == nil || c.sem == nil {
+		return nil
+	}
+	select {
+	case c.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *Client) releaseSlot() {
+	if c == nil || c.sem == nil {
+		return
+	}
+	select {
+	case <-c.sem:
+	default:
+	}
+}
+
+// FetchModels queries GET <BaseURL>/models on an OpenAI-compatible server and returns sorted model IDs.
+func (c *Client) FetchModels(ctx context.Context) ([]string, error) {
+	base := NormalizeOpenAIBaseURL(c.cfg.BaseURL)
+	if base == "" {
+		return nil, ErrUnconfigured
+	}
+	if !IsLocalEndpoint(base) && strings.TrimSpace(c.cfg.APIKey) == "" {
+		return nil, ErrUnconfigured
+	}
+	if err := c.acquireSlot(ctx); err != nil {
+		return nil, err
+	}
+	defer c.releaseSlot()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("ai models HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var parsed struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(parsed.Data))
+	for _, m := range parsed.Data {
+		if id := strings.TrimSpace(m.ID); id != "" {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }

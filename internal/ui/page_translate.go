@@ -41,8 +41,11 @@ type translatePage struct {
 	clearSrc  widget.Button
 	copySrc   widget.Button
 	copyRes   widget.Button
-	copySrcTm *time.Timer
-	copyResTm *time.Timer
+	copySrcTm   *time.Timer
+	copyResTm   *time.Timer
+	autoTransBt widget.Button
+	autoTransOn bool
+	debounceTm  *time.Timer
 
 	// Request state
 	seq           int
@@ -107,6 +110,25 @@ func newTranslatePage(ws *Workspace) *translatePage {
 		}
 	}
 
+	p.autoTransBt = widget.Button{
+		Kind:    widget.ButtonSubtle,
+		Text:    i18n.Tr("自动翻译"),
+		Tooltip: i18n.Tr("输入停顿 550ms 自动翻译（输入法拼写期间延迟触发）"),
+		OnClick: func() {
+			p.autoTransOn = !p.autoTransOn
+			if p.autoTransOn {
+				p.autoTransBt.Kind = widget.ButtonStandard
+				p.scheduleAutoTranslate()
+			} else {
+				p.autoTransBt.Kind = widget.ButtonSubtle
+				if p.debounceTm != nil {
+					p.debounceTm.Stop()
+				}
+			}
+			p.ws.invalidate()
+		},
+	}
+
 	p.translBt = widget.Button{
 		Kind:     widget.ButtonPrimary,
 		Icon:     icons.Translate,
@@ -127,6 +149,7 @@ func newTranslatePage(ws *Workspace) *translatePage {
 			p.copySrc.Text = i18n.Current().PopupCopy
 			p.copySrc.Icon = icons.None
 			p.translBt.Disabled = !has || !p.hasEngines
+			p.scheduleAutoTranslate()
 			ws.invalidate()
 		},
 	})
@@ -372,6 +395,9 @@ func (p *translatePage) close() {
 	if p.copyResTm != nil {
 		p.copyResTm.Stop()
 	}
+	if p.debounceTm != nil {
+		p.debounceTm.Stop()
+	}
 	p.source.Close()
 	p.result.Close()
 }
@@ -415,6 +441,8 @@ func (p *translatePage) layout(r gfx.Rect) {
 	wCopySrc := uiLinkBtnWidth(&p.copySrc)
 	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 10 - wCopySrc, Y: p.srcCardR.Y + 8, W: wCopySrc, H: 24}
 	p.clearSrc.Bounds = gfx.Rect{X: p.copySrc.Bounds.X - 4 - 24, Y: p.srcCardR.Y + 8, W: 24, H: 24}
+	wAuto := uiLinkBtnWidth(&p.autoTransBt) + 8
+	p.autoTransBt.Bounds = gfx.Rect{X: p.clearSrc.Bounds.X - 6 - wAuto, Y: p.srcCardR.Y + 8, W: wAuto, H: 24}
 	p.source.SetBounds(gfx.Rect{
 		X: p.srcCardR.X + 12,
 		Y: p.srcCardR.Y + 38,
@@ -485,7 +513,7 @@ func (p *translatePage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool)
 		}
 	}
 
-	for _, bt := range []*widget.Button{&p.ocrBt, &p.shotTrBt, &p.translBt, &p.clearSrc, &p.copySrc, &p.copyRes} {
+	for _, bt := range []*widget.Button{&p.ocrBt, &p.shotTrBt, &p.translBt, &p.autoTransBt, &p.clearSrc, &p.copySrc, &p.copyRes} {
 		if c, d := bt.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -544,6 +572,9 @@ func (p *translatePage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 	c.DrawText(tr.PopupSource, gfx.Rect{X: p.srcCardR.X + 14, Y: p.srcCardR.Y + 8, W: 140, H: 24}, gfx.TextStyle{
 		Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 	}, pal.Ink2)
+	if p.autoTransBt.Draw(c, th, now) {
+		keep = true
+	}
 	if p.clearSrc.Draw(c, th, now) {
 		keep = true
 	}
@@ -623,4 +654,32 @@ func (p *translatePage) drawOverlay(c *gfx.Canvas, th *theme.Theme, now time.Tim
 		return true
 	}
 	return false
+}
+
+// scheduleAutoTranslate debounces live typing translation by 550ms and defers automatically
+// while the user is actively composing CJK text in an IME.
+func (p *translatePage) scheduleAutoTranslate() {
+	if !p.autoTransOn {
+		return
+	}
+	if p.debounceTm != nil {
+		p.debounceTm.Stop()
+	}
+	if strings.TrimSpace(p.source.Text()) == "" || !p.hasEngines {
+		return
+	}
+	p.debounceTm = time.AfterFunc(550*time.Millisecond, func() {
+		Post(func() {
+			if p.ws.disposed || !p.autoTransOn {
+				return
+			}
+			if p.source.IMEComposing() {
+				p.scheduleAutoTranslate()
+				return
+			}
+			if strings.TrimSpace(p.source.Text()) != "" && !p.translating {
+				p.startTranslate()
+			}
+		})
+	})
 }

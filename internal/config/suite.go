@@ -115,8 +115,11 @@ type AISettings struct {
 	Model        string `json:"model"`
 	AppID        string `json:"app_id"`
 	AppSecret    Secret `json:"app_secret"`
-	PrimaryLang  string `json:"primary_lang"`
-	FallbackLang string `json:"fallback_lang"`
+	PrimaryLang    string `json:"primary_lang"`
+	FallbackLang   string `json:"fallback_lang"`
+	Vision         bool   `json:"vision,omitempty"`
+	Reasoning      bool   `json:"reasoning,omitempty"`
+	MaxConcurrency int    `json:"max_concurrency,omitempty"`
 }
 
 // CloudProfile holds one S3-compatible object storage target (R2, OSS, COS, MinIO, AWS S3).
@@ -238,6 +241,8 @@ type SuiteConfig struct {
 	ExplorerContextMenu   bool              `json:"explorer_context_menu"`
 	TrayMin               TrayMinSettings   `json:"tray_min"`
 	Viewer                ViewerSettings    `json:"viewer"`
+	EcoQoS                bool              `json:"eco_qos,omitempty"`
+	AutoCheckUpdates      bool              `json:"auto_check_updates,omitempty"`
 }
 
 // DefaultSuiteConfig constructs the full SnipGlyph default configuration tree.

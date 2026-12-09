@@ -103,3 +103,36 @@ func TestResolveTargetLanguageWithConfidenceThreshold(t *testing.T) {
 		t.Fatalf("expected pure Chinese to flip to 'en', got (%q -> %q)", from, to2)
 	}
 }
+
+func TestNormalizeOpenAIBaseURLAndStripThinkAndFetchModels(t *testing.T) {
+	cases := map[string]string{
+		"https://api.openai.com/v1/chat/completions":  "https://api.openai.com/v1",
+		"https://api.openai.com/v1/chat/completions/": "https://api.openai.com/v1",
+		"http://127.0.0.1:11434/v1/models":            "http://127.0.0.1:11434/v1",
+		"https://openrouter.ai/api/v1/":               "https://openrouter.ai/api/v1",
+	}
+	for in, want := range cases {
+		if got := NormalizeOpenAIBaseURL(in); got != want {
+			t.Fatalf("NormalizeOpenAIBaseURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	if got := StripReasoningThink("<think>internal chain</think>\nFinal Answer"); got != "Final Answer" {
+		t.Fatalf("StripReasoningThink = %q", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Fatalf("unexpected models path: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"qwen2.5-vl"},{"id":"gpt-4o-mini"}]}`))
+	}))
+	defer srv.Close()
+
+	cli := NewClient(Config{Provider: ProviderOpenAI, BaseURL: srv.URL + "/v1/chat/completions", APIKey: "k", MaxConcurrency: 2})
+	models, err := cli.FetchModels(context.Background())
+	if err != nil || len(models) != 2 || models[0] != "gpt-4o-mini" || models[1] != "qwen2.5-vl" {
+		t.Fatalf("FetchModels got (%v, %v)", models, err)
+	}
+}

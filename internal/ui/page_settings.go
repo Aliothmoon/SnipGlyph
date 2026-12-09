@@ -44,10 +44,11 @@ const (
 )
 
 type hotkeyRow struct {
-	label string
-	icon  icons.ID
-	ptr   func(*config.Hotkeys) *string
-	box   *widget.HotkeyBox
+	label  string
+	icon   icons.ID
+	ptr    func(*config.Hotkeys) *string
+	box    *widget.HotkeyBox
+	testBt widget.Button
 }
 
 // settingsPage is the Settings view inside Workspace: a horizontal TabStrip over a list of
@@ -146,8 +147,16 @@ type settingsPage struct {
 	aiBaseURL   *text.Editor
 	aiModel     *text.Editor
 	aiKey       *text.Editor
-	aiAppID     *text.Editor
-	aiAppSecret *text.Editor
+	aiAppID       *text.Editor
+	aiAppSecret   *text.Editor
+	aiFetchBt     widget.Button
+	aiFetchMsg    string
+	aiFetchErr    bool
+	aiModelsDD    *widget.Dropdown
+	aiVisionTog   *widget.Toggle
+	aiReasonTog   *widget.Toggle
+	aiConcModes   []int
+	aiConcSeg     *widget.SegmentedControl
 	expConfBt   widget.Button
 	impConfBt   widget.Button
 	mcpTog      *widget.Toggle
@@ -381,7 +390,12 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 			p.scheduleSave(0)
 		}
 		hb.OnReason = func(reason string) { p.setStatus(reason, reason != "") }
-		p.hotkeys = append(p.hotkeys, hotkeyRow{icon: d.icon, ptr: d.ptr, box: hb})
+		testBt := widget.Button{Kind: widget.ButtonSubtle, Icon: icons.Play, Text: i18n.Tr("试调"), OnClick: func() {
+			if ws.opts.TriggerHotkeyAction != nil {
+				ws.opts.TriggerHotkeyAction(rowIdx)
+			}
+		}}
+		p.hotkeys = append(p.hotkeys, hotkeyRow{icon: d.icon, ptr: d.ptr, box: hb, testBt: testBt})
 	}
 
 	// Translate
@@ -476,6 +490,56 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.aiKey = newEd(text.Config{Placeholder: i18n.Tr("API Key（本地服务可留空）"), Password: true, PasswordEye: true})
 	p.aiAppID = newEd(text.Config{Placeholder: i18n.Tr("应用 App ID（有道智云 / 百度）")})
 	p.aiAppSecret = newEd(text.Config{Placeholder: i18n.Tr("应用密钥 App Secret"), Password: true, PasswordEye: true})
+	p.aiVisionTog = newTog(false)
+	p.aiReasonTog = newTog(false)
+	p.aiConcModes = []int{2, 4, 8, 12}
+	p.aiConcSeg = newSeg(nil)
+	p.aiModelsDD = newDD(nil, 0)
+	p.aiModelsDD.OnChange = func(idx int) {
+		if idx >= 0 && idx < len(p.aiModelsDD.Items) {
+			p.aiModel.SetText(p.aiModelsDD.Items[idx])
+			p.scheduleSave(0)
+		}
+	}
+	p.aiFetchBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Refresh, OnClick: func() {
+		if ws.opts.FetchAIModels == nil || p.aiFetchBt.Disabled {
+			return
+		}
+		p.aiFetchBt.Disabled = true
+		p.aiFetchMsg = i18n.Tr("正在拉取模型列表…")
+		p.aiFetchErr = false
+		ws.invalidate()
+		baseURL := strings.TrimSpace(p.aiBaseURL.Text())
+		apiKey := strings.TrimSpace(p.aiKey.Text())
+		curCfg, _ := p.collect()
+		proxy := curCfg.Translate.Baidu.Proxy
+		go func() {
+			ctx, cancel := context.WithTimeout(Context(), 15*time.Second)
+			models, err := ws.opts.FetchAIModels(ctx, baseURL, apiKey, proxy)
+			cancel()
+			Post(func() {
+				if ws.disposed {
+					return
+				}
+				p.aiFetchBt.Disabled = false
+				if err != nil {
+					p.aiFetchErr = true
+					p.aiFetchMsg = i18n.Tr("拉取模型失败: ") + err.Error()
+				} else {
+					p.aiFetchErr = false
+					p.aiFetchMsg = i18n.Trf("已获取 %d 个模型", len(models))
+					p.aiModelsDD.Items = models
+					p.aiModelsDD.Selected = max(0, slices.Index(models, strings.TrimSpace(p.aiModel.Text())))
+					if len(models) > 0 && strings.TrimSpace(p.aiModel.Text()) == "" {
+						p.aiModel.SetText(models[0])
+						p.scheduleSave(0)
+					}
+				}
+				p.layoutControls()
+				ws.invalidate()
+			})
+		}()
+	}}
 	p.mcpTog = newTog(false)
 	p.s3ProfDD = widget.NewDropdown(nil, 0)
 	p.s3ProfDD.OnChange = func(idx int) {
@@ -810,6 +874,16 @@ func (p *settingsPage) reloadFromConfig() {
 	p.aiKey.SetText(string(cfg.Suite.AI.APIKey))
 	p.aiAppID.SetText(cfg.Suite.AI.AppID)
 	p.aiAppSecret.SetText(string(cfg.Suite.AI.AppSecret))
+	p.aiVisionTog.SetChecked(cfg.Suite.AI.Vision, instant)
+	p.aiReasonTog.SetChecked(cfg.Suite.AI.Reasoning, instant)
+	concIdx := 1
+	for i, v := range p.aiConcModes {
+		if v == cfg.Suite.AI.MaxConcurrency {
+			concIdx = i
+			break
+		}
+	}
+	p.aiConcSeg.Selected = concIdx
 	p.mcpTog.SetChecked(cfg.Suite.MCP.Enabled, instant)
 	p.s3Profiles = append([]config.CloudProfile(nil), cfg.Suite.Cloud.Profiles...)
 	p.s3Idx = 0
@@ -874,6 +948,11 @@ func (p *settingsPage) reloadLabels() {
 	p.pinZoomSeg.Items = []string{i18n.Tr("鼠标指针"), i18n.Tr("窗口中心"), i18n.Tr("左上角")}
 	p.hwTestBt.Text = i18n.Tr("立即检测")
 	p.aiProvDD.Items = []string{i18n.Tr("OpenAI 兼容接口"), i18n.Tr("百度翻译"), i18n.Tr("有道智云")}
+	p.aiFetchBt.Text = i18n.Tr("拉取模型")
+	p.aiConcSeg.Items = []string{"2", "4", "8", "12"}
+	for i := range p.hotkeys {
+		p.hotkeys[i].testBt.Text = i18n.Tr("试调")
+	}
 	p.mcpCopyBt.Text = i18n.Tr("复制 MCP 配置")
 	p.s3AddBt.Text = i18n.Tr("新增")
 	p.s3CloneBt.Text = i18n.Tr("克隆")
@@ -1002,6 +1081,11 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.AI.APIKey = config.Secret(strings.TrimSpace(p.aiKey.Text()))
 	cfg.Suite.AI.AppID = strings.TrimSpace(p.aiAppID.Text())
 	cfg.Suite.AI.AppSecret = config.Secret(strings.TrimSpace(p.aiAppSecret.Text()))
+	cfg.Suite.AI.Vision = p.aiVisionTog.Checked
+	cfg.Suite.AI.Reasoning = p.aiReasonTog.Checked
+	if p.aiConcSeg.Selected >= 0 && p.aiConcSeg.Selected < len(p.aiConcModes) {
+		cfg.Suite.AI.MaxConcurrency = p.aiConcModes[p.aiConcSeg.Selected]
+	}
 	cfg.Suite.MCP.Enabled = p.mcpTog.Checked
 	p.syncS3EditorsToProfile()
 	cfg.Suite.Cloud.Profiles = append([]config.CloudProfile(nil), p.s3Profiles...)
@@ -1162,7 +1246,7 @@ func (p *settingsPage) runTestBaidu() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.aiProvDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
+	return []*widget.Dropdown{p.langDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.aiProvDD, p.aiModelsDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
 }
 
 // parseFolderList splits a `;`-separated folder list, dropping blanks and trailing
@@ -1384,9 +1468,9 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		for _, g := range groups {
 			header(g.title)
 			for _, i := range g.idx {
-				hk := p.hotkeys[i]
+				hk := &p.hotkeys[i]
 				hk.box.Warning = warns[i]
-				add(settingRow{icon: hk.icon, title: hk.label, desc: warns[i], warn: warns[i] != "", hk: hk.box})
+				add(settingRow{icon: hk.icon, title: hk.label, desc: warns[i], warn: warns[i] != "", hk: hk.box, btns: btns(&hk.testBt)})
 			}
 		}
 
@@ -1483,8 +1567,23 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("AI 识别与翻译服务"), desc: i18n.Tr("用于表格、公式、文档识别、图片翻译及流式翻译"), dd: p.aiProvDD})
 		if p.aiProvDD.Selected == 0 {
 			add(settingRow{icon: icons.Globe, title: i18n.Tr("接口地址"), ed: p.aiBaseURL, ctrlW: 280})
-			add(settingRow{icon: icons.Document, title: i18n.Tr("模型"), ed: p.aiModel, ctrlW: 280})
+			modelRow := settingRow{icon: icons.Document, title: i18n.Tr("模型"), ed: p.aiModel, ctrlW: 220, btns: btns(&p.aiFetchBt)}
+			if p.aiFetchMsg != "" {
+				modelRow.desc = p.aiFetchMsg
+				if p.aiFetchErr {
+					modelRow.dot = pal.Danger
+				} else {
+					modelRow.dot = pal.Success
+				}
+			}
+			add(modelRow)
+			if len(p.aiModelsDD.Items) > 0 {
+				add(settingRow{icon: icons.Sparkles, title: i18n.Tr("模型"), desc: i18n.Trf("已获取 %d 个模型", len(p.aiModelsDD.Items)), dd: p.aiModelsDD})
+			}
 			add(settingRow{icon: icons.Key, title: "API Key", ed: p.aiKey, ctrlW: 280})
+			add(settingRow{icon: icons.Eye, title: i18n.Tr("支持视觉 (Vision)"), desc: i18n.Tr("允许向该模型发送图片用于表格、公式与原位翻译"), tog: p.aiVisionTog})
+			add(settingRow{icon: icons.Sparkles, title: i18n.Tr("思考/推理模式"), desc: i18n.Tr("兼容推理模型输出，自动剥离 <think> 思考过程"), tog: p.aiReasonTog})
+			add(settingRow{icon: icons.Refresh, title: i18n.Tr("最大并发请求数"), desc: i18n.Tr("批量翻译或并发识别时的最大同时请求数"), seg: p.aiConcSeg})
 		} else {
 			add(settingRow{icon: icons.Document, title: "App ID", ed: p.aiAppID, ctrlW: 280})
 			add(settingRow{icon: icons.Key, title: "App Secret", ed: p.aiAppSecret, ctrlW: 280})

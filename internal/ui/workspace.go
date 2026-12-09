@@ -97,6 +97,8 @@ type WorkspaceOptions struct {
 	OnTestHWAccel           func() error
 	MCPCallCount            func() int64
 	TestCloudProfile        func(ctx context.Context, p config.CloudProfile, proxy string) error
+	FetchAIModels           func(ctx context.Context, baseURL, apiKey, proxy string) ([]string, error)
+	TriggerHotkeyAction     func(rowIdx int)
 	OnPrtScTakeover         func(enable bool) error
 	OnExplorerMenu          func(enable bool) error
 	OnOpenViewer            func(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int)
