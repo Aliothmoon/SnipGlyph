@@ -4,31 +4,24 @@ import (
 	"context"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"SnipGlyph/internal/filesearch"
 )
 
-// QueryResponse is delivered synchronously (instant providers) and updated
-// asynchronously when the Everything file search finishes.
+// QueryResponse is delivered synchronously by instant local launcher providers.
 type QueryResponse struct {
-	Seq           uint64
-	RawQuery      string
-	Mode          Mode
-	Items         []Item
-	RecentItems   []Item
-	RecentTotal   int
-	FileTotalHits uint32
-	FileElapsedUs uint32
-	FileSyncState filesearch.SyncState
-	UsingFallback bool
-	FilesLoading  bool
+	Seq         uint64
+	RawQuery    string
+	Mode        Mode
+	Items       []Item
+	RecentItems []Item
+	RecentTotal int
 }
 
 // Engine coordinates all built-in providers, Frecency ranking, mode routing,
-// and cancellable asynchronous Everything file search.
+// and direct Everything file search for the secondary File Search window.
 type Engine struct {
 	syncProviders []Provider
 	files         *FilesProvider
@@ -38,11 +31,7 @@ type Engine struct {
 	snip          *SnipGlyphProvider
 	system        *SystemProvider
 
-	mu          sync.Mutex
-	seq         atomic.Uint64
-	cancelAsync context.CancelFunc
-	sortField   filesearch.SortField
-	sortAsc     bool
+	seq atomic.Uint64
 }
 
 type EngineOptions struct {
@@ -95,8 +84,6 @@ func NewEngine(opts EngineOptions) *Engine {
 		shortcuts: shortcuts,
 		snip:      snip,
 		system:    sys,
-		sortField: filesearch.SortRelevance,
-		sortAsc:   true,
 	}
 	return e
 }
@@ -122,12 +109,6 @@ func (e *Engine) RefreshAppsIfStale(maxAge time.Duration) {
 }
 
 func (e *Engine) Close() {
-	e.mu.Lock()
-	if e.cancelAsync != nil {
-		e.cancelAsync()
-		e.cancelAsync = nil
-	}
-	e.mu.Unlock()
 	if e.frecency != nil {
 		e.frecency.Close()
 	}
@@ -153,11 +134,7 @@ func (e *Engine) SearchFilesOffset(ctx context.Context, query string, sortField 
 	return e.files.SearchOffset(ctx, query, sortField, sortAsc, offset, limit)
 }
 
-func (e *Engine) UpdateWebEngines(engines []WebEngine) {
-	if e.system != nil {
-		e.system.SetWebEngines(engines)
-	}
-}
+
 
 func (e *Engine) UpdateSnipCmds(cmds []SnipGlyphCmd) {
 	if e.snip != nil {
@@ -209,18 +186,9 @@ func (e *Engine) TogglePinRecent(key string) bool {
 	return e.frecency.TogglePinRecent(key)
 }
 
-func (e *Engine) SetFileSort(field filesearch.SortField, asc bool) {
-	e.mu.Lock()
-	e.sortField = field
-	e.sortAsc = asc
-	e.mu.Unlock()
-}
 
-func (e *Engine) FileSort() (filesearch.SortField, bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.sortField, e.sortAsc
-}
+
+
 
 // DetectMode parses prefix shortcuts (`f `, `cb `, `v `, `w `, or Everything syntax)
 // into a target Mode and the effective inner query.
@@ -330,98 +298,18 @@ func (e *Engine) QuerySync(raw string) QueryResponse {
 
 	// Never auto-run background disk search inside the compact ModeAll launcher bar (privacy first!).
 	return QueryResponse{
-		Seq:          seq,
-		RawQuery:     raw,
-		Mode:         mode,
-		Items:        items,
-		FilesLoading: false,
+		Seq:      seq,
+		RawQuery: raw,
+		Mode:     mode,
+		Items:    items,
 	}
 }
 
 // QueryAsync runs QuerySync immediately and, when applicable, dispatches a cancellable
 // Everything file search on a background goroutine that invokes onUpdate with merged items.
-func (e *Engine) QueryAsync(raw string, onUpdate func(QueryResponse)) QueryResponse {
-	e.mu.Lock()
-	if e.cancelAsync != nil {
-		e.cancelAsync()
-		e.cancelAsync = nil
-	}
-	e.mu.Unlock()
 
-	syncResp := e.QuerySync(raw)
-	if !syncResp.FilesLoading || onUpdate == nil {
-		return syncResp
-	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	e.mu.Lock()
-	e.cancelAsync = cancel
-	sf, sa := e.sortField, e.sortAsc
-	e.mu.Unlock()
 
-	mode, inner := DetectMode(raw)
-	seq := syncResp.Seq
-	baseItems := append([]Item(nil), syncResp.Items...)
-
-	go func() {
-		defer cancel()
-		limit := uint32(5)
-		sortField := filesearch.SortRelevance
-		sortAsc := true
-		if mode == ModeFiles {
-			limit = 150
-			sortField = sf
-			sortAsc = sa
-		}
-		fileItems, meta, err := e.files.Search(ctx, inner, sortField, sortAsc, limit)
-		if err != nil || ctx.Err() != nil || e.seq.Load() != seq {
-			return
-		}
-
-		var merged []Item
-		if mode == ModeFiles {
-			merged = fileItems
-		} else {
-			// Drop pure fallback web item when files are found
-			for _, it := range baseItems {
-				if it.Key == "web:fallback" && len(fileItems) > 0 {
-					continue
-				}
-				merged = append(merged, it)
-			}
-			for i := range fileItems {
-				if e.frecency != nil {
-					fileItems[i].Score += e.frecency.Bonus(raw, fileItems[i].Key)
-				}
-			}
-			merged = append(merged, fileItems...)
-			sort.SliceStable(merged, func(i, j int) bool {
-				return merged[i].Score > merged[j].Score
-			})
-			if len(merged) > 30 {
-				merged = merged[:30]
-			}
-		}
-
-		onUpdate(QueryResponse{
-			Seq:           seq,
-			RawQuery:      raw,
-			Mode:          mode,
-			Items:         merged,
-			FileTotalHits: meta.TotalHits,
-			FileElapsedUs: meta.ElapsedUs,
-			FileSyncState: meta.SyncState,
-			UsingFallback: meta.UsingFallback,
-			FilesLoading:  false,
-		})
-	}()
-
-	return syncResp
-}
-
-func isRecentEligibleProvider(providerID string) bool {
-	return IsRecentEligibleProvider(providerID)
-}
 
 func (e *Engine) RecordSelection(rawQuery string, item Item) {
 	if e.frecency == nil || item.Key == "" {
@@ -431,10 +319,6 @@ func (e *Engine) RecordSelection(rawQuery string, item Item) {
 		return
 	}
 	e.frecency.Record(rawQuery, item.Key)
-
-	if !isRecentEligibleProvider(item.ProviderID) {
-		return
-	}
 
 	// Record launchable metadata for the uTools-style "最近使用" grid.
 	target := item.LaunchTarget
@@ -461,7 +345,7 @@ func (e *Engine) RecordSelection(rawQuery string, item Item) {
 }
 
 func (e *Engine) recentRecordToItem(rec RecentRecord) (Item, bool) {
-	if !isRecentEligibleProvider(rec.ProviderID) {
+	if !IsRecentEligibleProvider(rec.ProviderID) {
 		return Item{}, false
 	}
 	// Resolve live SnipGlyph command

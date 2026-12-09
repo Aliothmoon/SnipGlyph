@@ -93,18 +93,6 @@ func (a *App) ensureLauncherUI() *ui.Launcher {
 		OnActionResult:   a.handleLauncherResult,
 		OnSaveShortcut:   a.saveLauncherShortcut,
 		OnDeleteShortcut: a.deleteLauncherShortcut,
-		OnInstallService: func() {
-			go func() {
-				if err := a.installIndexService(); err != nil {
-					toast.Show(i18n.Tr("启动安装失败：")+err.Error(), cursorAnchor())
-				} else {
-					toast.Show(i18n.Tr("请在弹出的系统确认窗口中确认操作…"), cursorAnchor())
-				}
-			}()
-		},
-		CanInstallService: func() bool {
-			return a.fileSearch != nil && a.fileSearch.ServiceExePath() != ""
-		},
 		OnWillShow: func() {
 			fg := win.GetForegroundWindow()
 			if fg != 0 &&

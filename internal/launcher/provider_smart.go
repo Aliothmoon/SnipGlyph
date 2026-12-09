@@ -478,7 +478,12 @@ func formatNumber(v float64) string {
 	if math.Abs(v-math.Round(v)) < 1e-9 {
 		return strconv.FormatInt(int64(math.Round(v)), 10)
 	}
-	return strconv.FormatFloat(v, 'f', -1, 64)
+	// 12 significant digits strips IEEE-754 binary noise (e.g. 0.1+0.2 -> 0.3, 300-273.15 -> 26.85)
+	// while avoiding scientific notation for values under 1e12.
+	if av < 1e12 {
+		return strconv.FormatFloat(v, 'g', 12, 64)
+	}
+	return strings.TrimRight(strings.TrimRight(strconv.FormatFloat(v, 'f', 6, 64), "0"), ".")
 }
 
 // Recursive-descent math evaluator: supports +, -, *, /, %, ^, parens, functions, hex/bin/oct.

@@ -4,9 +4,14 @@ package launcher
 
 import (
 	"context"
+	"encoding/binary"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func TestPinyinAndFuzzyMatch(t *testing.T) {
@@ -240,17 +245,16 @@ func TestPrivacyAndLongTextSuggestions(t *testing.T) {
 
 	// 1. Privacy: ModeAll must never auto-query local files in background
 	respShort := eng.QuerySync("ocr")
-	if respShort.FilesLoading {
-		t.Fatalf("expected FilesLoading=false in ModeAll for privacy")
+	for _, it := range respShort.Items {
+		if it.ProviderID == ProviderFiles {
+			t.Fatalf("expected zero disk file hits in ModeAll for privacy, got %+v", it)
+		}
 	}
 
 	// 2. ModeFiles (`f report`) must pivot to dedicated secondary window instead of listing inline
 	respFile := eng.QuerySync("f report.pdf")
-	if respFile.FilesLoading {
-		t.Fatalf("expected FilesLoading=false for inline launcher bar")
-	}
-	if len(respFile.Items) == 0 || respFile.Items[0].Primary == nil {
-		t.Fatalf("expected secondary file search launch row, got %+v", respFile.Items)
+	if len(respFile.Items) != 1 || respFile.Items[0].Key != "action:open_filesearch" || respFile.Items[0].Primary == nil {
+		t.Fatalf("expected single secondary file search launch row, got %+v", respFile.Items)
 	}
 	ar := respFile.Items[0].Primary()
 	if ar.OpenFileSearch != "report.pdf" || !ar.Hide {
@@ -361,5 +365,193 @@ func TestEnumerateVisibleWindowsNoCallbackLeak(t *testing.T) {
 	}
 	if enumWindowsCB == 0 {
 		t.Fatalf("expected package-level enumWindowsCB to be initialized")
+	}
+}
+
+func TestSmartCalculatorEdgeCasesAndNonHijack(t *testing.T) {
+	sp := NewSmartProvider(nil, nil)
+
+	// 1. Unary minus precedence: -2^2 = -4, (-2)^2 = 4, 2^-3 = 0.125
+	mathCases := []struct {
+		q    string
+		want string
+	}{
+		{"-2^2", "-4"},
+		{"(-2)^2", "4"},
+		{"2^-3", "0.125"},
+		{"1e6 + 500", "1000500"},
+		{"1.5e-3 * 2", "0.003"},
+		{"=1e-10", "1e-10"},
+		{"0.1 + 0.2", "0.3"},
+		{"300 k to c", "26.85 °C"},
+		{"273.15 k to f", "32 °F"},
+		{"32 f to k", "273.15 K"},
+		{"0xFFFFFFFFFFFFFFFF to dec", "18446744073709551615"},
+	}
+	for _, tc := range mathCases {
+		items := sp.Query(context.Background(), tc.q, ModeAll)
+		if len(items) == 0 || items[0].Title != tc.want {
+			got := "<none>"
+			if len(items) > 0 {
+				got = items[0].Title
+			}
+			t.Fatalf("SmartProvider(%q) = %q, want %q", tc.q, got, tc.want)
+		}
+	}
+
+	// 2. Huge exponent must format in compact scientific notation instead of 300+ digits
+	huge := sp.Query(context.Background(), "2^1000", ModeAll)
+	if len(huge) == 0 || !strings.Contains(huge[0].Title, "e+") || len(huge[0].Title) > 24 {
+		t.Fatalf("2^1000 formatted unexpectedly: %+v", huge)
+	}
+
+	// 3. Dates and hyphenated codes must NOT be hijacked as subtraction (unless '=' prefixed)
+	for _, nonMath := range []string{"2026-12-09", "2024-01", "138-0000-0000"} {
+		if items := sp.Query(context.Background(), nonMath, ModeAll); len(items) != 0 {
+			t.Fatalf("SmartProvider(%q) hijacked non-math input: %+v", nonMath, items)
+		}
+	}
+	if items := sp.Query(context.Background(), "=2026-12-09", ModeAll); len(items) == 0 || items[0].Title != "2005" {
+		t.Fatalf("explicit '=2026-12-09' should evaluate to 2005, got %+v", items)
+	}
+}
+
+func TestPinyinPolyphonesAndExpandedDict(t *testing.T) {
+	cases := []struct {
+		query  string
+		target string
+	}{
+		{"wangyiyunyinyue", "网易云音乐"},
+		{"wangyiyunyinle", "网易云音乐"},
+		{"wyyyy", "网易云音乐"},
+		{"wyyl", "网易云音乐"},
+		{"chongqi", "重启资源管理器"},
+		{"zhongqi", "重启资源管理器"},
+		{"huohu", "火狐浏览器"},
+		{"xunlei", "迅雷"},
+		{"huorong", "火绒安全软件"},
+	}
+	for _, tc := range cases {
+		if ok, _, _ := MatchText(tc.query, tc.target); !ok {
+			t.Fatalf("MatchText(%q, %q) = false, want true", tc.query, tc.target)
+		}
+	}
+}
+
+func TestReadTextSnippetEncodingsAndSVGPreview(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. UTF-8 with BOM
+	u8 := filepath.Join(dir, "u8.txt")
+	_ = os.WriteFile(u8, append([]byte{0xEF, 0xBB, 0xBF}, []byte("你好 UTF-8\r\n第二行")...), 0o644)
+	if got, ok := readTextSnippet(u8, 4096); !ok || got != "你好 UTF-8\n第二行" {
+		t.Fatalf("UTF-8 BOM read = (%q, %v)", got, ok)
+	}
+
+	// 2. UTF-16 LE with BOM
+	u16le := filepath.Join(dir, "u16le.txt")
+	var b16 []byte
+	b16 = append(b16, 0xFF, 0xFE)
+	for _, r := range "Hello中文" {
+		var tmp [2]byte
+		binary.LittleEndian.PutUint16(tmp[:], uint16(r))
+		b16 = append(b16, tmp[:]...)
+	}
+	_ = os.WriteFile(u16le, b16, 0o644)
+	if got, ok := readTextSnippet(u16le, 4096); !ok || got != "Hello中文" {
+		t.Fatalf("UTF-16LE BOM read = (%q, %v)", got, ok)
+	}
+
+	// 3. GBK / GB18030 Chinese file
+	gbkPath := filepath.Join(dir, "gbk.txt")
+	gbkBytes, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte("测试中文GBK编码内容"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(gbkPath, gbkBytes, 0o644)
+	if got, ok := readTextSnippet(gbkPath, 4096); !ok || got != "测试中文GBK编码内容" {
+		t.Fatalf("GBK read = (%q, %v)", got, ok)
+	}
+
+	// 4. Binary file rejected
+	binPath := filepath.Join(dir, "raw.bin")
+	_ = os.WriteFile(binPath, []byte{0x7F, 'E', 'L', 'F', 0x00, 0x01, 0x02, 0x00, 0x00, 0xFF}, 0o644)
+	if _, ok := readTextSnippet(binPath, 4096); ok {
+		t.Fatalf("expected binary file to be rejected")
+	}
+
+	// 5. SVG recognized as previewable image
+	if !isPreviewableImage("diagram.SVG") {
+		t.Fatalf("expected .SVG to be previewable image")
+	}
+}
+
+func TestFrecencyCapAsyncFlushAndPruneMissing(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "frecency.db")
+	st, err := OpenFrecencyStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 2 real files and 1 missing file, plus 70 unpinned + 2 pinned records
+	realExe := filepath.Join(dir, "real.exe")
+	_ = os.WriteFile(realExe, []byte("stub"), 0o644)
+	missingExe := filepath.Join(dir, "deleted.exe")
+
+	st.RecordRecent(RecentRecord{Key: "app:pin1", ProviderID: ProviderApps, Title: "Pin 1", Target: realExe, LastUsed: 1})
+	st.TogglePinRecent("app:pin1")
+	st.RecordRecent(RecentRecord{Key: "app:pin2", ProviderID: ProviderApps, Title: "Pin 2", Target: realExe, LastUsed: 2})
+	st.TogglePinRecent("app:pin2")
+
+	for i := 1; i <= 70; i++ {
+		st.RecordRecent(RecentRecord{
+			Key:        fmt.Sprintf("app:u%d", i),
+			ProviderID: ProviderApps,
+			Title:      fmt.Sprintf("App %d", i),
+			Target:     realExe,
+			LastUsed:   int64(100 + i),
+		})
+	}
+	st.RecordRecent(RecentRecord{Key: "app:gone", ProviderID: ProviderApps, Title: "Gone", Target: missingExe, LastUsed: 9999})
+
+	recs, total := st.RecentItems(0)
+	// Cap: 2 pinned + 64 unpinned = 66 total
+	if total != 66 || len(recs) != 66 {
+		t.Fatalf("expected 66 recent items (2 pinned + 64 unpinned), got total=%d len=%d", total, len(recs))
+	}
+	if !recs[0].Pinned || !recs[1].Pinned {
+		t.Fatalf("expected pinned items preserved at front, got %+v %+v", recs[0], recs[1])
+	}
+
+	st.PruneMissingLocalTargets()
+	recsAfter, totalAfter := st.RecentItems(0)
+	if totalAfter != 65 || len(recsAfter) != 65 {
+		t.Fatalf("expected deleted.exe pruned (65 left), got %d", totalAfter)
+	}
+	st.Close()
+
+	// Re-open to verify async SQLite writes flushed cleanly on Close
+	st2, err := OpenFrecencyStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	_, totalReopen := st2.RecentItems(0)
+	if totalReopen != 65 {
+		t.Fatalf("expected 65 persisted recent items after reopen, got %d", totalReopen)
+	}
+}
+
+func TestDangerousSystemCommandsRequireConfirmAndDriveBackslashMode(t *testing.T) {
+	sp := NewSystemProvider(nil)
+	for _, kw := range []string{"sleep", "huishouzhan", "restart explorer"} {
+		items := sp.Query(context.Background(), kw, ModeAll)
+		if len(items) == 0 || items[0].ConfirmPrompt == "" {
+			t.Fatalf("expected destructive system command %q to set ConfirmPrompt, got %+v", kw, items)
+		}
+	}
+	if mode, _ := DetectMode(`f:\`); mode != ModeFiles {
+		t.Fatalf("DetectMode(`f:\\`) = %v, want ModeFiles", mode)
 	}
 }

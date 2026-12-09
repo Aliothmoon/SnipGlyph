@@ -23,7 +23,6 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
-	"SnipGlyph/internal/imgview"
 	"SnipGlyph/internal/launcher"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/viewer"
@@ -92,7 +91,6 @@ type FileSearchWindow struct {
 	unsubTheme func()
 	icons      *launcherIconCache
 	unregIcons func()
-	checker    imgview.CheckerBrush
 
 	// Window chrome buttons
 	backBt    widget.Button
@@ -157,14 +155,9 @@ type FileSearchWindow struct {
 	previewEd        *text.Editor
 	previewKey       string
 	preview          *launcher.Preview
-	previewReqSeq    uint64
-	previewTimer     *time.Timer
-	previewImgCPU    *image.NRGBA
-	previewImgBmp    *com.ID2D1Bitmap1
-	previewImgEpoch  uint64
-	previewImgMaxDim int
-	previewImgW      int
-	previewImgH      int
+	previewReqSeq uint64
+	previewTimer  *time.Timer
+	previewImg    previewImageSurface
 	previewCloseBt widget.Button
 	previewViewBt  widget.Button
 	previewPinBt   widget.Button
@@ -494,8 +487,7 @@ func (w *FileSearchWindow) Dispose() {
 		w.unsubTheme()
 		w.unsubTheme = nil
 	}
-	w.clearPreviewBitmap()
-	w.checker.Close()
+	w.previewImg.Close()
 	if w.unregIcons != nil {
 		w.unregIcons()
 		w.unregIcons = nil
@@ -803,15 +795,7 @@ func (w *FileSearchWindow) togglePreview() {
 }
 
 func (w *FileSearchWindow) clearPreviewBitmap() {
-	if w.previewImgBmp != nil {
-		w.previewImgBmp.Release()
-		w.previewImgBmp = nil
-	}
-	w.previewImgEpoch = 0
-	w.previewImgMaxDim = 0
-	w.previewImgCPU = nil
-	w.previewImgW = 0
-	w.previewImgH = 0
+	w.previewImg.Clear()
 }
 
 func (w *FileSearchWindow) desiredPreviewThumbDim() int {
@@ -838,11 +822,8 @@ func (w *FileSearchWindow) maybeUpgradePreviewImageResolution() {
 	if !w.showPreview || w.preview == nil || w.preview.Kind != launcher.PreviewImage {
 		return
 	}
-	want := w.desiredPreviewThumbDim()
-	if w.previewImgMaxDim > 0 && want > w.previewImgMaxDim+96 {
-		if w.previewImgW > w.previewImgMaxDim || w.previewImgH > w.previewImgMaxDim {
-			w.refreshPreviewNow(true)
-		}
+	if w.previewImg.NeedsHigherRes(w.desiredPreviewThumbDim()) {
+		w.refreshPreviewNow(true)
 	}
 }
 
@@ -902,13 +883,7 @@ func (w *FileSearchWindow) refreshPreviewNow(force bool) {
 				return
 			}
 			w.preview = p
-			w.clearPreviewBitmap()
-			if thumb != nil {
-				w.previewImgCPU = thumb
-				w.previewImgW = ow
-				w.previewImgH = oh
-				w.previewImgMaxDim = maxDim
-			}
+			w.previewImg.SetCPU(thumb, ow, oh, maxDim)
 			if w.previewEd != nil {
 				w.previewEd.ClearSelection()
 				if p != nil && (p.Kind == launcher.PreviewCode || p.Kind == launcher.PreviewText) {
@@ -1090,38 +1065,7 @@ func (w *FileSearchWindow) handleEscape() {
 }
 
 func (w *FileSearchWindow) openPreviewContextMenu(anchorPx image.Point) {
-	if w.previewEd == nil {
-		return
-	}
-	items := []widget.MenuItem{
-		{
-			Text:     i18n.Tr("复制"),
-			Shortcut: "Ctrl+C",
-			Disabled: !w.previewEd.HasSelection(),
-			OnClick: func() {
-				w.previewEd.CopySelection()
-			},
-		},
-		{
-			Text:     i18n.Tr("全选"),
-			Shortcut: "Ctrl+A",
-			Disabled: w.previewEd.Len() == 0,
-			OnClick: func() {
-				w.previewEd.SelectAll()
-				if w.win != nil {
-					w.win.Invalidate()
-				}
-			},
-		},
-	}
-	_ = widget.ShowPopupMenu(anchorPx, items, func() {
-		Post(func() {
-			if w.win != nil && w.win.Visible() {
-				w.win.Activate()
-				w.win.Invalidate()
-			}
-		})
-	})
+	showPreviewTextContextMenu(w.win, w.previewEd, anchorPx)
 }
 
 func (w *FileSearchWindow) handleEvent(ev host.Event) {
@@ -2138,8 +2082,8 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		Family: th.FontSans, Size: 13.5, Weight: 600, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink)
 	sub := p.Subtitle
-	if p.Kind == launcher.PreviewImage && w.previewImgW > 0 && w.previewImgH > 0 {
-		sub = fmt.Sprintf("%d × %d  ·  %s", w.previewImgW, w.previewImgH, formatFileBytesShort(it.FileSize))
+	if p.Kind == launcher.PreviewImage && w.previewImg.origW > 0 && w.previewImg.origH > 0 {
+		sub = fmt.Sprintf("%d × %d  ·  %s", w.previewImg.origW, w.previewImg.origH, formatFileBytesShort(it.FileSize))
 	} else if p.Kind == launcher.PreviewFileMeta && len(p.Meta) > 0 {
 		// Avoid duplicating the directory path that is already displayed in the Meta "路径" row below.
 		typeLbl := p.Meta[0][1]
@@ -2164,44 +2108,12 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	// Content preview area
 	switch p.Kind {
 	case launcher.PreviewImage:
-		surf := w.win.Surface()
-		curEp := uint64(0)
-		if surf != nil && surf.Device() != nil {
-			curEp = surf.Device().Epoch()
-		}
-		if w.previewImgBmp != nil && curEp != 0 && w.previewImgEpoch != curEp {
-			w.clearPreviewBitmap()
-			w.previewKey = ""
-			w.refreshPreviewNow(true)
-		}
-		if w.previewImgBmp == nil && w.previewImgCPU != nil && surf != nil {
-			if bmp, err := surf.NewBitmapFromNRGBA(w.previewImgCPU.Bounds().Dx(), w.previewImgCPU.Bounds().Dy(), w.previewImgCPU.Pix); err == nil {
-				w.previewImgBmp = bmp
-				w.previewImgEpoch = curEp
-				w.previewImgCPU = nil
-			}
-		}
 		imgH := max(140, availContentH-38)
 		imgBox := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: imgH}
-		c.FillRoundedRect(imgBox, theme.RadiusCard, pal.Layer)
-		w.checker.Draw(c, surf, imgBox.Inset(1, 1), th.Dark, 8)
-		c.StrokeRoundedRect(imgBox, theme.RadiusCard, pal.Stroke, 1)
-		if w.previewImgBmp != nil {
-			sz := w.previewImgBmp.GetPixelSize()
-			if sz.Width > 0 && sz.Height > 0 {
-				inner := imgBox.Inset(8, 8)
-				sw, sh := float32(sz.Width), float32(sz.Height)
-				scale := min(inner.W/sw, inner.H/sh)
-				dw, dh := sw*scale, sh*scale
-				dst := gfx.Rect{
-					X: inner.X + (inner.W-dw)*0.5,
-					Y: inner.Y + (inner.H-dh)*0.5,
-					W: dw,
-					H: dh,
-				}
-				c.DrawBitmapSrc(w.previewImgBmp, dst, nil, 1, com.D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
-			}
-		}
+		w.previewImg.DrawBox(c, w.win.Surface(), th, imgBox, 8, func() {
+			w.previewKey = ""
+			w.refreshPreviewNow(true)
+		})
 		y = imgBox.Bottom() + 8
 		// Image-specific quick actions (View in SnipGlyph Viewer / Pin)
 		bw := (pad.W - 8) * 0.5

@@ -227,6 +227,11 @@ func TestNormalizeExePath(t *testing.T) {
 	if got := NormalizeExePath(realExe); got != realExe {
 		t.Errorf("NormalizeExePath(%q) = %q, want %q", realExe, got, realExe)
 	}
+	// Also normalize "<stem>.old.<ts>.exe" style rename-swap backups.
+	altOld := filepath.Join(filepath.Dir(realExe), "snipglyph.old.1796791460.exe")
+	if got := NormalizeExePath(altOld); got != realExe {
+		t.Errorf("NormalizeExePath(%q) = %q, want %q", altOld, got, realExe)
+	}
 	missingOld := filepath.Join(t.TempDir(), "snipglyph.exe.old.123")
 	if got := NormalizeExePath(missingOld); got != missingOld {
 		t.Errorf("NormalizeExePath without sibling = %q, want %q", got, missingOld)

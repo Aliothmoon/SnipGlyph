@@ -302,43 +302,7 @@ func (s *FrecencyStore) Bonus(rawQuery, itemKey string) int {
 }
 
 // TopRecentKeys returns up to limit recently/frequently used item keys for empty-state suggestions.
-func (s *FrecencyStore) TopRecentKeys(limit int) []string {
-	if s == nil || limit <= 0 {
-		return nil
-	}
-	now := float64(time.Now().Unix())
-	type scored struct {
-		key string
-		val float64
-	}
-	s.mu.RLock()
-	arr := make([]scored, 0, len(s.usage))
-	for k, u := range s.usage {
-		days := math.Max(0, (now-float64(u.lastUsed))/86400.0)
-		val := float64(u.count) * math.Pow(0.5, days/7.0)
-		arr = append(arr, scored{key: k, val: val})
-	}
-	s.mu.RUnlock()
 
-	// Partial selection sort for tiny limit (<= 16)
-	for i := 0; i < len(arr) && i < limit; i++ {
-		best := i
-		for j := i + 1; j < len(arr); j++ {
-			if arr[j].val > arr[best].val {
-				best = j
-			}
-		}
-		arr[i], arr[best] = arr[best], arr[i]
-	}
-	if len(arr) > limit {
-		arr = arr[:limit]
-	}
-	out := make([]string, len(arr))
-	for i, a := range arr {
-		out[i] = a.key
-	}
-	return out
-}
 
 // RecordRecent persists a launchable item snapshot into the Recent Items table.
 func (s *FrecencyStore) RecordRecent(rec RecentRecord) {

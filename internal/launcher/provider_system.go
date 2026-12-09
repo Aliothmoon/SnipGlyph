@@ -61,15 +61,7 @@ func NewSystemProvider(engines []WebEngine) *SystemProvider {
 	return &SystemProvider{engines: append([]WebEngine(nil), engines...)}
 }
 
-func (p *SystemProvider) SetWebEngines(engines []WebEngine) {
-	p.mu.Lock()
-	if len(engines) == 0 {
-		p.engines = DefaultWebEngines()
-	} else {
-		p.engines = append([]WebEngine(nil), engines...)
-	}
-	p.mu.Unlock()
-}
+
 
 func (p *SystemProvider) ID() string { return ProviderSystem }
 
