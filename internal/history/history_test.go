@@ -172,3 +172,30 @@ func TestFormatHistoryExport(t *testing.T) {
 		t.Fatalf("unexpected json: err=%v body=%s", err, string(js))
 	}
 }
+
+func TestRestoreAfterDelete(t *testing.T) {
+	s := open(t, 0)
+	ctx := context.Background()
+	a := add(t, s, "first entry", "第一条")
+	b := add(t, s, "second entry", "第二条")
+	got, _ := s.Search(ctx, "", 10)
+	var e Entry
+	for _, x := range got {
+		if x.ID == a {
+			e = x
+		}
+	}
+	if err := s.Delete(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Restore(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Search(ctx, "", 10)
+	if !slices.Equal(ids(got), []int64{b, a}) {
+		t.Fatalf("after restore: %v, want [%d %d] (the old id and place)", ids(got), b, a)
+	}
+	if r, _ := s.Search(ctx, "第一条", 10); !slices.Equal(ids(r), []int64{a}) || r[0].Translation != "第一条" || !r[0].Time.Equal(e.Time) {
+		t.Errorf("restored entry not searchable or changed: %+v", r)
+	}
+}

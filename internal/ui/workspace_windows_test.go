@@ -110,6 +110,7 @@ func TestWorkspaceUnifiedAllPagesGPU(t *testing.T) {
 				return es, n, err
 			},
 			DeleteHistory:  histStore.Delete,
+			RestoreHistory: histStore.Restore,
 			ClearHistory:   histStore.Clear,
 			OpenEntryPopup: func(history.Entry) {},
 
@@ -545,5 +546,146 @@ func TestTrayPopupMenuUnifiedGPU(t *testing.T) {
 	})
 	if !reopened {
 		t.Fatal("expected reused tray menu to smoothly reverse back open mid-fade")
+	}
+}
+
+func TestDeleteUndoGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, ids := clipFixture(t)
+	histStore, err := history.Open(filepath.Join(t.TempDir(), "h.db"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer histStore.Close()
+	for _, s := range []string{"first entry", "second entry"} {
+		if _, err := histStore.Add(context.Background(), history.Entry{Kind: history.Input, Source: s}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Default()
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			ClipRecording: true,
+			HistRecording: true,
+			SearchHistory: func(ctx context.Context, query string, limit int) ([]history.Entry, int, error) {
+				es, err := histStore.Search(ctx, query, limit)
+				if err != nil {
+					return nil, 0, err
+				}
+				n, err := histStore.Count(ctx)
+				return es, n, err
+			},
+			DeleteHistory:  histStore.Delete,
+			RestoreHistory: histStore.Restore,
+			Engines:        func() ([]string, int) { return []string{"百度翻译"}, 0 },
+			CurrentConfig:  func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageClipboard)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(350 * time.Millisecond)
+
+	clipHas := func(id int64) (n int, found bool) {
+		for _, it := range ws.clipP.items {
+			found = found || it.ID == id
+		}
+		return len(ws.clipP.items), found
+	}
+	ctrlZ := host.Event{Kind: host.EventKeyDown, VK: 'Z', Mods: host.Modifiers{Ctrl: true}}
+
+	// 1. A deleted clipboard item is gone at once and comes back with Ctrl+Z.
+	var n0, n int
+	var found, active bool
+	Do(func() {
+		n0, _ = clipHas(ids["rich"])
+		ws.clipP.deleteItem(ids["rich"])
+	})
+	time.Sleep(300 * time.Millisecond)
+	Do(func() {
+		n, found = clipHas(ids["rich"])
+		active = ws.undoActive()
+		snapWindowIfRequested(t, ws.win, "workspace_undo_clip.png")
+	})
+	if found || n != n0-1 || !active {
+		t.Fatalf("after delete: %d items (was %d), still listed=%v, undo offered=%v", n, n0, found, active)
+	}
+	Do(func() { ws.handleEvent(ctrlZ) })
+	time.Sleep(300 * time.Millisecond)
+	Do(func() {
+		n, found = clipHas(ids["rich"])
+		active = ws.undoActive()
+	})
+	if !found || n != n0 || active {
+		t.Fatalf("after Ctrl+Z: %d items (want %d), listed=%v, bar still up=%v", n, n0, found, active)
+	}
+
+	// 2. The offer expires by itself, but not while the pointer rests on the bar.
+	undoTimeout = 300 * time.Millisecond
+	defer func() { undoTimeout = 5 * time.Second }()
+	Do(func() { ws.clipP.deleteItem(ids["image"]) })
+	time.Sleep(250 * time.Millisecond)
+	Do(func() {
+		r := ws.undo.rect
+		ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: r.X + 10, Y: r.Y + r.H*0.5})
+	})
+	time.Sleep(400 * time.Millisecond)
+	Do(func() { active = ws.undoActive() })
+	if !active {
+		t.Fatal("the offer expired while the pointer rested on the bar")
+	}
+	Do(func() { ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: 5, Y: 5}) })
+	time.Sleep(1800 * time.Millisecond)
+	Do(func() { active = ws.undoActive() })
+	if active {
+		t.Fatal("the offer did not expire once the pointer left the bar")
+	}
+	undoTimeout = 5 * time.Second
+
+	// 3. History: delete and undo restore the entry in place; switching pages withdraws the offer.
+	Do(func() { ws.OpenPage(PageHistory) })
+	time.Sleep(350 * time.Millisecond)
+	entryIDs := func() (out []int64) {
+		for _, e := range ws.histP.entries {
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	var before, after []int64
+	Do(func() {
+		before = entryIDs()
+		ws.histP.deleteCurrent()
+	})
+	time.Sleep(300 * time.Millisecond)
+	Do(func() {
+		after = entryIDs()
+		active = ws.undoActive()
+		snapWindowIfRequested(t, ws.win, "workspace_undo_history.png")
+	})
+	if len(after) != len(before)-1 || !active {
+		t.Fatalf("history after delete: %v (was %v), undo offered=%v", after, before, active)
+	}
+	Do(func() { ws.handleEvent(ctrlZ) })
+	time.Sleep(300 * time.Millisecond)
+	Do(func() { after = entryIDs() })
+	if len(after) != len(before) || after[0] != before[0] || after[1] != before[1] {
+		t.Fatalf("history after Ctrl+Z: %v, want %v", after, before)
+	}
+	Do(func() { ws.histP.deleteCurrent() })
+	time.Sleep(300 * time.Millisecond)
+	Do(func() {
+		ws.SelectPage(PageClipboard)
+		active = ws.undoActive()
+	})
+	if active {
+		t.Fatal("switching pages must withdraw the undo offer")
 	}
 }

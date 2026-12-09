@@ -1679,4 +1679,6 @@ var enDict = map[string]string{
 	"点击恢复历史记录": "Click to resume history",
 	"记录中": "Recording",
 	"已暂停": "Paused",
+	"恢复刚删除的内容": "Restore what you just deleted",
+	"已删除 1 条记录": "1 item deleted",
 }

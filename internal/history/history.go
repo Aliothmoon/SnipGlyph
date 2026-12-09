@@ -198,6 +198,14 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 	return err
 }
 
+// Restore puts a deleted entry back under its old id, so it keeps its place in the list.
+func (s *Store) Restore(ctx context.Context, e Entry) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO entries (id, created, kind, source, translation, engine) VALUES (?, ?, ?, ?, ?, ?)`,
+		e.ID, e.Time.UnixMilli(), string(e.Kind), e.Source, e.Translation, e.Engine)
+	return err
+}
+
 // Clear removes every entry and compacts the file, so the deleted text does
 // not linger in free pages.
 func (s *Store) Clear(ctx context.Context) error {

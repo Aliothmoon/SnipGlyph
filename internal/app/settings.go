@@ -36,6 +36,7 @@ func (a *App) ensureWorkspace() error {
 	}
 	var searchHist func(ctx context.Context, query string, limit int) ([]history.Entry, int, error)
 	var deleteHist func(ctx context.Context, id int64) error
+	var restoreHist func(ctx context.Context, e history.Entry) error
 	var clearHist func(ctx context.Context) error
 	if st := a.hist; st != nil {
 		searchHist = func(ctx context.Context, query string, limit int) ([]history.Entry, int, error) {
@@ -47,6 +48,7 @@ func (a *App) ensureWorkspace() error {
 			return entries, total, err
 		}
 		deleteHist = st.Delete
+		restoreHist = st.Restore
 		clearHist = st.Clear
 	}
 
@@ -59,6 +61,7 @@ func (a *App) ensureWorkspace() error {
 		HistRecording:  a.cfg.History.Enabled,
 		SearchHistory:  searchHist,
 		DeleteHistory:  deleteHist,
+		RestoreHistory: restoreHist,
 		ClearHistory:   clearHist,
 		OpenEntryPopup: a.openEntry,
 

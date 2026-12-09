@@ -157,6 +157,9 @@ func (e *Editor) fontFamily(th *theme.Theme) string {
 func (e *Editor) Bounds() gfx.Rect                 { return e.bounds }
 func (e *Editor) SetBounds(r gfx.Rect)             { e.bounds = r }
 func (e *Editor) Focused() bool                    { return e.focused }
+
+// CanUndo reports whether Ctrl+Z has typing to take back.
+func (e *Editor) CanUndo() bool { return !e.cfg.ReadOnly && len(e.undoStack) > 0 }
 func (e *Editor) ReadOnly() bool                   { return e.cfg.ReadOnly }
 func (e *Editor) SetReadOnly(ro bool)              { e.cfg.ReadOnly = ro }
 func (e *Editor) SetPlaceholder(s string)          { e.cfg.Placeholder = s }

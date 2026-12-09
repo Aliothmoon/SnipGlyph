@@ -329,17 +329,27 @@ func (h *historyPage) deleteCurrent() {
 	if !ok || h.ws.opts.DeleteHistory == nil {
 		return
 	}
-	h.background(func(ctx context.Context) error { return h.ws.opts.DeleteHistory(ctx, e.ID) })
+	h.background(func(ctx context.Context) error { return h.ws.opts.DeleteHistory(ctx, e.ID) }, func() {
+		restore := h.ws.opts.RestoreHistory
+		if restore == nil {
+			return
+		}
+		h.ws.offerUndo(i18n.Tr("已删除 1 条记录"), func() {
+			h.background(func(ctx context.Context) error { return restore(ctx, e) }, nil)
+		})
+	})
 }
 
 func (h *historyPage) clearAllConfirmed() {
 	if h.ws.opts.ClearHistory == nil {
 		return
 	}
-	h.background(func(ctx context.Context) error { return h.ws.opts.ClearHistory(ctx) })
+	h.background(func(ctx context.Context) error { return h.ws.opts.ClearHistory(ctx) }, nil)
 }
 
-func (h *historyPage) background(change func(ctx context.Context) error) {
+// background runs change off the UI thread, then refreshes the list and calls done (if
+// any) once it has succeeded.
+func (h *historyPage) background(change func(ctx context.Context) error, done func()) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err := change(ctx)
@@ -354,6 +364,9 @@ func (h *historyPage) background(change func(ctx context.Context) error) {
 				return
 			}
 			h.refresh()
+			if done != nil {
+				done()
+			}
 		})
 	}()
 }

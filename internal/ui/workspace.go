@@ -61,6 +61,7 @@ type WorkspaceOptions struct {
 	HistRecording  bool
 	SearchHistory  func(ctx context.Context, query string, limit int) ([]history.Entry, int, error)
 	DeleteHistory  func(ctx context.Context, id int64) error
+	RestoreHistory func(ctx context.Context, e history.Entry) error // undoes DeleteHistory
 	ClearHistory   func(ctx context.Context) error
 	OpenEntryPopup func(e history.Entry)
 
@@ -178,6 +179,8 @@ type Workspace struct {
 
 	recChipR   gfx.Rect // recording chip in the status bar; empty on pages without one
 	recChipHot bool
+
+	undo undoBar // offers to undo the last delete
 }
 
 // NewWorkspace creates the unified hidden SnipGlyph GPU workspace. UI thread only.
@@ -395,6 +398,9 @@ func (ws *Workspace) SelectPage(p Page) {
 		ws.quickMode = false // browsing other pages keeps the workspace open
 	}
 	ws.win.SetTopMost(ws.pinned)
+	if p != prev {
+		ws.dismissUndo() // the offer belongs to the page the item was deleted on
+	}
 	ws.page = p
 	ws.nav.Select(int(p), th)
 	ws.syncSearchForPage()
@@ -635,6 +641,7 @@ func (ws *Workspace) hideMode(immediate bool) {
 	}
 	widget.DismissActiveMenu()
 	ws.tooltip.Dismiss()
+	ws.dismissUndo()
 	if ws.page == PageSettings {
 		ws.setP.leave()
 	}
@@ -963,6 +970,10 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		return
 	}
 
+	if ws.handleUndoBar(ev, th, now) {
+		return
+	}
+
 	// 3. Global workspace shortcuts: Ctrl+1..9 pick a page, Ctrl+Tab / Ctrl+Shift+Tab cycle
 	// through them, Ctrl+F focuses search, Esc hides.
 	if ev.Kind == host.EventKeyDown {
@@ -973,6 +984,10 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 				step = n - 1
 			}
 			ws.SelectPage(Page((int(ws.page) + step) % n))
+			return
+		}
+		if ev.Mods.Ctrl && !ev.Mods.Alt && !ev.Mods.Shift && ev.VK == 'Z' && ws.undoActive() && !ws.editorWantsUndo() {
+			ws.runUndo()
 			return
 		}
 		if ev.Mods.Ctrl && !ev.Mods.Alt && !ev.Mods.Shift {
@@ -1229,6 +1244,10 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		c.DrawText(hint, gfx.Rect{X: 16, Y: ws.statusR.Y, W: rightEdge - 20, H: ws.statusR.H}, gfx.TextStyle{
 			Family: th.FontSans, Size: 11.5, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, hc)
+	}
+
+	if ws.drawUndoBar(c, th, now) {
+		keep = true
 	}
 
 	// 5. Top-most overlays (dropdowns, modal confirm dialog, tooltip)

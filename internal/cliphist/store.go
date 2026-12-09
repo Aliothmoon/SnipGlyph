@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -828,6 +829,131 @@ func (s *Store) SetText(ctx context.Context, id int64, text string) error {
 // Delete removes an item (and cascades to `item_blobs`).
 func (s *Store) Delete(ctx context.Context, id int64) error {
 	return s.exec(ctx, `DELETE FROM items WHERE id = ?`, id)
+}
+
+// Removed is a deleted item held in memory so that Restore can put it back.
+type Removed struct {
+	ID    int64
+	item  storedRow
+	blobs storedRow // empty when the item had no heavy payloads
+}
+
+// storedRow is one table row as column names and raw values.
+type storedRow struct {
+	cols []string
+	vals []any
+}
+
+func (r storedRow) value(col string) any {
+	for i, c := range r.cols {
+		if c == col {
+			return r.vals[i]
+		}
+	}
+	return nil
+}
+
+// readRow reads the single row q selects; sql.ErrNoRows when there is none.
+func readRow(ctx context.Context, tx *sql.Tx, q string, args ...any) (storedRow, error) {
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return storedRow{}, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return storedRow{}, err
+	}
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return storedRow{}, err
+		}
+		return storedRow{}, sql.ErrNoRows
+	}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i] // database/sql copies []byte into *any
+	}
+	if err := rows.Scan(ptrs...); err != nil {
+		return storedRow{}, err
+	}
+	return storedRow{cols: cols, vals: vals}, rows.Err()
+}
+
+func insertRow(ctx context.Context, tx *sql.Tx, table string, r storedRow) error {
+	quoted := make([]string, len(r.cols))
+	marks := make([]string, len(r.cols))
+	for i, c := range r.cols {
+		quoted[i] = `"` + strings.ReplaceAll(c, `"`, `""`) + `"`
+		marks[i] = "?"
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO `+table+` (`+strings.Join(quoted, ", ")+`) VALUES (`+strings.Join(marks, ", ")+`)`, r.vals...)
+	return err
+}
+
+// Remove deletes an item like Delete and returns what Restore needs to undo it.
+func (s *Store) Remove(ctx context.Context, id int64) (Removed, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Removed{}, err
+	}
+	defer tx.Rollback()
+	item, err := readRow(ctx, tx, `SELECT * FROM items WHERE id = ?`, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Removed{}, ErrNotFound
+	}
+	if err != nil {
+		return Removed{}, err
+	}
+	blobs, err := readRow(ctx, tx, `SELECT * FROM item_blobs WHERE item_id = ?`, id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Removed{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM items WHERE id = ?`, id); err != nil {
+		return Removed{}, err
+	}
+	return Removed{ID: id, item: item, blobs: blobs}, tx.Commit()
+}
+
+// Restore puts a removed item back with its id, pin and place in the order. An item whose
+// tab has since been deleted returns to the default tab. When the same content was copied
+// again in the meantime, that copy stays and Restore returns its id instead.
+func (s *Store) Restore(ctx context.Context, r Removed) (int64, error) {
+	if len(r.item.cols) == 0 {
+		return 0, ErrNotFound
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	item := storedRow{cols: r.item.cols, vals: slices.Clone(r.item.vals)}
+	tab := item.value("tab")
+	var one int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tabs WHERE id = ?`, tab).Scan(&one); errors.Is(err, sql.ErrNoRows) {
+		tab = DefaultTab
+		item.vals[slices.Index(item.cols, "tab")] = tab
+	} else if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM items WHERE tab = ? AND hash = ? LIMIT 1`, tab, item.value("hash")).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	if err := insertRow(ctx, tx, "items", item); err != nil {
+		return 0, err
+	}
+	if len(r.blobs.cols) > 0 {
+		if err := insertRow(ctx, tx, "item_blobs", r.blobs); err != nil {
+			return 0, err
+		}
+	}
+	return r.ID, tx.Commit()
 }
 
 // Touch moves an item to the top of its tab, as when it is used again.

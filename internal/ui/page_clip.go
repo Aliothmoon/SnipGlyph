@@ -1338,7 +1338,7 @@ func (p *clipPage) deleteItem(id int64) {
 	}
 	nextSel := p.sel
 	ctx, cancel := storeCtx()
-	err := p.ws.opts.ClipStore.Delete(ctx, id)
+	removed, err := p.ws.opts.ClipStore.Remove(ctx, id)
 	cancel()
 	if err != nil {
 		p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
@@ -1347,6 +1347,23 @@ func (p *clipPage) deleteItem(id int64) {
 	}
 	p.dropThumb(id)
 	p.reloadAt(0, nextSel)
+	p.ws.offerUndo(i18n.Tr("已删除 1 条记录"), func() { p.restoreItem(removed) })
+}
+
+// restoreItem undoes deleteItem and selects the item again.
+func (p *clipPage) restoreItem(r cliphist.Removed) {
+	if p.ws.opts.ClipStore == nil {
+		return
+	}
+	ctx, cancel := storeCtx()
+	id, err := p.ws.opts.ClipStore.Restore(ctx, r)
+	cancel()
+	if err != nil {
+		p.statusErr = fmt.Sprintf(i18n.Current().OpFailed, err.Error())
+		p.ws.invalidate()
+		return
+	}
+	p.reload(id)
 }
 
 func (p *clipPage) moveItem(id, tabID int64) {

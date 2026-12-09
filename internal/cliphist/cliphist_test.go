@@ -839,3 +839,65 @@ func TestListFilteredAllTabsAndPagination(t *testing.T) {
 		t.Fatalf("pagination pages overlapped: p1=%v p2=%v", p1, p2)
 	}
 }
+
+func TestRemoveAndRestore(t *testing.T) {
+	s := openStore(t, 0)
+	ctx := context.Background()
+	rich := textItem("rich 撤销 text")
+	rich.HTML = []byte("<b>rich</b>")
+	a := record(t, s, rich)
+	b := record(t, s, textItem("newer"))
+	if err := s.SetPinned(ctx, a, true); err != nil {
+		t.Fatal(err)
+	}
+	before := listIDs(t, s, DefaultTab, "")
+
+	r, err := s.Remove(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := listIDs(t, s, DefaultTab, ""); !slices.Equal(got, []int64{b}) {
+		t.Fatalf("after remove: %v", got)
+	}
+	if id, err := s.Restore(ctx, r); err != nil || id != a {
+		t.Fatalf("restore = %d, %v; want %d", id, err, a)
+	}
+	if got := listIDs(t, s, DefaultTab, ""); !slices.Equal(got, before) {
+		t.Errorf("order after restore: %v, want %v (pinned item back on top)", got, before)
+	}
+	if got := listIDs(t, s, DefaultTab, "撤销"); !slices.Equal(got, []int64{a}) {
+		t.Errorf("restored text not searchable: %v", got)
+	}
+	if it, err := s.Get(ctx, a); err != nil || string(it.HTML) != "<b>rich</b>" || !it.Pinned {
+		t.Errorf("restored item lost its payload or pin: %+v, %v", it, err)
+	}
+
+	// Copied again before the undo: the new copy stays and no duplicate appears.
+	r, _ = s.Remove(ctx, b)
+	again := record(t, s, textItem("newer"))
+	if id, err := s.Restore(ctx, r); err != nil || id != again {
+		t.Errorf("restore over a fresh copy = %d, %v; want %d", id, err, again)
+	}
+
+	// The item's tab was deleted meanwhile: it returns to the default tab.
+	work, err := s.AddTab(ctx, "工作")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MoveTo(ctx, a, work.ID); err != nil {
+		t.Fatal(err)
+	}
+	r, _ = s.Remove(ctx, a)
+	if err := s.DeleteTab(ctx, work.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Restore(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := listIDs(t, s, DefaultTab, "撤销"); !slices.Equal(got, []int64{a}) {
+		t.Errorf("item of a deleted tab not back in the default tab: %v", got)
+	}
+	if _, err := s.Remove(ctx, 9999); !errors.Is(err, ErrNotFound) {
+		t.Errorf("remove missing = %v, want ErrNotFound", err)
+	}
+}
