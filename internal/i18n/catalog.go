@@ -25,6 +25,7 @@ type Catalog struct {
 	ActionClipboardHistory    string
 	ActionMinimizeToTray      string
 	ActionRestoreAllTray      string
+	ActionQuickLauncher       string
 
 	// Tray menu & notifications
 	TrayOpenMain             string
@@ -297,6 +298,7 @@ var zhCN = Catalog{
 	ActionClipboardHistory:    "剪贴板历史",
 	ActionMinimizeToTray:      "收纳当前窗口到托盘",
 	ActionRestoreAllTray:      "还原所有托盘窗口",
+	ActionQuickLauncher:       "快捷启动器与全盘搜索",
 
 	TrayOpenMain:             "打开主窗口",
 	TrayHistory:              "历史记录",
@@ -584,6 +586,7 @@ var enUS = Catalog{
 	ActionClipboardHistory:    "Clipboard History",
 	ActionMinimizeToTray:      "Minimize Window to Tray",
 	ActionRestoreAllTray:      "Restore All Tray Windows",
+	ActionQuickLauncher:       "Quick Launcher & File Search",
 
 	TrayOpenMain:             "Open SnipGlyph",
 	TrayHistory:              "History",

@@ -18,10 +18,12 @@ import (
 	"github.com/tailscale/win"
 
 	"SnipGlyph/internal/config"
+	"SnipGlyph/internal/filesearch"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/hotkey"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/input"
+	"SnipGlyph/internal/launcher"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
@@ -47,12 +49,13 @@ const (
 	SwitchPinGroup
 	MinimizeToTray
 	RestoreAllTrayWindows
+	QuickLauncher
 )
 
 var allActions = []Action{
 	ScreenshotOCR, SilentOCR, ScreenshotTranslate, SelectionTranslate, InputTranslate, ClipboardHistory,
 	InteractiveCapture, CustomCapture, CaptureAndCopy, PinClipboard, RestoreClosedPin, SwitchPinGroup,
-	MinimizeToTray, RestoreAllTrayWindows,
+	MinimizeToTray, RestoreAllTrayWindows, QuickLauncher,
 }
 
 func (a Action) String() string {
@@ -86,6 +89,8 @@ func (a Action) String() string {
 		return tr.ActionMinimizeToTray
 	case RestoreAllTrayWindows:
 		return tr.ActionRestoreAllTray
+	case QuickLauncher:
+		return tr.ActionQuickLauncher
 	}
 	return fmt.Sprintf("Action(%d)", int(a))
 }
@@ -120,6 +125,8 @@ func (a Action) logName() string {
 		return "minimize_to_tray"
 	case RestoreAllTrayWindows:
 		return "restore_all_tray_windows"
+	case QuickLauncher:
+		return "quick_launcher"
 	}
 	return fmt.Sprintf("action_%d", int(a))
 }
@@ -154,6 +161,8 @@ func (a Action) hotkey(h config.Hotkeys) string {
 		return h.MinimizeToTray
 	case RestoreAllTrayWindows:
 		return h.RestoreAllTrayWindows
+	case QuickLauncher:
+		return h.QuickLauncher
 	}
 	return ""
 }
@@ -213,6 +222,12 @@ type App struct {
 	// Single unified Argus-style application workspace. UI thread only.
 	workspace *ui.Workspace
 
+	// Native Quick Launcher + Everything-style file search engine.
+	fileSearch   *filesearch.Engine
+	launcherEng  *launcher.Engine
+	launcherUI   *ui.Launcher
+	launcherPrev win.HWND
+
 	clipboard
 	suiteState
 }
@@ -263,6 +278,8 @@ func Run(opts Options) error {
 	defer a.closeClipboard()
 	a.initSuite()
 	defer a.closeSuite()
+	a.initLauncher()
+	defer a.closeLauncher()
 	if a.tray, err = ui.NewTray("SnipGlyph", a.menu()); err != nil {
 		return fmt.Errorf("create tray icon: %w", err)
 	}
@@ -421,6 +438,7 @@ func (a *App) menu() []ui.MenuItem {
 	}
 	items := []ui.MenuItem{
 		{Text: tr.TrayOpenMain, Primary: true, OnClick: func() { a.openWorkspacePage(ui.PageClipboard) }},
+		item(QuickLauncher),
 		{},
 		item(InteractiveCapture),
 		item(PinClipboard),
@@ -527,6 +545,9 @@ func (a *App) trigger(act Action) {
 		ui.Do(a.runMinimizeToTray)
 	case RestoreAllTrayWindows:
 		ui.Do(a.runRestoreAllTrayWindows)
+	case QuickLauncher:
+		input.MaskHotkey()
+		ui.Do(a.toggleLauncher)
 	default:
 		a.tray.Info(act.String(), i18n.Current().TrayFeatureWIP)
 	}

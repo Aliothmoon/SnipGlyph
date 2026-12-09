@@ -47,13 +47,21 @@ type settingsPage struct {
 	scroller   motion.SmoothScroller
 
 	// General controls
-	langCodes   []i18n.Lang
-	langDD      *widget.Dropdown
-	autoTog     *widget.Toggle
-	histTog     *widget.Toggle
-	clipTog     *widget.Toggle
-	clipLimitEd *text.Editor
-	trayLiveTog *widget.Toggle
+	langCodes        []i18n.Lang
+	langDD           *widget.Dropdown
+	autoTog          *widget.Toggle
+	histTog          *widget.Toggle
+	clipTog          *widget.Toggle
+	clipLimitEd      *text.Editor
+	trayLiveTog      *widget.Toggle
+	launcherTog      *widget.Toggle
+	launcherIdxTog   *widget.Toggle
+	launcherOpenBt   widget.Button
+	idxInstallBt     widget.Button
+	idxUninstallBt   widget.Button
+	idxRefreshBt     widget.Button
+	idxSummary       LauncherIndexSummary
+	idxSummaryLoaded bool
 
 	// Appearance controls (live preview!)
 	themeModes    []string
@@ -178,6 +186,9 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		tr.SettingsTranslate, i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"), i18n.Tr("看图器"),
 	}, 0, th)
 	p.subTabs.OnSelect = func(idx int) {
+		if idx == 0 {
+			p.refreshIndexStatusAsync()
+		}
 		if idx == 6 {
 			p.refreshViewerAssoc()
 		}
@@ -214,6 +225,57 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	})
 	p.trayLiveTog = widget.NewToggle(true)
 	p.trayLiveTog.OnChange = func(bool) { markDirty() }
+	p.launcherTog = widget.NewToggle(true)
+	p.launcherTog.OnChange = func(bool) { markDirty() }
+	p.launcherIdxTog = widget.NewToggle(true)
+	p.launcherIdxTog.OnChange = func(bool) { markDirty() }
+
+	p.launcherOpenBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("打开启动器"), OnClick: func() {
+		if ws.opts.OnOpenLauncher != nil {
+			ws.opts.OnOpenLauncher()
+		}
+	}}
+	p.idxInstallBt = widget.Button{Kind: widget.ButtonPrimary, Text: i18n.Tr("安装全盘索引服务 (UAC)"), OnClick: func() {
+		if ws.opts.OnInstallIndexService == nil {
+			return
+		}
+		if err := ws.opts.OnInstallIndexService(); err != nil {
+			p.statusText = i18n.Tr("全盘索引服务安装请求失败：") + err.Error()
+			p.statusErr = true
+			p.statusOK = false
+		} else {
+			p.statusText = i18n.Tr("正在启动全盘索引服务安装…")
+			p.statusErr = false
+			p.statusOK = true
+			go func() {
+				time.Sleep(1800 * time.Millisecond)
+				p.refreshIndexStatusAsync()
+			}()
+		}
+		ws.invalidate()
+	}}
+	p.idxUninstallBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("卸载索引服务"), OnClick: func() {
+		if ws.opts.OnUninstallIndexService == nil {
+			return
+		}
+		if err := ws.opts.OnUninstallIndexService(); err != nil {
+			p.statusText = i18n.Tr("卸载全盘索引服务失败：") + err.Error()
+			p.statusErr = true
+			p.statusOK = false
+		} else {
+			p.statusText = i18n.Tr("已触发卸载全盘索引服务")
+			p.statusErr = false
+			p.statusOK = true
+			go func() {
+				time.Sleep(1500 * time.Millisecond)
+				p.refreshIndexStatusAsync()
+			}()
+		}
+		ws.invalidate()
+	}}
+	p.idxRefreshBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("刷新索引状态"), OnClick: func() {
+		p.refreshIndexStatusAsync()
+	}}
 
 	// Sub-tab 1: Appearance & Motion (live preview!)
 	p.themeModes = []string{"auto", "light", "dark"}
@@ -254,6 +316,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		{i18n.Tr("切换贴图分组"), func(h *config.Hotkeys) *string { return &h.SwitchPinGroup }},
 		{tr.ActionMinimizeToTray, func(h *config.Hotkeys) *string { return &h.MinimizeToTray }},
 		{tr.ActionRestoreAllTray, func(h *config.Hotkeys) *string { return &h.RestoreAllTrayWindows }},
+		{tr.ActionQuickLauncher, func(h *config.Hotkeys) *string { return &h.QuickLauncher }},
 	}
 	p.liveOSWarn = make([]string, len(defs))
 	for idx, d := range defs {
@@ -559,6 +622,23 @@ func (p *settingsPage) refreshViewerAssoc() {
 	}
 }
 
+func (p *settingsPage) refreshIndexStatusAsync() {
+	if p.ws == nil || p.ws.opts.LauncherIndexStatus == nil {
+		return
+	}
+	fn := p.ws.opts.LauncherIndexStatus
+	go func() {
+		sum := fn()
+		Post(func() {
+			p.idxSummary = sum
+			p.idxSummaryLoaded = true
+			if p.ws != nil {
+				p.ws.invalidate()
+			}
+		})
+	}()
+}
+
 func (p *settingsPage) reloadFromConfig() {
 	cfg := p.currentConfig()
 	autoOn := false
@@ -584,6 +664,9 @@ func (p *settingsPage) reloadFromConfig() {
 	}
 	p.clipLimitEd.SetText(strconv.Itoa(clipLim))
 	p.trayLiveTog.SetChecked(cfg.Suite.TrayMin.LivePreview, instant)
+	p.launcherTog.SetChecked(cfg.Launcher.Enabled, instant)
+	p.launcherIdxTog.SetChecked(cfg.Launcher.UseIndexService, instant)
+	p.refreshIndexStatusAsync()
 
 	p.themeDD.Selected = max(0, slices.Index(p.themeModes, cfg.Appearance.Theme))
 	p.backdropDD.Selected = max(0, slices.Index(p.backdropModes, cfg.Appearance.Backdrop))
@@ -695,6 +778,7 @@ func (p *settingsPage) reloadLabels() {
 		tr.ActionInputTranslate,
 		tr.ActionClipboardHistory, i18n.Tr("区域截图"), i18n.Tr("自定义截图"), i18n.Tr("截图并直接复制"), i18n.Tr("贴图 (剪贴板)"), i18n.Tr("恢复最近关闭贴图"), i18n.Tr("切换贴图分组"), tr.ActionMinimizeToTray,
 		tr.ActionRestoreAllTray,
+		tr.ActionQuickLauncher,
 	}
 	for i := range p.hotkeys {
 		if i < len(hkLabels) {
@@ -716,6 +800,10 @@ func (p *settingsPage) reloadLabels() {
 	p.viewerRegBt.Text = i18n.Tr("设为默认看图器")
 	p.viewerUnregBt.Text = i18n.Tr("取消关联")
 	p.viewerOpenBt.Text = i18n.Tr("打开看图器")
+	p.launcherOpenBt.Text = i18n.Tr("打开启动器")
+	p.idxInstallBt.Text = i18n.Tr("安装全盘索引服务 (UAC)")
+	p.idxUninstallBt.Text = i18n.Tr("卸载索引服务")
+	p.idxRefreshBt.Text = i18n.Tr("刷新索引状态")
 }
 
 func (p *settingsPage) revertPreviewIfUnsaved() {
@@ -760,6 +848,8 @@ func (p *settingsPage) collect() (config.Config, error) {
 		cfg.Clipboard.Limit = lim
 	}
 	cfg.Suite.TrayMin.LivePreview = p.trayLiveTog.Checked
+	cfg.Launcher.Enabled = p.launcherTog.Checked
+	cfg.Launcher.UseIndexService = p.launcherIdxTog.Checked
 	for _, hk := range p.hotkeys {
 		*hk.ptr(&cfg.Hotkeys) = hk.box.Value
 	}
@@ -1003,6 +1093,8 @@ func (p *settingsPage) layoutControls() {
 		dd.Bounds = gfx.Rect{}
 	}
 	p.autoTog.Bounds, p.histTog.Bounds, p.clipTog.Bounds, p.trayLiveTog.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
+	p.launcherTog.Bounds, p.launcherIdxTog.Bounds = gfx.Rect{}, gfx.Rect{}
+	p.launcherOpenBt.Bounds, p.idxInstallBt.Bounds, p.idxUninstallBt.Bounds, p.idxRefreshBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
 	for _, hk := range p.hotkeys {
 		hk.box.Bounds = gfx.Rect{}
 	}
@@ -1038,7 +1130,23 @@ func (p *settingsPage) layoutControls() {
 		p.clipLimitEd.SetBounds(gfx.Rect{X: x + w - 128 - 16, Y: y + 11, W: 128, H: 32})
 		y += 58
 		p.trayLiveTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
-		p.scroller.SetBounds(376, r.H)
+		y += 66 // section header gap
+		y += 26 // section header height
+		p.launcherTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
+		y += 58
+		p.launcherIdxTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
+		y += 58
+		// Index service status card (height 92) with action buttons on bottom row
+		btnY := y + 48
+		bx := x + 16
+		p.launcherOpenBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 102, H: 30}
+		bx += 110
+		p.idxInstallBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 168, H: 30}
+		bx += 176
+		p.idxUninstallBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 108, H: 30}
+		bx += 116
+		p.idxRefreshBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 108, H: 30}
+		p.scroller.SetBounds(680, r.H)
 
 	case 1: // Appearance & Motion
 		p.themeDD.Bounds = gfx.Rect{X: x + w - 200 - 16, Y: y + 11, W: 200, H: 32}
@@ -1178,7 +1286,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		dirty = true
 	}
 
-	for _, bt := range []*widget.Button{&p.saveBt, &p.resetBt, &p.applyKeyBt, &p.testBt, &p.hwTestBt, &p.expConfBt, &p.impConfBt, &p.viewerRegBt, &p.viewerUnregBt, &p.viewerOpenBt} {
+	for _, bt := range []*widget.Button{&p.saveBt, &p.resetBt, &p.applyKeyBt, &p.testBt, &p.hwTestBt, &p.expConfBt, &p.impConfBt, &p.viewerRegBt, &p.viewerUnregBt, &p.viewerOpenBt, &p.launcherOpenBt, &p.idxInstallBt, &p.idxUninstallBt, &p.idxRefreshBt} {
 		if c, d := bt.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -1194,7 +1302,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		}
 	}
 
-	allTogs := append([]*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.trayLiveTog}, p.allSuiteToggles()...)
+	allTogs := append([]*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.trayLiveTog, p.launcherTog, p.launcherIdxTog}, p.allSuiteToggles()...)
 	allTogs = append(allTogs, p.allViewerToggles()...)
 	for _, tog := range allTogs {
 		if c, d := tog.HandleEvent(p.ws.win, ev, th); c {
@@ -1339,6 +1447,54 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		y += 58
 		drawSettingRow(y, 54, tr.SettingsTrayLivePreview, tr.SettingsTrayLivePreviewDesc, 74)
 		if p.trayLiveTog.Draw(c, th, now) {
+			keep = true
+		}
+		y += 66
+		c.DrawText(i18n.Tr("启动器与全盘文件搜索"), gfx.Rect{X: x + 2, Y: y, W: w, H: 20}, gfx.TextStyle{
+			Family: th.FontSans, Size: 12, Weight: 600, VAlign: gfx.VAlignCenter,
+		}, pal.Ink2)
+		y += 26
+		drawSettingRow(y, 54, i18n.Tr("启用快捷启动器"), i18n.Tr("按快捷键秒呼出纯原生 Fluent 面板，整合应用、计算器、开发工具与全盘文件搜索"), 74)
+		if p.launcherTog.Draw(c, th, now) {
+			keep = true
+		}
+		y += 58
+		drawSettingRow(y, 54, i18n.Tr("使用原生 NTFS 全盘索引服务"), i18n.Tr("开机免重新全盘索引 (mmap 快照 + USN 增量)，未安装时自动回退便携扫描模式"), 74)
+		if p.launcherIdxTog.Draw(c, th, now) {
+			keep = true
+		}
+		y += 58
+		// Index service live status & UAC install card
+		idxCard := gfx.Rect{X: x, Y: y, W: w, H: 92}
+		c.DrawFluentSurface(idxCard, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
+		idxDesc := i18n.Tr("便携扫描模式 · 正在扫描用户常用目录…")
+		dotCol := pal.Ink3
+		if p.idxSummaryLoaded {
+			if p.idxSummary.ServiceOnline {
+				dotCol = pal.Success
+				if p.idxSummary.BootReadyMs > 0 {
+					idxDesc = i18n.Trf("服务运行中 · %d 条目 · 启动就绪 %d ms", p.idxSummary.TotalEntries, p.idxSummary.BootReadyMs)
+				} else {
+					idxDesc = i18n.Trf("服务运行中 · %d 条目", p.idxSummary.TotalEntries)
+				}
+			} else if !p.idxSummary.Scanning {
+				idxDesc = i18n.Trf("便携扫描模式 · 已索引 %d 条目（可一键安装 NTFS 全盘服务）", p.idxSummary.TotalEntries)
+			}
+		}
+		c.FillCircle(idxCard.X+20, idxCard.Y+24, 4, dotCol)
+		c.DrawText(idxDesc, gfx.Rect{X: idxCard.X + 32, Y: idxCard.Y + 12, W: idxCard.W - 48, H: 24}, gfx.TextStyle{
+			Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
+		}, pal.Ink)
+		if p.launcherOpenBt.Draw(c, th, now) {
+			keep = true
+		}
+		if p.idxInstallBt.Draw(c, th, now) {
+			keep = true
+		}
+		if p.idxUninstallBt.Draw(c, th, now) {
+			keep = true
+		}
+		if p.idxRefreshBt.Draw(c, th, now) {
 			keep = true
 		}
 

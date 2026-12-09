@@ -21,8 +21,9 @@ type Config struct {
 	Hotkeys    Hotkeys    `json:"hotkeys"`
 	Translate  Translate  `json:"translate"`
 	History    History      `json:"history"`
-	Clipboard  Clipboard    `json:"clipboard"`
-	Suite      SuiteConfig  `json:"suite"`
+	Clipboard  Clipboard      `json:"clipboard"`
+	Launcher   LauncherConfig `json:"launcher"`
+	Suite      SuiteConfig    `json:"suite"`
 }
 
 // Appearance controls theme, Windows 11 backdrop material, system accent, and animations.
@@ -49,6 +50,13 @@ type Clipboard struct {
 	Enabled bool `json:"enabled"`
 	// Limit is how many unpinned items the default tab keeps.
 	Limit int `json:"limit"`
+}
+
+// LauncherConfig controls the built-in native quick launcher and Everything-style file search.
+type LauncherConfig struct {
+	Enabled         bool     `json:"enabled"`
+	UseIndexService bool     `json:"use_index_service"`
+	FallbackFolders []string `json:"fallback_folders,omitempty"`
 }
 
 type History struct {
@@ -96,6 +104,7 @@ type Hotkeys struct {
 	SwitchPinGroup        string `json:"switch_pin_group"`
 	MinimizeToTray        string `json:"minimize_to_tray"`
 	RestoreAllTrayWindows string `json:"restore_all_tray_windows"`
+	QuickLauncher         string `json:"quick_launcher"`
 }
 
 func Default() Config {
@@ -122,12 +131,14 @@ func Default() Config {
 			SwitchPinGroup:        "Ctrl+`",
 			MinimizeToTray:        "Win+Shift+Z",
 			RestoreAllTrayWindows: "",
+			QuickLauncher:         "Alt+Space",
 		},
 		Translate: Translate{
 			TargetLang: "zh-Hans",
 		},
 		History:   History{Enabled: true},
 		Clipboard: Clipboard{Enabled: true, Limit: 20000},
+		Launcher:  LauncherConfig{Enabled: true, UseIndexService: true},
 		Suite:     DefaultSuiteConfig(),
 	}
 }

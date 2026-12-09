@@ -22,28 +22,56 @@ type Engine struct {
 	mainExe  string
 
 	mu            sync.Mutex
+	useService    bool
 	serviceOnline bool
 	lastProbe     time.Time
 }
 
 func NewEngine(mainExe string, extraFolders []string) *Engine {
 	e := &Engine{
-		client:   NewClient(),
-		fallback: NewFallbackIndex(extraFolders),
-		mainExe:  mainExe,
+		client:     NewClient(),
+		fallback:   NewFallbackIndex(extraFolders),
+		mainExe:    mainExe,
+		useService: true,
 	}
 	return e
+}
+
+// SetUseService toggles whether to query the privileged NTFS service or stick to portable fallback.
+func (e *Engine) SetUseService(on bool) {
+	e.mu.Lock()
+	changed := e.useService != on
+	e.useService = on
+	if on {
+		e.lastProbe = time.Time{}
+	} else {
+		e.serviceOnline = false
+	}
+	e.mu.Unlock()
+	if changed && !on {
+		e.fallback.StartAsync()
+	}
+}
+
+func (e *Engine) UseService() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.useService
 }
 
 // StartAsync probes the index service and warms the fallback index if needed.
 func (e *Engine) StartAsync() {
 	go func() {
+		if !e.UseService() {
+			e.fallback.StartAsync()
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		err := e.client.Ping(ctx)
 		cancel()
 
 		e.mu.Lock()
-		e.serviceOnline = (err == nil)
+		e.serviceOnline = (err == nil) && e.useService
 		e.lastProbe = time.Now()
 		online := e.serviceOnline
 		e.mu.Unlock()
@@ -60,6 +88,10 @@ func (e *Engine) Close() {
 
 func (e *Engine) ServiceOnline() bool {
 	e.mu.Lock()
+	if !e.useService {
+		e.mu.Unlock()
+		return false
+	}
 	online := e.serviceOnline
 	stale := time.Since(e.lastProbe) > 5*time.Second
 	e.mu.Unlock()
@@ -69,12 +101,20 @@ func (e *Engine) ServiceOnline() bool {
 		err := e.client.Ping(ctx)
 		cancel()
 		e.mu.Lock()
-		e.serviceOnline = (err == nil)
+		e.serviceOnline = (err == nil) && e.useService
 		e.lastProbe = time.Now()
 		online = e.serviceOnline
 		e.mu.Unlock()
 	}
 	return online
+}
+
+// ForceProbe immediately re-checks whether the background NTFS index service is reachable.
+func (e *Engine) ForceProbe() bool {
+	e.mu.Lock()
+	e.lastProbe = time.Time{}
+	e.mu.Unlock()
+	return e.ServiceOnline()
 }
 
 func (e *Engine) ServiceExePath() string {

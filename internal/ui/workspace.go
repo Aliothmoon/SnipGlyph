@@ -107,6 +107,22 @@ type WorkspaceOptions struct {
 	TrayMin                 *traymin.Manager
 	OnPinLiveWindow         func(hwnd uintptr, title string)
 	OnToggleTrayLivePreview func(on bool)
+
+	// Quick Launcher & Everything-class File Search
+	LauncherIndexStatus     func() LauncherIndexSummary
+	OnInstallIndexService   func() error
+	OnUninstallIndexService func() error
+	OnOpenLauncher          func()
+}
+
+// LauncherIndexSummary reports live NTFS index service or portable fallback health for Settings.
+type LauncherIndexSummary struct {
+	ServiceOnline   bool
+	ServiceExeReady bool
+	UsingFallback   bool
+	Scanning        bool
+	TotalEntries    uint64
+	BootReadyMs     uint32
 }
 
 // Workspace is SnipGlyph's unified Argus-style Windows 11 Mica application

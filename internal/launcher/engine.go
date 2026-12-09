@@ -128,6 +128,12 @@ func (e *Engine) UpdateWebEngines(engines []WebEngine) {
 	}
 }
 
+func (e *Engine) UpdateSnipCmds(cmds []SnipGlyphCmd) {
+	if e.snip != nil {
+		e.snip.SetCmds(cmds)
+	}
+}
+
 func (e *Engine) SetFileSort(field filesearch.SortField, asc bool) {
 	e.mu.Lock()
 	e.sortField = field

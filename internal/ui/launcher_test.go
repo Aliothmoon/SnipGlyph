@@ -1,0 +1,67 @@
+//go:build windows
+
+package ui
+
+import (
+	"testing"
+
+	"SnipGlyph/internal/launcher"
+)
+
+func TestLauncherFormatHelpers(t *testing.T) {
+	if col, ok := parseHexColor("#1A2B3C"); !ok || col.A != 1 {
+		t.Fatalf("parseHexColor(#1A2B3C) failed: ok=%v col=%+v", ok, col)
+	}
+	if _, ok := parseHexColor("invalid"); ok {
+		t.Fatalf("expected invalid hex color to fail")
+	}
+
+	if got := formatFileBytesShort(512); got != "512 B" {
+		t.Fatalf("formatFileBytesShort(512) = %q", got)
+	}
+	if got := formatFileBytesShort(2048); got != "2.0 KB" {
+		t.Fatalf("formatFileBytesShort(2048) = %q", got)
+	}
+	if got := formatFileBytesShort(5 << 20); got != "5.0 MB" {
+		t.Fatalf("formatFileBytesShort(5MB) = %q", got)
+	}
+
+	if got := formatMicros(420); got != "420 µs" {
+		t.Fatalf("formatMicros(420) = %q", got)
+	}
+	if got := formatMicros(1500); got != "1.5 ms" {
+		t.Fatalf("formatMicros(1500) = %q", got)
+	}
+
+	if got := formatCompactCount(1_250_000); got != "1.2M" && got != "1.3M" {
+		t.Fatalf("formatCompactCount(1.25M) = %q", got)
+	}
+	if got := formatCompactCount(4200); got != "4.2K" {
+		t.Fatalf("formatCompactCount(4200) = %q", got)
+	}
+}
+
+func TestLauncherIconCacheKeyAndSizing(t *testing.T) {
+	if k, byExt := iconCacheKey(`C:\Windows\notepad.exe`, false); byExt || k != `path:c:\windows\notepad.exe` {
+		t.Fatalf("exe key = (%q, %v)", k, byExt)
+	}
+	if k, byExt := iconCacheKey(`C:\Docs\report.PDF`, false); !byExt || k != "ext:.pdf" {
+		t.Fatalf("pdf key = (%q, %v)", k, byExt)
+	}
+	if k, byExt := iconCacheKey(`C:\Docs`, true); !byExt || k != "dir:" {
+		t.Fatalf("dir key = (%q, %v)", k, byExt)
+	}
+
+	l := &Launcher{}
+	if w := l.desiredWidthDIP(); w != launcherWidthCompactDIP {
+		t.Fatalf("compact width = %d, want %d", w, launcherWidthCompactDIP)
+	}
+	l.showPreview = true
+	l.resp.Items = []launcher.Item{{Key: "k1", Title: "item"}}
+	if w := l.desiredWidthDIP(); w != launcherWidthPreviewDIP {
+		t.Fatalf("preview width = %d, want %d", w, launcherWidthPreviewDIP)
+	}
+	if h := l.desiredHeightDIP(); h < 280+launcherSearchBarH+launcherModeStripH+launcherFooterH {
+		t.Fatalf("preview height too small: %d", h)
+	}
+}

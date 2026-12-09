@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"strings"
+	"sync"
 )
 
 // SnipGlyphCmd exposes a built-in SnipGlyph capability as a first-class launcher command.
@@ -17,7 +18,14 @@ type SnipGlyphCmd struct {
 // SnipGlyphProvider lets users trigger SnipGlyph's screenshot, OCR, translation,
 // pin, color picker, compression, formula, and workspace commands right from Alt+Space.
 type SnipGlyphProvider struct {
+	mu   sync.RWMutex
 	cmds []SnipGlyphCmd
+}
+
+func (p *SnipGlyphProvider) SetCmds(cmds []SnipGlyphCmd) {
+	p.mu.Lock()
+	p.cmds = append([]SnipGlyphCmd(nil), cmds...)
+	p.mu.Unlock()
 }
 
 func NewSnipGlyphProvider(cmds []SnipGlyphCmd) *SnipGlyphProvider {
@@ -34,8 +42,11 @@ func (p *SnipGlyphProvider) Query(_ context.Context, raw string, mode Mode) []It
 	if q == "" {
 		return nil
 	}
+	p.mu.RLock()
+	cmds := p.cmds
+	p.mu.RUnlock()
 	var items []Item
-	for _, c := range p.cmds {
+	for _, c := range cmds {
 		ok, sc, idx := MatchAny(q, c.Title, c.Aliases...)
 		if !ok {
 			continue
@@ -46,10 +57,13 @@ func (p *SnipGlyphProvider) Query(_ context.Context, raw string, mode Mode) []It
 }
 
 func (p *SnipGlyphProvider) QuickItems(limit int) []Item {
-	n := min(limit, len(p.cmds))
+	p.mu.RLock()
+	cmds := p.cmds
+	p.mu.RUnlock()
+	n := min(limit, len(cmds))
 	out := make([]Item, 0, n)
 	for i := range n {
-		out = append(out, p.toItem(p.cmds[i], 900-i*5, nil))
+		out = append(out, p.toItem(cmds[i], 900-i*5, nil))
 	}
 	return out
 }

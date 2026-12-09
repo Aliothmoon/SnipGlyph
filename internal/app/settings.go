@@ -153,6 +153,10 @@ func (a *App) ensureWorkspace() error {
 				slog.Warn("save tray live preview setting", "err", err)
 			}
 		},
+		LauncherIndexStatus:     a.launcherIndexSummary,
+		OnInstallIndexService:   a.installIndexService,
+		OnUninstallIndexService: a.uninstallIndexService,
+		OnOpenLauncher:          func() { ui.Do(a.toggleLauncher) },
 	})
 	if err != nil {
 		return err
@@ -242,6 +246,7 @@ func (a *App) saveSettings(cfg config.Config, autostartOn bool) ([]string, error
 		problems = append(problems, p)
 	}
 	a.applySuiteConfig()
+	a.applyLauncherConfig()
 	if a.workspace != nil {
 		a.workspace.SyncRecording(cfg.Clipboard.Enabled, cfg.History.Enabled)
 		if i18n.Active() != prevLang {

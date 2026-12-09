@@ -1,0 +1,402 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/tailscale/win"
+
+	"SnipGlyph/internal/cliphist"
+	"SnipGlyph/internal/filesearch"
+	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/input"
+	"SnipGlyph/internal/launcher"
+	"SnipGlyph/internal/toast"
+	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/viewer"
+	"SnipGlyph/internal/winclip"
+)
+
+func (a *App) initLauncher() {
+	fsEng := filesearch.NewEngine(a.opts.Exe, a.cfg.Launcher.FallbackFolders)
+	fsEng.SetUseService(a.cfg.Launcher.UseIndexService)
+	a.fileSearch = fsEng
+
+	a.launcherEng = launcher.NewEngine(launcher.EngineOptions{
+		Files: fsEng,
+		FileHooks: launcher.FileActionHooks{
+			ViewImage: func(path string) {
+				a.openViewerFiles([]string{path}, viewer.OpenOptions{})
+			},
+			PinImage: func(path string) {
+				go a.pinLocalImageFile(path)
+			},
+		},
+		FrecencyDB: filepath.Join(a.dataDir(), "launcher.db"),
+		SnipCmds:   a.buildLauncherSnipCmds(),
+		ClipHooks:  a.launcherClipHooks(),
+	})
+
+	// Warm apps index and probe NTFS index service / fallback off the startup critical path.
+	a.launcherEng.StartAsync()
+}
+
+func (a *App) applyLauncherConfig() {
+	if a.fileSearch != nil {
+		a.fileSearch.SetUseService(a.cfg.Launcher.UseIndexService)
+		a.fileSearch.UpdateFallbackFolders(a.cfg.Launcher.FallbackFolders)
+	}
+	if a.launcherEng != nil {
+		a.launcherEng.UpdateSnipCmds(a.buildLauncherSnipCmds())
+	}
+	if !a.cfg.Launcher.Enabled && a.launcherUI != nil && a.launcherUI.Visible() {
+		a.launcherUI.Hide()
+	}
+}
+
+func (a *App) closeLauncher() {
+	if a.launcherUI != nil {
+		a.launcherUI.Dispose()
+		a.launcherUI = nil
+	}
+	if a.launcherEng != nil {
+		a.launcherEng.Close()
+		a.launcherEng = nil
+	}
+	if a.fileSearch != nil {
+		a.fileSearch.Close()
+		a.fileSearch = nil
+	}
+}
+
+func (a *App) ensureLauncherUI() *ui.Launcher {
+	if a.launcherUI != nil {
+		return a.launcherUI
+	}
+	a.launcherUI = ui.NewLauncher(ui.LauncherOptions{
+		Engine:         a.launcherEng,
+		OnActionResult: a.handleLauncherResult,
+		OnInstallService: func() {
+			go func() {
+				if err := a.installIndexService(); err != nil {
+					toast.Show(i18n.Tr("全盘索引服务安装请求失败：")+err.Error(), cursorAnchor())
+				} else {
+					toast.Show(i18n.Tr("正在启动全盘索引服务安装…"), cursorAnchor())
+				}
+			}()
+		},
+		CanInstallService: func() bool {
+			return a.fileSearch != nil && a.fileSearch.ServiceExePath() != ""
+		},
+		OnWillShow: func() {
+			fg := win.GetForegroundWindow()
+			if fg != 0 && (a.launcherUI == nil || fg != a.launcherUI.HWND()) {
+				a.launcherPrev = fg
+			}
+		},
+	})
+	return a.launcherUI
+}
+
+// toggleLauncher shows or hides the native GPU quick launcher window. UI thread.
+func (a *App) toggleLauncher() {
+	if !a.cfg.Launcher.Enabled || a.launcherEng == nil {
+		return
+	}
+	l := a.ensureLauncherUI()
+	l.Toggle()
+}
+
+func (a *App) handleLauncherResult(res launcher.ActionResult) {
+	if res.Err != nil {
+		slog.Warn("launcher action failed", "err", res.Err)
+		toast.Show(res.Err.Error(), cursorAnchor())
+		return
+	}
+	if res.PasteText != "" {
+		txt := res.PasteText
+		prev := a.launcherPrev
+		winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
+			if err != nil {
+				slog.Warn("launcher paste copy failed", "err", err)
+				return
+			}
+			a.ownClipboardChange()
+			executeVerifiedPaste(
+				prev,
+				isValidWindow,
+				win.SetForegroundWindow,
+				win.GetForegroundWindow,
+				func(ctx context.Context) error { return input.WaitReleased(ctx, 2*time.Second) },
+				func() error { return input.Ctrl('V') },
+			)
+		})
+		return
+	}
+	if res.CopyFile != "" {
+		path := res.CopyFile
+		msg := res.Toast
+		winclip.SetFilesAsync([]string{path}, func(err error) {
+			if err != nil {
+				slog.Warn("launcher copy file failed", "err", err)
+				return
+			}
+			a.ownClipboardChange()
+			if msg != "" {
+				toast.Show(msg, cursorAnchor())
+			}
+		})
+		return
+	}
+	if res.CopyText != "" {
+		txt := res.CopyText
+		msg := res.Toast
+		winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
+			if err != nil {
+				slog.Warn("launcher copy text failed", "err", err)
+				return
+			}
+			a.ownClipboardChange()
+			if msg != "" {
+				toast.Show(msg, cursorAnchor())
+			}
+		})
+		return
+	}
+	if res.Toast != "" {
+		toast.Show(res.Toast, cursorAnchor())
+	}
+}
+
+func (a *App) launcherClipHooks() launcher.ClipboardHooks {
+	return launcher.ClipboardHooks{
+		Search: func(ctx context.Context, query string, limit int) []launcher.ClipboardEntry {
+			if a.clip == nil {
+				return nil
+			}
+			sums, err := a.clip.List(ctx, cliphist.DefaultTab, query, limit)
+			if err != nil {
+				return nil
+			}
+			out := make([]launcher.ClipboardEntry, 0, len(sums))
+			for _, s := range sums {
+				out = append(out, launcher.ClipboardEntry{
+					ID:      s.ID,
+					Kind:    string(s.Kind),
+					Preview: s.Preview,
+					Source:  s.Source,
+					Pinned:  s.Pinned,
+					Width:   s.Width,
+					Height:  s.Height,
+				})
+			}
+			return out
+		},
+		Paste: func(id int64) error {
+			if a.clip == nil {
+				return nil
+			}
+			prev := a.launcherPrev
+			ui.Post(func() {
+				a.putClip(id, false, func() {
+					executeVerifiedPaste(
+						prev,
+						isValidWindow,
+						win.SetForegroundWindow,
+						win.GetForegroundWindow,
+						func(ctx context.Context) error { return input.WaitReleased(ctx, 2*time.Second) },
+						func() error { return input.Ctrl('V') },
+					)
+				})
+			})
+			return nil
+		},
+		Copy: func(id int64) error {
+			if a.clip == nil {
+				return nil
+			}
+			ui.Post(func() { a.putClip(id, false, nil) })
+			return nil
+		},
+	}
+}
+
+func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
+	return []launcher.SnipGlyphCmd{
+		{
+			ID: "interactive_capture", Title: i18n.Tr("交互截图"),
+			Subtitle: "框选区域截图、标注、贴图或取色",
+			Aliases:  []string{"capture", "screenshot", "jietu", "jt", "snip"},
+			Run:      func() { a.trigger(InteractiveCapture) },
+		},
+		{
+			ID: "screenshot_ocr", Title: i18n.Current().ActionScreenshotOCR,
+			Subtitle: "框选屏幕区域并识别文字",
+			Aliases:  []string{"ocr", "text", "jietushibie", "sb", "wenzi"},
+			Run:      func() { a.trigger(ScreenshotOCR) },
+		},
+		{
+			ID: "silent_ocr", Title: i18n.Current().ActionSilentOCR,
+			Subtitle: "框选区域识别文字并静默复制到剪贴板",
+			Aliases:  []string{"silent", "jingmo", "jmocr"},
+			Run:      func() { a.trigger(SilentOCR) },
+		},
+		{
+			ID: "screenshot_translate", Title: i18n.Current().ActionScreenshotTranslate,
+			Subtitle: "框选屏幕区域并即时翻译",
+			Aliases:  []string{"translate", "fanyi", "fy", "jietufanyi"},
+			Run:      func() { a.trigger(ScreenshotTranslate) },
+		},
+		{
+			ID: "input_translate", Title: i18n.Current().ActionInputTranslate,
+			Subtitle: "打开翻译工作台输入翻译",
+			Aliases:  []string{"shurufanyi", "trans", "tr"},
+			Run:      func() { a.trigger(InputTranslate) },
+		},
+		{
+			ID: "pin_clipboard", Title: i18n.Tr("贴图 (剪贴板)"),
+			Subtitle: "将当前剪贴板图片/文本悬浮置顶贴在屏幕",
+			Aliases:  []string{"pin", "tietu", "tt"},
+			Run:      func() { a.trigger(PinClipboard) },
+		},
+		{
+			ID: "clipboard_history", Title: i18n.Current().ActionClipboardHistory,
+			Subtitle: "打开 SnipGlyph 剪贴板历史工作区",
+			Aliases:  []string{"clip", "clipboard", "jianqieban", "jqb"},
+			Run:      func() { a.openWorkspacePage(ui.PageClipboard) },
+		},
+		{
+			ID: "image_viewer", Title: i18n.Tr("打开看图器"),
+			Subtitle: "启动 SnipGlyph 原生 GPU 极速看图器",
+			Aliases:  []string{"viewer", "kantu", "kt", "image"},
+			Run:      func() { a.openViewerFiles(nil, viewer.OpenOptions{}) },
+		},
+		{
+			ID: "compress", Title: i18n.Tr("图片压缩"),
+			Subtitle: "打开无损 / 有损批量图片压缩工作区",
+			Aliases:  []string{"compress", "yasuo", "ys", "png", "webp"},
+			Run:      func() { a.openWorkspacePage(ui.PageCompress) },
+		},
+		{
+			ID: "stitch", Title: i18n.Tr("长截图拼接"),
+			Subtitle: "打开多图长截图自动拼接工具",
+			Aliases:  []string{"stitch", "pinjie", "changjietu", "pj"},
+			Run:      func() { a.openWorkspacePage(ui.PageStitch) },
+		},
+		{
+			ID: "formula", Title: i18n.Tr("公式识别"),
+			Subtitle: "截图识别 LaTeX 数学公式",
+			Aliases:  []string{"formula", "latex", "gongshi", "gs"},
+			Run:      func() { a.openWorkspacePage(ui.PageFormula) },
+		},
+		{
+			ID: "bbox", Title: i18n.Tr("坐标标注 (BBox)"),
+			Subtitle: "打开图像目标框选与坐标标注工具",
+			Aliases:  []string{"bbox", "biaozhu", "zuobiao"},
+			Run:      func() { a.openWorkspacePage(ui.PageBBox) },
+		},
+		{
+			ID: "minimize_to_tray", Title: i18n.Current().ActionMinimizeToTray,
+			Subtitle: "将前台窗口最小化收纳到系统托盘",
+			Aliases:  []string{"tray", "shouna", "tuopan", "sn"},
+			Run:      func() { a.trigger(MinimizeToTray) },
+		},
+		{
+			ID: "restore_all_tray", Title: i18n.Current().ActionRestoreAllTray,
+			Subtitle: "一键还原全部收纳到托盘的窗口",
+			Aliases:  []string{"restore", "huanyuan", "hy"},
+			Run:      func() { a.trigger(RestoreAllTrayWindows) },
+		},
+		{
+			ID: "history", Title: i18n.Tr("打开历史记录"),
+			Subtitle: "查看 OCR 与翻译历史记录",
+			Aliases:  []string{"history", "lishi", "ls"},
+			Run:      func() { a.openWorkspacePage(ui.PageHistory) },
+		},
+		{
+			ID: "settings", Title: i18n.Tr("打开设置"),
+			Subtitle: "打开 SnipGlyph 外观、快捷键与索引服务设置",
+			Aliases:  []string{"settings", "config", "shezhi", "sz", "pref"},
+			Run:      func() { a.openSettings() },
+		},
+	}
+}
+
+func (a *App) pinLocalImageFile(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	src, _, err := image.Decode(f)
+	if err != nil || src == nil {
+		return
+	}
+	b := src.Bounds()
+	nrgba := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	for y := range b.Dy() {
+		for x := range b.Dx() {
+			r, g, bl, al := src.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			off := y*nrgba.Stride + x*4
+			nrgba.Pix[off] = uint8(r >> 8)
+			nrgba.Pix[off+1] = uint8(g >> 8)
+			nrgba.Pix[off+2] = uint8(bl >> 8)
+			nrgba.Pix[off+3] = uint8(al >> 8)
+		}
+	}
+	ui.Post(func() { a.pinImageSimple(nrgba) })
+}
+
+func (a *App) launcherIndexSummary() ui.LauncherIndexSummary {
+	if a.fileSearch == nil {
+		return ui.LauncherIndexSummary{UsingFallback: true}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	_ = a.fileSearch.ForceProbe()
+	st, fb, _ := a.fileSearch.Status(ctx)
+	return ui.LauncherIndexSummary{
+		ServiceOnline:   !fb,
+		ServiceExeReady: strings.TrimSpace(a.fileSearch.ServiceExePath()) != "",
+		UsingFallback:   fb,
+		Scanning:        st.SyncState == filesearch.SyncBuilding || st.SyncState == filesearch.SyncCatchingUp,
+		TotalEntries:    st.TotalEntries,
+		BootReadyMs:     st.BootReadyMs,
+	}
+}
+
+func (a *App) installIndexService() error {
+	if a.fileSearch == nil || a.fileSearch.ServiceExePath() == "" {
+		return errors.New(i18n.Tr("未找到索引服务程序 snipglyph-idx.exe"))
+	}
+	if err := a.fileSearch.InstallService(); err != nil {
+		return err
+	}
+	// Poll briefly in background for service pipe startup so UI updates smoothly after UAC approval.
+	go func() {
+		for range 20 {
+			time.Sleep(500 * time.Millisecond)
+			if a.fileSearch != nil && a.fileSearch.ForceProbe() {
+				toast.Show(i18n.Tr("全盘索引服务已就绪"), cursorAnchor())
+				return
+			}
+		}
+	}()
+	return nil
+}
+
+func (a *App) uninstallIndexService() error {
+	if a.fileSearch == nil || a.fileSearch.ServiceExePath() == "" {
+		return errors.New(i18n.Tr("未找到索引服务程序 snipglyph-idx.exe"))
+	}
+	return a.fileSearch.UninstallService()
+}
