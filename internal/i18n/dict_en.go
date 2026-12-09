@@ -1836,4 +1836,6 @@ var enDict = map[string]string{
 	"鼠标指针": "Cursor",
 	"窗口中心": "Center",
 	"左上角": "Top-left",
+	"智能消除笔": "Smart inpaint eraser",
+	"已在指针位置克隆上次选区": "Cloned last selection at cursor",
 }

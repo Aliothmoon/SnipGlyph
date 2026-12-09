@@ -2,6 +2,7 @@ package annotate
 
 import (
 	"image"
+	"math"
 	"testing"
 	"time"
 )
@@ -260,5 +261,102 @@ func TestArrowContrastOutlineRendering(t *testing.T) {
 	}
 	if !haloFound {
 		t.Fatalf("expected bright contrast outline pixels beside red arrow shaft")
+	}
+}
+
+func TestPIIAvatarDetectionAndBatchBoxMosaic(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 320, 120))
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 320; x++ {
+			off := y*img.Stride + x*4
+			img.Pix[off], img.Pix[off+1], img.Pix[off+2], img.Pix[off+3] = 248, 249, 251, 255
+		}
+	}
+	for y := 28; y < 72; y++ {
+		for x := 16; x < 60; x++ {
+			off := y*img.Stride + x*4
+			img.Pix[off+0] = byte((x*9 + y*3) % 220 + 20)
+			img.Pix[off+1] = byte((x*4 + y*11) % 200 + 30)
+			img.Pix[off+2] = byte(((x ^ y) * 7) % 210 + 25)
+			img.Pix[off+3] = 255
+		}
+	}
+	ocrBoxes := []TextBox{
+		{Text: "Alice", Rect: RectF{X: 72, Y: 36, W: 64, H: 22}},
+		{Text: "13812345678", Rect: RectF{X: 72, Y: 62, W: 110, H: 18}},
+	}
+	targets := DetectAllPIITargets(img, ocrBoxes, nil, true)
+	foundAvatar := false
+	for _, tgt := range targets {
+		if tgt.Category == PIIAvatar && tgt.Masked {
+			foundAvatar = true
+		}
+	}
+	if !foundAvatar {
+		t.Fatalf("expected PIIAvatar target to be detected and auto-masked, got %+v", targets)
+	}
+
+	doc := NewDocument()
+	for i := range targets {
+		targets[i].Masked = false
+	}
+	doc.AutoTargets = targets
+	if n := doc.BatchBoxAutoMosaic(RectF{X: 10, Y: 20, W: 180, H: 70}); n < 2 {
+		t.Fatalf("expected BatchBoxAutoMosaic to mask >=2 intersecting targets, got %d", n)
+	}
+}
+
+func TestArrowSnapSpeedBrushAngleBracketAndWatermarkTokens(t *testing.T) {
+	doc := NewDocument()
+	rect := doc.Add(&Item{Tool: ToolGeometry, GeoShape: ShapeRect, Rect: RectF{X: 100, Y: 100, W: 80, H: 60}, Color: Color{R: 255, A: 255}, StrokeWidth: 2})
+	arr := doc.Add(&Item{Tool: ToolArrow, ArrowShape: ArrowDimArrow, Start: Pt{X: 10, Y: 10}, End: Pt{X: 103, Y: 129}, Color: Color{R: 255, A: 255}, StrokeWidth: 2, ScalePxPerUnit: 10, ScaleUnit: "mm", ShowMeasure: true})
+
+	snapped, tid, anchor, ok := SnapArrowEndpoint(doc, arr.End, arr.ID, 12)
+	if !ok || tid != rect.ID || math.Abs(float64(snapped.X-100)) > 1 || math.Abs(float64(snapped.Y-130)) > 1 {
+		t.Fatalf("SnapArrowEndpoint failed: snapped=%v tid=%d ok=%v", snapped, tid, ok)
+	}
+	arr.End = snapped
+	arr.EndBindID = tid
+	arr.EndBindAnchor = anchor
+
+	rect.Translate(50, 25)
+	SyncBoundArrows(doc, rect.ID)
+	if math.Abs(float64(arr.End.X-150)) > 1 || math.Abs(float64(arr.End.Y-155)) > 1 {
+		t.Fatalf("SyncBoundArrows did not follow moved shape: got %v, want (150,155)", arr.End)
+	}
+
+	pts := []Pt{{0, 0}, {2, 0}, {5, 0}, {45, 0}, {100, 0}}
+	ts := []int64{0, 50, 100, 120, 140}
+	widths := ComputeSpeedStrokeWidths(pts, ts, 6)
+	if len(widths) != len(pts) || widths[4] >= widths[1] {
+		t.Fatalf("expected faster segment narrower than slow segment: %v", widths)
+	}
+
+	pencil := doc.Add(&Item{Tool: ToolPencil, Color: Color{R: 10, G: 20, B: 30, A: 255}, Points: []Pt{{0, 0}, {40, 40}}})
+	if got := TryContinueStroke(doc, Pt{X: 44, Y: 43}, 12, Color{R: 10, G: 20, B: 30, A: 255}); got != pencil {
+		t.Fatalf("expected TryContinueStroke to match previous open stroke")
+	}
+
+	deg := ComputeAngleDeg(Pt{X: 10, Y: 0}, Pt{X: 0, Y: 0}, Pt{X: 0, Y: 10}, false)
+	if math.Abs(deg-90) > 0.01 {
+		t.Fatalf("ComputeAngleDeg = %.2f, want 90", deg)
+	}
+	angItem := doc.Add(&Item{Tool: ToolAngle, Points: []Pt{{100, 20}, {50, 20}, {50, 70}}, Color: Color{R: 255, A: 255}, StrokeWidth: 2})
+	AdjustAngleDeg(angItem, 15)
+	if d2 := ComputeAngleDeg(angItem.Points[0], angItem.Points[1], angItem.Points[2], false); math.Abs(d2-105) > 0.5 && math.Abs(d2-75) > 0.5 {
+		t.Fatalf("AdjustAngleDeg produced unexpected angle %.2f", d2)
+	}
+
+	doc.Add(&Item{Tool: ToolGeometry, GeoShape: ShapeBracket, Rect: RectF{X: 10, Y: 10, W: 24, H: 80}, Color: Color{R: 255, A: 255}, StrokeWidth: 2})
+	base := image.NewNRGBA(image.Rect(0, 0, 260, 200))
+	out := Composite(base, doc, RenderOptions{IncludeWatermark: false})
+	if out == nil || out.Bounds().Dx() != 260 {
+		t.Fatal("Composite with bracket/angle/dim arrow failed")
+	}
+
+	tm := time.Date(2026, 12, 10, 9, 8, 7, 0, time.UTC)
+	got := ExpandWatermarkTokens("By {text} @ {YYYY-MM-DD_HH-mm-ss}", "SnipGlyph", tm)
+	if got != "By SnipGlyph @ 2026-12-10_09-08-07" {
+		t.Fatalf("ExpandWatermarkTokens = %q", got)
 	}
 }

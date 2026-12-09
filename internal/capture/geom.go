@@ -4,6 +4,8 @@
 package capture
 
 import (
+	"image"
+	"image/color"
 	"math"
 	"slices"
 )
@@ -166,6 +168,96 @@ func SnapRectToAspect(r Rect, ratio float64, bounds Rect) Rect {
 			out.Bottom = out.Top + max(4, int(math.Round(float64(availW)/ratio)))
 		}
 		out = out.Intersect(bounds)
+	}
+	return out
+}
+
+// PackRegionsCompact arranges multiple captured rectangles into a tight shelf layout
+// with uniform gapPx spacing (eliminating huge empty whitespace between scattered regions).
+func PackRegionsCompact(rects []Rect, gapPx int) (packed []Rect, totalW, totalH int) {
+	if len(rects) == 0 {
+		return nil, 0, 0
+	}
+	if gapPx < 0 {
+		gapPx = 0
+	}
+	// Estimate balanced shelf width using sqrt of total area.
+	var area, maxW int
+	for _, r := range rects {
+		w, h := r.Dx(), r.Dy()
+		if w <= 0 || h <= 0 {
+			continue
+		}
+		area += w * h
+		if w > maxW {
+			maxW = w
+		}
+	}
+	targetW := max(maxW, int(math.Ceil(math.Sqrt(float64(area))*1.35)))
+	packed = make([]Rect, len(rects))
+	curX, curY, rowH := 0, 0, 0
+	for i, r := range rects {
+		w, h := max(0, r.Dx()), max(0, r.Dy())
+		if w == 0 || h == 0 {
+			continue
+		}
+		if curX > 0 && curX+w > targetW {
+			curX = 0
+			curY += rowH + gapPx
+			rowH = 0
+		}
+		packed[i] = Rect{Left: curX, Top: curY, Right: curX + w, Bottom: curY + h}
+		if packed[i].Right > totalW {
+			totalW = packed[i].Right
+		}
+		if packed[i].Bottom > totalH {
+			totalH = packed[i].Bottom
+		}
+		curX += w + gapPx
+		if h > rowH {
+			rowH = h
+		}
+	}
+	return packed, totalW, totalH
+}
+
+// CompositeCompactRegions crops each region from src (whose pixel origin is srcOrigin)
+// and packs them tightly onto a single canvas filled with bg.
+func CompositeCompactRegions(src *image.NRGBA, srcOrigin image.Point, regions []Rect, gapPx int, bg color.NRGBA) *image.NRGBA {
+	if src == nil || len(regions) == 0 {
+		return nil
+	}
+	packed, tw, th := PackRegionsCompact(regions, gapPx)
+	if tw <= 0 || th <= 0 {
+		return nil
+	}
+	out := image.NewNRGBA(image.Rect(0, 0, tw, th))
+	for y := 0; y < th; y++ {
+		row := out.Pix[y*out.Stride:]
+		for x := 0; x < tw; x++ {
+			o := x * 4
+			row[o], row[o+1], row[o+2], row[o+3] = bg.R, bg.G, bg.B, bg.A
+		}
+	}
+	sb := src.Bounds()
+	for i, r := range regions {
+		dstR := packed[i]
+		w, h := dstR.Dx(), dstR.Dy()
+		for y := 0; y < h; y++ {
+			sy := r.Top - srcOrigin.Y + y
+			if sy < sb.Min.Y || sy >= sb.Max.Y {
+				continue
+			}
+			for x := 0; x < w; x++ {
+				sx := r.Left - srcOrigin.X + x
+				if sx < sb.Min.X || sx >= sb.Max.X {
+					continue
+				}
+				so := (sy-sb.Min.Y)*src.Stride + (sx-sb.Min.X)*4
+				do := (dstR.Top+y)*out.Stride + (dstR.Left+x)*4
+				copy(out.Pix[do:do+4], src.Pix[so:so+4])
+			}
+		}
 	}
 	return out
 }

@@ -166,6 +166,8 @@ func CompositeInto(dst, base *image.NRGBA, doc *Document, opts RenderOptions) *i
 			drawSerialItem(out, it)
 		case ToolMagnifier:
 			drawMagnifier(out, base, it)
+		case ToolAngle:
+			drawAngle(out, it)
 		}
 	}
 
@@ -503,6 +505,10 @@ func drawGeometry(img *image.NRGBA, it *Item) {
 	sw := max(1, it.StrokeWidth)
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	if it.GeoShape == ShapeBracket {
+		drawBracket(img, r, sw, it.Color, op)
+		return
+	}
 
 	// Ultra-fast axis-aligned rectangle path (RotationDeg == 0):
 	// Tight AABB, SIMD span fill/blend on flat interior/edges, SDF only on the 4 cr x cr corners.
@@ -916,8 +922,13 @@ func drawArrow(img *image.NRGBA, it *Item) {
 	}
 	drawArrowPass(it.Color, sw, 0, op)
 
-	// Arrow midpoint comment text (double-click arrow).
-	if strings.TrimSpace(it.Comment) != "" {
+	// Arrow midpoint comment text or calibrated physical-scale measurement readout.
+	labelTxt := strings.TrimSpace(it.Comment)
+	if labelTxt == "" && (it.ArrowShape == ArrowDimLine || it.ArrowShape == ArrowDimArrow) && (it.ShowMeasure || it.ScaleUnit != "") {
+		pxDist := math.Hypot(float64(it.End.X-it.Start.X), float64(it.End.Y-it.Start.Y))
+		labelTxt = FormatDistanceLabel(pxDist, it.ScalePxPerUnit, it.ScaleUnit)
+	}
+	if labelTxt != "" {
 		mid := shaft[len(shaft)/2]
 		angDeg := float32(0)
 		if it.CommentFollow && len(shaft) >= 2 {
@@ -936,7 +947,7 @@ func drawArrow(img *image.NRGBA, it *Item) {
 		if col.A == 0 {
 			col = it.Color
 		}
-		renderSVGTextBox(img, it.Comment, mid.X, mid.Y-fs, fs, "Microsoft YaHei UI", false, false, col, false, 0, Color{}, it.CommentHasBg, it.CommentBg, 0.85, 4, 4, angDeg, op)
+		renderSVGTextBox(img, labelTxt, mid.X, mid.Y-fs, fs, "Microsoft YaHei UI", false, false, col, false, 0, Color{}, it.CommentHasBg, it.CommentBg, 0.85, 4, 4, angDeg, op)
 	}
 }
 
@@ -1097,11 +1108,23 @@ func drawEndpointMarker(img *image.NRGBA, from, at Pt, m EndpointMarker, sw floa
 // ---------- 4. Pencil & 5. Highlighter ----------
 
 func drawPencil(img *image.NRGBA, it *Item) {
+	if len(it.Points) == 0 {
+		return
+	}
+	op := itemOpacity(it)
+	sw := max(1, it.StrokeWidth)
+	if it.SpeedPressure && len(it.PointWidths) == len(it.Points) && len(it.Points) >= 2 {
+		for i := 0; i < len(it.Points)-1; i++ {
+			wSeg := (it.PointWidths[i] + it.PointWidths[i+1]) * 0.5
+			drawThickSegment(img, it.Points[i].X, it.Points[i].Y, it.Points[i+1].X, it.Points[i+1].Y, max(1, wSeg), it.Color, op, true, false)
+		}
+		return
+	}
 	pts := it.Points
 	if it.SmoothStroke && len(pts) >= 4 {
 		pts = catmullRomSpline(pts, 4)
 	}
-	drawDashedPolyline(img, pts, max(1, it.StrokeWidth), it.Dash, it.Color, itemOpacity(it), true)
+	drawDashedPolyline(img, pts, sw, DashSolid, it.Color, op, true)
 }
 
 func drawHighlighter(img *image.NRGBA, it *Item) {
@@ -1421,7 +1444,7 @@ func drawSerialItem(img *image.NRGBA, it *Item) {
 }
 
 func drawWatermark(img *image.NRGBA, wm *WatermarkSpec, now time.Time) {
-	text := save.ExpandTemplate(wm.Text, save.Meta{Now: now}, false)
+	text := ExpandWatermarkTokens(save.ExpandTemplate(wm.Text, save.Meta{Now: now}, false), "", now)
 	if strings.TrimSpace(text) == "" {
 		return
 	}
@@ -1699,6 +1722,9 @@ func applyMosaicRect(dst, base *image.NRGBA, r RectF, cornerRad, rotDeg float32,
 	simpleRect := cornerRad <= 0.01 && rotDeg == 0
 
 	switch mode {
+	case MosaicInpaint:
+		InpaintRect(dst, x0, y0, x1, y1)
+		return
 	case MosaicSolidFill:
 		if fillCol.A == 0 {
 			fillCol = Color{R: 0, G: 0, B: 0, A: 255}
@@ -1884,6 +1910,9 @@ func applyMosaicBrush(dst, base *image.NRGBA, it *Item) {
 				}
 			}
 		}
+	case MosaicInpaint:
+		InpaintMask(dst, x0, y0, x0+pw-1, y0+ph-1, mask, pw)
+		return
 	case MosaicSolidFill:
 		fillCol := it.Color
 		if fillCol.A == 0 {

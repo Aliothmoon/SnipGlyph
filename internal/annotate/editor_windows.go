@@ -1041,6 +1041,17 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					}
 					switch activeTool {
 					case ToolPencil, ToolMosaic, ToolEraser, ToolHighlighter:
+						if activeTool == ToolPencil {
+							if prev := TryContinueStroke(doc, pt, 16, col); prev != nil {
+								prev.Points = append(prev.Points, pt)
+								draft = prev
+								drawing = true
+								win.SetCapture()
+								bmpDirty = true
+								win.Invalidate()
+								return
+							}
+						}
 						it.Points = []Pt{pt}
 						if activeTool == ToolEraser {
 							it.StrokeWidth = max(14, strokeW*3)
@@ -1083,6 +1094,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 				if rMovingItem {
 					if sel := doc.Selected(); sel != nil {
 						sel.Translate(pt.X-moveLastPt.X, pt.Y-moveLastPt.Y)
+						SyncBoundArrows(doc, sel.ID)
 						moveLastPt = pt
 						bmpDirty = true
 						win.Invalidate()
@@ -1122,6 +1134,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 				if movingItem {
 					if sel := doc.Selected(); sel != nil {
 						sel.Translate(pt.X-moveLastPt.X, pt.Y-moveLastPt.Y)
+						SyncBoundArrows(doc, sel.ID)
 						moveLastPt = pt
 						bmpDirty = true
 						win.Invalidate()
@@ -1131,7 +1144,15 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 				if drawing && draft != nil {
 					switch draft.Tool {
 					case ToolPencil, ToolEraser, ToolHighlighter:
-						draft.Points = append(draft.Points, pt)
+						if draft.Tool == ToolPencil && ev.Mods.Shift && len(draft.Points) >= 1 {
+							if len(draft.Points) == 1 {
+								draft.Points = append(draft.Points, pt)
+							} else {
+								draft.Points[len(draft.Points)-1] = pt
+							}
+						} else {
+							draft.Points = append(draft.Points, pt)
+						}
 						draft.End = pt
 					case ToolMosaic:
 						if draft.MosaicBrush {
@@ -1144,7 +1165,14 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 							draft.Points[len(draft.Points)-1] = pt
 						}
 					case ToolArrow:
-						draft.End = pt
+						if snapped, tid, anc, ok := SnapArrowEndpoint(doc, pt, draft.ID, 14); ok {
+							draft.End = snapped
+							draft.EndBindID = tid
+							draft.EndBindAnchor = anc
+						} else {
+							draft.End = pt
+							draft.EndBindID = 0
+						}
 					case ToolMagnifier:
 						draft.Rect = RectF{X: draft.Start.X, Y: draft.Start.Y, W: pt.X - draft.Start.X, H: pt.Y - draft.Start.Y}
 						r := draft.Rect.Normalized()

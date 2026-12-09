@@ -616,6 +616,7 @@ func (s *interactiveSession) drawPropertySubBar(cv *gfx.Canvas, tbR Rect, propY,
 		addDiv()
 		addIcon("st:mos_px", i18n.Tr("像素马赛克"), icons.Mosaic, s.mosaicMode == annotate.MosaicPixelate)
 		addIcon("st:mos_bl", i18n.Tr("高斯模糊"), icons.Blur, s.mosaicMode == annotate.MosaicBlur)
+		addIcon("st:mos_in", i18n.Tr("智能消除笔"), icons.Eraser, s.mosaicMode == annotate.MosaicInpaint)
 		addDiv()
 		addDot("st:ms1", i18n.Tr("轻度粒度"), 4.5, s.mosaicStrength <= 10)
 		addDot("st:ms2", i18n.Tr("中度粒度"), 7.5, s.mosaicStrength > 10 && s.mosaicStrength <= 22)
@@ -1414,6 +1415,8 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		s.mosaicMode = annotate.MosaicPixelate
 	case "st:mos_bl":
 		s.mosaicMode = annotate.MosaicBlur
+	case "st:mos_in":
+		s.mosaicMode = annotate.MosaicInpaint
 	case "st:ms1":
 		s.mosaicStrength = 8
 	case "st:ms2":

@@ -1,6 +1,9 @@
 package annotate
 
 import (
+	"fmt"
+	"image"
+	"math"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -89,4 +92,115 @@ func classifyPII(text string) (PIICategory, bool) {
 		return PIINickname, true
 	}
 	return PIIPlainText, false
+}
+
+// DetectAvatarTargets scans for square/rounded-square high-color-variance avatar blocks
+// (24..108 px) adjacent to OCR text lines (e.g., chat or feed profile avatars).
+func DetectAvatarTargets(img *image.NRGBA, ocrBoxes []TextBox, autoMaskPrivacy bool) []AutoMosaicTarget {
+	if img == nil || len(ocrBoxes) == 0 {
+		return nil
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 48 || h < 48 {
+		return nil
+	}
+
+	overlapsAny := func(r RectF, boxes []TextBox) bool {
+		for _, tb := range boxes {
+			if rectsIntersect(r, tb.Rect.Normalized()) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var found []AutoMosaicTarget
+	seen := make([]RectF, 0, 8)
+	for _, tb := range ocrBoxes {
+		tr := tb.Rect.Normalized()
+		if tr.H < 10 || tr.H > 64 {
+			continue
+		}
+		sizes := []int{
+			clampI(int(math.Round(float64(tr.H*1.8))), 28, 72),
+			clampI(int(math.Round(float64(tr.H*2.4))), 36, 96),
+		}
+		for _, sz := range sizes {
+			cx := int(math.Round(float64(tr.X))) - 12 - sz
+			cy := int(math.Round(float64(tr.Y+tr.H*0.5))) - sz/2
+			if cx < b.Min.X || cy < b.Min.Y || cx+sz > b.Max.X || cy+sz > b.Max.Y {
+				continue
+			}
+			cand := RectF{X: float32(cx - b.Min.X), Y: float32(cy - b.Min.Y), W: float32(sz), H: float32(sz)}
+			if overlapsAny(cand, ocrBoxes) {
+				continue
+			}
+			dup := false
+			for _, prev := range seen {
+				if rectsIntersect(cand, prev) {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			if patchColorVariance(img, cx, cy, sz, sz) >= 24.0 {
+				seen = append(seen, cand)
+				found = append(found, AutoMosaicTarget{
+					Rect:       cand,
+					Category:   PIIAvatar,
+					ContentKey: fmt.Sprintf("avatar:%d,%d", cx/16, cy/16),
+					Masked:     autoMaskPrivacy,
+				})
+				break
+			}
+		}
+	}
+	return found
+}
+
+// DetectAllPIITargets combines OCR PII, QR/barcode, and heuristic avatar detection.
+func DetectAllPIITargets(img *image.NRGBA, ocrBoxes []TextBox, codeBoxes []CodeBox, autoMaskPrivacy bool) []AutoMosaicTarget {
+	out := DetectPIITargets(ocrBoxes, codeBoxes, autoMaskPrivacy)
+	avatars := DetectAvatarTargets(img, ocrBoxes, autoMaskPrivacy)
+	return append(out, avatars...)
+}
+
+func patchColorVariance(img *image.NRGBA, x0, y0, w, h int) float64 {
+	b := img.Bounds()
+	var sumR, sumG, sumB, sumSat float64
+	var cnt float64
+	step := max(1, min(w, h)/12)
+	for y := y0 + 2; y < y0+h-2; y += step {
+		for x := x0 + 2; x < x0+w-2; x += step {
+			off := (y-b.Min.Y)*img.Stride + (x-b.Min.X)*4
+			r, g, bl := float64(img.Pix[off]), float64(img.Pix[off+1]), float64(img.Pix[off+2])
+			sumR += r
+			sumG += g
+			sumB += bl
+			mx := math.Max(r, math.Max(g, bl))
+			mn := math.Min(r, math.Min(g, bl))
+			sumSat += mx - mn
+			cnt++
+		}
+	}
+	if cnt < 4 {
+		return 0
+	}
+	meanR, meanG, meanB := sumR/cnt, sumG/cnt, sumB/cnt
+	var sq float64
+	for y := y0 + 2; y < y0+h-2; y += step {
+		for x := x0 + 2; x < x0+w-2; x += step {
+			off := (y-b.Min.Y)*img.Stride + (x-b.Min.X)*4
+			dr := float64(img.Pix[off]) - meanR
+			dg := float64(img.Pix[off+1]) - meanG
+			db := float64(img.Pix[off+2]) - meanB
+			sq += (dr*dr + dg*dg + db*db) / 3.0
+		}
+	}
+	stdDev := math.Sqrt(sq / cnt)
+	meanSat := sumSat / cnt
+	return stdDev + meanSat*0.35
 }

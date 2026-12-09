@@ -621,7 +621,7 @@ func (it *Item) Hit(x, y float32) bool {
 			return distPointToQuadBezier(x, y, it.Start, it.BendPt, it.End) <= max(pad, it.StrokeWidth/2+5)
 		}
 		return distPointToSeg(x, y, it.Start.X, it.Start.Y, it.End.X, it.End.Y) <= max(pad, it.StrokeWidth/2+5)
-	case ToolBrokenLine:
+	case ToolBrokenLine, ToolAngle:
 		if len(it.Points) < 2 {
 			return false
 		}
@@ -861,7 +861,7 @@ func ItemGizmoBounds(it *Item) RectF {
 			y0, y1 = min(y0, it.BendPt.Y), max(y1, it.BendPt.Y)
 		}
 		return RectF{X: x0, Y: y0, W: max(6, x1-x0), H: max(6, y1-y0)}
-	case ToolPencil, ToolBrokenLine, ToolHighlighter:
+	case ToolPencil, ToolBrokenLine, ToolHighlighter, ToolAngle:
 		if it.Tool == ToolHighlighter && it.HighlighterMode == HighlighterRect {
 			return it.Rect.Normalized()
 		}

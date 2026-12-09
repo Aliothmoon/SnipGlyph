@@ -2337,6 +2337,11 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 	case match("cap.hist_next", win.VK_OEM_PERIOD, false, false, false):
 		s.stepShotHistory(1)
 		return true
+	case vk == 'R' && !ctrl && alt && !shift:
+		if s.stage != stageAnnotating {
+			s.cloneLastRegionAtCursor()
+			return true
+		}
 	case match("cap.hist_rect", 'R', false, false, false) || (vk == 'R' && !ctrl && !alt && shift):
 		if s.stage != stageAnnotating {
 			s.stepRectHistory(!shift)
@@ -3260,6 +3265,32 @@ func (s *interactiveSession) stepRectHistory(older bool) {
 		s.setSel(r, false)
 		s.stage = stageAdjusting
 		s.showToast(i18n.Trf("选区历史 %d/%d", s.rectHistIdx+1, len(rects)))
+		s.invalidateAll()
+	}
+}
+
+// cloneLastRegionAtCursor clones the most recent captured selection's dimensions centered
+// at the current cursor position (clamped to the virtual screen bounds).
+func (s *interactiveSession) cloneLastRegionAtCursor() {
+	rects := GlobalHistory.Rects()
+	if len(rects) == 0 {
+		s.showToast(i18n.Tr("无历史选区记录"))
+		return
+	}
+	last := rects[len(rects)-1]
+	w, h := last.Dx(), last.Dy()
+	if w < 4 || h < 4 {
+		return
+	}
+	cx := s.mouseX - s.vs.Left
+	cy := s.mouseY - s.vs.Top
+	left := max(0, min(s.f.w-w, cx-w/2))
+	top := max(0, min(s.f.h-h, cy-h/2))
+	r := Rect{Left: left, Top: top, Right: left + w, Bottom: top + h}.Intersect(Rect{0, 0, s.f.w, s.f.h})
+	if !r.Empty() {
+		s.setSel(r, false)
+		s.stage = stageAdjusting
+		s.showToast(i18n.Tr("已在指针位置克隆上次选区"))
 		s.invalidateAll()
 	}
 }

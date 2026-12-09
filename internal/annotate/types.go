@@ -25,6 +25,7 @@ const (
 	ToolText
 	ToolWatermark
 	ToolEraser
+	ToolAngle
 )
 
 // ReEditMode mirrors `标注二次编辑` setting.
@@ -56,6 +57,7 @@ type GeometryShape int
 const (
 	ShapeRect GeometryShape = iota
 	ShapeEllipse
+	ShapeBracket
 )
 
 // ArrowShape covers all 10 arrow variants across 6 groups.
@@ -131,6 +133,7 @@ const (
 	MosaicPixelate MosaicMode = iota
 	MosaicBlur
 	MosaicSolidFill
+	MosaicInpaint
 )
 
 // MagnifierConnector covers 4 magnifier connector line styles.
@@ -282,8 +285,21 @@ type Item struct {
 	RoundJoin   bool
 	RoundCap    bool
 
+	// Arrow endpoint binding & engineering measurement
+	StartBindID     uint64
+	EndBindID       uint64
+	StartBindAnchor Pt
+	EndBindAnchor   Pt
+	ScalePxPerUnit  float32 // calibrated pixels per physical unit (e.g. px/mm)
+	ScaleUnit       string  // "px", "mm", "cm", "m"
+	ShowMeasure     bool    // auto-display distance readout on dim arrows
+	Angle360        bool    // 360-degree reflex toggle for ToolAngle
+	AnglePrecision  int     // decimal places (0 = 1 deg, 1 = 0.1 deg)
+
 	// Pencil
-	SmoothStroke bool
+	SmoothStroke  bool
+	SpeedPressure bool
+	PointWidths   []float32
 
 	// Highlighter
 	HighlighterMode HighlighterMode
@@ -339,6 +355,10 @@ func (it *Item) Clone() *Item {
 	if len(it.Points) > 0 {
 		cp.Points = make([]Pt, len(it.Points))
 		copy(cp.Points, it.Points)
+	}
+	if len(it.PointWidths) > 0 {
+		cp.PointWidths = make([]float32, len(it.PointWidths))
+		copy(cp.PointWidths, it.PointWidths)
 	}
 	return &cp
 }
