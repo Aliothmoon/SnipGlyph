@@ -156,8 +156,8 @@ func (a *App) ensureWorkspace() error {
 		LauncherIndexStatus:     a.launcherIndexSummary,
 		OnInstallIndexService:   a.installIndexService,
 		OnUninstallIndexService: a.uninstallIndexService,
-		OnOpenLauncher:          func() { ui.Do(a.toggleLauncher) },
-		OnOpenLauncherRegister:  func() { ui.Do(a.openLauncherRegister) },
+		OnOpenLauncher:          func() { ui.Post(a.toggleLauncher) },
+		OnOpenLauncherRegister:  func() { ui.Post(a.openLauncherRegister) },
 	})
 	if err != nil {
 		return err

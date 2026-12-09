@@ -26,6 +26,7 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/launcher"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/winapi"
 )
 
 const (
@@ -130,6 +131,8 @@ type Launcher struct {
 	anchorTopPx  int
 	anchorDPI    int
 	suppressHide bool
+	shownAt      time.Time
+	watchStop    chan struct{}
 	disposed     bool
 }
 
@@ -215,10 +218,11 @@ func (l *Launcher) initRegFormWidgets() {
 		OnClick: func() {
 			l.suppressHide = true
 			p, ok, _ := save.ShowOpenFileDialog("", i18n.Tr("选择目标程序或文件"), i18n.Tr("所有文件 (*.*)"), "*.*")
-			l.suppressHide = false
 			if l.win != nil && l.win.Visible() {
 				l.win.Activate()
+				host.ForceForeground(l.win.HWND())
 			}
+			l.suppressHide = false
 			if ok && p != "" {
 				l.regTargetEd.SetText(p)
 				l.regIconPath = p
@@ -390,14 +394,139 @@ func (l *Launcher) Show(initialQuery string) {
 	l.anchorTopPx = work.Min.Y + work.Dy()/6
 
 	l.repositionAndSize()
+	widget.DismissActiveMenu()
 	l.ed.Focus(l.win, true, theme.Current().ReducedMotion)
+
+	l.suppressHide = true
+	l.shownAt = time.Now()
 	l.win.Show(true)
 	host.ForceForeground(l.win.HWND())
 	l.win.RenderNow()
+	l.suppressHide = false
+
+	// Reinforce foreground activation on the next UI pump tick in case Show was triggered
+	// during another SnipGlyph window's button click or tray menu dismissal.
+	hwnd := l.win.HWND()
+	Post(func() {
+		if l.disposed || l.win == nil || !l.win.Visible() || l.win.HWND() != hwnd {
+			return
+		}
+		if host.ForegroundWindow() != hwnd {
+			l.suppressHide = true
+			host.ForceForeground(hwnd)
+			l.suppressHide = false
+		}
+	})
+	l.startBlurWatch()
+}
+
+func (l *Launcher) stopBlurWatch() {
+	if l.watchStop != nil {
+		close(l.watchStop)
+		l.watchStop = nil
+	}
+}
+
+// startBlurWatch runs a lightweight, zero-hook foreground & outside-click watcher ONLY
+// while the launcher window is visible (stopped immediately on Hide/Dispose). This guarantees
+// clicking outside ALWAYS dismisses the launcher even if UIPI prevented initial foreground
+// acquisition or the user clicks empty desktop / taskbar / non-activating surfaces.
+func (l *Launcher) startBlurWatch() {
+	l.stopBlurWatch()
+	if l.win == nil || l.win.Closed() {
+		return
+	}
+	hwnd := l.win.HWND()
+	stop := make(chan struct{})
+	l.watchStop = stop
+	fgInitial := host.ForegroundWindow()
+	everFG := (fgInitial == hwnd)
+	shownAt := l.shownAt
+
+	go func() {
+		ticker := time.NewTicker(35 * time.Millisecond)
+		defer ticker.Stop()
+
+		const (
+			vkLButton = 0x01
+			vkRButton = 0x02
+			vkMButton = 0x04
+		)
+		anyMouseDown := func() bool {
+			for _, vk := range []uintptr{vkLButton, vkRButton, vkMButton} {
+				if s, _, _ := winapi.GetAsyncKeyState.Call(vk); s&0x8000 != 0 {
+					return true
+				}
+			}
+			return false
+		}
+		// Wait until any mouse button held during trigger (e.g. clicking Settings/Tray button) is released.
+		mouseArmed := !anyMouseDown()
+
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if time.Since(shownAt) < 110*time.Millisecond {
+					if !anyMouseDown() {
+						mouseArmed = true
+					}
+					continue
+				}
+				fg := host.ForegroundWindow()
+				if fg == hwnd {
+					everFG = true
+				}
+				down := anyMouseDown()
+				if !mouseArmed {
+					if !down {
+						mouseArmed = true
+					}
+					continue
+				}
+
+				fgChangedAway := (everFG && fg != hwnd) || (!everFG && fg != 0 && fg != fgInitial && fg != hwnd)
+				if fgChangedAway || down {
+					pt := host.CursorPos()
+					clicked := down
+					Post(func() {
+						if l.disposed || l.win == nil || !l.win.Visible() || l.win.HWND() != hwnd || l.suppressHide {
+							return
+						}
+						// If a context menu is open, keep open when focus/click is inside the menu or launcher.
+						if widget.IsMenuOpen() {
+							if mw := widget.ActiveMenuWindow(); mw != nil {
+								curFG := host.ForegroundWindow()
+								if curFG == mw.HWND() || curFG == hwnd {
+									if !clicked || pt.In(mw.BoundsPx()) || pt.In(l.win.BoundsPx()) {
+										return
+									}
+								}
+							}
+						}
+						if clicked {
+							if pt.In(l.win.BoundsPx()) {
+								return
+							}
+							l.Hide()
+							return
+						}
+						// Foreground moved away from launcher
+						curFG := host.ForegroundWindow()
+						if curFG != hwnd {
+							l.Hide()
+						}
+					})
+				}
+			}
+		}
+	}()
 }
 
 // Hide dismisses the launcher cleanly and releases transient preview bitmaps.
 func (l *Launcher) Hide() {
+	l.stopBlurWatch()
 	if l.win == nil || l.win.Closed() {
 		return
 	}
@@ -417,6 +546,7 @@ func (l *Launcher) Dispose() {
 		return
 	}
 	l.disposed = true
+	l.stopBlurWatch()
 	if l.unsubTheme != nil {
 		l.unsubTheme()
 		l.unsubTheme = nil
@@ -1140,13 +1270,22 @@ func (l *Launcher) openActionMenuForItem(it launcher.Item, anchorScreenPx image.
 	}
 	_ = widget.ShowPopupMenu(anchorScreenPx, items, func() {
 		Post(func() {
-			if l.win != nil && l.win.Visible() {
-				l.win.Activate()
-				if !l.regOpen {
-					l.ed.Focus(l.win, true, theme.Current().ReducedMotion)
-				}
-				l.win.Invalidate()
+			if l.win == nil || !l.win.Visible() {
+				return
 			}
+			// If the context menu closed because the user clicked outside both menu and launcher, hide the launcher too.
+			if widget.ConsumeMenuBlurDismiss(250 * time.Millisecond) {
+				pt := host.CursorPos()
+				if !pt.In(l.win.BoundsPx()) {
+					l.Hide()
+					return
+				}
+			}
+			l.win.Activate()
+			if !l.regOpen {
+				l.ed.Focus(l.win, true, theme.Current().ReducedMotion)
+			}
+			l.win.Invalidate()
 		})
 	})
 }
@@ -1287,10 +1426,14 @@ func (l *Launcher) handleEvent(ev host.Event) {
 	th := theme.Current()
 	now := time.Now()
 
-	if ev.Kind == host.EventDeactivate {
-		if !l.suppressHide && !widget.IsMenuOpen() {
-			l.Hide()
+	if ev.Kind == host.EventDeactivate || ev.Kind == host.EventBlur {
+		if l.suppressHide || widget.IsMenuOpen() || time.Since(l.shownAt) < 60*time.Millisecond {
+			return
 		}
+		if ev.Kind == host.EventBlur && l.win != nil && host.ForegroundWindow() == l.win.HWND() {
+			return
+		}
+		l.Hide()
 		return
 	}
 	if ev.Kind == host.EventResize || ev.Kind == host.EventDPIChange {

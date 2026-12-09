@@ -549,7 +549,7 @@ func (a *App) trigger(act Action) {
 		ui.Do(a.runRestoreAllTrayWindows)
 	case QuickLauncher:
 		input.MaskHotkey()
-		ui.Do(a.toggleLauncher)
+		ui.Post(a.toggleLauncher)
 	default:
 		a.tray.Info(act.String(), i18n.Current().TrayFeatureWIP)
 	}
