@@ -112,3 +112,21 @@ func TestFileSearchWindowCloseOrReturn(t *testing.T) {
 	}
 	_ = returned
 }
+
+func TestComputeFilenameMatchIndices(t *testing.T) {
+	got := computeFilenameMatchIndices("config_launcher.go", "ext:go launcher")
+	// "launcher" starts at rune index 7..14
+	want := []int{7, 8, 9, 10, 11, 12, 13, 14}
+	if len(got) != len(want) {
+		t.Fatalf("computeFilenameMatchIndices = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("computeFilenameMatchIndices[%d] = %d, want %d", i, got[i], want[i])
+		}
+	}
+	// Pure operator queries highlight nothing
+	if none := computeFilenameMatchIndices("notes.txt", "ext:txt size:>1kb"); len(none) != 0 {
+		t.Fatalf("expected no match indices for operator-only query, got %v", none)
+	}
+}

@@ -46,3 +46,48 @@ func TestEditorEditingIMEAndUndo(t *testing.T) {
 		t.Fatalf("after Ctrl+Y = %q, want %q", ed.Text(), "Hi中文🎉")
 	}
 }
+
+func TestReadOnlyMultilineSelectionAndCopy(t *testing.T) {
+	var copied string
+	ed := New(Config{
+		Multiline: true,
+		ReadOnly:  true,
+		OnCopy: func(s string) {
+			copied = s
+		},
+	})
+	ed.SetText("alpha beta\ngamma delta\n")
+	if ed.HasSelection() {
+		t.Fatalf("expected no selection after SetText")
+	}
+	// ReadOnly multiline starts caret at top (0)
+	if ed.caret != 0 || ed.anchor != 0 {
+		t.Fatalf("expected caret/anchor at 0 for ReadOnly multiline, got %d/%d", ed.caret, ed.anchor)
+	}
+
+	// Double-click word bounds
+	ed.selectWordAt(7)
+	if got := ed.SelectedText(); got != "beta" {
+		t.Fatalf("selectWordAt(7) = %q, want %q", got, "beta")
+	}
+
+	// Triple-click line select
+	ed.selectLineAt(7)
+	if got := ed.SelectedText(); got != "alpha beta" {
+		t.Fatalf("selectLineAt(7) = %q, want %q", got, "alpha beta")
+	}
+
+	// SelectAll + CopySelection
+	ed.SelectAll()
+	if got := ed.CopySelection(); got != "alpha beta\ngamma delta\n" {
+		t.Fatalf("CopySelection() = %q", got)
+	}
+	if copied != "alpha beta\ngamma delta\n" {
+		t.Fatalf("OnCopy received %q", copied)
+	}
+
+	ed.ClearSelection()
+	if ed.HasSelection() {
+		t.Fatalf("expected ClearSelection to clear selection")
+	}
+}

@@ -127,8 +127,7 @@ type FileSearchWindow struct {
 	// Right partial preview pane (ON by default)
 	showPreview    bool
 	previewRect    gfx.Rect
-	previewBodyR   gfx.Rect
-	previewScroll  motion.SmoothScroller
+	previewEd      *text.Editor
 	previewKey     string
 	preview        *launcher.Preview
 	previewReqSeq  uint64
@@ -140,10 +139,10 @@ type FileSearchWindow struct {
 	previewRevBt   widget.Button
 	previewCopyFBt widget.Button
 	previewCopyPBt widget.Button
-	previewCopyTBt widget.Button
 	previewViewBt  widget.Button
 	previewPinBt   widget.Button
 
+	tooltip  widget.Tooltip
 	disposed bool
 }
 
@@ -170,6 +169,21 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 			w.handleEscape()
 		},
 	})
+	w.previewEd = text.New(text.Config{
+		Multiline: true,
+		ReadOnly:  true,
+		FontSize:  12.2,
+		OnCopy: func(string) {
+			if w.opts.OnActionResult != nil {
+				w.opts.OnActionResult(launcher.ActionResult{Toast: i18n.Tr("已复制选中文本")})
+			}
+		},
+	})
+	w.tooltip.OnWake = func() {
+		if w.win != nil && w.win.Visible() {
+			w.win.Invalidate()
+		}
+	}
 	w.initButtons()
 	w.icons = newLauncherIconCache(func() {
 		Post(func() {
@@ -223,8 +237,9 @@ func (w *FileSearchWindow) initButtons() {
 		},
 	}
 	w.closeBt = widget.Button{
-		Kind: widget.ButtonIcon,
-		Icon: icons.Close,
+		Kind:   widget.ButtonIcon,
+		Icon:   icons.Close,
+		Danger: true,
 		OnClick: func() {
 			w.closeOrReturn()
 		},
@@ -238,38 +253,37 @@ func (w *FileSearchWindow) initButtons() {
 		},
 	}
 	w.previewRevBt = widget.Button{
-		Kind: widget.ButtonStandard,
-		Text: i18n.Tr("定位目录"),
+		Kind:     widget.ButtonStandard,
+		Icon:     icons.Folder,
+		IconSize: 13,
+		Text:     i18n.Tr("定位目录"),
 		OnClick: func() {
 			w.executeSelected(true)
 		},
 	}
 	w.previewCopyFBt = widget.Button{
-		Kind: widget.ButtonStandard,
-		Text: i18n.Tr("复制文件"),
+		Kind:     widget.ButtonStandard,
+		Icon:     icons.Copy,
+		IconSize: 13,
+		Text:     i18n.Tr("复制文件"),
 		OnClick: func() {
 			w.copySelected(false)
 		},
 	}
 	w.previewCopyPBt = widget.Button{
-		Kind: widget.ButtonStandard,
-		Text: i18n.Tr("复制路径"),
+		Kind:     widget.ButtonStandard,
+		Icon:     icons.File,
+		IconSize: 13,
+		Text:     i18n.Tr("复制路径"),
 		OnClick: func() {
 			w.copySelected(true)
 		},
 	}
-	w.previewCopyTBt = widget.Button{
-		Kind: widget.ButtonStandard,
-		Text: i18n.Tr("复制预览内容"),
-		OnClick: func() {
-			if w.preview != nil && w.preview.Body != "" && w.opts.OnActionResult != nil {
-				w.opts.OnActionResult(launcher.ActionResult{CopyText: w.preview.Body, Toast: i18n.Tr("已复制预览文本")})
-			}
-		},
-	}
 	w.previewViewBt = widget.Button{
-		Kind: widget.ButtonStandard,
-		Text: i18n.Tr("看图器打开"),
+		Kind:     widget.ButtonStandard,
+		Icon:     icons.Image,
+		IconSize: 13,
+		Text:     i18n.Tr("看图器打开"),
 		OnClick: func() {
 			if w.preview != nil && w.preview.ImagePath != "" && w.opts.OnViewImage != nil {
 				w.opts.OnViewImage(w.preview.ImagePath)
@@ -277,8 +291,10 @@ func (w *FileSearchWindow) initButtons() {
 		},
 	}
 	w.previewPinBt = widget.Button{
-		Kind: widget.ButtonStandard,
-		Text: i18n.Tr("贴到屏幕"),
+		Kind:     widget.ButtonStandard,
+		Icon:     icons.Pin,
+		IconSize: 13,
+		Text:     i18n.Tr("贴到屏幕"),
 		OnClick: func() {
 			if w.preview != nil && w.preview.ImagePath != "" && w.opts.OnPinImage != nil {
 				w.opts.OnPinImage(w.preview.ImagePath)
@@ -379,7 +395,7 @@ func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, 
 	w.refreshIndexStatusAsync()
 	w.win.Show(true)
 	host.ForceForeground(w.win.HWND())
-	w.ed.Focus(w.win, true, theme.Current().ReducedMotion)
+	w.focusSearchBox(theme.Current())
 	w.runSearch()
 	w.win.RenderNow()
 }
@@ -414,11 +430,17 @@ func (w *FileSearchWindow) Hide() {
 		return
 	}
 	widget.DismissActiveMenu()
+	w.tooltip.Dismiss()
 	if w.cancelSearch != nil {
 		w.cancelSearch()
 		w.cancelSearch = nil
 	}
-	w.ed.Focus(w.win, false, theme.Current().ReducedMotion)
+	rm := theme.Current().ReducedMotion
+	w.ed.Focus(w.win, false, rm)
+	if w.previewEd != nil {
+		w.previewEd.Focus(w.win, false, rm)
+		w.previewEd.ClearSelection()
+	}
 	w.win.Hide()
 	w.clearPreviewBitmap()
 }
@@ -445,6 +467,9 @@ func (w *FileSearchWindow) Dispose() {
 	if w.ed != nil {
 		w.ed.Close()
 	}
+	if w.previewEd != nil {
+		w.previewEd.Close()
+	}
 	if w.win != nil && !w.win.Closed() {
 		w.win.Close()
 		w.win = nil
@@ -456,9 +481,26 @@ func (w *FileSearchWindow) refreshLabels() {
 	w.previewRevBt.Text = i18n.Tr("定位目录")
 	w.previewCopyFBt.Text = i18n.Tr("复制文件")
 	w.previewCopyPBt.Text = i18n.Tr("复制路径")
-	w.previewCopyTBt.Text = i18n.Tr("复制预览内容")
 	w.previewViewBt.Text = i18n.Tr("看图器打开")
 	w.previewPinBt.Text = i18n.Tr("贴到屏幕")
+}
+
+func (w *FileSearchWindow) focusSearchBox(th *theme.Theme) {
+	if w.previewEd != nil && w.previewEd.Focused() {
+		w.previewEd.Focus(w.win, false, th.ReducedMotion)
+	}
+	if w.ed != nil {
+		w.ed.Focus(w.win, true, th.ReducedMotion)
+	}
+}
+
+func (w *FileSearchWindow) focusPreview(th *theme.Theme) {
+	if w.ed != nil && w.ed.Focused() {
+		w.ed.Focus(w.win, false, th.ReducedMotion)
+	}
+	if w.previewEd != nil {
+		w.previewEd.Focus(w.win, true, th.ReducedMotion)
+	}
 }
 
 func (w *FileSearchWindow) refreshIndexStatusAsync() {
@@ -583,6 +625,12 @@ func (w *FileSearchWindow) togglePreview() {
 		w.refreshPreview()
 	} else {
 		w.clearPreviewBitmap()
+		if w.previewEd != nil {
+			w.previewEd.ClearSelection()
+			if w.previewEd.Focused() {
+				w.focusSearchBox(theme.Current())
+			}
+		}
 	}
 	if w.win != nil {
 		w.win.Invalidate()
@@ -604,6 +652,9 @@ func (w *FileSearchWindow) refreshPreview() {
 		w.preview = nil
 		w.previewKey = ""
 		w.clearPreviewBitmap()
+		if w.previewEd != nil {
+			w.previewEd.SetText("")
+		}
 		return
 	}
 	it := w.items[w.selected]
@@ -613,7 +664,10 @@ func (w *FileSearchWindow) refreshPreview() {
 	w.previewKey = it.Key
 	w.previewReqSeq++
 	reqSeq := w.previewReqSeq
-	w.previewScroll.SetImmediate(0)
+	if w.previewEd != nil {
+		w.previewEd.ScrollToTop()
+		w.previewEd.ClearSelection()
+	}
 
 	itemCopy := it
 	go func() {
@@ -633,6 +687,22 @@ func (w *FileSearchWindow) refreshPreview() {
 				w.previewImgCPU = thumb
 				w.previewImgW = ow
 				w.previewImgH = oh
+			}
+			if w.previewEd != nil {
+				if p != nil && (p.Kind == launcher.PreviewCode || p.Kind == launcher.PreviewText) {
+					w.previewEd.SetMonospace(p.Kind == launcher.PreviewCode)
+					if p.Kind == launcher.PreviewCode {
+						w.previewEd.SetFontSize(11.5)
+					} else {
+						w.previewEd.SetFontSize(12.2)
+					}
+					w.previewEd.SetText(p.Body)
+				} else {
+					w.previewEd.SetText("")
+					if w.previewEd.Focused() {
+						w.focusSearchBox(theme.Current())
+					}
+				}
 			}
 			if w.win != nil && w.win.Visible() {
 				w.win.Invalidate()
@@ -773,6 +843,17 @@ func (w *FileSearchWindow) handleEscape() {
 		widget.DismissActiveMenu()
 		return
 	}
+	if w.previewEd != nil && w.previewEd.Focused() {
+		if w.previewEd.HasSelection() {
+			w.previewEd.ClearSelection()
+		} else {
+			w.focusSearchBox(theme.Current())
+		}
+		if w.win != nil {
+			w.win.Invalidate()
+		}
+		return
+	}
 	if strings.TrimSpace(w.ed.Text()) != "" || w.activeFilter != 0 {
 		w.ed.SetText("")
 		w.activeFilter = 0
@@ -780,6 +861,41 @@ func (w *FileSearchWindow) handleEscape() {
 		return
 	}
 	w.closeOrReturn()
+}
+
+func (w *FileSearchWindow) openPreviewContextMenu(anchorPx image.Point) {
+	if w.previewEd == nil {
+		return
+	}
+	items := []widget.MenuItem{
+		{
+			Text:     i18n.Tr("复制"),
+			Shortcut: "Ctrl+C",
+			Disabled: !w.previewEd.HasSelection(),
+			OnClick: func() {
+				w.previewEd.CopySelection()
+			},
+		},
+		{
+			Text:     i18n.Tr("全选"),
+			Shortcut: "Ctrl+A",
+			Disabled: w.previewEd.Len() == 0,
+			OnClick: func() {
+				w.previewEd.SelectAll()
+				if w.win != nil {
+					w.win.Invalidate()
+				}
+			},
+		},
+	}
+	_ = widget.ShowPopupMenu(anchorPx, items, func() {
+		Post(func() {
+			if w.win != nil && w.win.Visible() {
+				w.win.Activate()
+				w.win.Invalidate()
+			}
+		})
+	})
 }
 
 func (w *FileSearchWindow) handleEvent(ev host.Event) {
@@ -792,6 +908,38 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		return
 
 	case host.EventKeyDown:
+		// Window-level shortcuts active regardless of whether search or preview has focus
+		if ev.Mods.Alt && !ev.Mods.Ctrl && ev.VK == win.VK_LEFT && w.fromLauncher {
+			w.closeOrReturn()
+			return
+		}
+		if ev.Mods.Ctrl && !ev.Mods.Alt {
+			switch ev.VK {
+			case 'P':
+				w.togglePreview()
+				return
+			case 'F', 'L':
+				w.focusSearchBox(th)
+				w.ed.SelectAll()
+				w.win.Invalidate()
+				return
+			}
+		}
+
+		// When preview text viewer has focus, route selection/copy/scroll keys directly to it
+		if w.previewEd != nil && w.previewEd.Focused() {
+			if ev.VK == win.VK_ESCAPE {
+				w.handleEscape()
+				return
+			}
+			if consumed, dirty := w.previewEd.HandleEvent(w.win, ev, th); consumed || dirty {
+				if dirty {
+					w.win.Invalidate()
+				}
+				return
+			}
+		}
+
 		if !w.ed.IMEComposing() {
 			switch ev.VK {
 			case win.VK_ESCAPE:
@@ -818,26 +966,9 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				}
 				return
 			}
-			if ev.Mods.Alt && !ev.Mods.Ctrl && ev.VK == win.VK_LEFT && w.fromLauncher {
-				w.closeOrReturn()
+			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'C' && !w.ed.HasSelection() {
+				w.copySelected(ev.Mods.Shift)
 				return
-			}
-			if ev.Mods.Ctrl && !ev.Mods.Alt {
-				switch ev.VK {
-				case 'P':
-					w.togglePreview()
-					return
-				case 'F', 'L':
-					w.ed.Focus(w.win, true, th.ReducedMotion)
-					w.ed.SelectAll()
-					w.win.Invalidate()
-					return
-				case 'C':
-					if !w.ed.HasSelection() {
-						w.copySelected(ev.Mods.Shift)
-						return
-					}
-				}
 			}
 		}
 		if _, dirty := w.ed.HandleEvent(w.win, ev, th); dirty {
@@ -846,19 +977,35 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		return
 
 	case host.EventChar, host.EventIMEStart, host.EventIMEUpdate, host.EventIMECommit, host.EventIMEEnd:
+		if w.previewEd != nil && w.previewEd.Focused() {
+			if ev.Kind == host.EventChar && (ev.Mods.Ctrl || ev.Mods.Alt || ev.Rune < 0x20 || ev.Rune == 0x7F) {
+				return
+			}
+			// Seamlessly glide focus back to search box when the user starts typing a new query
+			w.focusSearchBox(th)
+		}
 		if _, dirty := w.ed.HandleEvent(w.win, ev, th); dirty {
 			w.win.Invalidate()
 		}
 		return
 
 	case host.EventMouseWheel:
-		if w.showPreview && !w.previewBodyR.Empty() && w.previewBodyR.Contains(ev.X, ev.Y) {
-			w.previewScroll.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
-			w.win.Invalidate()
+		if w.showPreview && w.previewEd != nil && !w.previewEd.Bounds().Empty() && w.previewEd.Bounds().Contains(ev.X, ev.Y) {
+			if _, dirty := w.previewEd.HandleEvent(w.win, ev, th); dirty {
+				w.win.Invalidate()
+			}
 			return
 		}
 		if w.listRect.Contains(ev.X, ev.Y) {
 			w.scroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
+			w.win.Invalidate()
+		}
+		return
+	}
+
+	// Keep active drag-selection inside preview box smooth even when pointer leaves its bounds
+	if w.previewEd != nil && w.previewEd.Dragging() && (ev.Kind == host.EventMouseMove || ev.Kind == host.EventMouseUp) {
+		if _, dirty := w.previewEd.HandleEvent(w.win, ev, th); dirty {
 			w.win.Invalidate()
 		}
 		return
@@ -875,6 +1022,11 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 			dirty = true
 		}
 		if c {
+			if ev.Kind == host.EventMouseMove {
+				w.updateChromeTooltip(ev.X, ev.Y, now)
+			} else if ev.Kind == host.EventMouseDown {
+				w.tooltip.Dismiss()
+			}
 			w.win.Invalidate()
 			return
 		}
@@ -894,12 +1046,18 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				return
 			}
 		}
-		w.updateHover(ev.X, ev.Y)
+		w.updateHover(ev.X, ev.Y, now)
+		if w.showPreview && w.previewEd != nil && !w.previewEd.Bounds().Empty() {
+			if _, d := w.previewEd.HandleEvent(w.win, ev, th); d {
+				dirty = true
+			}
+		}
 		if _, d := w.ed.HandleEvent(w.win, ev, th); d {
 			dirty = true
 		}
 
 	case host.EventMouseLeave:
+		w.tooltip.Dismiss()
 		_, d := w.scroller.HandlePointer(2, false, ev.X, ev.Y, w.listRect, now, th.ReducedMotion, nil)
 		if d || w.hovered != -1 || w.hoverFilter != -1 || w.hoverCol != 0 || w.hoverSort || w.hoverInst {
 			w.hovered = -1
@@ -909,11 +1067,17 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 			w.hoverInst = false
 			dirty = true
 		}
+		if w.previewEd != nil {
+			if _, pvD := w.previewEd.HandleEvent(w.win, ev, th); pvD {
+				dirty = true
+			}
+		}
 		if _, edD := w.ed.HandleEvent(w.win, ev, th); edD {
 			dirty = true
 		}
 
 	case host.EventMouseDown:
+		w.tooltip.Dismiss()
 		if consumed, d := w.scroller.HandlePointer(3, ev.Button == host.ButtonLeft, ev.X, ev.Y, w.listRect, now, th.ReducedMotion, func(cap bool) {
 			if cap {
 				w.win.SetCapture()
@@ -926,15 +1090,30 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 			}
 			return
 		}
+		// Click inside selectable preview text box
+		if w.showPreview && w.previewEd != nil && !w.previewEd.Bounds().Empty() && w.previewEd.Bounds().Contains(ev.X, ev.Y) {
+			w.focusPreview(th)
+			if ev.Button == host.ButtonRight {
+				w.win.Invalidate()
+				w.openPreviewContextMenu(host.CursorPos())
+				return
+			}
+			if _, d := w.previewEd.HandleEvent(w.win, ev, th); d {
+				w.win.Invalidate()
+			}
+			return
+		}
 		if ev.Button == host.ButtonLeft {
 			for i, r := range w.filterRects {
 				if r.Contains(ev.X, ev.Y) {
+					w.focusSearchBox(th)
 					w.activeFilter = i
 					w.runSearch()
 					return
 				}
 			}
 			if !w.sortRect.Empty() && w.sortRect.Contains(ev.X, ev.Y) {
+				w.focusSearchBox(th)
 				w.cycleSort()
 				return
 			}
@@ -945,22 +1124,27 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				return
 			}
 			if w.colNameR.Contains(ev.X, ev.Y) {
+				w.focusSearchBox(th)
 				w.toggleColumnSort(filesearch.SortName)
 				return
 			}
 			if w.colPathR.Contains(ev.X, ev.Y) {
+				w.focusSearchBox(th)
 				w.toggleColumnSort(filesearch.SortPath)
 				return
 			}
 			if w.colSizeR.Contains(ev.X, ev.Y) {
+				w.focusSearchBox(th)
 				w.toggleColumnSort(filesearch.SortSize)
 				return
 			}
 			if w.colMtimeR.Contains(ev.X, ev.Y) {
+				w.focusSearchBox(th)
 				w.toggleColumnSort(filesearch.SortMtime)
 				return
 			}
 			if idx := w.hitRow(ev.X, ev.Y); idx >= 0 {
+				w.focusSearchBox(th)
 				w.selected = idx
 				if w.showPreview {
 					w.refreshPreview()
@@ -970,6 +1154,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 			}
 		} else if ev.Button == host.ButtonRight {
 			if idx := w.hitRow(ev.X, ev.Y); idx >= 0 {
+				w.focusSearchBox(th)
 				w.selected = idx
 				if w.showPreview {
 					w.refreshPreview()
@@ -979,12 +1164,22 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				return
 			}
 		}
+		if w.ed.Bounds().Contains(ev.X, ev.Y) {
+			w.focusSearchBox(th)
+		}
 		if _, d := w.ed.HandleEvent(w.win, ev, th); d {
 			dirty = true
 		}
 
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft {
+			if w.showPreview && w.previewEd != nil && !w.previewEd.Bounds().Empty() && w.previewEd.Bounds().Contains(ev.X, ev.Y) {
+				w.focusPreview(th)
+				if _, d := w.previewEd.HandleEvent(w.win, ev, th); d {
+					w.win.Invalidate()
+				}
+				return
+			}
 			if idx := w.hitRow(ev.X, ev.Y); idx >= 0 {
 				w.selected = idx
 				w.executeSelected(ev.Mods.Ctrl)
@@ -1008,6 +1203,11 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				return
 			}
 		}
+		if w.previewEd != nil {
+			if _, d := w.previewEd.HandleEvent(w.win, ev, th); d {
+				dirty = true
+			}
+		}
 		if _, d := w.ed.HandleEvent(w.win, ev, th); d {
 			dirty = true
 		}
@@ -1022,7 +1222,7 @@ func (w *FileSearchWindow) allButtons() []*widget.Button {
 	return []*widget.Button{
 		&w.backBt, &w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt,
 		&w.previewOpenBt, &w.previewRevBt, &w.previewCopyFBt, &w.previewCopyPBt,
-		&w.previewCopyTBt, &w.previewViewBt, &w.previewPinBt,
+		&w.previewViewBt, &w.previewPinBt,
 	}
 }
 
@@ -1055,7 +1255,34 @@ func (w *FileSearchWindow) selectedMenuAnchorPx() image.Point {
 	)
 }
 
-func (w *FileSearchWindow) updateHover(x, y float32) {
+func (w *FileSearchWindow) updateChromeTooltip(x, y float32, now time.Time) {
+	switch {
+	case !w.backBt.Bounds.Empty() && w.backBt.Bounds.Contains(x, y):
+		w.tooltip.SetTargetWithShortcut(i18n.Tr("返回启动器"), "Alt+←", w.backBt.Bounds, now)
+	case !w.prevTogBt.Bounds.Empty() && w.prevTogBt.Bounds.Contains(x, y):
+		w.tooltip.SetTargetWithShortcut(i18n.Tr("切换预览"), "Ctrl+P", w.prevTogBt.Bounds, now)
+	case !w.minBt.Bounds.Empty() && w.minBt.Bounds.Contains(x, y):
+		w.tooltip.SetTarget(i18n.Tr("最小化"), w.minBt.Bounds, now)
+	case !w.maxBt.Bounds.Empty() && w.maxBt.Bounds.Contains(x, y):
+		lbl := i18n.Tr("最大化")
+		if w.win != nil && w.win.Maximized() {
+			lbl = i18n.Tr("还原")
+		}
+		w.tooltip.SetTarget(lbl, w.maxBt.Bounds, now)
+	case !w.closeBt.Bounds.Empty() && w.closeBt.Bounds.Contains(x, y):
+		lbl := i18n.Tr("关闭")
+		if w.fromLauncher {
+			lbl = i18n.Tr("返回启动器")
+		}
+		w.tooltip.SetTarget(lbl, w.closeBt.Bounds, now)
+	default:
+		w.tooltip.Dismiss()
+	}
+}
+
+func (w *FileSearchWindow) updateHover(x, y float32, now time.Time) {
+	w.updateChromeTooltip(x, y, now)
+
 	newRow := w.hitRow(x, y)
 	newFlt := -1
 	for i, r := range w.filterRects {
@@ -1077,20 +1304,22 @@ func (w *FileSearchWindow) updateHover(x, y float32) {
 	}
 	newSort := !w.sortRect.Empty() && w.sortRect.Contains(x, y)
 	newInst := !w.installR.Empty() && w.installR.Contains(x, y)
+
 	if newRow != w.hovered || newFlt != w.hoverFilter || newCol != w.hoverCol || newSort != w.hoverSort || newInst != w.hoverInst {
 		w.hovered = newRow
 		w.hoverFilter = newFlt
 		w.hoverCol = newCol
 		w.hoverSort = newSort
 		w.hoverInst = newInst
-		if newRow >= 0 || newFlt >= 0 || newCol > 0 || newSort || newInst {
-			w.win.SetCursor(host.CursorHand)
-		} else if w.ed.Bounds().Contains(x, y) {
-			w.win.SetCursor(host.CursorIBeam)
-		} else {
-			w.win.SetCursor(host.CursorArrow)
-		}
 		w.win.Invalidate()
+	}
+
+	// Always update cursor accurately when moving across regions (avoids sticky IBeam/Hand cursors).
+	inPrevEd := w.showPreview && w.previewEd != nil && !w.previewEd.Bounds().Empty() && w.previewEd.Bounds().Contains(x, y)
+	if newRow >= 0 || newFlt >= 0 || newCol > 0 || newSort || newInst {
+		w.win.SetCursor(host.CursorHand)
+	} else if !inPrevEd && !w.ed.Bounds().Contains(x, y) {
+		w.win.SetCursor(host.CursorArrow)
 	}
 }
 
@@ -1100,14 +1329,16 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	width, height := c.Width(), c.Height()
 	keepAnim := false
 
-	// Reset dynamic preview button bounds each frame
+	// Reset dynamic preview bounds each frame
 	w.previewOpenBt.Bounds = gfx.Rect{}
 	w.previewRevBt.Bounds = gfx.Rect{}
 	w.previewCopyFBt.Bounds = gfx.Rect{}
 	w.previewCopyPBt.Bounds = gfx.Rect{}
-	w.previewCopyTBt.Bounds = gfx.Rect{}
 	w.previewViewBt.Bounds = gfx.Rect{}
 	w.previewPinBt.Bounds = gfx.Rect{}
+	if w.previewEd != nil {
+		w.previewEd.SetBounds(gfx.Rect{})
+	}
 
 	// Root Fluent backdrop
 	if !th.Transparent {
@@ -1140,10 +1371,9 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	w.closeBt.Bounds = gfx.Rect{X: width - 42, Y: 4, W: 36, H: 32}
 	w.maxBt.Bounds = gfx.Rect{X: width - 80, Y: 4, W: 36, H: 32}
 	w.minBt.Bounds = gfx.Rect{X: width - 118, Y: 4, W: 36, H: 32}
-	w.prevTogBt.Bounds = gfx.Rect{X: width - 160, Y: 4, W: 36, H: 32}
-	if w.showPreview {
-		c.FillRoundedRect(w.prevTogBt.Bounds.Inset(3, 3), theme.RadiusControl, pal.Accent.WithAlpha(0.15))
-	}
+	c.Line(width-124, 11, width-124, 29, pal.Stroke, 1, false)
+	w.prevTogBt.Active = w.showPreview
+	w.prevTogBt.Bounds = gfx.Rect{X: width - 166, Y: 4, W: 36, H: 32}
 	for _, bt := range []*widget.Button{&w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt} {
 		if bt.Draw(c, th, now) {
 			keepAnim = true
@@ -1171,12 +1401,15 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 		previewW = max(320, min(430, width*0.37))
 	}
 	leftW := width - previewW
+	// Recessed column header bar for clear scroll-under hierarchy
+	hdrBand := gfx.Rect{X: 1, Y: bodyTop, W: leftW - 1, H: fsColHeaderH}
+	c.FillRect(hdrBand, pal.Layer.MulAlpha(0.36))
 	w.colHdrRect = gfx.Rect{X: 10, Y: bodyTop, W: leftW - 20, H: fsColHeaderH}
 	w.listRect = gfx.Rect{X: 10, Y: bodyTop + fsColHeaderH, W: leftW - 20, H: max(0, bodyH-fsColHeaderH-4)}
 	w.scroller.SetBounds(float32(len(w.items)*fsRowH), w.listRect.H)
 
 	w.drawColumnHeader(c, th, w.colHdrRect)
-	c.Line(w.colHdrRect.X, w.colHdrRect.Bottom(), w.colHdrRect.Right(), w.colHdrRect.Bottom(), pal.Stroke, 1, false)
+	c.Line(1, w.colHdrRect.Bottom(), leftW, w.colHdrRect.Bottom(), pal.Stroke, 1, false)
 
 	scrollOff, scrollAnim := w.scroller.Update(now)
 	if scrollAnim {
@@ -1186,19 +1419,25 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 
 	if previewW > 0 {
 		w.previewRect = gfx.Rect{X: leftW, Y: bodyTop, W: previewW, H: bodyH}
-		c.Line(leftW, bodyTop+4, leftW, bodyTop+bodyH-4, pal.Stroke, 1, false)
+		// Distinct neutral inspector layer for right preview pane
+		c.FillRect(w.previewRect, pal.Layer.MulAlpha(0.42))
+		c.Line(leftW, bodyTop, leftW, bodyTop+bodyH, pal.Stroke, 1, false)
 		if w.drawPreviewPane(c, th, w.previewRect, now) {
 			keepAnim = true
 		}
 	} else {
 		w.previewRect = gfx.Rect{}
-		w.previewBodyR = gfx.Rect{}
 	}
 
-	// 5. Footer Status Bar
+	// 5. Recessed Footer Status Bar (matches Quick Launcher visual language)
 	footerY := height - fsFooterH
+	c.FillRect(gfx.Rect{X: 1, Y: footerY, W: width - 2, H: fsFooterH - 1}, pal.Layer.MulAlpha(0.55))
 	c.Line(0, footerY, width, footerY, pal.Stroke, 1, false)
 	w.drawFooter(c, th, gfx.Rect{X: 0, Y: footerY, W: width, H: fsFooterH})
+
+	if w.tooltip.Draw(c, th, now) {
+		keepAnim = true
+	}
 
 	return keepAnim
 }
@@ -1339,17 +1578,34 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 
 	if len(w.items) == 0 {
 		msg := i18n.Tr("输入文件名开始搜索")
+		sub := ""
+		ic := icons.Search
 		if w.loading {
 			msg = i18n.Tr("正在搜索…")
 		} else if w.effectiveQuery() != "" {
 			msg = i18n.Tr("未找到匹配结果")
+			ic = icons.Folder
+			if w.activeFilter > 0 {
+				sub = i18n.Tr("当前已按分类筛选，点击「全部」可查看所有结果")
+			}
 		}
-		c.DrawText(msg, rect, gfx.TextStyle{
-			Family: th.FontSans, Size: 13.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
-		}, pal.Ink3)
+		cx := rect.X + rect.W*0.5
+		cy := rect.Y + rect.H*0.44
+		c.FillCircle(cx, cy-22, 22, pal.Layer)
+		c.StrokeRoundedRect(gfx.Rect{X: cx - 22, Y: cy - 44, W: 44, H: 44}, 22, pal.Stroke, 1)
+		icons.Draw(c, ic, gfx.Rect{X: cx - 10, Y: cy - 32, W: 20, H: 20}, pal.Ink3)
+		c.DrawText(msg, gfx.Rect{X: rect.X + 24, Y: cy + 10, W: max(80, rect.W-48), H: 22}, gfx.TextStyle{
+			Family: th.FontSans, Size: 13.5, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+		}, pal.Ink2)
+		if sub != "" {
+			c.DrawText(sub, gfx.Rect{X: rect.X + 24, Y: cy + 34, W: max(80, rect.W-48), H: 20}, gfx.TextStyle{
+				Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
+			}, pal.Ink3)
+		}
 		return
 	}
 
+	q := w.ed.Text()
 	c.PushClip(rect)
 	first := max(0, int(scrollOff)/fsRowH)
 	last := min(len(w.items)-1, int(scrollOff+rect.H)/fsRowH+1)
@@ -1387,14 +1643,20 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 		if selected {
 			wt = 600
 		}
-		c.DrawText(it.Title, nameTextR, gfx.TextStyle{
+		nameStyle := gfx.TextStyle{
 			Family: th.FontSans, Size: 12.5, Weight: wt, VAlign: gfx.VAlignCenter, Ellipsis: true,
-		}, pal.Ink)
+		}
+		matchIdx := computeFilenameMatchIndices(it.Title, q)
+		drawHighlightedTitle(c, it.Title, matchIdx, nameTextR, nameStyle, pal.Ink, pal.Accent)
 
 		dirTxt := filepath.Dir(it.CopyFilePath)
+		pathCol := pal.Ink3
+		if selected || hovered {
+			pathCol = pal.Ink2
+		}
 		c.DrawText(dirTxt, pathR, gfx.TextStyle{
 			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
-		}, pal.Ink2)
+		}, pathCol)
 
 		if !it.IsDir {
 			c.DrawText(formatFileBytesShort(it.FileSize), sizeR, gfx.TextStyle{
@@ -1412,52 +1674,66 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 
 	if thumb, ok := w.scroller.ThumbRect(rect); ok {
 		op, _ := w.scroller.BarState()
-		c.FillRoundedRect(thumb, thumb.W*0.5, pal.ScrollThumb.MulAlpha(op))
+		col := pal.ScrollThumb
+		if thumb.W > 5 {
+			col = pal.ScrollThumbHover
+		}
+		c.FillRoundedRect(thumb, thumb.W*0.5, col.MulAlpha(op))
 	}
 }
 
 func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, now time.Time) bool {
 	pal := th.Palette
 	keep := false
-	pad := r.Inset(16, 12)
-	w.previewBodyR = gfx.Rect{}
+	pad := r.Inset(16, 14)
 
 	p := w.preview
 	if p == nil || w.selected < 0 || w.selected >= len(w.items) {
-		c.DrawText(i18n.Tr("点击左侧文件即可预览内容"), pad, gfx.TextStyle{
+		cx := pad.X + pad.W*0.5
+		cy := pad.Y + pad.H*0.44
+		c.FillCircle(cx, cy-18, 20, pal.Layer)
+		c.StrokeRoundedRect(gfx.Rect{X: cx - 20, Y: cy - 38, W: 40, H: 40}, 20, pal.Stroke, 1)
+		icons.Draw(c, icons.File, gfx.Rect{X: cx - 9, Y: cy - 27, W: 18, H: 18}, pal.Ink3)
+		c.DrawText(i18n.Tr("点击左侧文件即可预览内容"), gfx.Rect{X: pad.X, Y: cy + 12, W: pad.W, H: 24}, gfx.TextStyle{
 			Family: th.FontSans, Size: 12.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
 		}, pal.Ink3)
 		return false
 	}
 	it := w.items[w.selected]
 
-	// Header: shell icon + file name + size/dims subtitle
+	// Header: crisp icon slot + filename + metadata subtitle
 	y := pad.Y
-	iconR := gfx.Rect{X: pad.X, Y: y + 2, W: 32, H: 32}
+	iconSlot := gfx.Rect{X: pad.X, Y: y + 1, W: 36, H: 36}
+	hasShellBmp := false
 	if it.IconPath != "" && w.win != nil && w.icons != nil {
 		if bmp := w.icons.Bitmap(w.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-			c.DrawBitmap(bmp, iconR, 1, false)
-		} else {
-			id, col := mapLauncherVectorIcon(it.IconKind, pal)
-			icons.Draw(c, id, iconR.Inset(4, 4), col)
+			c.DrawBitmap(bmp, iconSlot.Inset(2, 2), 1, false)
+			hasShellBmp = true
 		}
 	}
-	c.DrawText(p.Title, gfx.Rect{X: iconR.Right() + 10, Y: y, W: pad.W - 42, H: 20}, gfx.TextStyle{
+	if !hasShellBmp {
+		tint := iconAccentTone(it.IconKind, pal)
+		c.FillRoundedRect(iconSlot, 8, tint.WithAlpha(0.14))
+		c.StrokeRoundedRect(iconSlot, 8, tint.WithAlpha(0.28), 1)
+		id, _ := mapLauncherVectorIcon(it.IconKind, pal)
+		icons.Draw(c, id, iconSlot.Inset(9, 9), tint)
+	}
+	c.DrawText(p.Title, gfx.Rect{X: iconSlot.Right() + 10, Y: y, W: max(40, pad.W-46), H: 20}, gfx.TextStyle{
 		Family: th.FontSans, Size: 13.5, Weight: 600, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink)
 	sub := p.Subtitle
 	if p.Kind == launcher.PreviewImage && w.previewImgW > 0 && w.previewImgH > 0 {
 		sub = fmt.Sprintf("%d × %d  ·  %s", w.previewImgW, w.previewImgH, formatFileBytesShort(it.FileSize))
 	}
-	c.DrawText(sub, gfx.Rect{X: iconR.Right() + 10, Y: y + 20, W: pad.W - 42, H: 16}, gfx.TextStyle{
-		Family: th.FontSans, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
+	c.DrawText(sub, gfx.Rect{X: iconSlot.Right() + 10, Y: y + 21, W: max(40, pad.W-46), H: 16}, gfx.TextStyle{
+		Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
 	}, pal.Ink2)
-	y += 44
+	y += 46
 
-	// Bottom action strip reserve (2 rows if needed: primary open/reveal + copy)
-	actionBarH := float32(72)
-	metaH := float32(len(p.Meta)*20 + 8)
-	availContentH := max(90, pad.Bottom()-y-metaH-actionBarH-12)
+	// Bottom action strip reserve (2x2 clean 30 DIP Fluent buttons)
+	actionBarH := float32(78)
+	metaH := float32(len(p.Meta)*21 + 10)
+	availContentH := max(110, pad.Bottom()-y-metaH-actionBarH-10)
 
 	// Content preview area
 	switch p.Kind {
@@ -1468,9 +1744,10 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 				w.previewImgCPU = nil
 			}
 		}
-		imgH := min(availContentH-36, 250)
-		imgBox := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: max(120, imgH)}
+		imgH := min(availContentH-38, 270)
+		imgBox := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: max(124, imgH)}
 		c.FillRoundedRect(imgBox, theme.RadiusCard, pal.Layer)
+		drawSubtleCheckerboard(c, imgBox.Inset(1, 1), th.Dark)
 		c.StrokeRoundedRect(imgBox, theme.RadiusCard, pal.Stroke, 1)
 		if w.previewImgBmp != nil {
 			sz := w.previewImgBmp.GetPixelSize()
@@ -1491,59 +1768,34 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		y = imgBox.Bottom() + 8
 		// Image-specific quick actions (View in SnipGlyph Viewer / Pin)
 		bw := (pad.W - 8) * 0.5
-		w.previewViewBt.Bounds = gfx.Rect{X: pad.X, Y: y, W: bw, H: 28}
-		w.previewPinBt.Bounds = gfx.Rect{X: pad.X + bw + 8, Y: y, W: bw, H: 28}
+		w.previewViewBt.Bounds = gfx.Rect{X: pad.X, Y: y, W: bw, H: 30}
+		w.previewPinBt.Bounds = gfx.Rect{X: pad.X + bw + 8, Y: y, W: bw, H: 30}
 		if w.previewViewBt.Draw(c, th, now) {
 			keep = true
 		}
 		if w.previewPinBt.Draw(c, th, now) {
 			keep = true
 		}
-		y += 36
+		y += 38
 
 	case launcher.PreviewCode, launcher.PreviewText:
-		boxH := max(110, availContentH-34)
+		// Full-height native selectable & scrollable GPU text viewer (drag, double/triple click, Ctrl+A, Ctrl+C)
+		boxH := max(130, availContentH)
 		bodyBox := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: boxH}
-		w.previewBodyR = bodyBox
-		c.FillRoundedRect(bodyBox, theme.RadiusCard, pal.Layer)
-		c.StrokeRoundedRect(bodyBox, theme.RadiusCard, pal.Stroke, 1)
-
-		fam := th.FontSans
-		fsz := float32(12)
-		if p.Kind == launcher.PreviewCode {
-			fam = th.FontMono
-			fsz = 11.2
+		if w.previewEd != nil {
+			w.previewEd.SetBounds(bodyBox)
+			if w.previewEd.Draw(c, th, now) {
+				keep = true
+			}
 		}
-		textStyle := gfx.TextStyle{Family: fam, Size: fsz, Wrap: true}
-		inner := bodyBox.Inset(10, 8)
-		_, measuredH := c.Device().MeasureText(p.Body, textStyle, inner.W, 12000)
-		w.previewScroll.SetBounds(measuredH+8, inner.H)
-		pOff, pAnim := w.previewScroll.Update(now)
-		if pAnim {
-			keep = true
-		}
-
-		c.PushClip(inner)
-		c.DrawText(p.Body, gfx.Rect{X: inner.X, Y: inner.Y - pOff, W: inner.W, H: max(inner.H, measuredH+20)}, textStyle, pal.Ink)
-		c.PopClip()
-
-		if thumb, ok := w.previewScroll.ThumbRect(bodyBox); ok {
-			op, _ := w.previewScroll.BarState()
-			c.FillRoundedRect(thumb, thumb.W*0.5, pal.ScrollThumb.MulAlpha(op))
-		}
-		y = bodyBox.Bottom() + 8
-		w.previewCopyTBt.Bounds = gfx.Rect{X: pad.X, Y: y, W: 124, H: 26}
-		if w.previewCopyTBt.Draw(c, th, now) {
-			keep = true
-		}
-		y += 34
+		y = bodyBox.Bottom() + 10
 
 	default:
 		// Binary / Office / Archive summary tile
-		metaCard := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: 112}
+		metaCard := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: 116}
 		c.FillRoundedRect(metaCard, theme.RadiusCard, pal.Layer)
 		c.StrokeRoundedRect(metaCard, theme.RadiusCard, pal.Stroke, 1)
-		bigIcon := gfx.Rect{X: metaCard.X + (metaCard.W-48)*0.5, Y: metaCard.Y + 18, W: 48, H: 48}
+		bigIcon := gfx.Rect{X: metaCard.X + (metaCard.W-48)*0.5, Y: metaCard.Y + 20, W: 48, H: 48}
 		if it.IconPath != "" && w.win != nil && w.icons != nil {
 			if bmp := w.icons.Bitmap(w.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
 				c.DrawBitmap(bmp, bigIcon, 1, false)
@@ -1562,29 +1814,29 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		y = metaCard.Bottom() + 12
 	}
 
-	// Metadata rows
+	// Metadata key-value rows
 	metaLimitY := pad.Bottom() - actionBarH - 6
 	for _, kv := range p.Meta {
-		if y+18 > metaLimitY {
+		if y+19 > metaLimitY {
 			break
 		}
-		c.DrawText(kv[0], gfx.Rect{X: pad.X, Y: y, W: 64, H: 18}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11, Weight: 500, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		c.DrawText(kv[0], gfx.Rect{X: pad.X, Y: y, W: 64, H: 19}, gfx.TextStyle{
+			Family: th.FontSans, Size: 11.5, Weight: 500, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink3)
-		c.DrawText(kv[1], gfx.Rect{X: pad.X + 68, Y: y, W: pad.W - 68, H: 18}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		c.DrawText(kv[1], gfx.Rect{X: pad.X + 68, Y: y, W: max(40, pad.W-68), H: 19}, gfx.TextStyle{
+			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink2)
-		y += 20
+		y += 21
 	}
 
-	// Bottom quick action bar (2x2 clean Fluent buttons)
+	// Bottom quick action bar (2x2 clean 30 DIP Fluent buttons with icons)
 	actY := pad.Bottom() - actionBarH
 	c.Line(pad.X, actY, pad.Right(), actY, pal.Stroke, 1, false)
 	bw := (pad.W - 8) * 0.5
-	w.previewOpenBt.Bounds = gfx.Rect{X: pad.X, Y: actY + 8, W: bw, H: 28}
-	w.previewRevBt.Bounds = gfx.Rect{X: pad.X + bw + 8, Y: actY + 8, W: bw, H: 28}
-	w.previewCopyFBt.Bounds = gfx.Rect{X: pad.X, Y: actY + 42, W: bw, H: 28}
-	w.previewCopyPBt.Bounds = gfx.Rect{X: pad.X + bw + 8, Y: actY + 42, W: bw, H: 28}
+	w.previewOpenBt.Bounds = gfx.Rect{X: pad.X, Y: actY + 10, W: bw, H: 30}
+	w.previewRevBt.Bounds = gfx.Rect{X: pad.X + bw + 8, Y: actY + 10, W: bw, H: 30}
+	w.previewCopyFBt.Bounds = gfx.Rect{X: pad.X, Y: actY + 46, W: bw, H: 30}
+	w.previewCopyPBt.Bounds = gfx.Rect{X: pad.X + bw + 8, Y: actY + 46, W: bw, H: 30}
 	for _, bt := range []*widget.Button{&w.previewOpenBt, &w.previewRevBt, &w.previewCopyFBt, &w.previewCopyPBt} {
 		if bt.Draw(c, th, now) {
 			keep = true
@@ -1644,4 +1896,89 @@ func (w *FileSearchWindow) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect
 	c.DrawText(i18n.Tr("↵ 打开 · Ctrl+Enter 定位 · Ctrl+C 复制文件 · Tab 动作 · Ctrl+P 预览"), gfx.Rect{X: r.X + 320, Y: r.Y, W: r.W - 334, H: r.H}, gfx.TextStyle{
 		Family: th.FontSans, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink3)
+}
+
+// drawSubtleCheckerboard paints a low-contrast transparency grid behind image previews
+// so transparent PNGs, SVGs, and white icons stay clearly readable in both themes.
+func drawSubtleCheckerboard(c *gfx.Canvas, rect gfx.Rect, dark bool) {
+	if rect.W < 8 || rect.H < 8 {
+		return
+	}
+	const cell = float32(8)
+	col := gfx.RGBA(0, 0, 0, 0.045)
+	if dark {
+		col = gfx.RGBA(255, 255, 255, 0.038)
+	}
+	c.PushClip(rect)
+	rows := int(rect.H/cell) + 1
+	cols := int(rect.W/cell) + 1
+	for r := 0; r < rows; r++ {
+		for k := r & 1; k < cols; k += 2 {
+			c.FillRect(gfx.Rect{
+				X: rect.X + float32(k)*cell,
+				Y: rect.Y + float32(r)*cell,
+				W: cell,
+				H: cell,
+			}, col)
+		}
+	}
+	c.PopClip()
+}
+
+// computeFilenameMatchIndices finds rune positions in title matching non-operator terms in query.
+func computeFilenameMatchIndices(title, query string) []int {
+	q := strings.TrimSpace(query)
+	if title == "" || q == "" {
+		return nil
+	}
+	titleRunes := []rune(strings.ToLower(title))
+	if len(titleRunes) == 0 {
+		return nil
+	}
+	marks := make([]bool, len(titleRunes))
+	any := false
+
+	for _, rawTok := range strings.Fields(q) {
+		tok := strings.Trim(rawTok, `"!*?`)
+		if tok == "" || strings.Contains(tok, ":") {
+			continue
+		}
+		if idx := strings.LastIndexAny(tok, `\/`); idx >= 0 {
+			tok = tok[idx+1:]
+		}
+		tok = strings.Trim(tok, `*?`)
+		if tok == "" {
+			continue
+		}
+		needle := []rune(strings.ToLower(tok))
+		if len(needle) == 0 || len(needle) > len(titleRunes) {
+			continue
+		}
+		for i := 0; i <= len(titleRunes)-len(needle); i++ {
+			match := true
+			for j := range needle {
+				if titleRunes[i+j] != needle[j] {
+					match = false
+					break
+				}
+			}
+			if match {
+				for j := range needle {
+					marks[i+j] = true
+				}
+				any = true
+				break
+			}
+		}
+	}
+	if !any {
+		return nil
+	}
+	out := make([]int, 0, len(titleRunes))
+	for i, m := range marks {
+		if m {
+			out = append(out, i)
+		}
+	}
+	return out
 }

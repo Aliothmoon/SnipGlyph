@@ -65,6 +65,7 @@ type Config struct {
 	OnChange    func(text string)
 	OnSubmit    func(text string)
 	OnEscape    func()
+	OnCopy      func(text string)
 }
 
 // Editor is a pure Direct2D/DirectWrite text input & viewer widget.
@@ -80,20 +81,23 @@ type Editor struct {
 	imeCursor int
 
 	// Visual & interaction state.
-	bounds      gfx.Rect
-	focused     bool
-	hovered     bool
-	clearHot    bool
-	eyeHot      bool
-	revealPwd   bool
-	dragging    bool
-	scrollX     float32
-	scroller    motion.SmoothScroller
-	focusBar    motion.FloatTween
-	hoverAnim   motion.FloatTween
-	blinkBase   time.Time
-	lastClickAt time.Time
-	clickCount  int
+	bounds       gfx.Rect
+	focused      bool
+	hovered      bool
+	clearHot     bool
+	eyeHot       bool
+	revealPwd    bool
+	dragging     bool
+	wordDrag     bool
+	wordAnchorLo int
+	wordAnchorHi int
+	scrollX      float32
+	scroller     motion.SmoothScroller
+	focusBar     motion.FloatTween
+	hoverAnim    motion.FloatTween
+	blinkBase    time.Time
+	lastClickAt  time.Time
+	clickCount   int
 
 	// Cached DirectWrite layout.
 	contentVer  uint64
@@ -144,8 +148,52 @@ func (e *Editor) SetPlaceholder(s string)          { e.cfg.Placeholder = s }
 func (e *Editor) Text() string                     { return string(e.runes) }
 func (e *Editor) Len() int                         { return len(e.runes) }
 func (e *Editor) HasSelection() bool               { return e.caret != e.anchor }
+func (e *Editor) Dragging() bool                   { return e.dragging }
 func (e *Editor) IMEComposing() bool               { return len(e.imeComp) > 0 }
 func (e *Editor) Scroller() *motion.SmoothScroller { return &e.scroller }
+
+func (e *Editor) SetMonospace(mono bool) {
+	if e.cfg.Monospace == mono {
+		return
+	}
+	e.cfg.Monospace = mono
+	e.invalidateLayout()
+}
+
+func (e *Editor) SetFontSize(sz float32) {
+	if sz <= 0 {
+		sz = theme.BaseFontSize
+	}
+	if e.cfg.FontSize == sz {
+		return
+	}
+	e.cfg.FontSize = sz
+	e.lineH = sz * theme.LineHeight
+	e.invalidateLayout()
+}
+
+func (e *Editor) ClearSelection() {
+	e.anchor = e.caret
+	e.wordDrag = false
+}
+
+func (e *Editor) ScrollToTop() {
+	e.scrollX = 0
+	e.scroller.SetImmediate(0)
+}
+
+// CopySelection copies the current selection to the system clipboard and invokes OnCopy if configured.
+func (e *Editor) CopySelection() string {
+	s := e.SelectedText()
+	if s == "" {
+		return ""
+	}
+	writeClipboardAsync(s)
+	if e.cfg.OnCopy != nil {
+		e.cfg.OnCopy(s)
+	}
+	return s
+}
 
 func (e *Editor) SetText(s string) {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
@@ -154,8 +202,13 @@ func (e *Editor) SetText(s string) {
 		s = strings.ReplaceAll(s, "\n", " ")
 	}
 	e.runes = []rune(s)
-	e.caret = len(e.runes)
+	if e.cfg.ReadOnly && e.cfg.Multiline {
+		e.caret = 0
+	} else {
+		e.caret = len(e.runes)
+	}
 	e.anchor = e.caret
+	e.wordDrag = false
 	e.imeComp = nil
 	e.imeCursor = 0
 	e.scrollX = 0
@@ -210,6 +263,7 @@ func (e *Editor) Focus(win *host.Window, on bool, reducedMotion bool) {
 	}
 	e.focused = on
 	e.dragging = false
+	e.wordDrag = false
 	if on {
 		e.resetBlink()
 		e.focusBar.To(1, motion.DurFastIndicator, motion.FluentDecel, reducedMotion)
@@ -258,6 +312,10 @@ func (e *Editor) textViewport() gfx.Rect {
 	padL := float32(10)
 	padR := float32(10)
 	padY := float32(6)
+	if e.cfg.Multiline {
+		padR = 13
+		padY = 8
+	}
 	if e.cfg.Borderless {
 		padL, padR, padY = 4, 12, 2
 	}
@@ -430,6 +488,10 @@ func (e *Editor) caretOriginDIP(dev *gfx.Device, th *theme.Theme) (x, y, h float
 }
 
 func (e *Editor) keepCaretVisible(dev *gfx.Device, th *theme.Theme, now time.Time) {
+	e.keepCaretVisibleMode(dev, th, now, true)
+}
+
+func (e *Editor) keepCaretVisibleMode(dev *gfx.Device, th *theme.Theme, now time.Time, smooth bool) {
 	vp := e.textViewport()
 	tl := e.ensureLayout(dev, th)
 	if tl == nil {
@@ -453,7 +515,7 @@ func (e *Editor) keepCaretVisible(dev *gfx.Device, th *theme.Theme, now time.Tim
 		return
 	}
 	e.scroller.SetBounds(e.contentH, vp.H)
-	e.scroller.EnsureVisible(cy, cy+max(hm.Height, e.lineH), true, now, th.ReducedMotion)
+	e.scroller.EnsureVisible(cy, cy+max(hm.Height, e.lineH), smooth, now, th.ReducedMotion)
 }
 
 func (e *Editor) syncIMECaret(win *host.Window) {
@@ -597,8 +659,20 @@ func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 		}
 
 		if e.dragging {
-			e.caret = e.hitIndex(host.Device(), th, ev.X, ev.Y)
-			e.keepCaretVisible(host.Device(), th, now)
+			idx := e.hitIndex(host.Device(), th, ev.X, ev.Y)
+			if e.wordDrag {
+				lo, hi := e.wordBoundsAt(idx)
+				if idx < e.wordAnchorLo {
+					e.anchor = e.wordAnchorHi
+					e.caret = lo
+				} else {
+					e.anchor = e.wordAnchorLo
+					e.caret = hi
+				}
+			} else {
+				e.caret = idx
+			}
+			e.keepCaretVisibleMode(host.Device(), th, now, false)
 			e.resetBlink()
 			return true, true
 		}
@@ -606,6 +680,8 @@ func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 			if win != nil {
 				if (e.hasClearBtn() || e.cfg.PasswordEye) && btnR.Contains(ev.X, ev.Y) {
 					win.SetCursor(host.CursorHand)
+				} else if e.cfg.Multiline && e.scroller.MaxOffset() > 0 && ev.X >= e.bounds.Right()-12 {
+					win.SetCursor(host.CursorArrow)
 				} else {
 					win.SetCursor(host.CursorIBeam)
 				}
@@ -659,10 +735,19 @@ func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 		switch e.clickCount {
 		case 2:
 			e.selectWordAt(idx)
+			e.wordAnchorLo, e.wordAnchorHi = e.selRange()
+			e.wordDrag = true
+			e.dragging = true
+			if win != nil {
+				win.SetCapture()
+			}
 		case 3:
 			e.selectLineAt(idx)
+			e.wordDrag = false
+			e.dragging = false
 			e.clickCount = 0
 		default:
+			e.wordDrag = false
 			e.caret = idx
 			if !ev.Mods.Shift {
 				e.anchor = idx
@@ -679,7 +764,16 @@ func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft && e.bounds.Contains(ev.X, ev.Y) {
 			e.Focus(win, true, th.ReducedMotion)
-			e.selectWordAt(e.hitIndex(host.Device(), th, ev.X, ev.Y))
+			idx := e.hitIndex(host.Device(), th, ev.X, ev.Y)
+			e.selectWordAt(idx)
+			e.wordAnchorLo, e.wordAnchorHi = e.selRange()
+			e.clickCount = 2
+			e.lastClickAt = now
+			e.wordDrag = true
+			e.dragging = true
+			if win != nil {
+				win.SetCapture()
+			}
 			e.resetBlink()
 			return true, true
 		}
@@ -687,6 +781,7 @@ func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 	case host.EventMouseUp:
 		if e.dragging && ev.Button == host.ButtonLeft {
 			e.dragging = false
+			e.wordDrag = false
 			if win != nil {
 				win.ReleaseCapture()
 			}
@@ -767,9 +862,7 @@ func (e *Editor) handleKeyDown(win *host.Window, ev host.Event, th *theme.Theme,
 			e.SelectAll()
 			return true, true
 		case vkC:
-			if s := e.SelectedText(); s != "" {
-				writeClipboardAsync(s)
-			}
+			e.CopySelection()
 			return true, false
 		case vkX:
 			if !e.cfg.ReadOnly {
@@ -990,15 +1083,26 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 	// 1. Control surface & border
 	if !e.cfg.Borderless {
-		bg := pal.Control.Lerp(pal.ControlHover, hoverProg)
-		if e.focused {
-			bg = pal.LayerStrong
+		if e.cfg.ReadOnly && e.cfg.Multiline {
+			// Recessed reading surface for selectable preview viewers
+			bg := pal.Layer
+			stroke := pal.Stroke.Lerp(pal.StrokeStrong, hoverProg)
+			if e.focused {
+				stroke = pal.Accent.WithAlpha(0.55)
+			}
+			c.FillRoundedRect(e.bounds, theme.RadiusCard, bg)
+			c.StrokeRoundedRect(e.bounds, theme.RadiusCard, stroke, 1)
+		} else {
+			bg := pal.Control.Lerp(pal.ControlHover, hoverProg)
+			if e.focused {
+				bg = pal.LayerStrong
+			}
+			bevel := pal.Bevel
+			if e.focused {
+				bevel = gfx.Color{}
+			}
+			c.DrawFluentSurface(e.bounds, theme.RadiusControl, bg, pal.Stroke, bevel, th.Dark)
 		}
-		bevel := pal.Bevel
-		if e.focused {
-			bevel = gfx.Color{}
-		}
-		c.DrawFluentSurface(e.bounds, theme.RadiusControl, bg, pal.Stroke, bevel, th.Dark)
 	}
 
 	// 2. Leading icon (e.g. search magnifying glass)
@@ -1045,12 +1149,21 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		uLo := runeIndexToUTF16(disp, lo)
 		uHi := runeIndexToUTF16(disp, hi)
 		if rects, err := tl.HitTestTextRange(uLo, uHi-uLo, originX, originY); err == nil {
+			selCol := pal.SelectionTextBg
+			if !e.focused {
+				selCol = pal.SelectionTextBg.MulAlpha(0.45)
+			}
 			for _, rm := range rects {
 				w := rm.Width
-				if w < 4 {
-					w = 4
+				if w < 5 {
+					w = 6
 				}
-				c.FillRoundedRect(gfx.Rect{X: rm.Left, Y: rm.Top + 1, W: w, H: max(rm.Height-2, 4)}, 2, pal.SelectionTextBg)
+				if e.cfg.Multiline {
+					// Span line-to-line smoothly without dark zebra gaps on multiline selections.
+					c.FillRoundedRect(gfx.Rect{X: rm.Left, Y: rm.Top, W: w, H: max(rm.Height+0.5, 6)}, 2, selCol)
+				} else {
+					c.FillRoundedRect(gfx.Rect{X: rm.Left, Y: rm.Top + 0.5, W: w, H: max(rm.Height-1, 4)}, 2.5, selCol)
+				}
 			}
 		}
 	}
@@ -1072,8 +1185,8 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		}
 	}
 
-	// Caret (blinks smoothly at 530ms half-period when focused and editable)
-	if e.focused && !e.cfg.ReadOnly {
+	// Caret (shown when focused; subtly rendered in ReadOnly viewers so click/Shift+Arrow placement is crisp)
+	if e.focused && (!e.cfg.ReadOnly || !e.HasSelection()) {
 		elapsed := now.Sub(e.blinkBase)
 		phase := (elapsed / (530 * time.Millisecond)) % 2
 		if phase == 0 {
@@ -1105,8 +1218,8 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		icons.Draw(c, ic, br.Inset(4, 4), pal.Ink2)
 	}
 
-	// 5. Fluent animated focus accent bar (expands from center outward)
-	if !e.cfg.Borderless && focusProg > 0.01 {
+	// 5. Fluent animated focus accent bar (for editable inputs; ReadOnly viewers use a full perimeter focus border)
+	if !e.cfg.Borderless && !e.cfg.ReadOnly && focusProg > 0.01 {
 		barW := (e.bounds.W - 6) * focusProg
 		barX := e.bounds.X + (e.bounds.W-barW)*0.5
 		c.FillRoundedRect(gfx.Rect{X: barX, Y: e.bounds.Bottom() - 2, W: barW, H: 2}, 1, pal.Accent)
@@ -1128,9 +1241,9 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	return keep
 }
 
-func (e *Editor) selectWordAt(idx int) {
+func (e *Editor) wordBoundsAt(idx int) (int, int) {
 	if len(e.runes) == 0 {
-		return
+		return 0, 0
 	}
 	idx = min(max(idx, 0), len(e.runes)-1)
 	cls := charClass(e.runes[idx])
@@ -1141,7 +1254,11 @@ func (e *Editor) selectWordAt(idx int) {
 	for hi < len(e.runes) && charClass(e.runes[hi]) == cls {
 		hi++
 	}
-	e.anchor, e.caret = lo, hi
+	return lo, hi
+}
+
+func (e *Editor) selectWordAt(idx int) {
+	e.anchor, e.caret = e.wordBoundsAt(idx)
 }
 
 func (e *Editor) selectLineAt(idx int) {

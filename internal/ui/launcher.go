@@ -119,12 +119,14 @@ type Launcher struct {
 
 	// Optional Ctrl+P preview pane state
 	showPreview    bool
+	previewEd      *text.Editor
 	previewKey     string
 	preview        *launcher.Preview
 	previewImgPath string
 	previewImgCPU  *image.NRGBA
 	previewImgBmp  *com.ID2D1Bitmap1
 	previewReqSeq  uint64
+	tooltip        widget.Tooltip
 
 	// Window placement anchor (physical pixels of monitor work area on show)
 	anchorWork   image.Rectangle
@@ -157,6 +159,21 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 			l.handleEscape()
 		},
 	})
+	l.previewEd = text.New(text.Config{
+		Multiline: true,
+		ReadOnly:  true,
+		FontSize:  12,
+		OnCopy: func(string) {
+			if l.opts.OnActionResult != nil {
+				l.opts.OnActionResult(launcher.ActionResult{Toast: i18n.Tr("已复制选中文本")})
+			}
+		},
+	})
+	l.tooltip.OnWake = func() {
+		if l.win != nil && l.win.Visible() {
+			l.win.Invalidate()
+		}
+	}
 	l.initRegFormWidgets()
 
 	l.icons = newLauncherIconCache(func() {
@@ -403,7 +420,7 @@ func (l *Launcher) Show(initialQuery string) {
 
 	l.repositionAndSize()
 	widget.DismissActiveMenu()
-	l.ed.Focus(l.win, true, theme.Current().ReducedMotion)
+	l.focusSearchBox(theme.Current())
 
 	l.suppressHide = true
 	l.shownAt = time.Now()
@@ -539,8 +556,14 @@ func (l *Launcher) Hide() {
 		return
 	}
 	widget.DismissActiveMenu()
+	l.tooltip.Dismiss()
 	l.regOpen = false
-	l.ed.Focus(l.win, false, theme.Current().ReducedMotion)
+	rm := theme.Current().ReducedMotion
+	l.ed.Focus(l.win, false, rm)
+	if l.previewEd != nil {
+		l.previewEd.Focus(l.win, false, rm)
+		l.previewEd.ClearSelection()
+	}
 	for _, ed := range l.regEditors() {
 		ed.Focus(l.win, false, theme.Current().ReducedMotion)
 	}
@@ -566,6 +589,9 @@ func (l *Launcher) Dispose() {
 	}
 	if l.ed != nil {
 		l.ed.Close()
+	}
+	if l.previewEd != nil {
+		l.previewEd.Close()
 	}
 	for _, ed := range l.regEditors() {
 		if ed != nil {
@@ -1056,6 +1082,12 @@ func (l *Launcher) togglePreview() {
 		l.refreshPreview()
 	} else {
 		l.clearPreviewBitmap()
+		if l.previewEd != nil {
+			l.previewEd.ClearSelection()
+			if l.previewEd.Focused() {
+				l.focusSearchBox(theme.Current())
+			}
+		}
 	}
 	l.repositionAndSize()
 	if l.win != nil {
@@ -1072,12 +1104,86 @@ func (l *Launcher) clearPreviewBitmap() {
 	l.previewImgPath = ""
 }
 
+func (l *Launcher) focusSearchBox(th *theme.Theme) {
+	if l.previewEd != nil && l.previewEd.Focused() {
+		l.previewEd.Focus(l.win, false, th.ReducedMotion)
+	}
+	if l.ed != nil {
+		l.ed.Focus(l.win, true, th.ReducedMotion)
+	}
+}
+
+func (l *Launcher) focusPreview(th *theme.Theme) {
+	if l.ed != nil && l.ed.Focused() {
+		l.ed.Focus(l.win, false, th.ReducedMotion)
+	}
+	if l.previewEd != nil {
+		l.previewEd.Focus(l.win, true, th.ReducedMotion)
+	}
+}
+
+func (l *Launcher) syncPreviewEditor(p *launcher.Preview) {
+	if l.previewEd == nil {
+		return
+	}
+	if p != nil && p.Body != "" {
+		l.previewEd.SetMonospace(p.Kind == launcher.PreviewCode)
+		if p.Kind == launcher.PreviewCode {
+			l.previewEd.SetFontSize(11.5)
+		} else {
+			l.previewEd.SetFontSize(12)
+		}
+		l.previewEd.SetText(p.Body)
+	} else {
+		l.previewEd.SetText("")
+		if l.previewEd.Focused() {
+			l.focusSearchBox(theme.Current())
+		}
+	}
+}
+
+func (l *Launcher) openPreviewContextMenu(anchorPx image.Point) {
+	if l.previewEd == nil {
+		return
+	}
+	items := []widget.MenuItem{
+		{
+			Text:     i18n.Tr("复制"),
+			Shortcut: "Ctrl+C",
+			Disabled: !l.previewEd.HasSelection(),
+			OnClick: func() {
+				l.previewEd.CopySelection()
+			},
+		},
+		{
+			Text:     i18n.Tr("全选"),
+			Shortcut: "Ctrl+A",
+			Disabled: l.previewEd.Len() == 0,
+			OnClick: func() {
+				l.previewEd.SelectAll()
+				if l.win != nil {
+					l.win.Invalidate()
+				}
+			},
+		},
+	}
+	_ = widget.ShowPopupMenu(anchorPx, items, func() {
+		Post(func() {
+			if l.win != nil && l.win.Visible() {
+				l.win.Activate()
+				l.win.Invalidate()
+			}
+		})
+	})
+}
+
 func (l *Launcher) refreshPreview() {
 	it, ok := l.activeSelectedItem()
 	if !ok {
 		l.preview = nil
 		l.previewKey = ""
 		l.clearPreviewBitmap()
+		l.syncPreviewEditor(nil)
 		return
 	}
 	if it.Key == l.previewKey && l.preview != nil {
@@ -1089,6 +1195,7 @@ func (l *Launcher) refreshPreview() {
 
 	if it.Preview != nil {
 		l.preview = it.Preview
+		l.syncPreviewEditor(it.Preview)
 		l.maybeLoadPreviewThumb(reqSeq, it.Preview)
 		return
 	}
@@ -1106,6 +1213,7 @@ func (l *Launcher) refreshPreview() {
 					return
 				}
 				l.preview = p
+				l.syncPreviewEditor(p)
 				l.clearPreviewBitmap()
 				if thumb != nil && p != nil {
 					l.previewImgCPU = thumb
@@ -1119,12 +1227,14 @@ func (l *Launcher) refreshPreview() {
 		return
 	}
 
-	l.preview = &launcher.Preview{
+	p := &launcher.Preview{
 		Kind:     launcher.PreviewText,
 		Title:    it.Title,
 		Subtitle: it.Subtitle,
 		Body:     it.Subtitle,
 	}
+	l.preview = p
+	l.syncPreviewEditor(p)
 	l.clearPreviewBitmap()
 }
 
@@ -1302,6 +1412,17 @@ func (l *Launcher) handleEscape() {
 		l.closeRegForm()
 		return
 	}
+	if l.previewEd != nil && l.previewEd.Focused() {
+		if l.previewEd.HasSelection() {
+			l.previewEd.ClearSelection()
+		} else {
+			l.focusSearchBox(theme.Current())
+		}
+		if l.win != nil {
+			l.win.Invalidate()
+		}
+		return
+	}
 	if l.showPreview {
 		l.togglePreview()
 		return
@@ -1452,6 +1573,28 @@ func (l *Launcher) handleEvent(ev host.Event) {
 
 	switch ev.Kind {
 	case host.EventKeyDown:
+		if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'P' {
+			l.togglePreview()
+			return
+		}
+		if ev.Mods.Ctrl && !ev.Mods.Alt && (ev.VK == 'F' || ev.VK == 'L') {
+			l.focusSearchBox(th)
+			l.ed.SelectAll()
+			l.win.Invalidate()
+			return
+		}
+		if l.previewEd != nil && l.previewEd.Focused() {
+			if ev.VK == win.VK_ESCAPE {
+				l.handleEscape()
+				return
+			}
+			if consumed, dirty := l.previewEd.HandleEvent(l.win, ev, th); consumed || dirty {
+				if dirty {
+					l.win.Invalidate()
+				}
+				return
+			}
+		}
 		if !l.ed.IMEComposing() {
 			switch ev.VK {
 			case win.VK_ESCAPE:
@@ -1493,10 +1636,6 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				}
 			}
 
-			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'P' {
-				l.togglePreview()
-				return
-			}
 			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'N' {
 				l.openRegForm(&launcher.ShortcutDraft{})
 				return
@@ -1526,12 +1665,24 @@ func (l *Launcher) handleEvent(ev host.Event) {
 		return
 
 	case host.EventChar, host.EventIMEStart, host.EventIMEUpdate, host.EventIMECommit, host.EventIMEEnd:
+		if l.previewEd != nil && l.previewEd.Focused() {
+			if ev.Kind == host.EventChar && (ev.Mods.Ctrl || ev.Mods.Alt || ev.Rune < 0x20 || ev.Rune == 0x7F) {
+				return
+			}
+			l.focusSearchBox(th)
+		}
 		if _, dirty := l.ed.HandleEvent(l.win, ev, th); dirty {
 			l.win.Invalidate()
 		}
 		return
 
 	case host.EventMouseWheel:
+		if l.showPreview && l.previewEd != nil && !l.previewEd.Bounds().Empty() && l.previewEd.Bounds().Contains(ev.X, ev.Y) {
+			if _, dirty := l.previewEd.HandleEvent(l.win, ev, th); dirty {
+				l.win.Invalidate()
+			}
+			return
+		}
 		if l.recentExpanded && l.recentGridRect.Contains(ev.X, ev.Y) {
 			l.recentScroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
 			l.win.Invalidate()
@@ -1544,6 +1695,12 @@ func (l *Launcher) handleEvent(ev host.Event) {
 		return
 
 	case host.EventMouseMove:
+		if l.previewEd != nil && l.previewEd.Dragging() {
+			if _, dirty := l.previewEd.HandleEvent(l.win, ev, th); dirty {
+				l.win.Invalidate()
+			}
+			return
+		}
 		if !l.listRect.Empty() {
 			if consumed, dirty := l.scroller.HandlePointer(1, false, ev.X, ev.Y, l.listRect, now, th.ReducedMotion, func(cap bool) {
 				if cap {
@@ -1558,7 +1715,12 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				}
 			}
 		}
-		l.updateHover(ev.X, ev.Y)
+		l.updateHover(ev.X, ev.Y, now)
+		if l.showPreview && l.previewEd != nil && !l.previewEd.Bounds().Empty() {
+			if _, dirty := l.previewEd.HandleEvent(l.win, ev, th); dirty {
+				l.win.Invalidate()
+			}
+		}
 		if _, dirty := l.ed.HandleEvent(l.win, ev, th); dirty {
 			l.win.Invalidate()
 		}
@@ -1575,8 +1737,13 @@ func (l *Launcher) handleEvent(ev host.Event) {
 		l.hoverPrev = false
 		l.hoverInst = false
 		l.hoverRecentExp = false
+		l.tooltip.Dismiss()
 		_, edDirty := l.ed.HandleEvent(l.win, ev, th)
-		if edDirty || changed {
+		var pvDirty bool
+		if l.previewEd != nil {
+			_, pvDirty = l.previewEd.HandleEvent(l.win, ev, th)
+		}
+		if edDirty || pvDirty || changed {
 			l.win.Invalidate()
 		}
 		return
@@ -1597,6 +1764,19 @@ func (l *Launcher) handleEvent(ev host.Event) {
 			}
 		}
 
+		if l.showPreview && l.previewEd != nil && !l.previewEd.Bounds().Empty() && l.previewEd.Bounds().Contains(ev.X, ev.Y) {
+			l.focusPreview(th)
+			if ev.Button == host.ButtonRight {
+				l.win.Invalidate()
+				l.openPreviewContextMenu(host.CursorPos())
+				return
+			}
+			if _, dirty := l.previewEd.HandleEvent(l.win, ev, th); dirty {
+				l.win.Invalidate()
+			}
+			return
+		}
+		l.focusSearchBox(th)
 		if ev.Button == host.ButtonLeft {
 			if l.prevBtnR.Contains(ev.X, ev.Y) {
 				l.togglePreview()
@@ -1678,6 +1858,13 @@ func (l *Launcher) handleEvent(ev host.Event) {
 
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft {
+			if l.showPreview && l.previewEd != nil && !l.previewEd.Bounds().Empty() && l.previewEd.Bounds().Contains(ev.X, ev.Y) {
+				l.focusPreview(th)
+				if _, dirty := l.previewEd.HandleEvent(l.win, ev, th); dirty {
+					l.win.Invalidate()
+				}
+				return
+			}
 			if idx := l.hitRow(ev.X, ev.Y); idx >= 0 {
 				if list := l.lowerListItems(); idx < len(list) {
 					l.executeGivenItem(list[idx], ev.Mods.Ctrl)
@@ -1691,6 +1878,12 @@ func (l *Launcher) handleEvent(ev host.Event) {
 		return
 
 	case host.EventMouseUp:
+		if l.previewEd != nil && l.previewEd.Dragging() {
+			if _, dirty := l.previewEd.HandleEvent(l.win, ev, th); dirty {
+				l.win.Invalidate()
+			}
+			return
+		}
 		if consumed, dirty := l.scroller.HandlePointer(4, ev.Button == host.ButtonLeft, ev.X, ev.Y, l.listRect, now, th.ReducedMotion, func(cap bool) {
 			if cap {
 				l.win.SetCapture()
@@ -1777,7 +1970,7 @@ func (l *Launcher) hitRow(x, y float32) int {
 	return idx
 }
 
-func (l *Launcher) updateHover(x, y float32) {
+func (l *Launcher) updateHover(x, y float32, now time.Time) {
 	newTile := l.hitGridTile(x, y)
 	newRow := l.hitRow(x, y)
 	newMode := -1
@@ -1793,6 +1986,12 @@ func (l *Launcher) updateHover(x, y float32) {
 	newInst := !l.installR.Empty() && l.installR.Contains(x, y)
 	newExp := !l.recentExpRect.Empty() && l.recentExpRect.Contains(x, y)
 
+	if newPrev {
+		l.tooltip.SetTargetWithShortcut(i18n.Tr("切换预览"), "Ctrl+P", l.prevBtnR, now)
+	} else {
+		l.tooltip.Dismiss()
+	}
+
 	if newTile != l.recentHovered || newRow != l.hovered || newMode != l.hoverMode ||
 		newSort != l.hoverSort || newAddSc != l.hoverAddSc || newPrev != l.hoverPrev ||
 		newInst != l.hoverInst || newExp != l.hoverRecentExp {
@@ -1804,14 +2003,15 @@ func (l *Launcher) updateHover(x, y float32) {
 		l.hoverPrev = newPrev
 		l.hoverInst = newInst
 		l.hoverRecentExp = newExp
-		if newTile >= 0 || newRow >= 0 || newMode >= 0 || newSort || newAddSc || newPrev || newInst || newExp {
-			l.win.SetCursor(host.CursorHand)
-		} else if l.ed.Bounds().Contains(x, y) {
-			l.win.SetCursor(host.CursorIBeam)
-		} else {
-			l.win.SetCursor(host.CursorArrow)
-		}
 		l.win.Invalidate()
+	}
+
+	// Always set accurate cursor so IBeam never sticks outside editable/selectable regions.
+	inPrevEd := l.showPreview && l.previewEd != nil && !l.previewEd.Bounds().Empty() && l.previewEd.Bounds().Contains(x, y)
+	if newTile >= 0 || newRow >= 0 || newMode >= 0 || newSort || newAddSc || newPrev || newInst || newExp {
+		l.win.SetCursor(host.CursorHand)
+	} else if !inPrevEd && !l.ed.Bounds().Contains(x, y) {
+		l.win.SetCursor(host.CursorArrow)
 	}
 }
 
@@ -1928,9 +2128,15 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 		l.listRect = gfx.Rect{}
 	}
 
+	if l.previewEd != nil {
+		l.previewEd.SetBounds(gfx.Rect{})
+	}
 	if !previewRect.Empty() {
-		c.Line(previewRect.X, previewRect.Y+6, previewRect.X, previewRect.Bottom()-6, pal.Stroke, 1, false)
-		l.drawPreviewPane(c, th, previewRect)
+		c.FillRect(previewRect, pal.Layer.MulAlpha(0.42))
+		c.Line(previewRect.X, previewRect.Y, previewRect.X, previewRect.Bottom(), pal.Stroke, 1, false)
+		if l.drawPreviewPane(c, th, previewRect, now) {
+			keepAnim = true
+		}
 	}
 
 	// 4. Recessed Footer Status Bar
@@ -1938,6 +2144,10 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 	c.FillRect(gfx.Rect{X: 1, Y: footerY, W: w - 2, H: launcherFooterH - 1}, pal.Layer.MulAlpha(0.55))
 	c.Line(0, footerY, w, footerY, pal.Stroke.MulAlpha(0.65), 1, false)
 	l.drawFooter(c, th, gfx.Rect{X: 0, Y: footerY, W: w, H: launcherFooterH})
+
+	if l.tooltip.Draw(c, th, now) {
+		keepAnim = true
+	}
 
 	return keepAnim
 }
@@ -2555,15 +2765,16 @@ func mapLauncherVectorIcon(k launcher.IconKind, pal theme.Palette) (icons.ID, gf
 	}
 }
 
-func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
+func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, now time.Time) bool {
 	pal := th.Palette
+	keep := false
 	pad := r.Inset(14, 12)
 	p := l.preview
 	if p == nil {
 		c.DrawText(i18n.Tr("预览"), pad, gfx.TextStyle{
 			Family: th.FontSans, Size: 12, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
 		}, pal.Ink3)
-		return
+		return false
 	}
 
 	y := pad.Y
@@ -2597,8 +2808,9 @@ func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 			}
 		}
 		imgBox := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: 164}
-		c.FillRoundedRect(imgBox, theme.RadiusSubCard, pal.Layer)
-		c.StrokeRoundedRect(imgBox, theme.RadiusSubCard, pal.Stroke, 1)
+		c.FillRoundedRect(imgBox, theme.RadiusCard, pal.Layer)
+		drawSubtleCheckerboard(c, imgBox.Inset(1, 1), th.Dark)
+		c.StrokeRoundedRect(imgBox, theme.RadiusCard, pal.Stroke, 1)
 		if l.previewImgBmp != nil {
 			sz := l.previewImgBmp.GetPixelSize()
 			if sz.Width > 0 && sz.Height > 0 {
@@ -2618,24 +2830,14 @@ func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 		y = imgBox.Bottom() + 10
 	}
 
-	if p.Body != "" {
+	if p.Body != "" && l.previewEd != nil {
 		metaH := float32(len(p.Meta) * 20)
-		availH := max(60, pad.Bottom()-y-metaH-6)
+		availH := max(68, pad.Bottom()-y-metaH-6)
 		bodyBox := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: availH}
-		c.FillRoundedRect(bodyBox, theme.RadiusSubCard, pal.Layer)
-		c.StrokeRoundedRect(bodyBox, theme.RadiusSubCard, pal.Stroke, 1)
-		fam := th.FontSans
-		sz := float32(12)
-		if p.Kind == launcher.PreviewCode {
-			fam = th.FontMono
-			sz = 11.5
+		l.previewEd.SetBounds(bodyBox)
+		if l.previewEd.Draw(c, th, now) {
+			keep = true
 		}
-		c.DrawText(p.Body, bodyBox.Inset(8, 8), gfx.TextStyle{
-			Family:   fam,
-			Size:     sz,
-			Wrap:     true,
-			Ellipsis: true,
-		}, pal.Ink)
 		y = bodyBox.Bottom() + 8
 	}
 
@@ -2646,11 +2848,12 @@ func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 		c.DrawText(kv[0], gfx.Rect{X: pad.X, Y: y, W: 64, H: 18}, gfx.TextStyle{
 			Family: th.FontSans, Size: 11, Weight: 500, Ellipsis: true,
 		}, pal.Ink3)
-		c.DrawText(kv[1], gfx.Rect{X: pad.X + 68, Y: y, W: pad.W - 68, H: 18}, gfx.TextStyle{
+		c.DrawText(kv[1], gfx.Rect{X: pad.X + 68, Y: y, W: max(40, pad.W-68), H: 18}, gfx.TextStyle{
 			Family: th.FontSans, Size: 11, Ellipsis: true,
 		}, pal.Ink2)
 		y += 20
 	}
+	return keep
 }
 
 func (l *Launcher) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
