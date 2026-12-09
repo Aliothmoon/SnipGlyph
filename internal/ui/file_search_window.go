@@ -1756,9 +1756,10 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	// Recessed column header bar for clear scroll-under hierarchy
 	hdrBand := gfx.Rect{X: 1, Y: bodyTop, W: leftW - 1, H: fsColHeaderH}
 	c.FillRect(hdrBand, pal.Layer.MulAlpha(0.36))
-	// The list viewport reaches 6 DIP from the splitter; rows and header columns share
-	// its ContentRect so they stay aligned and clear of the scrollbar gutter.
-	w.listRect = gfx.Rect{X: 10, Y: bodyTop + fsColHeaderH, W: leftW - 16, H: max(0, bodyH-fsColHeaderH-4)}
+	// The list viewport reaches 2 DIP from the splitter so the scrollbar sits against it;
+	// rows and header columns share its ContentRect so they stay aligned and clear of the
+	// scrollbar gutter.
+	w.listRect = gfx.Rect{X: 10, Y: bodyTop + fsColHeaderH, W: leftW - 12, H: max(0, bodyH-fsColHeaderH-4)}
 	w.colHdrRect = gfx.Rect{X: 10, Y: bodyTop, W: motion.ContentRect(w.listRect).W, H: fsColHeaderH}
 	w.scroller.SetBounds(float32(len(w.items)*fsRowH), w.listRect.H)
 
@@ -1897,7 +1898,10 @@ func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, widt
 func (w *FileSearchWindow) columnLayout(r gfx.Rect) (nameR, pathR, sizeR, mtimeR gfx.Rect) {
 	mtimeW := float32(106)
 	sizeW := float32(74)
-	rem := max(160, r.W-mtimeW-sizeW-24)
+	// Trailing inset mirrors the name column's leading inset so right-aligned dates do
+	// not touch the selected row's rounded border.
+	const trailPad = 10
+	rem := max(160, r.W-mtimeW-sizeW-24-trailPad)
 	nameW := max(140, min(280, rem*0.44))
 	pathW := max(40, rem-nameW)
 

@@ -16,12 +16,14 @@ const (
 
 	// BarGutter is the DIP lane reserved along the viewport's right edge for the
 	// overlay scrollbar. Scrolling content must lay out inside ContentRect so the
-	// thumb (3 DIP resting, 6 DIP hovered, centered in the lane) never touches or
-	// covers rows, and pointer hits on rows are never stolen by the bar.
+	// thumb (3 DIP resting, 6 DIP hovered, anchored barEdgeInset from the right edge
+	// and widening leftward) never touches or covers rows, and pointer hits on rows
+	// are never stolen by the bar.
 	BarGutter float32 = 12
 
-	barRestW  float32 = 3
-	barHoverW float32 = 6
+	barRestW     float32 = 3
+	barHoverW    float32 = 6
+	barEdgeInset float32 = 3
 )
 
 // ContentRect returns viewport minus the reserved scrollbar gutter on the right.
@@ -275,8 +277,9 @@ func (s *SmoothScroller) BarState() (opacity, width float32) {
 	return op, w
 }
 
-// ThumbRect computes the thumb rectangle centered in the BarGutter lane on the
-// right edge of viewport (the full scroll viewport, not ContentRect).
+// ThumbRect computes the thumb rectangle in the BarGutter lane on the right edge of
+// viewport (the full scroll viewport, not ContentRect). The thumb hugs the outer edge
+// like WinUI scrollbars so the lane does not read as dead space beside it.
 func (s *SmoothScroller) ThumbRect(viewport gfx.Rect) (thumb gfx.Rect, ok bool) {
 	maxOff := s.MaxOffset()
 	if maxOff <= 0 || viewport.H <= 8 {
@@ -291,7 +294,7 @@ func (s *SmoothScroller) ThumbRect(viewport gfx.Rect) (thumb gfx.Rect, ok bool) 
 	}
 	frac := s.offset / maxOff
 	y := viewport.Y + trackPad + frac*(trackH-thumbH)
-	x := viewport.Right() - BarGutter*0.5 - w*0.5
+	x := viewport.Right() - barEdgeInset - w
 	return gfx.Rect{X: x, Y: y, W: w, H: thumbH}, true
 }
 
