@@ -95,6 +95,8 @@ func OpenFrecencyStore(path string) (*FrecencyStore, error) {
 		prefix: make(map[string]map[string]usageRec, 128),
 		recent: make(map[string]RecentRecord, 64),
 	}
+	// Purge any legacy disk-file/transient records from recent_items; Recently Used is for apps & tools only.
+	_, _ = db.Exec("DELETE FROM recent_items WHERE provider_id NOT IN ('apps', 'snipglyph', 'shortcut', 'system')")
 	s.loadCache()
 	return s, nil
 }

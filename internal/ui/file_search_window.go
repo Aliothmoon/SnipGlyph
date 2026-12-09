@@ -774,9 +774,6 @@ func (w *FileSearchWindow) executeSelected(secondary bool) {
 	if fn == nil {
 		return
 	}
-	if w.opts.Engine != nil {
-		w.opts.Engine.RecordSelection(w.ed.Text(), it)
-	}
 	res := fn()
 	w.dispatchResult(res)
 }
@@ -824,9 +821,6 @@ func (w *FileSearchWindow) openContextMenu(idx int, anchorPx image.Point) {
 			OnClick: func() {
 				if a.Run == nil {
 					return
-				}
-				if w.opts.Engine != nil && a.ID != "recycle" && a.ID != "register_shortcut" {
-					w.opts.Engine.RecordSelection(w.ed.Text(), it)
 				}
 				res := a.Run()
 				w.dispatchResult(res)

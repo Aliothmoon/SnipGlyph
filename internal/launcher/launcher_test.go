@@ -282,3 +282,32 @@ func TestPrivacyAndLongTextSuggestions(t *testing.T) {
 		t.Fatalf("expected translate suggestion ranked #1 for English sentence, got %q", respLong.Items[0].Key)
 	}
 }
+
+func TestRecordSelectionExcludesLocalFilesFromRecent(t *testing.T) {
+	st, err := OpenFrecencyStore(filepath.Join(t.TempDir(), "frecency.db"))
+	if err != nil {
+		t.Fatalf("OpenFrecencyStore: %v", err)
+	}
+	defer st.Close()
+
+	eng := &Engine{frecency: st}
+	eng.RecordSelection("readme", Item{
+		Key:          "file:C:\\README.txt",
+		ProviderID:   "files",
+		Title:        "README.txt",
+		CopyFilePath: `C:\README.txt`,
+		IconKind:     IconFile,
+	})
+	eng.RecordSelection("qq", Item{
+		Key:          "app:qq",
+		ProviderID:   "apps",
+		Title:        "QQ",
+		LaunchTarget: `C:\QQ.exe`,
+		IconKind:     IconApp,
+	})
+
+	items, total := eng.RecentItems(16)
+	if total != 1 || len(items) != 1 || items[0].Key != "app:qq" {
+		t.Fatalf("expected only app:qq in RecentItems, got total=%d items=%+v", total, items)
+	}
+}

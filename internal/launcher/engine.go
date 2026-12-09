@@ -166,12 +166,16 @@ func (e *Engine) RecentItems(limit int) ([]Item, int) {
 	if e.frecency == nil {
 		return nil, 0
 	}
-	recs, total := e.frecency.RecentItems(limit)
+	recs, _ := e.frecency.RecentItems(0)
 	items := make([]Item, 0, len(recs))
 	for _, rec := range recs {
 		if it, ok := e.recentRecordToItem(rec); ok {
 			items = append(items, it)
 		}
+	}
+	total := len(items)
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
 	}
 	return items, total
 }
@@ -399,25 +403,41 @@ func (e *Engine) QueryAsync(raw string, onUpdate func(QueryResponse)) QueryRespo
 	return syncResp
 }
 
-// RecordSelection persists usage + prefix-binding + recent history snapshot for muscle-memory ranking and the Recent Grid.
+// isRecentEligibleProvider restricts "最近使用" strictly to apps, built-in tools,
+// custom shortcuts, and system entries — never disk files, clipboard snippets, or windows.
+func isRecentEligibleProvider(providerID string) bool {
+	switch providerID {
+	case "apps", "snipglyph", "shortcut", "system":
+		return true
+	default:
+		return false
+	}
+}
+
 func (e *Engine) RecordSelection(rawQuery string, item Item) {
 	if e.frecency == nil || item.Key == "" {
 		return
 	}
-	if strings.HasPrefix(item.Key, "smart:") || strings.HasPrefix(item.Key, "dev:") ||
-		strings.HasPrefix(item.Key, "web:") || strings.HasPrefix(item.Key, "hint:") ||
-		strings.HasPrefix(item.Key, "clip:") || strings.HasPrefix(item.Key, "win:") ||
-		item.Key == "shortcut:action:register" {
+	if item.ProviderID == "files" || item.ProviderID == "suggest" ||
+		strings.HasPrefix(item.Key, "file:") || strings.HasPrefix(item.Key, "smart:") ||
+		strings.HasPrefix(item.Key, "dev:") || strings.HasPrefix(item.Key, "web:") ||
+		strings.HasPrefix(item.Key, "hint:") || strings.HasPrefix(item.Key, "clip:") ||
+		strings.HasPrefix(item.Key, "win:") || strings.HasPrefix(item.Key, "suggest:") ||
+		item.Key == "shortcut:action:register" || item.Key == "action:open_filesearch" {
 		return
 	}
 	e.frecency.Record(rawQuery, item.Key)
+
+	if !isRecentEligibleProvider(item.ProviderID) {
+		return
+	}
 
 	// Record launchable metadata for the uTools-style "最近使用" grid.
 	target := item.LaunchTarget
 	if target == "" {
 		target = item.CopyFilePath
 	}
-	if target == "" && (item.ProviderID == "apps" || item.ProviderID == "files" || item.ProviderID == "shortcut") {
+	if target == "" && (item.ProviderID == "apps" || item.ProviderID == "shortcut") {
 		target = item.CopyText
 	}
 	if item.ProviderID == "snipglyph" || target != "" {
@@ -437,6 +457,9 @@ func (e *Engine) RecordSelection(rawQuery string, item Item) {
 }
 
 func (e *Engine) recentRecordToItem(rec RecentRecord) (Item, bool) {
+	if !isRecentEligibleProvider(rec.ProviderID) {
+		return Item{}, false
+	}
 	// Resolve live SnipGlyph command
 	if strings.HasPrefix(rec.Key, "snip:") && e.snip != nil {
 		id := strings.TrimPrefix(rec.Key, "snip:")
