@@ -25,6 +25,7 @@ import (
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
 	"SnipGlyph/internal/viewer"
+	"SnipGlyph/internal/winclip"
 )
 
 // runName is the program's value under the Run key.
@@ -130,6 +131,19 @@ func (a *App) ensureWorkspace() error {
 		FetchAIModels: func(ctx context.Context, baseURL, apiKey, proxy string) ([]string, error) {
 			cli := ai.NewClient(ai.Config{Provider: ai.ProviderOpenAI, BaseURL: baseURL, APIKey: apiKey, Proxy: proxy, TimeoutSec: 15})
 			return cli.FetchModels(ctx)
+		},
+		StorageSummary: func() (string, string, string, string) {
+			st := ComputeStorageStats(a.dataDir(), a.opts.ClipboardPath, a.opts.HistoryPath)
+			return FormatByteSize(st.ClipBytes), FormatByteSize(st.PinBytes), FormatByteSize(st.HistoryBytes), FormatByteSize(st.CacheBytes)
+		},
+		ClearTempCaches: func() error {
+			return ClearTempCaches(a.dataDir())
+		},
+		CopyDiagnostics: func() error {
+			st := ComputeStorageStats(a.dataDir(), a.opts.ClipboardPath, a.opts.HistoryPath)
+			bundle := BuildRedactedDiagnostics(a.opts.Version, a.cfg, st)
+			winclip.SetTextAsync(bundle, winclip.WriteOptions{}, nil)
+			return nil
 		},
 		TriggerHotkeyAction: func(rowIdx int) {
 			if rowIdx >= 0 && rowIdx < len(allActions) {

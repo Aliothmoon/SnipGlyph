@@ -171,6 +171,7 @@ func (a Action) hotkey(h config.Hotkeys) string {
 }
 
 type Options struct {
+	Version               string
 	Portable              bool
 	StartInBackground     bool
 	ConfigPath            string
@@ -291,6 +292,9 @@ func Run(opts Options) error {
 	}
 	defer a.closeClipboard()
 	a.initSuite()
+	if a.cfg.Suite.EcoQoS {
+		_ = ApplyEcoQoS(true)
+	}
 	defer a.closeSuite()
 	a.initLauncher()
 	defer a.closeWhiteboard()

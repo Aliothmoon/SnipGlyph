@@ -65,6 +65,12 @@ type settingsPage struct {
 	langCodes        []i18n.Lang
 	langDD           *widget.Dropdown
 	autoTog          *widget.Toggle
+	ecoQoSTog        *widget.Toggle
+	storDesc         string
+	storRefBt        widget.Button
+	storClrBt        widget.Button
+	diagCopyBt       widget.Button
+	diagMsg          string
 	histTog          *widget.Toggle
 	clipTog          *widget.Toggle
 	clipLimitEd      *text.Editor
@@ -285,6 +291,48 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.clipTog = newTog(true)
 	p.clipLimitEd = newEd(text.Config{Placeholder: strconv.Itoa(cliphist.DefaultLimit)})
 	p.trayLiveTog = newTog(true)
+	p.ecoQoSTog = newTog(false)
+	p.storRefBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Refresh, OnClick: func() {
+		p.refreshStorageStats()
+		ws.invalidate()
+	}}
+	p.storClrBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Trash, OnClick: func() {
+		if ws.opts.ClearTempCaches == nil {
+			return
+		}
+		ws.confirm.Open(
+			i18n.Tr("清理临时与恢复缓存"),
+			i18n.Tr("将删除录屏临时文件与拼图恢复缓存，不影响已保存的贴图、剪贴板与历史记录。"),
+			i18n.Tr("确认清理"),
+			i18n.Current().SettingsCancel,
+			true,
+			func() {
+				go func() {
+					_ = ws.opts.ClearTempCaches()
+					Post(func() {
+						if ws.disposed {
+							return
+						}
+						p.refreshStorageStats()
+						p.setStatus(i18n.Tr("已清理缓存"), false)
+						ws.invalidate()
+					})
+				}()
+			},
+			theme.Current(),
+		)
+		ws.invalidate()
+	}}
+	p.diagCopyBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Copy, OnClick: func() {
+		if ws.opts.CopyDiagnostics == nil {
+			return
+		}
+		if err := ws.opts.CopyDiagnostics(); err == nil {
+			p.diagMsg = i18n.Tr("已复制脱敏诊断包")
+			p.setStatus(p.diagMsg, false)
+			ws.invalidate()
+		}
+	}}
 	p.launcherTog = newTog(true)
 	p.launcherIdxTog = newTog(true)
 	p.fsHiddenTog = newTog(false)
@@ -813,6 +861,8 @@ func (p *settingsPage) reloadFromConfig() {
 	p.clipTog.SetChecked(cfg.Clipboard.Enabled, instant)
 	p.clipLimitEd.SetText(strconv.Itoa(p.savedClipLimit))
 	p.trayLiveTog.SetChecked(cfg.Suite.TrayMin.LivePreview, instant)
+	p.ecoQoSTog.SetChecked(cfg.Suite.EcoQoS, instant)
+	p.refreshStorageStats()
 	p.launcherTog.SetChecked(cfg.Launcher.Enabled, instant)
 	p.launcherIdxTog.SetChecked(cfg.Launcher.UseIndexService, instant)
 	p.fsHiddenTog.SetChecked(cfg.Launcher.HideHidden, instant)
@@ -949,6 +999,9 @@ func (p *settingsPage) reloadLabels() {
 	p.hwTestBt.Text = i18n.Tr("立即检测")
 	p.aiProvDD.Items = []string{i18n.Tr("OpenAI 兼容接口"), i18n.Tr("百度翻译"), i18n.Tr("有道智云")}
 	p.aiFetchBt.Text = i18n.Tr("拉取模型")
+	p.storRefBt.Text = i18n.Tr("刷新")
+	p.storClrBt.Text = i18n.Tr("清理缓存")
+	p.diagCopyBt.Text = i18n.Tr("复制诊断包")
 	p.aiConcSeg.Items = []string{"2", "4", "8", "12"}
 	for i := range p.hotkeys {
 		p.hotkeys[i].testBt.Text = i18n.Tr("试调")
@@ -1011,6 +1064,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 		cfg.Clipboard.Limit = lim
 	}
 	cfg.Suite.TrayMin.LivePreview = p.trayLiveTog.Checked
+	cfg.Suite.EcoQoS = p.ecoQoSTog.Checked
 	cfg.Launcher.Enabled = p.launcherTog.Checked
 	cfg.Launcher.UseIndexService = p.launcherIdxTog.Checked
 	cfg.Launcher.HideHidden = p.fsHiddenTog.Checked
@@ -1399,6 +1453,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(settingRow{icon: icons.Globe, title: tr.SettingsLanguage, desc: i18n.Tr("跟随系统，或指定界面显示的语言"), dd: p.langDD})
 		add(settingRow{icon: icons.Power, title: tr.SettingsAutostart, desc: i18n.Tr("登录 Windows 后在托盘中静默运行"), tog: p.autoTog})
 		add(settingRow{icon: icons.Eye, title: tr.SettingsTrayLivePreview, desc: tr.SettingsTrayLivePreviewDesc, tog: p.trayLiveTog})
+		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("省电模式 (EcoQoS)"), desc: i18n.Tr("启用 Windows 11 效率模式并在后台适度回收工作集内存"), tog: p.ecoQoSTog})
 
 		header(i18n.Tr("历史与剪贴板"))
 		clipLimit := p.savedClipLimit
@@ -1439,6 +1494,18 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(settingRow{icon: icons.Lock, title: i18n.Tr("不显示系统文件"), desc: i18n.Tr("同时略过系统文件夹中的全部内容"), tog: p.fsSystemTog})
 		add(settingRow{icon: icons.Text, title: i18n.Tr("拼音匹配文件名"), desc: i18n.Tr("输入全拼或首字母即可找到中文文件名，如 wjj 找到「文件夹」"), tog: p.fsPinyinTog})
 		add(settingRow{icon: icons.Folder, title: i18n.Tr("排除的文件夹"), desc: i18n.Tr("这些文件夹及其内容不出现在搜索结果中，用分号分隔"), ed: p.fsExcludeEd, ctrlW: 280})
+
+		header(i18n.Tr("存储与诊断"))
+		storText := p.storDesc
+		if storText == "" {
+			storText = i18n.Tr("本地数据占用")
+		}
+		add(settingRow{icon: icons.Database, title: i18n.Tr("本地数据占用"), desc: storText, btns: btns(&p.storRefBt, &p.storClrBt)})
+		diagDesc := i18n.Tr("复制不含任何密钥与隐私内容的版本/配置摘要，便于排查问题")
+		if p.diagMsg != "" {
+			diagDesc = p.diagMsg
+		}
+		add(settingRow{icon: icons.Copy, title: i18n.Tr("脱敏诊断包"), desc: diagDesc, btns: btns(&p.diagCopyBt)})
 
 	case 1: // Appearance & motion
 		header(i18n.Tr("外观"))
@@ -1908,4 +1975,20 @@ func (p *settingsPage) syncS3EditorsToProfile() {
 		pr.CopyFormat = "url"
 	}
 	p.rebuildS3Dropdown()
+}
+
+func (p *settingsPage) refreshStorageStats() {
+	if p.ws == nil || p.ws.opts.StorageSummary == nil {
+		return
+	}
+	go func() {
+		clipS, pinS, histS, cacheS := p.ws.opts.StorageSummary()
+		Post(func() {
+			if p.ws.disposed {
+				return
+			}
+			p.storDesc = i18n.Trf("剪贴板 %s · 贴图 %s · 历史 %s · 缓存 %s", clipS, pinS, histS, cacheS)
+			p.ws.invalidate()
+		})
+	}()
 }

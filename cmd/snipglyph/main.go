@@ -217,6 +217,7 @@ func run(cli cliArgs) int {
 		autostartArgs = append([]string{portableFlag}, autostartArgs...)
 	}
 	err = app.Run(app.Options{
+		Version:           version,
 		Portable:          paths.Portable,
 		StartInBackground: background,
 		ConfigPath:          filepath.Join(paths.ConfigDir, config.FileName),

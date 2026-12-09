@@ -344,6 +344,10 @@ func (a *App) applySuiteConfig() {
 		)
 		a.pinMgr.SetZoomAnchor(a.cfg.Suite.Pin.ZoomAnchor)
 	}
+	_ = ApplyEcoQoS(a.cfg.Suite.EcoQoS)
+	if a.cfg.Suite.EcoQoS {
+		TrimWorkingSet()
+	}
 	if a.viewerMgr != nil {
 		a.viewerMgr.UpdateConfig(viewerSettingsFromConfig(a.cfg.Suite.Viewer), a.cfg.Suite.BuildKeyTable())
 	}
