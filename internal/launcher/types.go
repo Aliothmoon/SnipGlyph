@@ -1,0 +1,107 @@
+// Package launcher implements SnipGlyph's pure-native uTools-class quick launcher
+// and Everything-integrated search router, using a clean Provider abstraction.
+package launcher
+
+import "context"
+
+// Mode scopes which providers run and how the launcher window lays out results.
+type Mode uint8
+
+const (
+	ModeAll       Mode = iota // Unified hybrid bar (smart + apps + SnipGlyph + windows + top files)
+	ModeFiles                 // Dedicated Everything-style full-disk file search view
+	ModeClipboard             // Clipboard history quick paste
+	ModeWindows               // Open top-level window switcher
+)
+
+// IconKind selects a crisp vector icon when no Win32 shell icon is loaded yet.
+type IconKind uint8
+
+const (
+	IconApp IconKind = iota
+	IconFile
+	IconFolder
+	IconCalc
+	IconColor
+	IconClock
+	IconCode
+	IconClipboard
+	IconWindow
+	IconWeb
+	IconSystem
+	IconSnip
+)
+
+// ActionResult instructs the launcher UI what to do after executing an item action.
+type ActionResult struct {
+	Hide      bool   // Close/hide the floating launcher window
+	CopyText  string // Copy text to system clipboard
+	CopyFile  string // Copy file path as CF_HDROP to system clipboard
+	PasteText string // Hide launcher, copy text, and send Ctrl+V to previous window
+	SetQuery  string // Replace the launcher input box text (e.g., enter sub-mode)
+	Toast     string // Optional brief feedback banner/toast
+	Err       error
+}
+
+// Action is one entry in the Tab secondary-action popup menu.
+type Action struct {
+	ID       string
+	Label    string
+	Shortcut string
+	Danger   bool
+	Run      func() ActionResult
+}
+
+type PreviewKind uint8
+
+const (
+	PreviewNone PreviewKind = iota
+	PreviewText
+	PreviewCode
+	PreviewColor
+	PreviewImage
+	PreviewFileMeta
+)
+
+// Preview describes the optional Ctrl+P right-hand detail panel for an item.
+type Preview struct {
+	Kind      PreviewKind
+	Title     string
+	Subtitle  string
+	Body      string
+	ColorHex  string
+	ImagePath string
+	Meta      [][2]string
+}
+
+// Item is one candidate row displayed in the launcher result list.
+type Item struct {
+	Key          string
+	ProviderID   string
+	Title        string
+	Subtitle     string
+	Badge        string
+	IconKind     IconKind
+	IconPath     string // Optional exe/lnk/file path for async Win32 shell icon lookup
+	AccentColor  string // Optional "#RRGGBB" for live color swatch
+	MatchIndices []int
+	Score        int
+
+	// File metadata (populated by FilesProvider for dedicated column view)
+	FileSize  uint64
+	FileMtime uint32
+	IsDir     bool
+
+	CopyText     string
+	CopyFilePath string
+	Primary      func() ActionResult
+	Secondary    func() ActionResult
+	Actions      []Action
+	Preview      *Preview
+}
+
+// Provider is the clean extension seam for built-in (v1) and future script/WASM (v2) sources.
+type Provider interface {
+	ID() string
+	Query(ctx context.Context, raw string, mode Mode) []Item
+}

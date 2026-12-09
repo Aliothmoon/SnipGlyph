@@ -1,0 +1,148 @@
+//go:build windows
+
+package filesearch
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+// SearchResult wraps a file search response with source metadata.
+type SearchResult struct {
+	SearchResp
+	UsingFallback bool
+}
+
+// Engine unifies the privileged Rust `snipglyph-idx` NTFS service with an
+// automatic non-admin portable FallbackIndex when the service isn't installed.
+type Engine struct {
+	client   *Client
+	fallback *FallbackIndex
+	mainExe  string
+
+	mu            sync.Mutex
+	serviceOnline bool
+	lastProbe     time.Time
+}
+
+func NewEngine(mainExe string, extraFolders []string) *Engine {
+	e := &Engine{
+		client:   NewClient(),
+		fallback: NewFallbackIndex(extraFolders),
+		mainExe:  mainExe,
+	}
+	return e
+}
+
+// StartAsync probes the index service and warms the fallback index if needed.
+func (e *Engine) StartAsync() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		err := e.client.Ping(ctx)
+		cancel()
+
+		e.mu.Lock()
+		e.serviceOnline = (err == nil)
+		e.lastProbe = time.Now()
+		online := e.serviceOnline
+		e.mu.Unlock()
+
+		if !online {
+			e.fallback.StartAsync()
+		}
+	}()
+}
+
+func (e *Engine) Close() {
+	e.client.Close()
+}
+
+func (e *Engine) ServiceOnline() bool {
+	e.mu.Lock()
+	online := e.serviceOnline
+	stale := time.Since(e.lastProbe) > 5*time.Second
+	e.mu.Unlock()
+
+	if !online && stale {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		err := e.client.Ping(ctx)
+		cancel()
+		e.mu.Lock()
+		e.serviceOnline = (err == nil)
+		e.lastProbe = time.Now()
+		online = e.serviceOnline
+		e.mu.Unlock()
+	}
+	return online
+}
+
+func (e *Engine) ServiceExePath() string {
+	return FindIndexServiceExe(e.mainExe)
+}
+
+func (e *Engine) InstallService() error {
+	return InstallServiceElevated(e.ServiceExePath())
+}
+
+func (e *Engine) UninstallService() error {
+	err := UninstallServiceElevated(e.ServiceExePath())
+	e.mu.Lock()
+	e.serviceOnline = false
+	e.lastProbe = time.Time{}
+	e.mu.Unlock()
+	return err
+}
+
+func (e *Engine) Status(ctx context.Context) (StatusResp, bool, error) {
+	if e.ServiceOnline() {
+		st, err := e.client.Status(ctx)
+		if err == nil {
+			return st, false, nil
+		}
+		e.mu.Lock()
+		e.serviceOnline = false
+		e.lastProbe = time.Now()
+		e.mu.Unlock()
+	}
+	cnt, scanning := e.fallback.Stats()
+	state := SyncInSync
+	if scanning {
+		state = SyncBuilding
+	}
+	return StatusResp{
+		SyncState:    state,
+		TotalEntries: uint64(cnt),
+	}, true, nil
+}
+
+func (e *Engine) Search(ctx context.Context, req SearchReq) (SearchResult, error) {
+	if e.ServiceOnline() {
+		resp, err := e.client.Search(ctx, req)
+		if err == nil {
+			return SearchResult{SearchResp: resp, UsingFallback: false}, nil
+		}
+		if ctx.Err() != nil {
+			return SearchResult{}, ctx.Err()
+		}
+		e.mu.Lock()
+		e.serviceOnline = false
+		e.lastProbe = time.Now()
+		e.mu.Unlock()
+		e.fallback.StartAsync()
+	}
+
+	// Seamless non-admin portable fallback.
+	if cnt, scanning := e.fallback.Stats(); cnt == 0 && !scanning {
+		e.fallback.StartAsync()
+	}
+	resp := e.fallback.Search(req)
+	return SearchResult{SearchResp: resp, UsingFallback: true}, nil
+}
+
+func (e *Engine) UpdateFallbackFolders(folders []string) {
+	e.fallback.SetFolders(folders)
+	if !e.ServiceOnline() {
+		e.fallback.StartAsync()
+	}
+}
