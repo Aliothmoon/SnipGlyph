@@ -84,6 +84,7 @@ const (
 	wmMouseWheel                  = 0x020A
 	wmMouseHWheel                 = 0x020E
 	wmCaptureChanged              = 0x0215
+	wmExitSizeMove                = 0x0232
 	wmMouseLeave                  = 0x02A3
 	wmDPIChanged                  = 0x02E0
 	wmDwmColorizationColorChanged = 0x0320

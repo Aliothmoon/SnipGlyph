@@ -242,6 +242,7 @@ func (l *Launcher) ensureWindow() error {
 		Dark:        th.Dark,
 		Round:       host.RoundDefault,
 		OpaqueBg:    th.Palette.WindowBg,
+		OnHitTest:   l.hitTest,
 		OnRender:    l.render,
 		OnEvent:     l.handleEvent,
 		OnDropFiles: func(paths []string) {
@@ -269,6 +270,48 @@ func (l *Launcher) ensureWindow() error {
 	}
 	l.win = w
 	return nil
+}
+
+// hitTest makes the blank parts of the search bar and mode strip drag the window.
+func (l *Launcher) hitTest(x, y float32) host.HitResult {
+	if y >= launcherSearchBarH+launcherModeStripH {
+		return host.HitClient
+	}
+	if l.regOpen {
+		if y < launcherSearchBarH {
+			return host.HitCaption
+		}
+		return host.HitClient
+	}
+	for _, r := range l.modeRects {
+		if r.Contains(x, y) {
+			return host.HitClient
+		}
+	}
+	if l.ed.Bounds().Contains(x, y) || l.prevBtnR.Contains(x, y) || l.addScRect.Contains(x, y) {
+		return host.HitClient
+	}
+	return host.HitCaption
+}
+
+// keepDraggedPlacement anchors later resizes where the user dropped the window;
+// the next Show starts from the default spot again.
+func (l *Launcher) keepDraggedPlacement() {
+	if l.win == nil || l.win.Closed() || !l.win.Visible() {
+		return
+	}
+	r := l.win.BoundsPx()
+	work, dpi := host.WorkAreaForRect(r)
+	if work.Empty() {
+		return
+	}
+	if dpi <= 0 {
+		dpi = 96
+	}
+	l.anchorWork = work
+	l.anchorDPI = dpi
+	l.anchorTopPx = r.Min.Y
+	l.anchorMidXPx = (r.Min.X + r.Max.X) / 2
 }
 
 // Visible reports whether the launcher window is currently shown.
@@ -1391,6 +1434,10 @@ func (l *Launcher) handleEvent(ev host.Event) {
 	if ev.Kind == host.EventResize || ev.Kind == host.EventDPIChange {
 		l.syncScrollerBounds()
 		l.win.Invalidate()
+		return
+	}
+	if ev.Kind == host.EventMoveSizeEnd {
+		l.keepDraggedPlacement()
 		return
 	}
 

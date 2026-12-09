@@ -106,6 +106,7 @@ const (
 	EventResize
 	EventDPIChange
 	EventCaptureLost
+	EventMoveSizeEnd // the user finished dragging or resizing the window
 )
 
 // Event is delivered synchronously on the UI thread to Window.OnEvent.
@@ -1029,6 +1030,10 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 				w.RenderNow()
 			}
 		}
+		return 0
+
+	case wmExitSizeMove:
+		w.emit(Event{Kind: EventMoveSizeEnd})
 		return 0
 
 	case wmDPIChanged:

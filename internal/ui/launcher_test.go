@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/launcher"
 )
 
@@ -207,6 +209,40 @@ func TestLauncherTabCyclesModeTabs(t *testing.T) {
 	}
 	if len(files) != 2 || files[0].OpenFileSearch != "notes" || files[1].OpenFileSearch != "notes" {
 		t.Fatalf("Files tab hand-offs = %+v, want two with query notes", files)
+	}
+}
+
+func TestLauncherDragsFromBlankChrome(t *testing.T) {
+	l := NewLauncher(LauncherOptions{})
+	l.ed.SetBounds(gfx.Rect{X: 12, Y: 8, W: 692, H: 44})
+	l.prevBtnR = gfx.Rect{X: 712, Y: 14, W: 32, H: 32}
+	l.modeRects[0] = gfx.Rect{X: 19, Y: 70, W: 50, H: 24}
+	l.addScRect = gfx.Rect{X: 660, Y: 67, W: 84, H: 30}
+	cases := []struct {
+		name string
+		x, y float32
+		want host.HitResult
+	}{
+		{"search bar margin", 4, 4, host.HitCaption},
+		{"search box", 100, 30, host.HitClient},
+		{"preview toggle", 720, 30, host.HitClient},
+		{"blank mode strip", 400, 80, host.HitCaption},
+		{"mode tab", 30, 80, host.HitClient},
+		{"add shortcut", 700, 80, host.HitClient},
+		{"results", 400, 200, host.HitClient},
+	}
+	for _, c := range cases {
+		if got := l.hitTest(c.x, c.y); got != c.want {
+			t.Errorf("hitTest(%s) = %v, want %v", c.name, got, c.want)
+		}
+	}
+	// The registration form header drags; its fields do not.
+	l.regOpen = true
+	if got := l.hitTest(100, 30); got != host.HitCaption {
+		t.Errorf("hitTest(reg header) = %v, want caption", got)
+	}
+	if got := l.hitTest(100, 120); got != host.HitClient {
+		t.Errorf("hitTest(reg field) = %v, want client", got)
 	}
 }
 
