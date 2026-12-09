@@ -120,3 +120,10 @@ func TestSecretUndecryptableBecomesEmpty(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestRecordingAudioOffByDefault(t *testing.T) {
+	r := Default().Suite.Recorder
+	if r.RecordSystemAudio || r.RecordMic {
+		t.Fatalf("recording defaults: system audio=%v mic=%v, want both off", r.RecordSystemAudio, r.RecordMic)
+	}
+}

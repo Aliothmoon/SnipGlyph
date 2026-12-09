@@ -136,7 +136,7 @@ func TestRecorderSetupChoicesBecomeDefaults(t *testing.T) {
 	chosen := a.recorderConfig()
 	chosen.FPS, chosen.DelaySec = 60, 5
 	chosen.Quality, chosen.Mode = recorder.QualityOriginal, recorder.ModeQuickMP4
-	chosen.RecordSystemAudio, chosen.RecordMic, chosen.RecordInputEvents = false, false, false
+	chosen.RecordSystemAudio, chosen.RecordMic, chosen.RecordInputEvents = true, true, false // audio is off by default
 	a.rememberRecorderConfig(chosen)
 	if got := a.recorderConfig(); got != chosen {
 		t.Fatalf("next recording defaults = %+v, want %+v", got, chosen)

@@ -232,8 +232,8 @@ func DefaultSuiteConfig() SuiteConfig {
 			FPS:               24,
 			DelaySec:          0,
 			Quality:           "standard",
-			RecordSystemAudio: true,
-			RecordMic:         true,
+			RecordSystemAudio: false, // sound is opt-in: a recording never picks up audio unasked
+			RecordMic:         false,
 			RecordInputEvents: true,
 			UseHardwareAccel:  false,
 			ToolbarOverlap:    "always_hide",
