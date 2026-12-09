@@ -381,7 +381,7 @@ func (v *Window) drawCompareView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme) {
 			c.FillRoundedRect(sr, 6, gfx.RGBA(18, 20, 24, 0.88))
 			c.StrokeRoundedRect(sr, 6, th.Palette.Accent, 1)
 			c.DrawText(v.compareDiffStats, sr, gfx.TextStyle{
-				Family: th.FontMono, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
+				Family: th.FontSans, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
 			}, gfx.RGB(255, 255, 255))
 		}
 	}

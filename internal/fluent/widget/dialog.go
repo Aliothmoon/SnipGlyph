@@ -162,7 +162,7 @@ func (d *ConfirmDialog) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 	c.DrawText(d.title, gfx.Rect{X: d.cardRect.X + 20, Y: d.cardRect.Y + 18, W: d.cardRect.W - 40, H: 26}, gfx.TextStyle{
 		Family: th.FontDisplay,
 		Size:   16,
-		Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD,
+		Weight: com.DWRITE_FONT_WEIGHT_MEDIUM,
 		VAlign: gfx.VAlignCenter,
 	}, pal.Ink)
 

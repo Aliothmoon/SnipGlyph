@@ -1196,8 +1196,8 @@ func (p *clipPage) updateSelIndicator(animate bool) {
 		return
 	}
 	rm := theme.Current().ReducedMotion
-	p.selBarY.To(barY, motion.DurFastIndicator, motion.FluentDecel, rm)
-	p.selBarH.To(barH, motion.DurFastIndicator, motion.FluentDecel, rm)
+	p.selBarY.To(barY, motion.DurFastIndicator, motion.EaseMove, rm)
+	p.selBarH.To(barH, motion.DurFastIndicator, motion.EaseMove, rm)
 }
 
 func (p *clipPage) rebuildRowHeights() {
@@ -2290,7 +2290,7 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			bg = pal.Accent.WithAlpha(0.15)
 			border = pal.Accent.WithAlpha(0.42)
 			fg = pal.Accent
-			wt = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+			wt = com.DWRITE_FONT_WEIGHT_MEDIUM
 		} else if hot {
 			bg = pal.Hover
 			fg = pal.Ink
@@ -2314,7 +2314,7 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			bg = pal.Accent.WithAlpha(0.15)
 			border = pal.Accent.WithAlpha(0.45)
 			fg = pal.Accent
-			wt = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+			wt = com.DWRITE_FONT_WEIGHT_MEDIUM
 		} else if p.hotAllTabs {
 			bg = pal.Hover
 			fg = pal.Ink
@@ -2421,7 +2421,7 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 				hdrMaxW = max(36, p.pinItemBt.Bounds.X-(p.prevCard.X+18))
 			}
 			c.DrawText(heading, gfx.Rect{X: p.prevCard.X + 14, Y: p.prevCard.Y + 8, W: hdrMaxW, H: 22}, gfx.TextStyle{
-				Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
+				Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
 			}, pal.Ink2)
 			if p.editing == 0 {
 				for _, bt := range []*widget.Button{&p.pinItemBt, &p.viewImgBt, &p.editBt, &p.translateBt, &p.copyBt} {
@@ -2536,7 +2536,7 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 						X: p.trBoxR.X + 10, Y: p.trBoxR.Y + 4,
 						W: max(40, p.copyTrBt.Bounds.X-(p.trBoxR.X+14)), H: 24,
 					}, gfx.TextStyle{
-						Family: th.FontSans, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
+						Family: th.FontSans, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
 					}, dirCol)
 					if p.copyTrBt.Draw(c, th, now) {
 						keep = true
@@ -2580,7 +2580,7 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 					meta += i18n.Tr(" · OCR 已索引")
 				}
 				c.DrawText(meta, gfx.Rect{X: metaLeft, Y: p.prevFoot.Y, W: metaRight - metaLeft, H: 30}, gfx.TextStyle{
-					Family: th.FontMono, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
+					Family: th.FontSans, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
 				}, pal.Ink3)
 			}
 
@@ -2648,7 +2648,7 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 		drawQuick(delR, icons.Trash, false, p.hotAct == 4, true)
 	} else {
 		ts := ago(it.Used, now)
-		tsSt := gfx.TextStyle{Family: th.FontMono, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true}
+		tsSt := gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true}
 		tw, _ := c.Device().MeasureText(ts, tsSt, 130, 20)
 		metaW := max(float32(76), tw+6)
 		metaX := r.Right() - 12 - metaW
@@ -2689,7 +2689,7 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 				last := gfx.Rect{X: dst.Right() - tht, Y: dst.Y, W: tht, H: tht}
 				c.FillRoundedRect(last, 4, gfx.RGBA(0, 0, 0, 0.5))
 				c.DrawText(fmt.Sprintf("+%d", more), last, gfx.TextStyle{
-					Family: th.FontSans, Size: 14, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+					Family: th.FontSans, Size: 14, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
 				}, gfx.RGB(255, 255, 255))
 			}
 		} else {
@@ -2701,14 +2701,14 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 		if meta.imgOCR != "" {
 			c.DrawText(meta.imgMeta,
 				gfx.Rect{X: lx, Y: r.Y + 8, W: lw, H: 18},
-				gfx.TextStyle{Family: th.FontMono, Size: 11.5, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
+				gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
 			c.DrawText("OCR · "+meta.imgOCR,
 				gfx.Rect{X: lx, Y: r.Y + 27, W: lw, H: 18},
 				gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink3)
 		} else {
 			c.DrawText(meta.imgMeta,
 				gfx.Rect{X: lx, Y: r.Y, W: lw, H: r.H},
-				gfx.TextStyle{Family: th.FontMono, Size: 12, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
+				gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
 		}
 
 	case it.Kind == cliphist.Files:

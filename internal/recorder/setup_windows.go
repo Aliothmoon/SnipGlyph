@@ -214,7 +214,7 @@ func setupChipStyle() gfx.TextStyle {
 }
 
 func setupStartStyle() gfx.TextStyle {
-	return gfx.TextStyle{Family: theme.Current().FontSans, Size: 12, Weight: 600, VAlign: gfx.VAlignCenter}
+	return gfx.TextStyle{Family: theme.Current().FontSans, Size: 12, Weight: 500, VAlign: gfx.VAlignCenter}
 }
 
 // layout sizes every part from measured text and sets the bar width.

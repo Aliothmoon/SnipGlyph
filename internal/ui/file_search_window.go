@@ -2040,7 +2040,7 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	}
 	icons.Draw(c, icons.Search, gfx.Rect{X: titleLeft, Y: 13, W: 16, H: 16}, pal.Accent)
 	c.DrawText(i18n.Tr("本地文件搜索"), gfx.Rect{X: titleLeft + 22, Y: 1, W: 220, H: fsTitleBarH}, gfx.TextStyle{
-		Family: th.FontSans, Size: 13.5, Weight: 600, VAlign: gfx.VAlignCenter,
+		Family: th.FontSans, Size: 13.5, Weight: 500, VAlign: gfx.VAlignCenter,
 	}, pal.Ink)
 
 	w.maxBt.Icon = icons.Maximize
@@ -2265,7 +2265,7 @@ func (w *FileSearchWindow) drawColumnHeader(c *gfx.Canvas, th *theme.Theme, r gf
 			col = pal.Ink
 		}
 		c.DrawText(txt, rect, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, Weight: 600, Align: align, VAlign: gfx.VAlignCenter,
+			Family: th.FontSans, Size: 11.5, Weight: 500, Align: align, VAlign: gfx.VAlignCenter,
 		}, col)
 	}
 
@@ -2429,7 +2429,7 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	}
 	hdrTextW := max(40, w.previewCloseBt.Bounds.X-iconSlot.Right()-14)
 	c.DrawText(p.Title, gfx.Rect{X: iconSlot.Right() + 10, Y: y, W: hdrTextW, H: 20}, gfx.TextStyle{
-		Family: th.FontSans, Size: 13.5, Weight: 600, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		Family: th.FontSans, Size: 13.5, Weight: 500, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink)
 	sub := p.Subtitle
 	if p.Kind == launcher.PreviewImage && w.previewImg.origW > 0 && w.previewImg.origH > 0 {

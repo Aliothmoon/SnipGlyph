@@ -224,7 +224,7 @@ func (h *HotkeyBox) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		capH := float32(20)
 		capY := h.Bounds.Y + (h.Bounds.H-capH)*0.5
 		mono := gfx.TextStyle{
-			Family: th.FontMono,
+			Family: th.FontSans,
 			Size:   11.5,
 			Weight: com.DWRITE_FONT_WEIGHT_MEDIUM,
 			Align:  gfx.AlignCenter,

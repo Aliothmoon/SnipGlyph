@@ -4,7 +4,6 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -379,7 +378,7 @@ func (p *translatePage) close() {
 func (p *translatePage) statusSummary() (hint, count string, isErr bool) {
 	n := utf8.RuneCountInString(p.source.Text())
 	if n > 0 {
-		count = fmt.Sprintf("%d chars", n)
+		count = i18n.Trf("%d 字符", n)
 	}
 	if p.resultErr {
 		return p.result.Text(), count, true
@@ -520,7 +519,7 @@ func (p *translatePage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 	// Source card
 	c.DrawFluentSurface(p.srcCardR, theme.RadiusCard, pal.LayerStrong, pal.Stroke, pal.Bevel, th.Dark)
 	c.DrawText(tr.PopupSource, gfx.Rect{X: p.srcCardR.X + 14, Y: p.srcCardR.Y + 8, W: 140, H: 24}, gfx.TextStyle{
-		Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+		Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 	}, pal.Ink2)
 	if p.clearSrc.Draw(c, th, now) {
 		keep = true
@@ -557,7 +556,7 @@ func (p *translatePage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 		X: p.resCardR.X + 14, Y: p.resCardR.Y + 8,
 		W: max(40, p.copyRes.Bounds.X-(p.resCardR.X+20)), H: 24,
 	}, gfx.TextStyle{
-		Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, dirCol)
 	if p.copyRes.Draw(c, th, now) {
 		keep = true

@@ -710,7 +710,7 @@ func (p *Popup) render(c *gfx.Canvas, now time.Time) bool {
 		srcTitleCol = pal.Danger
 	}
 	c.DrawText(tr.PopupSource, gfx.Rect{X: p.srcCardR.X + 12, Y: p.srcCardR.Y + 8, W: 140, H: 22}, gfx.TextStyle{
-		Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+		Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 	}, srcTitleCol)
 	if p.copySrc.Draw(c, th, now) {
 		keep = true
@@ -747,7 +747,7 @@ func (p *Popup) render(c *gfx.Canvas, now time.Time) bool {
 			dirRight = p.targetDD.Bounds.X - 8
 		}
 		c.DrawText(p.directionText, gfx.Rect{X: p.trCardR.X + 12, Y: p.trCardR.Y + 8, W: max(40, dirRight-(p.trCardR.X+12)), H: 22}, gfx.TextStyle{
-			Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
+			Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, dirCol)
 		if len(p.opts.Engines) > 0 {
 			if p.targetDD.Draw(c, th, now) {

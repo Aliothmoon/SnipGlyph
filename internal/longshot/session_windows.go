@@ -867,7 +867,7 @@ func (s *Session) renderControlBar(c *gfx.Canvas, _ time.Time) bool {
 		if it.text != "" {
 			icons.Draw(c, it.ic, gfx.Rect{X: r.X + 7, Y: r.Y + (r.H-15)*0.5, W: 15, H: 15}, fg)
 			c.DrawText(it.text, gfx.Rect{X: r.X + 24, Y: r.Y, W: r.W - 28, H: r.H}, gfx.TextStyle{
-				Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+				Family: th.FontSans, Size: 12, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
 			}, fg)
 		} else {
 			icSz := float32(16)
@@ -885,9 +885,9 @@ func (s *Session) renderControlBar(c *gfx.Canvas, _ time.Time) bool {
 		status = i18n.Tr("超长 ") + status
 	}
 	c.DrawText(status, gfx.Rect{X: x + 2, Y: 0, W: max(40, w-x-8), H: h}, gfx.TextStyle{
-		Family:  th.FontMono,
+		Family:  th.FontSans,
 		Size:    11,
-		Weight:  600,
+		Weight:  500,
 		Align:   gfx.AlignTrailing,
 		VAlign:  gfx.VAlignCenter,
 		Tabular: true,
@@ -922,7 +922,7 @@ func (s *Session) renderPreview(c *gfx.Canvas, _ time.Time) bool {
 	c.DrawText(hdr, gfx.Rect{X: 10, Y: 6, W: w - 20, H: 20}, gfx.TextStyle{
 		Family: th.FontSans,
 		Size:   11.5,
-		Weight: 600,
+		Weight: 500,
 		Align:  gfx.AlignLeading,
 		VAlign: gfx.VAlignCenter,
 	}, pal.Ink)
@@ -1057,7 +1057,7 @@ func (s *Session) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 		c.StrokeRoundedRect(pillR, 6, accent.WithAlpha(0.65), 1)
 		c.FillCircle(pillR.X+11, pillR.Y+pillH*0.5, 3.5, accent)
 		c.DrawText(badgeTxt, gfx.Rect{X: pillR.X + 20, Y: pillR.Y, W: pillR.W - 26, H: pillH},
-			gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true},
+			gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true},
 			gfx.RGBA(248, 250, 252, 1))
 	}
 	return false

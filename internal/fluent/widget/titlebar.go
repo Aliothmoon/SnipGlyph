@@ -170,7 +170,7 @@ func (tb *TitleBar) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	st := gfx.TextStyle{
 		Family:   th.FontSans,
 		Size:     13,
-		Weight:   com.DWRITE_FONT_WEIGHT_SEMI_BOLD,
+		Weight:   com.DWRITE_FONT_WEIGHT_MEDIUM,
 		VAlign:   gfx.VAlignCenter,
 		Ellipsis: true,
 	}

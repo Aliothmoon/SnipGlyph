@@ -213,7 +213,7 @@ func (v *Window) drawCropOverlay(c *gfx.Canvas, st gfx.Rect, th *theme.Theme) {
 	dimR := gfx.Rect{X: scr.X, Y: max(st.Y+8, scr.Y-26), W: 108, H: 22}
 	c.FillRoundedRect(dimR, 5, gfx.RGBA(18, 20, 24, 0.86))
 	c.DrawText(dimTxt, dimR, gfx.TextStyle{
-		Family: th.FontMono, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
+		Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
 	}, gfx.RGB(255, 255, 255))
 	c.PopClip()
 

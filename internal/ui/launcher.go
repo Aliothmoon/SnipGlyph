@@ -1747,7 +1747,7 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 			msg = i18n.Trf("再次按 Ctrl+Enter 确认：%s", l.confirmPrompt)
 		}
 		c.DrawText(msg, barR.Inset(10, 0), gfx.TextStyle{
-			Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
+			Family: th.FontSans, Size: 12, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Danger)
 	}
 
@@ -1778,7 +1778,7 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 		VAlign: gfx.VAlignCenter,
 	}
 	keyStyle := gfx.TextStyle{
-		Family: th.FontMono,
+		Family: th.FontSans,
 		Size:   10,
 		Weight: 500,
 		Align:  gfx.AlignLeading,
@@ -1890,7 +1890,7 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 	c.DrawText(hdrTitle, gfx.Rect{X: headerR.X + 4, Y: headerR.Y + 4, W: 180, H: headerR.H - 4}, gfx.TextStyle{
 		Family: th.FontSans,
 		Size:   12,
-		Weight: 600,
+		Weight: 500,
 		VAlign: gfx.VAlignCenter,
 	}, pal.Ink2)
 

@@ -862,7 +862,7 @@ func (m *Manager) ShowGroupSwitcherHUD() {
 					c.FillRect(c.Bounds(), pal.WindowBg)
 				}
 				c.DrawText(i18n.Tr("贴图分组 (点击切换)"), gfx.Rect{X: 12, Y: 8, W: float32(w - 24), H: 24}, gfx.TextStyle{
-					Family: curTh.FontSans, Size: 12.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter,
+					Family: curTh.FontSans, Size: 12.5, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter,
 				}, pal.Ink2)
 				y := float32(36)
 				for _, g := range groups {

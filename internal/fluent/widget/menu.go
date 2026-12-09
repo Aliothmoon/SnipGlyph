@@ -142,7 +142,7 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 	const sepH float32 = 9
 
 	stText := gfx.TextStyle{Family: th.FontSans, Size: theme.BaseFontSize}
-	stShort := gfx.TextStyle{Family: th.FontMono, Size: 11.5, Tabular: true}
+	stShort := gfx.TextStyle{Family: th.FontSans, Size: 11.5, Tabular: true}
 	maxTextW := float32(120)
 	maxShortW := float32(0)
 	hasAnyIcon := false
@@ -564,10 +564,10 @@ func (m *PopupMenu) render(c *gfx.Canvas, now time.Time) bool {
 			icons.Draw(c, icons.ChevronRight, gfx.Rect{X: ir.Right() - 18, Y: ir.Y + (itemH-12)*0.5, W: 12, H: 12}, pal.Ink3)
 			textRight -= 18
 		} else if it.Shortcut != "" {
-			sw, _ := c.Device().MeasureText(it.Shortcut, gfx.TextStyle{Family: th.FontMono, Size: 11, Tabular: true}, 160, itemH)
+			sw, _ := c.Device().MeasureText(it.Shortcut, gfx.TextStyle{Family: th.FontSans, Size: 11, Tabular: true}, 160, itemH)
 			sr := gfx.Rect{X: ir.Right() - sw - 10, Y: ir.Y, W: sw + 4, H: itemH}
 			c.DrawText(it.Shortcut, sr, gfx.TextStyle{
-				Family:  th.FontMono,
+				Family:  th.FontSans,
 				Size:    11,
 				Align:   gfx.AlignTrailing,
 				VAlign:  gfx.VAlignCenter,
@@ -578,7 +578,7 @@ func (m *PopupMenu) render(c *gfx.Canvas, now time.Time) bool {
 
 		weight := com.DWRITE_FONT_WEIGHT_REGULAR
 		if it.Primary {
-			weight = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+			weight = com.DWRITE_FONT_WEIGHT_MEDIUM
 		}
 		c.DrawText(it.Text, gfx.Rect{X: textX, Y: ir.Y, W: max(1, textRight-textX), H: itemH}, gfx.TextStyle{
 			Family:   th.FontSans,

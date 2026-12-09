@@ -933,7 +933,7 @@ func (v *BatchView) Render(c *gfx.Canvas, surf *gfx.Surface, bounds gfx.Rect, no
 		kpiCol = pal.Ink
 	}
 	c.DrawText(kpiTxt, gfx.Rect{X: kpiR.X + 10, Y: kpiR.Y + 3, W: kpiR.W - 20, H: 18}, gfx.TextStyle{
-		Family: th.FontSans, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
+		Family: th.FontSans, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
 	}, kpiCol)
 	if v.progBar.Draw(c, th, now) {
 		anim = true
@@ -960,8 +960,8 @@ func (v *BatchView) Render(c *gfx.Canvas, surf *gfx.Surface, bounds gfx.Rect, no
 	colOrigX := colOutX - colOrigW - 4
 	colNameW := max(80, colOrigX-colNameX-8)
 
-	hdrSt := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter}
-	hdrRSt := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter}
+	hdrSt := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter}
+	hdrRSt := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter}
 	c.DrawText(i18n.Tr("文件名"), gfx.Rect{X: colNameX, Y: hdrR.Y, W: colNameW, H: headerH}, hdrSt, pal.Ink2)
 	c.DrawText(i18n.Tr("原大小"), gfx.Rect{X: colOrigX, Y: hdrR.Y, W: colOrigW, H: headerH}, hdrRSt, pal.Ink2)
 	c.DrawText(i18n.Tr("输出"), gfx.Rect{X: colOutX, Y: hdrR.Y, W: colOutW, H: headerH}, hdrRSt, pal.Ink2)
@@ -980,8 +980,8 @@ func (v *BatchView) Render(c *gfx.Canvas, surf *gfx.Surface, bounds gfx.Rect, no
 		last := min(len(items)-1, int((off+bodyR.H)/rowH)+1)
 
 		nameSt := gfx.TextStyle{Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_REGULAR, VAlign: gfx.VAlignCenter, Ellipsis: true}
-		numSt := gfx.TextStyle{Family: th.FontMono, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_REGULAR, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true}
-		statSt := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Ellipsis: true}
+		numSt := gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_REGULAR, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true}
+		statSt := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Ellipsis: true}
 
 		for i := first; i <= last; i++ {
 			it := items[i]

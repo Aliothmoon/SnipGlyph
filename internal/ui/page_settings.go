@@ -195,7 +195,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		p.stopAllHotkeyRec()
 		p.scroller.SetImmediate(0)
 		p.tabSlide.SetImmediate(14)
-		p.tabSlide.To(0, motion.DurPageSlide, motion.EaseOutCubic, theme.Current().ReducedMotion)
+		p.tabSlide.To(0, motion.DurPageSlide, motion.EaseEnter, theme.Current().ReducedMotion)
 		ws.invalidate()
 	}
 
@@ -1491,7 +1491,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		}
 		y += 66
 		c.DrawText(i18n.Tr("快捷启动与文件搜索"), gfx.Rect{X: x + 2, Y: y, W: w, H: 20}, gfx.TextStyle{
-			Family: th.FontSans, Size: 12, Weight: 600, VAlign: gfx.VAlignCenter,
+			Family: th.FontSans, Size: 12, Weight: 500, VAlign: gfx.VAlignCenter,
 		}, pal.Ink2)
 		y += 26
 		drawSettingRow(y, 54, i18n.Tr("启用快捷启动器"), "", 74)
@@ -1632,7 +1632,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		cardR := gfx.Rect{X: x, Y: y, W: w, H: 222}
 		c.DrawFluentSurface(cardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
 		c.DrawText(tr.BaiduName, gfx.Rect{X: x + 16, Y: y + 10, W: 240, H: 26}, gfx.TextStyle{
-			Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+			Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 		}, pal.Ink)
 		if p.applyKeyBt.Draw(c, th, now) {
 			keep = true

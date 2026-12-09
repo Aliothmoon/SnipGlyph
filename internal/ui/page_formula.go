@@ -648,7 +648,7 @@ func uiBtnWidth(b *widget.Button) float32 {
 	th := theme.Current()
 	weight := uint32(com.DWRITE_FONT_WEIGHT_REGULAR)
 	if b.Kind == widget.ButtonPrimary || b.Kind == widget.ButtonDanger {
-		weight = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+		weight = com.DWRITE_FONT_WEIGHT_MEDIUM
 	} else if b.Kind == widget.ButtonLink {
 		weight = com.DWRITE_FONT_WEIGHT_MEDIUM
 	}
@@ -953,7 +953,7 @@ func (p *formulaPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		}
 	}
 	c.DrawText(prevTitle, gfx.Rect{X: p.prevCard.X + 14, Y: p.prevCard.Y + 8, W: max(40, hdrRight-(p.prevCard.X+14)), H: 22}, gfx.TextStyle{
-		Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink2)
 
 	stageR := gfx.Rect{X: p.prevCard.X + 12, Y: p.prevCard.Y + 36, W: max(60, p.prevCard.W-24), H: max(48, p.prevCard.H-46)}
@@ -1014,7 +1014,7 @@ func (p *formulaPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		codeHdr += "  ·  " + p.parseHint
 	}
 	c.DrawText(codeHdr, gfx.Rect{X: p.codeCard.X + 14, Y: p.codeCard.Y + 7, W: p.codeCard.W - 28, H: 22}, gfx.TextStyle{
-		Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink2)
 
 	if p.latexEd.Draw(c, th, now) {

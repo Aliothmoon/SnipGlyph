@@ -63,8 +63,8 @@ func (s *SegmentedControl) SetSelected(idx int, th *theme.Theme) {
 			s.indW.SetImmediate(r.W)
 			s.indSet = true
 		} else {
-			s.indX.To(r.X-s.Bounds.X, motion.DurIndicator, motion.EaseOutCubic, reduced)
-			s.indW.To(r.W, motion.DurIndicator, motion.EaseOutCubic, reduced)
+			s.indX.To(r.X-s.Bounds.X, motion.DurIndicator, motion.EaseMove, reduced)
+			s.indW.To(r.W, motion.DurIndicator, motion.EaseMove, reduced)
 		}
 	}
 }
@@ -200,7 +200,7 @@ func (s *SegmentedControl) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 		wt := com.DWRITE_FONT_WEIGHT_REGULAR
 		if i == s.Selected {
 			col = pal.Ink.MulAlpha(alpha)
-			wt = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+			wt = com.DWRITE_FONT_WEIGHT_MEDIUM
 		}
 		st := gfx.TextStyle{
 			Family:   th.FontSans,

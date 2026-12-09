@@ -2,7 +2,17 @@
 
 package theme
 
-import "testing"
+import (
+	"io/fs"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"SnipGlyph/internal/gfx"
+)
 
 func TestResolveLightDarkAndFallbacks(t *testing.T) {
 	light := Resolve(Settings{Theme: ModeLight, Backdrop: BackdropMica, Accent: AccentDefault, Animations: AnimOn})
@@ -22,5 +32,79 @@ func TestResolveLightDarkAndFallbacks(t *testing.T) {
 	}
 	if dark.Palette.Accent.R == 0 && dark.Palette.Accent.G == 0 && dark.Palette.Accent.B == 0 {
 		t.Fatalf("invalid accent color %+v", dark.Palette.Accent)
+	}
+}
+
+func luminance(c gfx.Color) float64 {
+	lin := func(v float32) float64 {
+		x := float64(v)
+		if x <= 0.04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
+}
+
+func contrast(a, b gfx.Color) float64 {
+	la, lb := luminance(a), luminance(b)
+	return (math.Max(la, lb) + 0.05) / (math.Min(la, lb) + 0.05)
+}
+
+// Text on the solid accent and danger fills must stay readable in both themes.
+func TestFilledButtonTextContrast(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		for _, accent := range []gfx.Color{gfx.Hex(0x0067C0, 1), gfx.Hex(0x4CC2FF, 1)} {
+			p := buildPalette(dark, true, accent)
+			if got := contrast(p.Accent, p.OnAccent); got < 4.5 {
+				t.Errorf("dark=%v accent %+v: text contrast %.2f, want >= 4.5", dark, accent, got)
+			}
+		}
+		p := buildPalette(dark, true, gfx.Hex(0x0067C0, 1))
+		for name, bg := range map[string]gfx.Color{"danger": p.Danger, "danger hover": p.DangerHover} {
+			if got := contrast(bg, p.OnDanger); got < 4.5 {
+				t.Errorf("dark=%v %s: text contrast %.2f, want >= 4.5", dark, name, got)
+			}
+		}
+	}
+}
+
+// Interface text never asks for more than LabelWeight: 600 and up turn Chinese text into
+// Microsoft YaHei UI Bold. The annotation tool's user-chosen bold text and a glyph-only
+// drag handle are the only exceptions.
+func TestInterfaceTextStaysAtLabelWeight(t *testing.T) {
+	allowed := map[string]bool{
+		"annotate/text_measure_windows.go": true,
+		"save/splitview_windows.go":        true,
+	}
+	heavy := regexp.MustCompile(`DWRITE_FONT_WEIGHT_(SEMI_BOLD|BOLD|EXTRA_BOLD|BLACK)\b|Weight:\s*([6-9]\d\d)\b`)
+	root := filepath.Join("..", "..")
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel := filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))
+		if d.IsDir() {
+			if rel == "gfx/com" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") || allowed[rel] {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for i, line := range strings.Split(string(src), "\n") {
+			if heavy.MatchString(line) {
+				t.Errorf("%s:%d uses a weight above LabelWeight: %s", rel, i+1, strings.TrimSpace(line))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

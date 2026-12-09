@@ -345,7 +345,7 @@ func (l *Launcher) drawRegHeader(c *gfx.Canvas, th *theme.Theme, w float32) {
 	c.DrawText(title, gfx.Rect{X: 46, Y: 0, W: w - 80, H: launcherSearchBarH}, gfx.TextStyle{
 		Family: th.FontSans,
 		Size:   15.5,
-		Weight: 600,
+		Weight: 500,
 		VAlign: gfx.VAlignCenter,
 	}, pal.Ink)
 }

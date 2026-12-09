@@ -124,12 +124,12 @@ func (b *Button) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		bg := pal.Accent.Lerp(pal.AccentHover, hp).Lerp(pal.AccentPress, pp).MulAlpha(alpha)
 		c.FillRoundedRect(r, rad, bg)
 		c.StrokeRoundedRect(r, rad, gfx.RGBA(255, 255, 255, 0.12).MulAlpha(alpha), 1)
-		b.drawContent(c, th, r, pal.OnAccent.MulAlpha(alpha), com.DWRITE_FONT_WEIGHT_SEMI_BOLD)
+		b.drawContent(c, th, r, pal.OnAccent.MulAlpha(alpha), com.DWRITE_FONT_WEIGHT_MEDIUM)
 
 	case ButtonDanger:
 		bg := pal.Danger.Lerp(pal.DangerHover, hp).MulAlpha(alpha)
 		c.FillRoundedRect(r, rad, bg)
-		b.drawContent(c, th, r, pal.OnDanger.MulAlpha(alpha), com.DWRITE_FONT_WEIGHT_SEMI_BOLD)
+		b.drawContent(c, th, r, pal.OnDanger.MulAlpha(alpha), com.DWRITE_FONT_WEIGHT_MEDIUM)
 
 	case ButtonLink:
 		fg := pal.Accent.Lerp(pal.AccentHover, hp).MulAlpha(alpha)
@@ -147,12 +147,18 @@ func (b *Button) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		if b.Active {
 			fg = pal.Accent
 		}
-		if b.Danger {
-			bg = gfx.Color{R: pal.Danger.R, G: pal.Danger.G, B: pal.Danger.B, A: 0}.
-				Lerp(pal.Danger, hp).
-				Lerp(pal.DangerHover, pp)
-			fg = fg.Lerp(pal.OnDanger, hp)
-		} else {
+		switch {
+		case b.Danger && b.Kind == ButtonIcon:
+			// Window close: the system caption red with a white glyph in both themes.
+			cc := theme.CaptionClose
+			bg = cc.WithAlpha(0).Lerp(cc, hp).Lerp(cc.MulAlpha(0.86), pp)
+			fg = fg.Lerp(gfx.RGB(255, 255, 255), hp)
+		case b.Danger:
+			// Destructive text actions only tint on hover; a solid red fill is kept for
+			// the confirm button of the dialog that follows.
+			bg = pal.Danger.WithAlpha(0.12 * hp).Lerp(pal.Danger.WithAlpha(0.2), pp)
+			fg = fg.Lerp(pal.Danger, hp)
+		default:
 			base := gfx.Color{}
 			if b.Active {
 				base = pal.SelectedBg
@@ -252,7 +258,7 @@ func DrawPillButton(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, label string, ic
 		c.FillRoundedRect(r, rad, bg.MulAlpha(alpha))
 		c.StrokeRoundedRect(r, rad, gfx.RGBA(255, 255, 255, 0.14).MulAlpha(alpha), 1)
 		fg = pal.OnAccent.MulAlpha(alpha)
-		weight = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+		weight = com.DWRITE_FONT_WEIGHT_MEDIUM
 
 	case danger:
 		if hot && !disabled {
@@ -272,7 +278,7 @@ func DrawPillButton(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, label string, ic
 		c.FillRoundedRect(r, rad, bg.MulAlpha(alpha))
 		c.StrokeRoundedRect(r, rad, pal.Accent.WithAlpha(0.42*alpha), 1)
 		fg = pal.Accent.MulAlpha(alpha)
-		weight = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+		weight = com.DWRITE_FONT_WEIGHT_MEDIUM
 
 	default:
 		bg := pal.Control

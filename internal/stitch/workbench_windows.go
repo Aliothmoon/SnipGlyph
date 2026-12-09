@@ -2132,7 +2132,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	c.FillRoundedRect(leftRect, theme.RadiusCard, pal.Layer)
 	c.StrokeRoundedRect(leftRect, theme.RadiusCard, pal.Stroke, 1)
 	c.DrawText(i18n.Tr("图片列表 / 图层"), gfx.Rect{X: leftRect.X + 10, Y: leftRect.Y + 8, W: leftRect.W - 20, H: 20},
-		gfx.TextStyle{Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink)
+		gfx.TextStyle{Family: th.FontSans, Size: 12, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink)
 
 	topBtnW := (leftRect.W - 24) / 3
 	addBtn("import", 0, gfx.Rect{X: leftRect.X + 8, Y: leftRect.Y + 34, W: topBtnW, H: 26}, i18n.Tr("导入"), icons.None, false, false, false, false)
@@ -2253,7 +2253,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			addBtn("crop_apply", 0, applyR, i18n.Tr("应用裁剪"), icons.Check, false, true, false, !v.cropHasBox)
 			addBtn("crop_cancel", 0, cancelR, i18n.Tr("取消"), icons.None, false, false, false, false)
 			c.DrawText(info, gfx.Rect{X: sx, Y: sy, W: max(40, applyR.X-sx-8), H: 26},
-				gfx.TextStyle{Family: th.FontMono, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink2)
+				gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink2)
 		} else {
 			effTool := v.activeTool
 			if effTool == annotate.ToolNone {
@@ -2599,7 +2599,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			footer += i18n.Tr(" (超 29,000 px 仅支持保存)")
 		}
 		c.DrawText(footer, gfx.Rect{X: centerRect.X + 10, Y: centerRect.Y + centerRect.H - 22, W: centerRect.W - 20, H: 18},
-			gfx.TextStyle{Family: th.FontMono, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
+			gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
 	}
 
 	// ---- Right pane: Scrollable Inspector + Pinned Bottom Export Bar ----
@@ -2636,7 +2636,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	}
 	secTitle := func(txt string) {
 		c.DrawText(txt, gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
-			gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink2)
+			gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink2)
 		ry += 21
 	}
 

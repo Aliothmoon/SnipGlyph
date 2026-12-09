@@ -2186,7 +2186,7 @@ func (v *Window) drawInfoDrawer(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 			c.StrokeRoundedRect(sr, 6, bCol, 1.2)
 			hexStr := fmt.Sprintf("#%02X%02X%02X", rgb[0], rgb[1], rgb[2])
 			c.DrawText(hexStr, gfx.Rect{X: sr.X, Y: sr.Bottom() + 2, W: sr.W, H: 16}, gfx.TextStyle{
-				Family: th.FontMono, Size: 9.5, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
+				Family: th.FontSans, Size: 9.5, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
 			}, th.Palette.Ink2)
 		}
 		y += 58

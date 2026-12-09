@@ -308,7 +308,7 @@ func (p *trayPage) setSel(idx int, ensureVisible bool) {
 		p.selBarY.SetImmediate(targetY)
 		p.selBarInit = true
 	} else {
-		p.selBarY.To(targetY, motion.DurFastIndicator, motion.FluentDecel, theme.Current().ReducedMotion)
+		p.selBarY.To(targetY, motion.DurFastIndicator, motion.EaseMove, theme.Current().ReducedMotion)
 	}
 	if ensureVisible && p.listViewR.H > 0 {
 		rowTop := float32(idx) * (trayRowH + 4)
@@ -806,7 +806,7 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			}
 			badgeW := float32(36)
 			c.DrawText(badge, gfx.Rect{X: tx, Y: rowR.Y + 34, W: badgeW, H: 18}, gfx.TextStyle{
-				Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+				Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 			}, badgeCol)
 			c.DrawText(meta+" · "+timeStr, gfx.Rect{X: tx + badgeW + 4, Y: rowR.Y + 34, W: max(20, tw-badgeW-4), H: 18}, gfx.TextStyle{
 				Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
@@ -850,7 +850,7 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	// Header title (clipped before action link buttons)
 	titleW := max(60, p.pipBt.Bounds.X-p.previewHdrR.X-10)
 	c.DrawText(it.Title, gfx.Rect{X: p.previewHdrR.X, Y: p.previewHdrR.Y, W: titleW, H: p.previewHdrR.H}, gfx.TextStyle{
-		Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		Family: th.FontSans, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink)
 
 	for _, bt := range []*widget.Button{&p.pipBt, &p.restoreBt, &p.closeBt} {

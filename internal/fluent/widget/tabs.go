@@ -64,16 +64,17 @@ func (t *TabStrip) Select(idx int, th *theme.Theme) {
 }
 
 func (t *TabStrip) moveIndicator(r gfx.Rect, reducedMotion bool) {
-	tx := (r.X - t.Bounds.X) + 10
-	tw := max(16, r.W-20)
+	// A short fixed bar centred under the label, as in Argus and the Windows 11 Settings tabs.
+	tw := theme.IndicatorLen
+	tx := (r.X - t.Bounds.X) + (r.W-tw)*0.5
 	if !t.indSet {
 		t.indX.SetImmediate(tx)
 		t.indW.SetImmediate(tw)
 		t.indSet = true
 		return
 	}
-	t.indX.To(tx, motion.DurIndicator, motion.EaseOutCubic, reducedMotion)
-	t.indW.To(tw, motion.DurIndicator, motion.EaseOutCubic, reducedMotion)
+	t.indX.To(tx, motion.DurIndicator, motion.EaseMove, reducedMotion)
+	t.indW.To(tw, motion.DurIndicator, motion.EaseMove, reducedMotion)
 }
 
 func (t *TabStrip) layout(dev *gfx.Device, th *theme.Theme) {
@@ -183,7 +184,7 @@ func (t *TabStrip) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		weight := com.DWRITE_FONT_WEIGHT_REGULAR
 		if i == t.Active {
 			fg = pal.Ink
-			weight = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+			weight = com.DWRITE_FONT_WEIGHT_MEDIUM
 		} else if i == t.hot {
 			fg = pal.Ink
 		}
@@ -295,7 +296,7 @@ func (n *NavRail) Select(i int, th *theme.Theme) {
 		n.indSet = true
 		return
 	}
-	n.indY.To(targetY, motion.DurIndicator, motion.EaseOutCubic, th.ReducedMotion)
+	n.indY.To(targetY, motion.DurIndicator, motion.EaseMove, th.ReducedMotion)
 }
 
 func (n *NavRail) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (consumed, dirty bool) {
@@ -366,7 +367,7 @@ func (n *NavRail) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		if i == n.Active {
 			icCol = pal.Accent
 			fg = pal.Ink
-			weight = com.DWRITE_FONT_WEIGHT_SEMI_BOLD
+			weight = com.DWRITE_FONT_WEIGHT_MEDIUM
 		} else if i == n.hot {
 			fg = pal.Ink
 		}

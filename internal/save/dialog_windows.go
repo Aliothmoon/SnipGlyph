@@ -1632,7 +1632,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 				leftMetaTxt = fmt.Sprintf("%d × %d px · %s", resSnap.Width, resSnap.Height, strings.ToUpper(string(resSnap.Format)))
 			}
 			c.DrawText(leftMetaTxt, gfx.Rect{X: deltaRect.X + 10, Y: deltaRect.Y, W: 165, H: deltaRect.H}, gfx.TextStyle{
-				Family: curTh.FontMono, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
+				Family: curTh.FontSans, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
 			}, pal.Ink2)
 
 			var rightTxt string
@@ -1663,7 +1663,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 				rightTxt = i18n.Tr("按住空格对比原图")
 			}
 			c.DrawText(rightTxt, gfx.Rect{X: deltaRect.X + 178, Y: deltaRect.Y, W: max(60, deltaRect.W-188), H: deltaRect.H}, gfx.TextStyle{
-				Family: curTh.FontMono, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
+				Family: curTh.FontSans, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
 			}, rightCol)
 
 			// Right scrollable inspector

@@ -81,6 +81,15 @@ var (
 	FluentDecel = CubicBezier(0.1, 0.9, 0.2, 1.0)
 	// FastOut is Argus's dialog scale curve: cubic-bezier(0, 0, 0, 1).
 	FastOut = CubicBezier(0.0, 0.0, 0.0, 1.0)
+	// EaseEnter brings a page in by sliding alone, without a fade: cubic-bezier(0.33, 1, 0.68, 1).
+	// FluentDecel front-loads the move so much that a page drawn in place jumps most of the
+	// way in its first frames and then creeps the last pixels.
+	EaseEnter = CubicBezier(0.33, 1.0, 0.68, 1.0)
+	// EaseMove carries something between two places (tab, nav and selection indicators):
+	// cubic-bezier(0.33, 0, 0.1, 1).
+	EaseMove = CubicBezier(0.33, 0.0, 0.1, 1.0)
+	// EaseExit is Fluent's accelerating exit: cubic-bezier(0.7, 0, 1, 0.5).
+	EaseExit = CubicBezier(0.7, 0.0, 1.0, 0.5)
 )
 
 const (

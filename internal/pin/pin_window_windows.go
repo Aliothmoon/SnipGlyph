@@ -2824,7 +2824,7 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		c.FillRoundedRect(swR, 6, gfx.RGBA(p.parsedColor.R, p.parsedColor.G, p.parsedColor.B, float32(p.parsedColor.A)/255.0))
 		c.StrokeRoundedRect(swR, 6, pal.Stroke, 1)
 		c.DrawText(p.rec.TextBody, gfx.Rect{X: 12, Y: 76, W: w - 24, H: 22}, gfx.TextStyle{
-			Family: th.FontMono, Size: 13, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+			Family: th.FontMono, Size: 13, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
 		}, pal.Ink)
 		entries := colorpick.ColorPinCopyEntries(p.parsedColor)
 		rows := []struct{ lbl, val string }{
@@ -2871,7 +2871,7 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 				Family: th.FontSans, Size: 12.5, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true,
 			}, pal.Ink)
 			c.DrawText(szStr, gfx.Rect{X: w - 76, Y: y, W: 64, H: 24}, gfx.TextStyle{
-				Family: th.FontMono, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter,
+				Family: th.FontSans, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter,
 			}, pal.Ink2)
 			y += 26
 		}
@@ -3020,7 +3020,7 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		c.FillRoundedRect(tr, 6, gfx.RGBA(18, 20, 26, 0.84))
 		c.StrokeRoundedRect(tr, 6, gfx.RGBA(255, 255, 255, 0.16), 1)
 		c.DrawText(p.hudText, tr.Inset(4, 0), gfx.TextStyle{
-			Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
+			Family: th.FontSans, Size: 12, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
 		}, gfx.Hex(0xFFFFFF, 1))
 		keepAnim = true
 	}
@@ -3031,7 +3031,7 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		tr := gfx.Rect{X: (w - pw) * 0.5, Y: (h - 28) * 0.5, W: pw, H: 28}
 		c.FillRoundedRect(tr, 6, gfx.RGBA(249, 115, 22, 0.93))
 		c.DrawText(i18n.Tr("已锁定，右键解锁"), tr.Inset(4, 0), gfx.TextStyle{
-			Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
+			Family: th.FontSans, Size: 12, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, gfx.Hex(0xFFFFFF, 1))
 		keepAnim = true
 	}

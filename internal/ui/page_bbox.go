@@ -757,7 +757,7 @@ func (p *bboxPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		}, pal.Ink)
 	}
 	c.DrawText(mouseInfo, gfx.Rect{X: mouseX, Y: p.row1R.Y, W: p.row1R.Right() - mouseX, H: 28}, gfx.TextStyle{
-		Family: th.FontMono, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
+		Family: th.FontMono, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
 	}, pal.Accent)
 
 	// Row 2 label + live status / validation error readout

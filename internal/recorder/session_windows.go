@@ -801,7 +801,7 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 		status = i18n.Trf("倒计时 %ds", rem)
 	}
 	c.DrawText(status, gfx.Rect{X: 41, Y: 0, W: 108, H: h},
-		gfx.TextStyle{Family: th.FontMono, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
+		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
 
 	c.Line(152, 11, 152, h-11, pal.Stroke, 1, false)
 
@@ -828,7 +828,7 @@ func (s *LiveSession) renderHUD(c *gfx.Canvas, now time.Time) bool {
 		if text != "" {
 			icons.Draw(c, ic, gfx.Rect{X: r.X + 8, Y: r.Y + (r.H-14)*0.5, W: 14, H: 14}, fg)
 			c.DrawText(text, gfx.Rect{X: r.X + 24, Y: r.Y, W: r.W - 28, H: r.H},
-				gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
+				gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, fg)
 		} else {
 			icons.Draw(c, ic, gfx.Rect{X: r.X + (r.W-16)*0.5, Y: r.Y + (r.H-16)*0.5, W: 16, H: 16}, fg)
 		}
@@ -1471,7 +1471,7 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 
 	c.DrawText(fmt.Sprintf("%s / %s", formatMMSS(int(curTs/1000)), formatMMSS(int(dur/1000))),
 		gfx.Rect{X: timeArea.X + 330, Y: ty, W: max(60, timeArea.W-342), H: 28},
-		gfx.TextStyle{Family: th.FontMono, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink2)
+		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink2)
 
 	// Right inspector panel: Overlays, Audio Mixer, Export.
 	c.FillRoundedRect(sideArea, theme.RadiusCard, pal.Layer)
@@ -1481,7 +1481,7 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	bw2 := (rw - 6) / 2
 
 	c.DrawText(i18n.Tr("非破坏性键鼠/进度叠加"), gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
-		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
+		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
 	ry += 22
 	addBtn("cursor", i18n.Tr("鼠标波纹"), icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, ed.Overlay.ShowCursor, false, false)
 	addBtn("smooth", i18n.Tr("平滑轨迹"), icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, ed.Overlay.SmoothCursor, false, false)
@@ -1491,7 +1491,7 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	ry += 38
 
 	c.DrawText(i18n.Tr("双轨独立音频混音"), gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
-		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
+		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
 	ry += 22
 	sysLbl := i18n.Tr("系统音: 开")
 	if ed.SystemMuted {
@@ -1506,7 +1506,7 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	ry += 38
 
 	c.DrawText(i18n.Tr("编码画质与硬件加速"), gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
-		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
+		gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink2)
 	ry += 22
 	qNames := [3]string{i18n.Tr("画质: 轻量"), i18n.Tr("画质: 标准"), i18n.Tr("画质: 原始")}
 	addBtn("quality", qNames[ed.Quality%3], icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, false, false, false)
@@ -1571,7 +1571,7 @@ func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 		c.FillRoundedRect(cdR, 18, gfx.RGBA(15, 18, 24, 0.82))
 		c.StrokeRoundedRect(cdR, 18, accent.WithAlpha(0.8), 2)
 		c.DrawText(fmt.Sprintf("%d", rem), cdR,
-			gfx.TextStyle{Family: th.FontMono, Size: 42, Weight: 700, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true},
+			gfx.TextStyle{Family: th.FontSans, Size: 42, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true},
 			gfx.RGBA(255, 255, 255, 1))
 	}
 	return false
@@ -1666,7 +1666,7 @@ func drawRegionMask(c *gfx.Canvas, dpi int, rect capture.Rect, origin image.Poin
 		c.StrokeRoundedRect(pillR, 6, accent.WithAlpha(0.65), 1)
 		c.FillCircle(pillR.X+11, pillR.Y+pillH*0.5, 3.8, accent)
 		c.DrawText(badge, gfx.Rect{X: pillR.X + 20, Y: pillR.Y, W: pillR.W - 26, H: pillH},
-			gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true},
+			gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true},
 			gfx.RGBA(248, 250, 252, 1))
 	}
 	return hole

@@ -121,7 +121,7 @@ func (v *Window) drawLoupe(c *gfx.Canvas, st gfx.Rect, th *theme.Theme) {
 	c.DrawText(hudTxt, hudR, gfx.TextStyle{
 		Family:  th.FontMono,
 		Size:    11,
-		Weight:  com.DWRITE_FONT_WEIGHT_SEMI_BOLD,
+		Weight:  com.DWRITE_FONT_WEIGHT_MEDIUM,
 		Align:   gfx.AlignCenter,
 		VAlign:  gfx.VAlignCenter,
 		Tabular: true,
@@ -175,9 +175,9 @@ func (v *Window) drawRuler(c *gfx.Canvas, st, dr gfx.Rect, dw, dh int, th *theme
 	c.FillRoundedRect(pillR, 6, gfx.RGBA(18, 20, 24, 0.88))
 	c.StrokeRoundedRect(pillR, 6, th.Palette.Accent.WithAlpha(0.8), 1)
 	c.DrawText(lbl, pillR, gfx.TextStyle{
-		Family:  th.FontMono,
+		Family:  th.FontSans,
 		Size:    11,
-		Weight:  com.DWRITE_FONT_WEIGHT_SEMI_BOLD,
+		Weight:  com.DWRITE_FONT_WEIGHT_MEDIUM,
 		Align:   gfx.AlignCenter,
 		VAlign:  gfx.VAlignCenter,
 		Tabular: true,

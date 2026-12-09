@@ -97,7 +97,7 @@ func (t *Tooltip) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	st := gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter}
 	tw, tht := c.Device().MeasureText(t.text, st, 260, 40)
 	var kw float32
-	stKey := gfx.TextStyle{Family: th.FontMono, Size: 10.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
+	stKey := gfx.TextStyle{Family: th.FontSans, Size: 10.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
 	if t.shortcut != "" {
 		kw, _ = c.Device().MeasureText(t.shortcut, stKey, 140, 24)
 	}

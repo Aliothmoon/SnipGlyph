@@ -372,7 +372,7 @@ func (v *SplitCompareView) Draw(c *gfx.Canvas, surf *gfx.Surface, th *theme.Them
 		st := gfx.TextStyle{
 			Family: th.FontSans,
 			Size:   11,
-			Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD,
+			Weight: com.DWRITE_FONT_WEIGHT_MEDIUM,
 			Align:  gfx.AlignCenter,
 			VAlign: gfx.VAlignCenter,
 		}

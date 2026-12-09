@@ -135,7 +135,7 @@ func (m *popupTooltipMgr) presentOnUI(gen uint64) {
 	lw, _ := dev.MeasureText(lbl, stLbl, 320, 32)
 	totalWDIP := lw + 18
 	if sc != "" {
-		stKey := gfx.TextStyle{Family: th.FontMono, Size: 10.5, VAlign: gfx.VAlignCenter}
+		stKey := gfx.TextStyle{Family: th.FontSans, Size: 10.5, VAlign: gfx.VAlignCenter}
 		kw, _ := dev.MeasureText(sc, stKey, 160, 28)
 		totalWDIP += kw + 16
 	}
@@ -189,7 +189,7 @@ func (m *popupTooltipMgr) render(c *gfx.Canvas, _ time.Time) bool {
 	lw, _ := c.Device().MeasureText(lbl, stLbl, 320, 28)
 	c.DrawText(lbl, gfx.Rect{X: 9, Y: 0, W: lw + 2, H: b.H}, stLbl, pal.Ink)
 
-	stKey := gfx.TextStyle{Family: th.FontMono, Size: 10.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
+	stKey := gfx.TextStyle{Family: th.FontSans, Size: 10.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
 	kw, _ := c.Device().MeasureText(sc, stKey, 160, 24)
 	capW := kw + 10
 	capR := gfx.Rect{X: b.W - capW - 7, Y: (b.H - 18) * 0.5, W: capW, H: 18}

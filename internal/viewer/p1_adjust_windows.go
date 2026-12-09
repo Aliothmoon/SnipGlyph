@@ -300,7 +300,7 @@ func (v *Window) drawHistogramCardCached(c *gfx.Canvas, th *theme.Theme, card gf
 
 	statR := gfx.Rect{X: card.X + 8, Y: card.Bottom() - 20, W: card.W - 16, H: 18}
 	c.DrawText(v.histStatTxt, statR, gfx.TextStyle{
-		Family: th.FontMono, Size: 10, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
+		Family: th.FontSans, Size: 10, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
 	}, th.Palette.Ink2)
 }
 
@@ -474,6 +474,6 @@ func (v *Window) drawClipBlinkiesOverlay(c *gfx.Canvas, st gfx.Rect, th *theme.T
 	c.StrokeRoundedRect(r, 6, gfx.RGB(239, 68, 68), 1)
 	txt := fmt.Sprintf("%s %.1f%%  ·  %s %.1f%%", i18n.Tr("高光溢出"), h.HighClipPct, i18n.Tr("暗部溢出"), h.ShadowClipPct)
 	c.DrawText(txt, r, gfx.TextStyle{
-		Family: th.FontMono, Size: 10.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
+		Family: th.FontSans, Size: 10.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
 	}, gfx.RGB(255, 220, 220))
 }

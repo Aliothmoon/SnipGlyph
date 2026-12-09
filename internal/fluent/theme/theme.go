@@ -123,7 +123,30 @@ const (
 	RadiusControl  float32 = 5.0
 	RadiusPill     float32 = 999.0
 	IndicatorThick float32 = 3.0
+	// IndicatorLen is the fixed length of a tab's selection bar, centred under its label.
+	IndicatorLen float32 = 16.0
 )
+
+// LabelWeight is the heaviest weight the interface uses: names, headings, tabs and
+// buttons. Segoe UI Variable draws it as Medium. Chinese text falls back to Microsoft
+// YaHei UI, which ships only Regular and Bold, so 500 stays Regular there while 600
+// would jump to YaHei Bold and make every Chinese label heavy. Hierarchy comes from
+// size and the Ink/Ink2/Ink3 levels instead of weight.
+const LabelWeight uint32 = 500
+
+// Spacing scale. Layouts step through these instead of ad-hoc offsets so gaps line up
+// across pages.
+const (
+	Gap1 float32 = 4
+	Gap2 float32 = 8
+	Gap3 float32 = 12
+	Gap4 float32 = 16
+	Gap6 float32 = 24
+)
+
+// CaptionClose is the hover fill of a window's close button, the same red Windows uses
+// in both themes; its glyph turns white.
+var CaptionClose = gfx.Hex(0xC42B1C, 1)
 
 var (
 	mu       sync.RWMutex
@@ -313,8 +336,8 @@ func buildPalette(dark, transparent bool, accent gfx.Color) Palette {
 			Flyout:           gfx.RGBA(40, 41, 48, 0.94),
 			Scrim:            gfx.RGBA(0, 0, 0, 0.45),
 			Danger:           gfx.Hex(0xFF6A5C, 1),
-			DangerHover:      gfx.Hex(0xE04638, 1),
-			OnDanger:         gfx.Hex(0xFFFFFF, 1),
+			DangerHover:      gfx.Hex(0xFF8276, 1),
+			OnDanger:         gfx.Hex(0x2A0400, 1), // white on the light coral reads at only 2.8:1
 			Success:          gfx.Hex(0x4FD18B, 1),
 			ScrollThumb:      gfx.RGBA(255, 255, 255, 0.22),
 			ScrollThumbHover: gfx.RGBA(255, 255, 255, 0.38),

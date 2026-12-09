@@ -268,9 +268,9 @@ func (s *Slider) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		}
 		vr := gfx.Rect{X: s.Bounds.Right() - valW + 4, Y: s.Bounds.Y, W: valW - 4, H: s.Bounds.H}
 		st := gfx.TextStyle{
-			Family:  th.FontMono,
+			Family:  th.FontSans,
 			Size:    12,
-			Weight:  com.DWRITE_FONT_WEIGHT_SEMI_BOLD,
+			Weight:  com.DWRITE_FONT_WEIGHT_MEDIUM,
 			Align:   gfx.AlignTrailing,
 			VAlign:  gfx.VAlignCenter,
 			Tabular: true,

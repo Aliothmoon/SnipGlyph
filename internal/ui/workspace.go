@@ -430,7 +430,7 @@ func (ws *Workspace) SelectPage(p Page) {
 			dir = -16
 		}
 		ws.pageSlide.SetImmediate(dir)
-		ws.pageSlide.To(0, motion.DurPageSlide, motion.EaseOutCubic, th.ReducedMotion)
+		ws.pageSlide.To(0, motion.DurPageSlide, motion.EaseEnter, th.ReducedMotion)
 	}
 	ws.invalidate()
 }
@@ -495,7 +495,7 @@ func (ws *Workspace) OpenQuickClip() {
 	ws.win.FadeShow(true, th.ReducedMotion)
 	if !wasOnScreen && !th.ReducedMotion {
 		ws.pageSlide.SetImmediate(10)
-		ws.pageSlide.To(0, 220*time.Millisecond, motion.EaseOutCubic, false)
+		ws.pageSlide.To(0, 220*time.Millisecond, motion.EaseEnter, false)
 		ws.invalidate()
 	}
 }
@@ -525,7 +525,7 @@ func (ws *Workspace) OpenPage(p Page) {
 	ws.win.FadeShow(true, th.ReducedMotion)
 	if !wasOnScreen && !th.ReducedMotion {
 		ws.pageSlide.SetImmediate(10)
-		ws.pageSlide.To(0, 220*time.Millisecond, motion.EaseOutCubic, false)
+		ws.pageSlide.To(0, 220*time.Millisecond, motion.EaseEnter, false)
 		ws.invalidate()
 	}
 }
@@ -1106,7 +1106,7 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 	}
 	icons.Draw(c, icons.Sparkles, gfx.Rect{X: 50, Y: (workspaceTitleH - 16) * 0.5, W: 16, H: 16}, pal.Accent)
 	c.DrawText("SnipGlyph", gfx.Rect{X: 72, Y: 0, W: 92, H: workspaceTitleH}, gfx.TextStyle{
-		Family: th.FontDisplay, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+		Family: th.FontDisplay, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 	}, pal.Ink)
 
 	if ws.showSearchBar() && ws.search.Draw(c, th, now) {
@@ -1196,7 +1196,7 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 	if count != "" {
 		cw := float32(104)
 		c.DrawText(count, gfx.Rect{X: rightEdge - cw, Y: ws.statusR.Y, W: cw, H: ws.statusR.H}, gfx.TextStyle{
-			Family: th.FontMono, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
+			Family: th.FontSans, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
 		}, pal.Ink2)
 		rightEdge -= cw + 12
 	}

@@ -703,7 +703,7 @@ func (s *interactiveSession) initD2D() {
 		LineJoin: com.D2D1_LINE_JOIN_ROUND,
 	}, nil)
 
-	tfMono, _ := dw.CreateTextFormat(s.th.FontMono, com.DWRITE_FONT_WEIGHT_SEMI_BOLD, com.DWRITE_FONT_STYLE_NORMAL, com.DWRITE_FONT_STRETCH_NORMAL, 11.5*s.scale, "en-US")
+	tfMono, _ := dw.CreateTextFormat(s.th.FontMono, com.DWRITE_FONT_WEIGHT_MEDIUM, com.DWRITE_FONT_STYLE_NORMAL, com.DWRITE_FONT_STRETCH_NORMAL, 11.5*s.scale, "en-US")
 	if tfMono != nil {
 		tfMono.SetTextAlignment(com.DWRITE_TEXT_ALIGNMENT_CENTER)
 		tfMono.SetParagraphAlignment(com.DWRITE_PARAGRAPH_ALIGNMENT_CENTER)
@@ -718,7 +718,7 @@ func (s *interactiveSession) initD2D() {
 		tfSmallLeft.SetTextAlignment(com.DWRITE_TEXT_ALIGNMENT_LEADING)
 		tfSmallLeft.SetParagraphAlignment(com.DWRITE_PARAGRAPH_ALIGNMENT_CENTER)
 	}
-	tfIcon, _ := dw.CreateTextFormat("Microsoft YaHei UI", com.DWRITE_FONT_WEIGHT_SEMI_BOLD, com.DWRITE_FONT_STYLE_NORMAL, com.DWRITE_FONT_STRETCH_NORMAL, 12.0*s.scale, "zh-CN")
+	tfIcon, _ := dw.CreateTextFormat("Microsoft YaHei UI", com.DWRITE_FONT_WEIGHT_MEDIUM, com.DWRITE_FONT_STYLE_NORMAL, com.DWRITE_FONT_STRETCH_NORMAL, 12.0*s.scale, "zh-CN")
 	if tfIcon != nil {
 		tfIcon.SetTextAlignment(com.DWRITE_TEXT_ALIGNMENT_CENTER)
 		tfIcon.SetParagraphAlignment(com.DWRITE_PARAGRAPH_ALIGNMENT_CENTER)

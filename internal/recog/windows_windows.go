@@ -488,7 +488,7 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 
 			hdrY := tb.Height + 6
 			c.DrawText(i18n.Trf("共识别到 %d 个条码 / 二维码", len(hitsList)), gfx.Rect{X: 14, Y: hdrY, W: w - 28, H: 22},
-				gfx.TextStyle{Family: th.FontSans, Size: 13, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink)
+				gfx.TextStyle{Family: th.FontSans, Size: 13, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink)
 
 			listTop := hdrY + 28
 			listR := gfx.Rect{X: 10, Y: listTop, W: w - 20, H: max(80, h-listTop-12)}
@@ -505,7 +505,7 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 				c.FillRoundedRect(card, 7, pal.Layer)
 				c.StrokeRoundedRect(card, 7, pal.Stroke, 1)
 				c.DrawText(hit.Format, gfx.Rect{X: card.X + 10, Y: card.Y + 6, W: 140, H: 18},
-					gfx.TextStyle{Family: th.FontMono, Size: 10.5, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Accent)
+					gfx.TextStyle{Family: th.FontMono, Size: 10.5, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Accent)
 				c.DrawText(hit.Text, gfx.Rect{X: card.X + 10, Y: card.Y + 26, W: card.W - 140, H: 32},
 					gfx.TextStyle{Family: th.FontSans, Size: 12, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink)
 
@@ -1055,7 +1055,7 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 			c.FillRoundedRect(addrR, 5, pal.Layer)
 			c.StrokeRoundedRect(addrR, 5, pal.Stroke, 1)
 			c.DrawText(fmt.Sprintf("%s%d", ColName(sc), sr+1), addrR,
-				gfx.TextStyle{Family: th.FontMono, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Accent)
+				gfx.TextStyle{Family: th.FontMono, Size: 12, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Accent)
 			cellEd.SetBounds(gfx.Rect{X: 76, Y: fxY, W: w - 88, H: 30})
 			if cellEd.Draw(c, th, now) {
 				anim = true
@@ -1082,7 +1082,7 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 					}
 					c.FillRect(hr, pal.Control)
 					c.StrokeRect(hr, pal.Stroke, 0.8)
-					c.DrawText(ColName(col), hr, gfx.TextStyle{Family: th.FontMono, Size: 11, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
+					c.DrawText(ColName(col), hr, gfx.TextStyle{Family: th.FontMono, Size: 11, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
 				}
 				for r := sRow; r < rows; r++ {
 					y := gridR.Y + 26 + float32(r-sRow)*rowH
@@ -1451,7 +1451,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 
 			pillW := func(lbl string, minW float32) float32 {
 				tw, _ := c.Device().MeasureText(lbl, gfx.TextStyle{
-					Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD,
+					Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM,
 				}, 2048, 28)
 				return max(minW, float32(math.Ceil(float64(tw)))+18)
 			}

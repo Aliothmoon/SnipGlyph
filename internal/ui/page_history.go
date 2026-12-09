@@ -256,7 +256,7 @@ func (h *historyPage) setSel(i int, animate bool) {
 		h.selBarY.SetImmediate(targetY)
 		h.selBarInit = true
 	} else {
-		h.selBarY.To(targetY, motion.DurFastIndicator, motion.FluentDecel, theme.Current().ReducedMotion)
+		h.selBarY.To(targetY, motion.DurFastIndicator, motion.EaseMove, theme.Current().ReducedMotion)
 	}
 	h.syncDetail()
 	h.ws.invalidate()
@@ -562,7 +562,7 @@ func (h *historyPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 	// Sub-bar heading + clear button
 	c.DrawText(tr.NavHistory, gfx.Rect{X: h.subBarR.X + 2, Y: h.subBarR.Y, W: 220, H: h.subBarR.H}, gfx.TextStyle{
-		Family: th.FontDisplay, Size: 18, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+		Family: th.FontDisplay, Size: 18, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 	}, pal.Ink)
 	if h.exportBt.Draw(c, th, now) {
 		keep = true
@@ -623,7 +623,7 @@ func (h *historyPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	drawDetail := func(r gfx.Rect, heading string, bt *widget.Button, v *text.Editor) {
 		c.DrawFluentSurface(r, theme.RadiusCard, pal.LayerStrong, pal.Stroke, pal.Bevel, th.Dark)
 		c.DrawText(heading, gfx.Rect{X: r.X + 14, Y: r.Y + 8, W: r.W - 100, H: 22}, gfx.TextStyle{
-			Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, VAlign: gfx.VAlignCenter,
+			Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 		}, pal.Ink2)
 		if bt.Draw(c, th, now) {
 			keep = true
@@ -661,7 +661,7 @@ func (h *historyPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect,
 	}, pal.Accent)
 
 	c.DrawText(shortTime(e.Time, now), gfx.Rect{X: badgeR.Right() + 8, Y: r.Y + 8, W: max(1, r.Right()-badgeR.Right()-18), H: 18}, gfx.TextStyle{
-		Family: th.FontMono, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
+		Family: th.FontSans, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
 	}, pal.Ink3)
 
 	c.DrawText(preview(e.Source), gfx.Rect{X: r.X + 12, Y: r.Y + 29, W: r.W - 24, H: 16}, gfx.TextStyle{

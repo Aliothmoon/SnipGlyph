@@ -315,7 +315,7 @@ func ShowCountdown(ctx context.Context, sec float64) error {
 					b := c.Bounds()
 					c.DrawFluentSurface(b, 8, pal.Flyout, pal.Accent, pal.Bevel, th.Dark)
 					txt := i18n.Trf("延时截图 %.1fs  (Esc / 点击取消)", rem)
-					c.DrawText(txt, b, gfx.TextStyle{Family: th.FontSans, Size: 12.5, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
+					c.DrawText(txt, b, gfx.TextStyle{Family: th.FontSans, Size: 12.5, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
 					return rem > 0
 				},
 				OnEvent: func(ev host.Event) {
