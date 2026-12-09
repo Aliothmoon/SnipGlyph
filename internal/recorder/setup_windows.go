@@ -614,6 +614,7 @@ func (s *Setup) handleMaskEvent(ev host.Event) {
 			return
 		}
 		x, y := toPx(ev.X, ev.Y)
+		prev := s.rect
 		if s.drag == dragNew {
 			// A click outside the region must not throw it away; wait for a real drag.
 			if !s.dragStarted && abs(x-s.dragX) < 4 && abs(y-s.dragY) < 4 {
@@ -624,7 +625,13 @@ func (s *Setup) handleMaskEvent(ev host.Event) {
 		} else {
 			s.rect = dragRegion(s.dragFrom, s.drag, x-s.dragX, y-s.dragY, s.bounds)
 		}
-		s.maskWin.Invalidate()
+		if s.rect != prev {
+			// The bar follows the region while it is dragged, like the screenshot toolbar.
+			if s.rect.Dx() >= regionMinPx && s.rect.Dy() >= regionMinPx {
+				s.placeBar()
+			}
+			s.maskWin.Invalidate()
+		}
 	case host.EventMouseUp:
 		if s.drag == 0 || ev.Button != host.ButtonLeft {
 			return
@@ -632,13 +639,10 @@ func (s *Setup) handleMaskEvent(ev host.Event) {
 		if s.rect.Dx() < regionMinPx || s.rect.Dy() < regionMinPx {
 			s.rect = s.dragFrom
 		}
-		moved := s.rect != s.dragFrom
 		s.drag = 0
 		s.maskWin.ReleaseCapture()
 		s.maskWin.Invalidate()
-		if moved {
-			s.placeBar()
-		}
+		s.placeBar() // also puts it back when a too-small new region was dropped
 	}
 }
 

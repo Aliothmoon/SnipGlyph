@@ -169,7 +169,12 @@ func TestSetupBarStartsOnEnterAndCancelsOnEsc(t *testing.T) {
 			dip := func(px, origin int) float32 { return float32(px-origin) / sc }
 			ex, ey := dip(rect.Right, s.maskOrigin.X), dip((rect.Top+rect.Bottom)/2, s.maskOrigin.Y)
 			s.handleMaskEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: ex, Y: ey})
+			barBefore := s.win.BoundsPx()
 			s.handleMaskEvent(host.Event{Kind: host.EventMouseMove, X: ex + 100/sc, Y: ey})
+			// The bar follows the region during the drag, not only when the button is released.
+			if want, got := boundsNearRegion(s.rect, int(s.width+0.5), setupBarH, s.win.DPI()), s.win.BoundsPx(); got.Min != want.Min || got.Min == barBefore.Min {
+				t.Errorf("mid-drag the bar is at %v (was %v), want it moved under the region at %v", got.Min, barBefore.Min, want.Min)
+			}
 			s.handleMaskEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonLeft, X: ex + 100/sc, Y: ey})
 			if want := (capture.Rect{Left: 200, Top: 150, Right: 1100, Bottom: 650}); s.rect != want {
 				t.Errorf("after dragging the right edge: region = %+v, want %+v", s.rect, want)
