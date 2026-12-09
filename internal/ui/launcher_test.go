@@ -212,6 +212,42 @@ func TestLauncherTabCyclesModeTabs(t *testing.T) {
 	}
 }
 
+func TestLauncherTabStepsThroughResultsInReadingOrder(t *testing.T) {
+	l := &Launcher{
+		resp: launcher.QueryResponse{
+			Mode:     launcher.ModeAll,
+			RawQuery: "c",
+			Items: []launcher.Item{
+				{Key: "smart:calc", ProviderID: launcher.ProviderSmart},
+				{Key: "app:a", ProviderID: launcher.ProviderApps},
+				{Key: "app:b", ProviderID: launcher.ProviderApps},
+			},
+		},
+	}
+	key := func() string {
+		it, _ := l.activeSelectedItem()
+		return it.Key
+	}
+	// Answer rows come first, then grid tiles, wrapping both ways.
+	for _, want := range []string{"app:a", "app:b", "smart:calc", "app:a"} {
+		l.moveSelectionLinear(1)
+		if got := key(); got != want {
+			t.Fatalf("Tab selected %q, want %q", got, want)
+		}
+	}
+	for _, want := range []string{"smart:calc", "app:b"} {
+		l.moveSelectionLinear(-1)
+		if got := key(); got != want {
+			t.Fatalf("Shift+Tab selected %q, want %q", got, want)
+		}
+	}
+	// Starting from an invalid selection lands on the first (or last) result.
+	l.inRecentGrid, l.selected = false, 9
+	if l.moveSelectionLinear(-1); key() != "app:b" {
+		t.Fatalf("Shift+Tab from no selection selected %q, want app:b", key())
+	}
+}
+
 func TestLauncherDragsFromBlankChrome(t *testing.T) {
 	l := NewLauncher(LauncherOptions{})
 	l.ed.SetBounds(gfx.Rect{X: 12, Y: 8, W: 692, H: 44})

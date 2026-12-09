@@ -966,6 +966,47 @@ func (l *Launcher) moveGridHorizontal(delta int) bool {
 	return true
 }
 
+// moveSelectionLinear steps through every visible result in reading order (answer
+// rows above, then grid tiles row by row), wrapping at both ends.
+func (l *Launcher) moveSelectionLinear(delta int) {
+	grid := l.visibleGridItems()
+	list := l.lowerListItems()
+	n := len(list) + len(grid)
+	if n == 0 {
+		return
+	}
+	l.clearConfirm()
+	cur := -1
+	if l.inRecentGrid {
+		if l.recentSelected >= 0 && l.recentSelected < len(grid) {
+			cur = len(list) + l.recentSelected
+		}
+	} else if l.selected >= 0 && l.selected < len(list) {
+		cur = l.selected
+	}
+	var next int
+	switch {
+	case cur >= 0:
+		next = ((cur+delta)%n + n) % n
+	case delta < 0:
+		next = n - 1
+	}
+	if next < len(list) {
+		l.inRecentGrid = false
+		l.selected = next
+	} else {
+		l.inRecentGrid = true
+		l.recentSelected = next - len(list)
+	}
+	l.ensureSelectionVisible(true)
+	if l.showPreview {
+		l.refreshPreview()
+	}
+	if l.win != nil {
+		l.win.Invalidate()
+	}
+}
+
 func (l *Launcher) setModePrefix(mode launcher.Mode) {
 	l.regOpen = false
 	_, inner := launcher.DetectMode(l.ed.Text())
@@ -991,7 +1032,8 @@ func (l *Launcher) setModePrefix(mode launcher.Mode) {
 
 
 
-// cycleMode switches to the next mode tab (the previous one when back), as clicking it does.
+// cycleMode switches to the next mode tab (the previous one when back), as clicking it
+// does (Ctrl+Tab / Ctrl+Shift+Tab).
 func (l *Launcher) cycleMode(back bool) {
 	const modes = int(launcher.ModeWindows) + 1
 	cur, _ := launcher.DetectMode(l.ed.Text())
@@ -1501,7 +1543,13 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				l.executeActiveItem(ev.Mods.Ctrl)
 				return
 			case win.VK_TAB:
-				l.cycleMode(ev.Mods.Shift)
+				if ev.Mods.Ctrl {
+					l.cycleMode(ev.Mods.Shift)
+				} else if ev.Mods.Shift {
+					l.moveSelectionLinear(-1)
+				} else {
+					l.moveSelectionLinear(1)
+				}
 				return
 			case win.VK_APPS:
 				l.openSelectedActionMenu()
