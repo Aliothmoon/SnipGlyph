@@ -86,3 +86,55 @@ func TestFocusKeysActivateControls(t *testing.T) {
 		t.Fatal("Enter on a focused dropdown must open it")
 	}
 }
+
+func TestConfirmDialogKeyboard(t *testing.T) {
+	th := theme.Resolve(theme.DefaultSettings())
+	key := func(vk uint32, shift bool) host.Event {
+		return host.Event{Kind: host.EventKeyDown, VK: vk, Mods: host.Modifiers{Shift: shift}}
+	}
+	d := NewConfirmDialog()
+	confirmed := 0
+	open := func(danger bool) {
+		d.Open("t", "m", "OK", "Cancel", danger, func() { confirmed++ }, th)
+		d.layout(gfx.Rect{W: 800, H: 600}, th)
+	}
+
+	open(true)
+	if d.focus.Current() != Focusable(&d.cancelBt) || !d.focus.Visible() {
+		t.Fatal("a destructive dialog must open with the ring on Cancel")
+	}
+	d.HandleEvent(nil, key(vkEnter, false), th)
+	if confirmed != 0 || !d.presence.Exiting() {
+		t.Fatalf("Enter on Cancel: confirmed=%d closing=%v, want the dialog closed unconfirmed", confirmed, d.presence.Exiting())
+	}
+
+	open(true)
+	d.HandleEvent(nil, key(vkTab, true), th)
+	if d.focus.Current() != Focusable(&d.confirmBt) {
+		t.Fatal("Shift+Tab from Cancel must focus the confirm button")
+	}
+	d.HandleEvent(nil, key(vkRight, false), th)
+	if d.focus.Current() != Focusable(&d.cancelBt) {
+		t.Fatal("Right from the confirm button must focus Cancel")
+	}
+	d.HandleEvent(nil, key(vkLeft, false), th)
+	d.HandleEvent(nil, key(vkSpace, false), th)
+	if confirmed != 1 {
+		t.Fatalf("Space on the focused confirm button: confirmed=%d, want 1", confirmed)
+	}
+
+	open(false)
+	if d.focus.Current() != Focusable(&d.confirmBt) {
+		t.Fatal("a non-destructive dialog must open on its confirm button")
+	}
+	d.HandleEvent(nil, key(vkEnter, false), th)
+	if confirmed != 2 {
+		t.Fatalf("Enter on a non-destructive dialog: confirmed=%d, want 2", confirmed)
+	}
+
+	open(false)
+	d.HandleEvent(nil, key(0x1B, false), th)
+	if confirmed != 2 || !d.presence.Exiting() {
+		t.Fatal("Esc must close the dialog without confirming")
+	}
+}

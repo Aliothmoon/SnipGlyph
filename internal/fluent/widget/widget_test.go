@@ -44,9 +44,11 @@ func TestToggleAndDropdownState(t *testing.T) {
 	if !dlg.Active() {
 		t.Fatal("dialog expected active")
 	}
+	dlg.layout(gfx.Rect{W: 800, H: 600}, th)
+	dlg.HandleEvent(nil, host.Event{Kind: host.EventKeyDown, VK: 0x09, Mods: host.Modifiers{Shift: true}}, th) // to the confirm button
 	dlg.HandleEvent(nil, host.Event{Kind: host.EventKeyDown, VK: 0x0D}, th)
 	if !confirmed {
-		t.Fatal("Enter should confirm dialog")
+		t.Fatal("Enter on the focused confirm button should confirm the dialog")
 	}
 	_, _, _, _ = dlg.presence.Sample(time.Now().Add(time.Second))
 }

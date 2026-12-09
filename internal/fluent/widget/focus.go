@@ -55,6 +55,9 @@ func (f *FocusChain) Clear() { f.cur, f.visible = nil, false }
 // SetQuiet focuses x without showing the ring, as after a click.
 func (f *FocusChain) SetQuiet(x Focusable) { f.cur, f.visible = x, false }
 
+// Focus focuses x and shows the ring, as when a dialog opens on its default button.
+func (f *FocusChain) Focus(x Focusable) { f.cur, f.visible = x, x != nil }
+
 // Move focuses the control after (or before) the current one in items, wrapping and
 // skipping controls that cannot take focus, and shows the ring.
 func (f *FocusChain) Move(items []Focusable, back bool) Focusable {

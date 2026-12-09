@@ -3,6 +3,7 @@
 package widget
 
 import (
+	"math"
 	"time"
 
 	"SnipGlyph/internal/fluent/motion"
@@ -16,11 +17,16 @@ import (
 //   - Scrim fades linearly over 167ms in / 167ms out
 //   - Card enters from 96% -> 100% scale over 250ms FastOut + 83ms linear fade
 //   - Card exits cur -> 96% over 167ms FastOut + 100ms linear fade
+//
+// Keyboard focus starts on the default button with its ring showing: Cancel when the action
+// is destructive, so a stray Enter never confirms it. Tab, Shift+Tab and the arrow keys move
+// between the two buttons, Enter or Space presses the focused one and Esc cancels.
 type ConfirmDialog struct {
 	title     string
 	message   string
 	confirmBt Button
 	cancelBt  Button
+	focus     FocusChain
 
 	presence motion.Presence
 	scrim    motion.FloatTween
@@ -59,6 +65,11 @@ func (d *ConfirmDialog) Open(title, message, confirmText, cancelText string, dan
 		}
 	}
 	d.cancelBt.OnClick = func() { d.Close(th) }
+	if danger {
+		d.focus.Focus(&d.cancelBt)
+	} else {
+		d.focus.Focus(&d.confirmBt)
+	}
 	d.presence.Show(th.ReducedMotion)
 	d.scrim.To(1, motion.DurScrim, motion.Linear, th.ReducedMotion)
 }
@@ -75,20 +86,47 @@ func (d *ConfirmDialog) Active() bool {
 	return d.presence.Visible() || d.scrim.Value() > 0.01
 }
 
-func (d *ConfirmDialog) layout(winBounds gfx.Rect) {
+// Card metrics (DIP).
+const (
+	dialogPad     = 20
+	dialogMsgY    = 50 // message top, below the title
+	dialogFooterH = 62 // divider to card bottom
+	dialogBtnH    = 32
+	dialogBtnMinW = 88
+)
+
+func (d *ConfirmDialog) messageStyle(th *theme.Theme) gfx.TextStyle {
+	return gfx.TextStyle{Family: th.FontSans, Size: theme.BaseFontSize, Wrap: true, LineSpacing: 19}
+}
+
+// layout sizes the card to its message and the buttons to their labels.
+func (d *ConfirmDialog) layout(winBounds gfx.Rect, th *theme.Theme) {
 	w := min(float32(380), winBounds.W-48)
-	h := float32(168)
+	msgH := float32(38) // two lines
+	btnW := float32(dialogBtnMinW)
+	if dev := host.Device(); dev != nil {
+		if d.message != "" {
+			_, mh := dev.MeasureText(d.message, d.messageStyle(th), w-2*dialogPad, 4096)
+			msgH = mh
+		}
+		st := gfx.TextStyle{Family: th.FontSans, Size: theme.BaseFontSize}
+		for _, s := range []string{d.confirmBt.Text, d.cancelBt.Text} {
+			tw, _ := dev.MeasureText(s, st, 400, 40)
+			btnW = max(btnW, float32(math.Ceil(float64(tw)))+32)
+		}
+	}
+	btnW = min(btnW, (w-2*16-8)*0.5)
+	h := dialogMsgY + msgH + 18 + dialogFooterH
+	h = min(h, winBounds.H-48)
 	d.cardRect = gfx.Rect{
 		X: winBounds.X + (winBounds.W-w)*0.5,
 		Y: winBounds.Y + (winBounds.H-h)*0.5,
 		W: w,
 		H: h,
 	}
-	btnW := float32(88)
-	btnH := float32(32)
-	btnY := d.cardRect.Bottom() - btnH - 16
-	d.cancelBt.Bounds = gfx.Rect{X: d.cardRect.Right() - btnW - 16, Y: btnY, W: btnW, H: btnH}
-	d.confirmBt.Bounds = gfx.Rect{X: d.cancelBt.Bounds.X - btnW - 8, Y: btnY, W: btnW, H: btnH}
+	btnY := d.cardRect.Bottom() - dialogBtnH - 16
+	d.cancelBt.Bounds = gfx.Rect{X: d.cardRect.Right() - btnW - 16, Y: btnY, W: btnW, H: dialogBtnH}
+	d.confirmBt.Bounds = gfx.Rect{X: d.cancelBt.Bounds.X - btnW - 8, Y: btnY, W: btnW, H: dialogBtnH}
 }
 
 func (d *ConfirmDialog) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (consumed, dirty bool) {
@@ -96,17 +134,25 @@ func (d *ConfirmDialog) HandleEvent(win *host.Window, ev host.Event, th *theme.T
 		return false, false
 	}
 	if ev.Kind == host.EventKeyDown {
-		switch ev.VK {
-		case 0x1B: // Escape
+		if d.presence.Exiting() {
+			return true, false // closing: swallow keys until the card is gone
+		}
+		if win != nil {
+			d.layout(gfx.Rect{W: win.WidthDIP(), H: win.HeightDIP()}, th) // a key may beat the first frame
+		}
+		items := []Focusable{&d.confirmBt, &d.cancelBt}
+		switch {
+		case ev.VK == 0x1B: // Escape
 			d.Close(th)
 			return true, true
-		case 0x0D: // Enter
-			if d.confirmBt.OnClick != nil {
-				d.confirmBt.OnClick()
-			}
+		case IsTabKey(ev):
+			d.focus.Move(items, ev.Mods.Shift)
+			return true, true
+		case (ev.VK == vkLeft || ev.VK == vkRight) && !ev.Mods.Ctrl && !ev.Mods.Alt:
+			d.focus.Move(items, ev.VK == vkLeft)
 			return true, true
 		}
-		return true, false // swallow keys while modal is open
+		return true, d.focus.Key(win, ev, th) // Enter or Space presses the focused button
 	}
 	c1, d1 := d.confirmBt.HandleEvent(win, ev, th)
 	c2, d2 := d.cancelBt.HandleEvent(win, ev, th)
@@ -125,7 +171,7 @@ func (d *ConfirmDialog) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 		return false
 	}
 	bounds := c.Bounds()
-	d.layout(bounds)
+	d.layout(bounds, th)
 	pal := th.Palette
 
 	scrimA, sa := d.scrim.Sample(now)
@@ -167,15 +213,13 @@ func (d *ConfirmDialog) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 	}, pal.Ink)
 
 	// Message
-	c.DrawText(d.message, gfx.Rect{X: d.cardRect.X + 20, Y: d.cardRect.Y + 50, W: d.cardRect.W - 40, H: 58}, gfx.TextStyle{
-		Family:      th.FontSans,
-		Size:        theme.BaseFontSize,
-		Wrap:        true,
-		LineSpacing: 19,
-	}, pal.Ink2)
+	msgR := gfx.Rect{X: d.cardRect.X + dialogPad, Y: d.cardRect.Y + dialogMsgY, W: d.cardRect.W - 2*dialogPad}
+	msgR.H = d.cardRect.Bottom() - dialogFooterH - 12 - msgR.Y
+	c.DrawText(d.message, msgR, d.messageStyle(th), pal.Ink2)
 
 	// Divider above footer
-	c.Line(d.cardRect.X+1, d.cardRect.Bottom()-62, d.cardRect.Right()-1, d.cardRect.Bottom()-62, pal.Stroke, 1, false)
+	divY := d.cardRect.Bottom() - dialogFooterH
+	c.Line(d.cardRect.X+1, divY, d.cardRect.Right()-1, divY, pal.Stroke, 1, false)
 
 	if d.confirmBt.Draw(c, th, now) {
 		keep = true
@@ -183,6 +227,7 @@ func (d *ConfirmDialog) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 	if d.cancelBt.Draw(c, th, now) {
 		keep = true
 	}
+	d.focus.Draw(c, th)
 
 	c.PopOpacity()
 	c.PopTransform()
