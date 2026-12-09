@@ -121,9 +121,14 @@ pub fn write_frame<W: Write>(
         flags,
         req_id,
     };
-    w.write_all(&hdr.encode())?;
-    if !payload.is_empty() {
-        w.write_all(payload)?;
+    let hbytes = hdr.encode();
+    if payload.is_empty() {
+        w.write_all(&hbytes)?;
+    } else {
+        let mut frame = Vec::with_capacity(hbytes.len() + payload.len());
+        frame.extend_from_slice(&hbytes);
+        frame.extend_from_slice(payload);
+        w.write_all(&frame)?;
     }
     w.flush()
 }

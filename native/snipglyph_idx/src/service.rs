@@ -121,10 +121,35 @@ mod win_svc {
         Ok(())
     }
 
+    /// Stage `snipglyph-idx.exe` into `%ProgramFiles%\SnipGlyph\snipglyph-idx.exe`
+    /// (Admin-only write ACL) so a LocalSystem service never executes from a user-writable
+    /// portable directory (prevents CWE-427/732 privilege escalation).
+    fn stage_protected_service_binary() -> io::Result<std::path::PathBuf> {
+        let src = std::env::current_exe()?;
+        let pf = std::env::var("ProgramFiles")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| r"C:\Program Files".to_string());
+        let dst_dir = std::path::PathBuf::from(pf).join("SnipGlyph");
+        std::fs::create_dir_all(&dst_dir)?;
+        let dst = dst_dir.join("snipglyph-idx.exe");
+
+        if src
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&dst.to_string_lossy())
+        {
+            return Ok(dst);
+        }
+        let tmp = dst_dir.join("snipglyph-idx.new.exe");
+        std::fs::copy(&src, &tmp)?;
+        if std::fs::rename(&tmp, &dst).is_err() {
+            let _ = std::fs::remove_file(&dst);
+            std::fs::rename(&tmp, &dst)?;
+        }
+        Ok(dst)
+    }
+
     pub fn install_service() -> io::Result<()> {
-        let exe = std::env::current_exe()?;
-        let bin_path = format!("\"{}\" --service", exe.display());
-        let bin_wide = wide_nul(&bin_path);
         let name_wide = wide_nul(SERVICE_NAME);
         let disp_wide = wide_nul(SERVICE_DISPLAY);
         let desc_wide = wide_nul(
@@ -136,8 +161,36 @@ mod win_svc {
             return Err(io::Error::last_os_error());
         }
 
-        // Open existing service or create a new LocalSystem Auto-Start service.
+        // Open existing service and stop it BEFORE replacing the protected Program Files binary.
         let mut svc = unsafe { OpenServiceW(scm, name_wide.as_ptr(), SERVICE_ALL_ACCESS) };
+        if !svc.is_null() {
+            unsafe {
+                let mut st: SERVICE_STATUS = std::mem::zeroed();
+                let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
+                for _ in 0..50 {
+                    if QueryServiceStatus(svc, &mut st) != 0 && st.dwCurrentState == SERVICE_STOPPED {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+
+        let installed_exe = match stage_protected_service_binary() {
+            Ok(p) => p,
+            Err(e) => {
+                unsafe {
+                    if !svc.is_null() {
+                        CloseServiceHandle(svc);
+                    }
+                    CloseServiceHandle(scm);
+                }
+                return Err(e);
+            }
+        };
+        let bin_path = format!("\"{}\" --service", installed_exe.display());
+        let bin_wide = wide_nul(&bin_path);
+
         if svc.is_null() {
             svc = unsafe {
                 CreateServiceW(
@@ -157,16 +210,7 @@ mod win_svc {
                 )
             };
         } else {
-            // Stop any running older instance before updating config & starting the new binary.
             unsafe {
-                let mut st: SERVICE_STATUS = std::mem::zeroed();
-                let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
-                for _ in 0..40 {
-                    if QueryServiceStatus(svc, &mut st) != 0 && st.dwCurrentState == SERVICE_STOPPED {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
                 ChangeServiceConfigW(
                     svc,
                     SERVICE_WIN32_OWN_PROCESS,

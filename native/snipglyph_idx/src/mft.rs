@@ -472,29 +472,48 @@ pub fn scan_mft_volume(letter: u8, info: &NtfsVolumeInfo) -> io::Result<Vec<RawE
         .chain(std::iter::once(0))
         .collect();
 
-    // Parallel scan across Rayon worker threads (each chunk opens/reuses handle cleanly).
+    struct ThreadVolHandle(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for ThreadVolHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    // Parallel scan across Rayon worker threads (1 volume handle per worker, propagating I/O failures).
     let parsed_chunks: Vec<Vec<ParsedRecord>> = tasks
         .into_par_iter()
-        .map(|task| {
-            let h = unsafe {
-                CreateFileW(
-                    vol_wide.as_ptr(),
-                    FILE_READ_DATA,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    std::ptr::null(),
-                    OPEN_EXISTING,
-                    FILE_FLAG_SEQUENTIAL_SCAN,
-                    std::ptr::null_mut(),
-                )
-            };
-            if h == INVALID_HANDLE_VALUE || h.is_null() {
-                return Vec::new();
-            }
-            let mut new_pos: i64 = 0;
-            let seek_ok = unsafe { SetFilePointerEx(h, task.disk_offset as i64, &mut new_pos, 0) };
-            let mut buf = vec![0u8; task.byte_len];
-            let mut read_total = 0usize;
-            if seek_ok != 0 {
+        .map_init(
+            || {
+                let h = unsafe {
+                    CreateFileW(
+                        vol_wide.as_ptr(),
+                        FILE_READ_DATA,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        std::ptr::null(),
+                        OPEN_EXISTING,
+                        FILE_FLAG_SEQUENTIAL_SCAN,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if h == INVALID_HANDLE_VALUE || h.is_null() {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(ThreadVolHandle(h))
+                }
+            },
+            |handle_res, task| -> io::Result<Vec<ParsedRecord>> {
+                let h = match handle_res {
+                    Ok(th) => th.0,
+                    Err(e) => return Err(io::Error::new(e.kind(), e.to_string())),
+                };
+                let mut new_pos: i64 = 0;
+                if unsafe { SetFilePointerEx(h, task.disk_offset as i64, &mut new_pos, 0) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut buf = vec![0u8; task.byte_len];
+                let mut read_total = 0usize;
                 while read_total < buf.len() {
                     let mut n: u32 = 0;
                     let ok = unsafe {
@@ -506,25 +525,29 @@ pub fn scan_mft_volume(letter: u8, info: &NtfsVolumeInfo) -> io::Result<Vec<RawE
                             std::ptr::null_mut(),
                         )
                     };
-                    if ok == 0 || n == 0 {
+                    if ok == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if n == 0 {
                         break;
                     }
                     read_total += n as usize;
                 }
-            }
-            unsafe { CloseHandle(h) };
 
-            let recs = read_total / rec_size;
-            let mut out = Vec::with_capacity(recs / 2);
-            for i in 0..recs {
-                let slice = &mut buf[i * rec_size..(i + 1) * rec_size];
-                if let Some(pr) = parse_mft_record(slice, task.first_record_idx + i as u64, sec_size) {
-                    out.push(pr);
+                let recs = read_total / rec_size;
+                let mut out = Vec::with_capacity(recs / 2);
+                for i in 0..recs {
+                    let slice = &mut buf[i * rec_size..(i + 1) * rec_size];
+                    if let Some(pr) =
+                        parse_mft_record(slice, task.first_record_idx + i as u64, sec_size)
+                    {
+                        out.push(pr);
+                    }
                 }
-            }
-            out
-        })
-        .collect();
+                Ok(out)
+            },
+        )
+        .collect::<io::Result<Vec<_>>>()?;
 
     // Merge base records and extension records (e.g. $ATTRIBUTE_LIST overflow).
     let est = (max_bytes / rec_size as u64) as usize;
@@ -556,7 +579,7 @@ pub fn scan_mft_volume(letter: u8, info: &NtfsVolumeInfo) -> io::Result<Vec<RawE
     // Emit RawEntries (skip NTFS internal metadata records 0..15 except root dir 5).
     const ROOT_FRN_INDEX: u64 = 5;
     let mut entries = Vec::with_capacity(base_map.len());
-    for (idx, pr) in base_map {
+    for (&idx, pr) in &base_map {
         if idx < 16 {
             continue; // skip $MFT, $LogFile, root '.', etc. (root children point to parent_idx=ROOT_PARENT)
         }
@@ -578,6 +601,13 @@ pub fn scan_mft_volume(letter: u8, info: &NtfsVolumeInfo) -> io::Result<Vec<RawE
 
         for (pfrn, name) in chosen {
             let parent_idx_48 = pfrn & 0x0000_FFFF_FFFF_FFFF;
+            // Skip NTFS internal metadata children (e.g. $Extend FRN 11) and orphaned records
+            // whose parent MFT record does not exist in base_map.
+            if parent_idx_48 != ROOT_FRN_INDEX
+                && (parent_idx_48 < 16 || !base_map.contains_key(&parent_idx_48))
+            {
+                continue;
+            }
             let parent_frn = if parent_idx_48 == ROOT_FRN_INDEX {
                 0
             } else {

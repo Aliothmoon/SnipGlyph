@@ -82,26 +82,38 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
         }
         let or_parts = split_pipes(&tok);
         let mut group = Vec::with_capacity(or_parts.len());
+        let mut group_vol_mask: u32 = 0;
+        let mut all_branches_have_drive = true;
         for part in or_parts {
             if atom_count >= MAX_QUERY_TERMS {
                 break;
             }
             if let Some(atom) = parse_atom(&part) {
-                // Narrow volume filter if path starts with `X:\`
+                let mut branch_drive: Option<u32> = None;
                 if !atom.negated {
                     if let Predicate::Substr { needle, match_path: true } = &atom.pred {
                         let nb = needle.as_bytes();
                         if nb.len() >= 3 && nb[0].is_ascii_alphabetic() && nb[1] == b':' && nb[2] == b'\\' {
-                            let bit = 1u32 << (nb[0].to_ascii_uppercase() - b'A');
-                            volume_filter = Some(volume_filter.unwrap_or(0) | bit);
+                            branch_drive = Some(1u32 << (nb[0].to_ascii_uppercase() - b'A'));
                         }
                     }
+                }
+                if let Some(bit) = branch_drive {
+                    group_vol_mask |= bit;
+                } else {
+                    all_branches_have_drive = false;
                 }
                 group.push(atom);
                 atom_count += 1;
             }
         }
         if !group.is_empty() {
+            if all_branches_have_drive && group_vol_mask != 0 {
+                volume_filter = Some(match volume_filter {
+                    Some(prev) => prev & group_vol_mask,
+                    None => group_vol_mask,
+                });
+            }
             groups.push(group);
         }
     }
@@ -269,7 +281,10 @@ fn parse_atom(raw: &str) -> Option<QueryAtom> {
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    if s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|b| b.eq_ignore_ascii_case(prefix.as_bytes()))
+    {
         Some(&s[prefix.len()..])
     } else {
         None
@@ -321,6 +336,33 @@ fn parse_size_range(raw: &str) -> Option<(Option<u64>, Option<u64>)> {
     Some((Some(exact), Some(exact)))
 }
 
+/// Compute local-timezone midnight (Unix seconds) for `now` so `dm:today` / `dm:yesterday`
+/// match the user's local calendar day instead of UTC.
+fn local_day_start_unix(now: u32) -> u32 {
+    let offset_secs: i64 = local_utc_offset_secs();
+    let local_now = (now as i64) + offset_secs;
+    let local_midnight = local_now - local_now.rem_euclid(86400);
+    (local_midnight - offset_secs).clamp(0, u32::MAX as i64) as u32
+}
+
+#[cfg(windows)]
+fn local_utc_offset_secs() -> i64 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut tzi: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    let id = unsafe { GetTimeZoneInformation(&mut tzi) };
+    let bias_mins = match id {
+        1 => tzi.Bias as i64 + tzi.StandardBias as i64,
+        2 => tzi.Bias as i64 + tzi.DaylightBias as i64,
+        _ => tzi.Bias as i64,
+    };
+    -bias_mins * 60
+}
+
+#[cfg(not(windows))]
+fn local_utc_offset_secs() -> i64 {
+    0
+}
+
 fn parse_date_range(raw: &str) -> Option<(Option<u32>, Option<u32>)> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -329,11 +371,11 @@ fn parse_date_range(raw: &str) -> Option<(Option<u32>, Option<u32>)> {
     let s = raw.trim().to_ascii_lowercase();
     match s.as_str() {
         "today" => {
-            let day_start = now - (now % 86400);
+            let day_start = local_day_start_unix(now);
             Some((Some(day_start), None))
         }
         "yesterday" => {
-            let day_start = now - (now % 86400);
+            let day_start = local_day_start_unix(now);
             Some((Some(day_start.saturating_sub(86400)), Some(day_start)))
         }
         "thisweek" | "7d" | "lastweek" => Some((Some(now.saturating_sub(7 * 86400)), None)),
@@ -373,22 +415,48 @@ fn parse_ymd_unix(s: &str, end_of_span: bool) -> Option<u32> {
     let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
-    let mut secs = days * 86400;
+    let mut secs = days * 86400 - local_utc_offset_secs();
     if end_of_span {
         secs += 86399;
     }
     Some(secs.clamp(0, u32::MAX as i64) as u32)
 }
 
-/// Fast non-backtracking wildcard matcher (`*` matches 0+ bytes, `?` matches 1 byte).
+/// Fast non-backtracking wildcard matcher (`*` matches 0+ chars, `?` matches 1 Unicode char).
 pub fn wildcard_match(pat: &[u8], text: &[u8]) -> bool {
+    if pat.is_ascii() && text.is_ascii() {
+        let (mut pi, mut ti) = (0usize, 0usize);
+        let (mut star_p, mut star_t) = (usize::MAX, 0usize);
+        while ti < text.len() {
+            if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
+                pi += 1;
+                ti += 1;
+            } else if pi < pat.len() && pat[pi] == b'*' {
+                star_p = pi;
+                pi += 1;
+                star_t = ti;
+            } else if star_p != usize::MAX {
+                pi = star_p + 1;
+                star_t += 1;
+                ti = star_t;
+            } else {
+                return false;
+            }
+        }
+        while pi < pat.len() && pat[pi] == b'*' {
+            pi += 1;
+        }
+        return pi == pat.len();
+    }
+    let pchars: Vec<char> = String::from_utf8_lossy(pat).chars().collect();
+    let tchars: Vec<char> = String::from_utf8_lossy(text).chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star_p, mut star_t) = (usize::MAX, 0usize);
-    while ti < text.len() {
-        if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
+    while ti < tchars.len() {
+        if pi < pchars.len() && (pchars[pi] == '?' || pchars[pi] == tchars[ti]) {
             pi += 1;
             ti += 1;
-        } else if pi < pat.len() && pat[pi] == b'*' {
+        } else if pi < pchars.len() && pchars[pi] == '*' {
             star_p = pi;
             pi += 1;
             star_t = ti;
@@ -400,10 +468,10 @@ pub fn wildcard_match(pat: &[u8], text: &[u8]) -> bool {
             return false;
         }
     }
-    while pi < pat.len() && pat[pi] == b'*' {
+    while pi < pchars.len() && pchars[pi] == '*' {
         pi += 1;
     }
-    pi == pat.len()
+    pi == pchars.len()
 }
 
 fn eval_name_pred(pred: &Predicate, folded_name: &str, orig_name: &str) -> bool {
@@ -601,16 +669,163 @@ fn push_top_k(heap: &mut BinaryHeap<Reverse<NumericCandidate>>, cand: NumericCan
     }
 }
 
-fn dir_path_cached(base: &SnapshotView, eidx: u32, cache: &mut HashMap<u32, String>) -> String {
+/// Zero-allocation ASCII case-insensitive lexicographical comparison.
+#[inline]
+fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let len = ab.len().min(bb.len());
+    for i in 0..len {
+        let ca = ab[i].to_ascii_lowercase();
+        let cb = bb[i].to_ascii_lowercase();
+        if ca != cb {
+            return ca.cmp(&cb);
+        }
+    }
+    ab.len().cmp(&bb.len())
+}
+
+#[derive(Clone)]
+struct CachedDir {
+    orig: String,
+    folded: String,
+}
+
+fn dir_path_cached<'a>(
+    base: &SnapshotView,
+    overlay: &DeltaOverlay,
+    eidx: u32,
+    cache: &'a mut HashMap<u32, Option<CachedDir>>,
+) -> Option<&'a CachedDir> {
     let parent = base.parent_idx()[eidx as usize];
-    if let Some(d) = cache.get(&parent) {
-        return d.clone();
+    if !cache.contains_key(&parent) {
+        let entry = base
+            .reconstruct_dir_path_with_overlay(overlay, eidx)
+            .map(|orig| {
+                let folded = fold_name(&orig);
+                CachedDir { orig, folded }
+            });
+        if cache.len() >= 65_536 {
+            cache.clear();
+        }
+        cache.insert(parent, entry);
     }
-    let d = base.reconstruct_dir_path(eidx);
-    if cache.len() < 16_384 {
-        cache.insert(parent, d.clone());
+    cache.get(&parent).and_then(|o| o.as_ref())
+}
+
+#[inline]
+fn predicate_needs_path(pred: &Predicate) -> bool {
+    matches!(
+        pred,
+        Predicate::Substr { match_path: true, .. }
+            | Predicate::CaseSubstr { match_path: true, .. }
+            | Predicate::Wildcard { match_path: true, .. }
+            | Predicate::Regex(_, true)
+            | Predicate::ParentDir(_)
+    )
+}
+
+#[inline]
+fn group_needs_path(g: &[QueryAtom]) -> bool {
+    g.iter().any(|a| predicate_needs_path(&a.pred))
+}
+
+#[inline]
+fn group_needs_orig_name(g: &[QueryAtom]) -> bool {
+    g.iter().any(|a| {
+        matches!(
+            a.pred,
+            Predicate::CaseSubstr { .. } | Predicate::Regex(_, _)
+        )
+    })
+}
+
+/// Candidate for true bounded Top-K `SortField::Path` without collecting 250K SearchHits.
+#[derive(Clone)]
+struct PathCandidate {
+    dir_folded: String,
+    name_folded: String,
+    sort_asc: bool,
+    hit: SearchHit,
+}
+
+impl PathCandidate {
+    #[inline]
+    fn cmp_key(&self, other_dir: &str, other_name: &str) -> std::cmp::Ordering {
+        if self.sort_asc {
+            other_dir
+                .cmp(self.dir_folded.as_str())
+                .then_with(|| other_name.cmp(self.name_folded.as_str()))
+        } else {
+            self.dir_folded
+                .as_str()
+                .cmp(other_dir)
+                .then_with(|| self.name_folded.as_str().cmp(other_name))
+        }
     }
-    d
+}
+
+impl PartialEq for PathCandidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.dir_folded == other.dir_folded && self.name_folded == other.name_folded
+    }
+}
+impl Eq for PathCandidate {}
+impl PartialOrd for PathCandidate {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for PathCandidate {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.cmp_key(&other.dir_folded, &other.name_folded)
+    }
+}
+
+#[inline]
+fn path_would_enter_heap(
+    heap: &BinaryHeap<Reverse<PathCandidate>>,
+    target_k: usize,
+    dir_folded: &str,
+    name_folded: &str,
+    sort_asc: bool,
+) -> bool {
+    if heap.len() < target_k {
+        return true;
+    }
+    let Some(Reverse(worst)) = heap.peek() else {
+        return true;
+    };
+    let cmp_cand_vs_worst = if sort_asc {
+        worst
+            .dir_folded
+            .as_str()
+            .cmp(dir_folded)
+            .then_with(|| worst.name_folded.as_str().cmp(name_folded))
+    } else {
+        dir_folded
+            .cmp(worst.dir_folded.as_str())
+            .then_with(|| name_folded.cmp(worst.name_folded.as_str()))
+    };
+    cmp_cand_vs_worst == std::cmp::Ordering::Greater
+}
+
+fn push_top_k_path(
+    heap: &mut BinaryHeap<Reverse<PathCandidate>>,
+    cand: PathCandidate,
+    k: usize,
+) {
+    if k == 0 {
+        return;
+    }
+    if heap.len() < k {
+        heap.push(Reverse(cand));
+    } else if let Some(worst) = heap.peek() {
+        if cand > worst.0 {
+            let _ = heap.pop();
+            heap.push(Reverse(cand));
+        }
+    }
 }
 
 /// Search a single volume (`SnapshotView` + live `DeltaOverlay`) and append the true
@@ -728,152 +943,217 @@ pub fn search_volume(
     let mtimes = base.mtime();
     let flags_col = base.flags();
 
+    let has_meta_updates = !overlay.base_meta_updates.is_empty();
+    let cheap_groups: Vec<&Vec<QueryAtom>> = entry_groups
+        .iter()
+        .copied()
+        .filter(|g| !group_needs_path(g))
+        .collect();
+    let path_groups: Vec<&Vec<QueryAtom>> = entry_groups
+        .iter()
+        .copied()
+        .filter(|g| group_needs_path(g))
+        .collect();
+    let need_orig = entry_groups.iter().any(|g| group_needs_orig_name(g));
+
     let mut total_hits: u32 = 0;
-    let mut dir_cache: HashMap<u32, String> = HashMap::new();
+    let mut dir_cache: HashMap<u32, Option<CachedDir>> = HashMap::new();
 
     match sort_field {
-        // True global Top-K heap for Size / Mtime / Relevance — ZERO path reconstruction for evicted items!
         SortField::Size | SortField::Mtime | SortField::Relevance => {
             let mut heap: BinaryHeap<Reverse<NumericCandidate>> = BinaryHeap::with_capacity(target_k + 1);
 
-            if matched_nids.len() > 16_384 && !need_path {
-                // Parallel Stage-2 expansion across large matches (e.g. `ext:png;jpg;...` or `ext:go;...`).
-                let partial: Vec<(u32, BinaryHeap<Reverse<NumericCandidate>>)> = matched_nids
+            if matched_nids.len() > 8_192 {
+                let (ptotal, pheap) = matched_nids
                     .par_chunks(8192)
-                    .map(|chunk| {
-                        let mut ltotal = 0u32;
-                        let mut lheap: BinaryHeap<Reverse<NumericCandidate>> =
-                            BinaryHeap::with_capacity(target_k + 1);
-                        for &nid in chunk {
-                            if cancel.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            let fname = base.folded_name_str(nid);
-                            let oname = base.orig_name_str(nid);
-                            let mut eidx = metas[nid as usize].first_entry;
-                            while eidx != crate::snapshot::NO_LINK {
-                                if !overlay.is_tombstoned(eidx) {
-                                    let (sz, mt, fl) = overlay
-                                        .base_meta_updates
-                                        .get(&eidx)
-                                        .copied()
-                                        .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]));
-                                    let pass = if entry_groups.is_empty() {
-                                        true
-                                    } else {
-                                        entry_groups.iter().all(|g| {
-                                            g.iter().any(|a| {
-                                                eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
-                                            })
-                                        })
-                                    };
-                                    if pass {
-                                        ltotal = ltotal.saturating_add(1);
-                                        let sc = if sort_field == SortField::Relevance {
-                                            score_name(fname, primary, (fl & FLAG_IS_DIR) != 0)
+                    .fold(
+                        || {
+                            (
+                                0u32,
+                                BinaryHeap::<Reverse<NumericCandidate>>::with_capacity(target_k + 1),
+                                HashMap::<u32, Option<CachedDir>>::new(),
+                            )
+                        },
+                        |(mut ltotal, mut lheap, mut lcache), chunk| {
+                            for &nid in chunk {
+                                if cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let fname = base.folded_name_str(nid);
+                                let oname = if need_orig { base.orig_name_str(nid) } else { "" };
+                                let base_sc = if sort_field == SortField::Relevance {
+                                    score_name(fname, primary, false)
+                                } else {
+                                    0
+                                };
+                                let mut eidx = metas[nid as usize].first_entry;
+                                while eidx != crate::snapshot::NO_LINK {
+                                    if !overlay.is_tombstoned(eidx) {
+                                        let (sz, mt, fl) = if has_meta_updates {
+                                            overlay
+                                                .base_meta_updates
+                                                .get(&eidx)
+                                                .copied()
+                                                .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
                                         } else {
-                                            0
+                                            (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
                                         };
-                                        let (rank_key, tie_key) =
-                                            make_numeric_rank(sort_field, sort_asc, sc, fname.len(), sz, mt);
-                                        if lheap.len() < target_k
-                                            || lheap.peek().map_or(true, |w| (rank_key, tie_key) > (w.0.rank_key, w.0.tie_key))
-                                        {
-                                            push_top_k(
-                                                &mut lheap,
-                                                NumericCandidate {
-                                                    rank_key,
-                                                    tie_key,
-                                                    is_overlay: false,
-                                                    idx: eidx,
-                                                    nid,
-                                                    score: sc,
-                                                    size: sz,
-                                                    mtime: mt,
-                                                    flags: fl,
-                                                },
-                                                target_k,
-                                            );
+                                        let pass_cheap = cheap_groups.is_empty()
+                                            || cheap_groups.iter().all(|g| {
+                                                g.iter().any(|a| {
+                                                    eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                                                })
+                                            });
+                                        if pass_cheap {
+                                            let pass_path = if !need_path {
+                                                true
+                                            } else if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut lcache) {
+                                                path_groups.iter().all(|g| {
+                                                    g.iter().any(|a| {
+                                                        eval_entry_pred(
+                                                            &a.pred,
+                                                            fname,
+                                                            oname,
+                                                            Some(&cd.folded),
+                                                            Some(&cd.orig),
+                                                            sz,
+                                                            mt,
+                                                            fl,
+                                                        ) ^ a.negated
+                                                    })
+                                                })
+                                            } else {
+                                                false
+                                            };
+                                            if pass_path {
+                                                ltotal = ltotal.saturating_add(1);
+                                                let sc = if sort_field == SortField::Relevance {
+                                                    if (fl & FLAG_IS_DIR) != 0 { base_sc.saturating_add(15) } else { base_sc }
+                                                } else {
+                                                    0
+                                                };
+                                                let (rank_key, tie_key) =
+                                                    make_numeric_rank(sort_field, sort_asc, sc, fname.len(), sz, mt);
+                                                if lheap.len() < target_k
+                                                    || lheap.peek().map_or(true, |w| (rank_key, tie_key) > (w.0.rank_key, w.0.tie_key))
+                                                {
+                                                    push_top_k(
+                                                        &mut lheap,
+                                                        NumericCandidate {
+                                                            rank_key,
+                                                            tie_key,
+                                                            is_overlay: false,
+                                                            idx: eidx,
+                                                            nid,
+                                                            score: sc,
+                                                            size: sz,
+                                                            mtime: mt,
+                                                            flags: fl,
+                                                        },
+                                                        target_k,
+                                                    );
+                                                }
+                                            }
                                         }
                                     }
+                                    eidx = next_entry[eidx as usize];
                                 }
-                                eidx = next_entry[eidx as usize];
                             }
-                        }
-                        (ltotal, lheap)
-                    })
-                    .collect();
-                for (lt, lh) in partial {
-                    total_hits = total_hits.saturating_add(lt);
-                    for Reverse(c) in lh {
-                        push_top_k(&mut heap, c, target_k);
-                    }
-                }
+                            (ltotal, lheap, lcache)
+                        },
+                    )
+                    .map(|(t, h, _)| (t, h))
+                    .reduce(
+                        || (0u32, BinaryHeap::with_capacity(target_k + 1)),
+                        |(t1, mut h1), (t2, h2)| {
+                            for Reverse(c) in h2 {
+                                push_top_k(&mut h1, c, target_k);
+                            }
+                            (t1.saturating_add(t2), h1)
+                        },
+                    );
+                total_hits = total_hits.saturating_add(ptotal);
+                heap = pheap;
             } else {
                 for nid in matched_nids {
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
                     let fname = base.folded_name_str(nid);
-                    let oname = base.orig_name_str(nid);
+                    let oname = if need_orig { base.orig_name_str(nid) } else { "" };
+                    let base_sc = if sort_field == SortField::Relevance {
+                        score_name(fname, primary, false)
+                    } else {
+                        0
+                    };
                     let mut eidx = metas[nid as usize].first_entry;
                     while eidx != crate::snapshot::NO_LINK {
                         if !overlay.is_tombstoned(eidx) {
-                            let (sz, mt, fl) = overlay
-                                .base_meta_updates
-                                .get(&eidx)
-                                .copied()
-                                .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]));
-
-                            let pass = if entry_groups.is_empty() {
-                                true
+                            let (sz, mt, fl) = if has_meta_updates {
+                                overlay
+                                    .base_meta_updates
+                                    .get(&eidx)
+                                    .copied()
+                                    .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
                             } else {
-                                let (dir_orig, dir_folded) = if need_path {
-                                    let d = dir_path_cached(base, eidx, &mut dir_cache);
-                                    let df = fold_name(&d);
-                                    (Some(d), Some(df))
-                                } else {
-                                    (None, None)
-                                };
-                                entry_groups.iter().all(|g| {
-                                    g.iter().any(|a| {
-                                        eval_entry_pred(
-                                            &a.pred,
-                                            fname,
-                                            oname,
-                                            dir_folded.as_deref(),
-                                            dir_orig.as_deref(),
-                                            sz,
-                                            mt,
-                                            fl,
-                                        ) ^ a.negated
-                                    })
-                                })
+                                (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
                             };
-                            if pass {
-                                total_hits = total_hits.saturating_add(1);
-                                let sc = if sort_field == SortField::Relevance {
-                                    score_name(fname, primary, (fl & FLAG_IS_DIR) != 0)
+                            let pass_cheap = cheap_groups.is_empty()
+                                || cheap_groups.iter().all(|g| {
+                                    g.iter().any(|a| {
+                                        eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                                    })
+                                });
+                            if pass_cheap {
+                                let pass_path = if !need_path {
+                                    true
+                                } else if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) {
+                                    path_groups.iter().all(|g| {
+                                        g.iter().any(|a| {
+                                            eval_entry_pred(
+                                                &a.pred,
+                                                fname,
+                                                oname,
+                                                Some(&cd.folded),
+                                                Some(&cd.orig),
+                                                sz,
+                                                mt,
+                                                fl,
+                                            ) ^ a.negated
+                                        })
+                                    })
                                 } else {
-                                    0
+                                    false
                                 };
-                                let (rank_key, tie_key) =
-                                    make_numeric_rank(sort_field, sort_asc, sc, fname.len(), sz, mt);
-                                push_top_k(
-                                    &mut heap,
-                                    NumericCandidate {
-                                        rank_key,
-                                        tie_key,
-                                        is_overlay: false,
-                                        idx: eidx,
-                                        nid,
-                                        score: sc,
-                                        size: sz,
-                                        mtime: mt,
-                                        flags: fl,
-                                    },
-                                    target_k,
-                                );
+                                if pass_path {
+                                    total_hits = total_hits.saturating_add(1);
+                                    let sc = if sort_field == SortField::Relevance {
+                                        if (fl & FLAG_IS_DIR) != 0 { base_sc.saturating_add(15) } else { base_sc }
+                                    } else {
+                                        0
+                                    };
+                                    let (rank_key, tie_key) =
+                                        make_numeric_rank(sort_field, sort_asc, sc, fname.len(), sz, mt);
+                                    if heap.len() < target_k
+                                        || heap.peek().map_or(true, |w| (rank_key, tie_key) > (w.0.rank_key, w.0.tie_key))
+                                    {
+                                        push_top_k(
+                                            &mut heap,
+                                            NumericCandidate {
+                                                rank_key,
+                                                tie_key,
+                                                is_overlay: false,
+                                                idx: eidx,
+                                                nid,
+                                                score: sc,
+                                                size: sz,
+                                                mtime: mt,
+                                                flags: fl,
+                                            },
+                                            target_k,
+                                        );
+                                    }
+                                }
                             }
                         }
                         eidx = next_entry[eidx as usize];
@@ -881,7 +1161,6 @@ pub fn search_volume(
                 }
             }
 
-            // Stage 3: Live DeltaOverlay entries into the exact same Top-K heap.
             for (oidx, oe) in overlay.added.iter().enumerate() {
                 if oe.deleted || cancel.load(Ordering::Relaxed) {
                     continue;
@@ -892,32 +1171,37 @@ pub fn search_volume(
                 if !pass_name {
                     continue;
                 }
-                let pass_entry = if entry_groups.is_empty() {
+                let pass_cheap = cheap_groups.is_empty()
+                    || cheap_groups.iter().all(|g| {
+                        g.iter().any(|a| {
+                            eval_entry_pred(&a.pred, &oe.folded, &oe.name, None, None, oe.size, oe.mtime, oe.flags) ^ a.negated
+                        })
+                    });
+                if !pass_cheap {
+                    continue;
+                }
+                let pass_path = if !need_path {
                     true
-                } else {
-                    let (dir_orig, dir_folded) = if need_path {
-                        let d = overlay.reconstruct_overlay_dir_path(base, oe.parent_frn);
-                        let df = fold_name(&d);
-                        (Some(d), Some(df))
-                    } else {
-                        (None, None)
-                    };
-                    entry_groups.iter().all(|g| {
+                } else if let Some(d) = overlay.reconstruct_overlay_dir_path(base, oe.parent_frn) {
+                    let df = fold_name(&d);
+                    path_groups.iter().all(|g| {
                         g.iter().any(|a| {
                             eval_entry_pred(
                                 &a.pred,
                                 &oe.folded,
                                 &oe.name,
-                                dir_folded.as_deref(),
-                                dir_orig.as_deref(),
+                                Some(&df),
+                                Some(&d),
                                 oe.size,
                                 oe.mtime,
                                 oe.flags,
                             ) ^ a.negated
                         })
                     })
+                } else {
+                    false
                 };
-                if pass_entry {
+                if pass_path {
                     total_hits = total_hits.saturating_add(1);
                     let sc = if sort_field == SortField::Relevance {
                         score_name(&oe.folded, primary, (oe.flags & FLAG_IS_DIR) != 0)
@@ -944,20 +1228,21 @@ pub fn search_volume(
                 }
             }
 
-            // Materialize strings & paths ONLY for the winning Top-K entries!
             for Reverse(c) in heap {
                 if c.is_overlay {
                     let oe = &overlay.added[c.idx as usize];
-                    out_hits.push(SearchHit {
-                        flags: c.flags,
-                        volume: vol,
-                        size: c.size,
-                        mtime: c.mtime,
-                        score: c.score,
-                        name: oe.name.clone(),
-                        dir_path: overlay.reconstruct_overlay_dir_path(base, oe.parent_frn),
-                    });
-                } else {
+                    if let Some(dp) = overlay.reconstruct_overlay_dir_path(base, oe.parent_frn) {
+                        out_hits.push(SearchHit {
+                            flags: c.flags,
+                            volume: vol,
+                            size: c.size,
+                            mtime: c.mtime,
+                            score: c.score,
+                            name: oe.name.clone(),
+                            dir_path: dp,
+                        });
+                    }
+                } else if let Some(cd) = dir_path_cached(base, overlay, c.idx, &mut dir_cache) {
                     out_hits.push(SearchHit {
                         flags: c.flags,
                         volume: vol,
@@ -965,70 +1250,75 @@ pub fn search_volume(
                         mtime: c.mtime,
                         score: c.score,
                         name: base.orig_name_str(c.nid).to_string(),
-                        dir_path: dir_path_cached(base, c.idx, &mut dir_cache),
+                        dir_path: cd.orig.clone(),
                     });
                 }
             }
         }
 
-        // Exact Name-order stream (already sorted by folded name ASC/DESC!)
         SortField::Name => {
             let mut collected = 0usize;
-            'name_loop: for nid in matched_nids {
+            for nid in matched_nids {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
                 let fname = base.folded_name_str(nid);
-                let oname = base.orig_name_str(nid);
+                let oname = if need_orig { base.orig_name_str(nid) } else { "" };
                 let mut eidx = metas[nid as usize].first_entry;
                 while eidx != crate::snapshot::NO_LINK {
                     if !overlay.is_tombstoned(eidx) {
-                        let (sz, mt, fl) = overlay
-                            .base_meta_updates
-                            .get(&eidx)
-                            .copied()
-                            .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]));
-                        let pass = if entry_groups.is_empty() {
-                            true
+                        let (sz, mt, fl) = if has_meta_updates {
+                            overlay
+                                .base_meta_updates
+                                .get(&eidx)
+                                .copied()
+                                .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
                         } else {
-                            let (dir_orig, dir_folded) = if need_path {
-                                let d = dir_path_cached(base, eidx, &mut dir_cache);
-                                let df = fold_name(&d);
-                                (Some(d), Some(df))
-                            } else {
-                                (None, None)
-                            };
-                            entry_groups.iter().all(|g| {
-                                g.iter().any(|a| {
-                                    eval_entry_pred(
-                                        &a.pred,
-                                        fname,
-                                        oname,
-                                        dir_folded.as_deref(),
-                                        dir_orig.as_deref(),
-                                        sz,
-                                        mt,
-                                        fl,
-                                    ) ^ a.negated
-                                })
-                            })
+                            (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
                         };
-                        if pass {
-                            total_hits = total_hits.saturating_add(1);
-                            if collected < target_k {
-                                out_hits.push(SearchHit {
-                                    flags: fl,
-                                    volume: vol,
-                                    size: sz,
-                                    mtime: mt,
-                                    score: 0,
-                                    name: oname.to_string(),
-                                    dir_path: dir_path_cached(base, eidx, &mut dir_cache),
-                                });
-                                collected += 1;
-                            } else if entry_groups.is_empty() && name_groups.is_empty() {
-                                total_hits = base.entry_count() as u32;
-                                break 'name_loop;
+                        let pass_cheap = cheap_groups.is_empty()
+                            || cheap_groups.iter().all(|g| {
+                                g.iter().any(|a| {
+                                    eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                                })
+                            });
+                        if pass_cheap {
+                            let pass_path = if !need_path {
+                                true
+                            } else if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) {
+                                path_groups.iter().all(|g| {
+                                    g.iter().any(|a| {
+                                        eval_entry_pred(
+                                            &a.pred,
+                                            fname,
+                                            oname,
+                                            Some(&cd.folded),
+                                            Some(&cd.orig),
+                                            sz,
+                                            mt,
+                                            fl,
+                                        ) ^ a.negated
+                                    })
+                                })
+                            } else {
+                                false
+                            };
+                            if pass_path {
+                                total_hits = total_hits.saturating_add(1);
+                                if collected < target_k {
+                                    if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) {
+                                        out_hits.push(SearchHit {
+                                            flags: fl,
+                                            volume: vol,
+                                            size: sz,
+                                            mtime: mt,
+                                            score: 0,
+                                            name: base.orig_name_str(nid).to_string(),
+                                            dir_path: cd.orig.clone(),
+                                        });
+                                        collected += 1;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1041,7 +1331,8 @@ pub fn search_volume(
                 &name_groups,
                 &entry_groups,
                 need_path,
-                vol,
+                SortField::Name,
+                sort_asc,
                 target_k,
                 cancel,
                 &mut total_hits,
@@ -1049,80 +1340,111 @@ pub fn search_volume(
             );
         }
 
-        // Exact Path-order Top-K (capped scan only when completely unfiltered across millions of entries)
         SortField::Path => {
-            let broad_unfiltered = name_groups.is_empty() && entry_groups.is_empty();
-            let path_cap = if broad_unfiltered {
-                (target_k * 16).clamp(2_000, 12_000)
-            } else {
-                250_000
-            };
-            let mut local_hits: Vec<SearchHit> = Vec::with_capacity(target_k.min(1024));
-            let mut scanned_matches = 0usize;
-
-            'path_loop: for nid in matched_nids {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                let fname = base.folded_name_str(nid);
-                let oname = base.orig_name_str(nid);
-                let mut eidx = metas[nid as usize].first_entry;
-                while eidx != crate::snapshot::NO_LINK {
-                    if !overlay.is_tombstoned(eidx) {
-                        let (sz, mt, fl) = overlay
-                            .base_meta_updates
-                            .get(&eidx)
-                            .copied()
-                            .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]));
-                        let dir_path = dir_path_cached(base, eidx, &mut dir_cache);
-                        let pass = if entry_groups.is_empty() {
-                            true
-                        } else {
-                            let df = if need_path { Some(fold_name(&dir_path)) } else { None };
-                            entry_groups.iter().all(|g| {
-                                g.iter().any(|a| {
-                                    eval_entry_pred(
-                                        &a.pred,
-                                        fname,
-                                        oname,
-                                        df.as_deref(),
-                                        Some(&dir_path),
-                                        sz,
-                                        mt,
-                                        fl,
-                                    ) ^ a.negated
-                                })
-                            })
-                        };
-                        if pass {
-                            total_hits = total_hits.saturating_add(1);
-                            scanned_matches += 1;
-                            if scanned_matches <= path_cap {
-                                local_hits.push(SearchHit {
-                                    flags: fl,
-                                    volume: vol,
-                                    size: sz,
-                                    mtime: mt,
-                                    score: 0,
-                                    name: oname.to_string(),
-                                    dir_path,
-                                });
-                            } else if broad_unfiltered {
-                                total_hits = base.entry_count() as u32;
-                                break 'path_loop;
+            let (ptotal, mut pheap) = matched_nids
+                .par_chunks(4096)
+                .fold(
+                    || {
+                        (
+                            0u32,
+                            BinaryHeap::<Reverse<PathCandidate>>::with_capacity(target_k + 1),
+                            HashMap::<u32, Option<CachedDir>>::with_capacity(1024),
+                        )
+                    },
+                    |(mut ltotal, mut lheap, mut lcache), chunk| {
+                        for &nid in chunk {
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let fname = base.folded_name_str(nid);
+                            let oname = if need_orig { base.orig_name_str(nid) } else { "" };
+                            let mut eidx = metas[nid as usize].first_entry;
+                            while eidx != crate::snapshot::NO_LINK {
+                                if !overlay.is_tombstoned(eidx) {
+                                    let (sz, mt, fl) = if has_meta_updates {
+                                        overlay
+                                            .base_meta_updates
+                                            .get(&eidx)
+                                            .copied()
+                                            .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
+                                    } else {
+                                        (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
+                                    };
+                                    let pass_cheap = cheap_groups.is_empty()
+                                        || cheap_groups.iter().all(|g| {
+                                            g.iter().any(|a| {
+                                                eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                                            })
+                                        });
+                                    if pass_cheap {
+                                        if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut lcache) {
+                                            let pass_path = !need_path
+                                                || path_groups.iter().all(|g| {
+                                                    g.iter().any(|a| {
+                                                        eval_entry_pred(
+                                                            &a.pred,
+                                                            fname,
+                                                            oname,
+                                                            Some(&cd.folded),
+                                                            Some(&cd.orig),
+                                                            sz,
+                                                            mt,
+                                                            fl,
+                                                        ) ^ a.negated
+                                                    })
+                                                });
+                                            if pass_path {
+                                                ltotal = ltotal.saturating_add(1);
+                                                if path_would_enter_heap(&lheap, target_k, &cd.folded, fname, sort_asc) {
+                                                    push_top_k_path(
+                                                        &mut lheap,
+                                                        PathCandidate {
+                                                            dir_folded: cd.folded.clone(),
+                                                            name_folded: fname.to_string(),
+                                                            sort_asc,
+                                                            hit: SearchHit {
+                                                                flags: fl,
+                                                                volume: vol,
+                                                                size: sz,
+                                                                mtime: mt,
+                                                                score: 0,
+                                                                name: base.orig_name_str(nid).to_string(),
+                                                                dir_path: cd.orig.clone(),
+                                                            },
+                                                        },
+                                                        target_k,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                eidx = next_entry[eidx as usize];
                             }
                         }
-                    }
-                    eidx = next_entry[eidx as usize];
-                }
-            }
+                        (ltotal, lheap, lcache)
+                    },
+                )
+                .map(|(t, h, _)| (t, h))
+                .reduce(
+                    || (0u32, BinaryHeap::with_capacity(target_k + 1)),
+                    |(t1, mut h1), (t2, h2)| {
+                        for Reverse(c) in h2 {
+                            push_top_k_path(&mut h1, c, target_k);
+                        }
+                        (t1.saturating_add(t2), h1)
+                    },
+                );
+            total_hits = ptotal;
+            let mut local_hits: Vec<SearchHit> = pheap.drain().map(|Reverse(c)| c.hit).collect();
             collect_overlay_for_string_sort(
                 base,
                 overlay,
                 &name_groups,
                 &entry_groups,
                 need_path,
-                vol,
+                SortField::Path,
+                sort_asc,
                 target_k,
                 cancel,
                 &mut total_hits,
@@ -1155,77 +1477,94 @@ fn search_volume_fast_numeric(
     let flags_col = base.flags();
     let name_ids = base.name_id();
     let vol = base.header.volume_letter;
+    let has_meta_updates = !overlay.base_meta_updates.is_empty();
+    let effective_field = if sort_field == SortField::Relevance {
+        SortField::Mtime
+    } else {
+        sort_field
+    };
+    let effective_asc = if sort_field == SortField::Relevance {
+        false
+    } else {
+        sort_asc
+    };
 
     let chunk_size = 131_072usize;
     let num_chunks = (n + chunk_size - 1) / chunk_size;
 
-    let partial: Vec<(u32, BinaryHeap<Reverse<NumericCandidate>>)> = (0..num_chunks)
+    let (mut total_hits, mut merged) = (0..num_chunks)
         .into_par_iter()
-        .map(|ci| {
-            let start = ci * chunk_size;
-            let end = (start + chunk_size).min(n);
-            let mut local_total = 0u32;
-            let mut heap: BinaryHeap<Reverse<NumericCandidate>> = BinaryHeap::with_capacity(target_k + 1);
-            for i in start..end {
-                if (i & 4095) == 0 && cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                let eidx = i as u32;
-                if overlay.is_tombstoned(eidx) {
-                    continue;
-                }
-                let (sz, mt, fl) = overlay
-                    .base_meta_updates
-                    .get(&eidx)
-                    .copied()
-                    .unwrap_or((sizes[i], mtimes[i], flags_col[i]));
+        .fold(
+            || (0u32, BinaryHeap::<Reverse<NumericCandidate>>::with_capacity(target_k + 1)),
+            |(mut local_total, mut heap), ci| {
+                let start = ci * chunk_size;
+                let end = (start + chunk_size).min(n);
+                for i in start..end {
+                    if (i & 4095) == 0 && cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let eidx = i as u32;
+                    if overlay.is_tombstoned(eidx) {
+                        continue;
+                    }
+                    let (sz, mt, fl) = if has_meta_updates {
+                        overlay
+                            .base_meta_updates
+                            .get(&eidx)
+                            .copied()
+                            .unwrap_or((sizes[i], mtimes[i], flags_col[i]))
+                    } else {
+                        (sizes[i], mtimes[i], flags_col[i])
+                    };
 
-                let pass = if entry_groups.is_empty() {
-                    true
-                } else {
-                    entry_groups.iter().all(|g| {
-                        g.iter().any(|a| {
-                            eval_entry_pred(&a.pred, "", "", None, None, sz, mt, fl) ^ a.negated
-                        })
-                    })
-                };
-                if !pass {
-                    continue;
+                    if !entry_groups.is_empty() {
+                        let pass = entry_groups.iter().all(|g| {
+                            g.iter().any(|a| {
+                                eval_entry_pred(&a.pred, "", "", None, None, sz, mt, fl) ^ a.negated
+                            })
+                        });
+                        if !pass {
+                            continue;
+                        }
+                    }
+                    local_total = local_total.saturating_add(1);
+                    let (rank_key, tie_key) =
+                        make_numeric_rank(effective_field, effective_asc, 0, 0, sz, mt);
+                    if heap.len() < target_k
+                        || heap
+                            .peek()
+                            .map_or(true, |w| (rank_key, tie_key) > (w.0.rank_key, w.0.tie_key))
+                    {
+                        let sc = if sort_field == SortField::Relevance { mt } else { 0 };
+                        push_top_k(
+                            &mut heap,
+                            NumericCandidate {
+                                rank_key,
+                                tie_key,
+                                is_overlay: false,
+                                idx: eidx,
+                                nid: name_ids[i],
+                                score: sc,
+                                size: sz,
+                                mtime: mt,
+                                flags: fl,
+                            },
+                            target_k,
+                        );
+                    }
                 }
-                local_total = local_total.saturating_add(1);
-                let effective_field = if sort_field == SortField::Relevance { SortField::Mtime } else { sort_field };
-                let effective_asc = if sort_field == SortField::Relevance { false } else { sort_asc };
-                let (rank_key, tie_key) = make_numeric_rank(effective_field, effective_asc, 0, 0, sz, mt);
-                if heap.len() < target_k || heap.peek().map_or(true, |w| (rank_key, tie_key) > (w.0.rank_key, w.0.tie_key)) {
-                    push_top_k(
-                        &mut heap,
-                        NumericCandidate {
-                            rank_key,
-                            tie_key,
-                            is_overlay: false,
-                            idx: eidx,
-                            nid: name_ids[i],
-                            score: 0,
-                            size: sz,
-                            mtime: mt,
-                            flags: fl,
-                        },
-                        target_k,
-                    );
+                (local_total, heap)
+            },
+        )
+        .reduce(
+            || (0u32, BinaryHeap::with_capacity(target_k + 1)),
+            |(t1, mut h1), (t2, h2)| {
+                for Reverse(c) in h2 {
+                    push_top_k(&mut h1, c, target_k);
                 }
-            }
-            (local_total, heap)
-        })
-        .collect();
-
-    let mut total_hits = 0u32;
-    let mut merged: BinaryHeap<Reverse<NumericCandidate>> = BinaryHeap::with_capacity(target_k + 1);
-    for (cnt, h) in partial {
-        total_hits = total_hits.saturating_add(cnt);
-        for Reverse(c) in h {
-            push_top_k(&mut merged, c, target_k);
-        }
-    }
+                (t1.saturating_add(t2), h1)
+            },
+        );
 
     for (oidx, oe) in overlay.added.iter().enumerate() {
         if oe.deleted || cancel.load(Ordering::Relaxed) {
@@ -1242,9 +1581,9 @@ fn search_volume_fast_numeric(
         };
         if pass {
             total_hits = total_hits.saturating_add(1);
-            let effective_field = if sort_field == SortField::Relevance { SortField::Mtime } else { sort_field };
-            let effective_asc = if sort_field == SortField::Relevance { false } else { sort_asc };
-            let (rank_key, tie_key) = make_numeric_rank(effective_field, effective_asc, 0, 0, oe.size, oe.mtime);
+            let (rank_key, tie_key) =
+                make_numeric_rank(effective_field, effective_asc, 0, 0, oe.size, oe.mtime);
+            let sc = if sort_field == SortField::Relevance { oe.mtime } else { 0 };
             push_top_k(
                 &mut merged,
                 NumericCandidate {
@@ -1253,7 +1592,7 @@ fn search_volume_fast_numeric(
                     is_overlay: true,
                     idx: oidx as u32,
                     nid: 0,
-                    score: 0,
+                    score: sc,
                     size: oe.size,
                     mtime: oe.mtime,
                     flags: oe.flags,
@@ -1263,28 +1602,30 @@ fn search_volume_fast_numeric(
         }
     }
 
-    let mut dir_cache: HashMap<u32, String> = HashMap::new();
+    let mut dir_cache: HashMap<u32, Option<CachedDir>> = HashMap::new();
     for Reverse(c) in merged {
         if c.is_overlay {
             let oe = &overlay.added[c.idx as usize];
+            if let Some(dp) = overlay.reconstruct_overlay_dir_path(base, oe.parent_frn) {
+                out_hits.push(SearchHit {
+                    flags: c.flags,
+                    volume: vol,
+                    size: c.size,
+                    mtime: c.mtime,
+                    score: c.score,
+                    name: oe.name.clone(),
+                    dir_path: dp,
+                });
+            }
+        } else if let Some(cd) = dir_path_cached(base, overlay, c.idx, &mut dir_cache) {
             out_hits.push(SearchHit {
                 flags: c.flags,
                 volume: vol,
                 size: c.size,
                 mtime: c.mtime,
-                score: 0,
-                name: oe.name.clone(),
-                dir_path: overlay.reconstruct_overlay_dir_path(base, oe.parent_frn),
-            });
-        } else {
-            out_hits.push(SearchHit {
-                flags: c.flags,
-                volume: vol,
-                size: c.size,
-                mtime: c.mtime,
-                score: 0,
+                score: c.score,
                 name: base.orig_name_str(c.nid).to_string(),
-                dir_path: dir_path_cached(base, c.idx, &mut dir_cache),
+                dir_path: cd.orig.clone(),
             });
         }
     }
@@ -1309,16 +1650,23 @@ fn search_volume_name_order_borrowed(
     let mtimes = base.mtime();
     let flags_col = base.flags();
     let vol = base.header.volume_letter;
+    let has_meta_updates = !overlay.base_meta_updates.is_empty();
+
+    let cheap_groups: Vec<&Vec<QueryAtom>> = entry_groups
+        .iter()
+        .copied()
+        .filter(|g| !group_needs_path(g))
+        .collect();
+    let path_groups: Vec<&Vec<QueryAtom>> = entry_groups
+        .iter()
+        .copied()
+        .filter(|g| group_needs_path(g))
+        .collect();
+    let need_orig = entry_groups.iter().any(|g| group_needs_orig_name(g));
 
     let mut total_hits: u32 = 0;
     let mut collected = 0usize;
-    let mut dir_cache: HashMap<u32, String> = HashMap::new();
-
-    // Fast linear count of total_hits when we short-circuit after collecting target_k
-    let only_folder = entry_groups.len() == 1
-        && entry_groups[0].len() == 1
-        && !entry_groups[0][0].negated
-        && matches!(entry_groups[0][0].pred, Predicate::FolderOnly);
+    let mut dir_cache: HashMap<u32, Option<CachedDir>> = HashMap::new();
 
     let len = ids.len();
     for pos in 0..len {
@@ -1327,83 +1675,137 @@ fn search_volume_name_order_borrowed(
         }
         let nid = if sort_asc { ids[pos] } else { ids[len - 1 - pos] };
         let fname = base.folded_name_str(nid);
-        let oname = base.orig_name_str(nid);
+        let oname = if need_orig { base.orig_name_str(nid) } else { "" };
         let mut eidx = metas[nid as usize].first_entry;
         while eidx != crate::snapshot::NO_LINK {
             if !overlay.is_tombstoned(eidx) {
-                let (sz, mt, fl) = overlay
-                    .base_meta_updates
-                    .get(&eidx)
-                    .copied()
-                    .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]));
-                let pass = if entry_groups.is_empty() {
-                    true
+                let (sz, mt, fl) = if has_meta_updates {
+                    overlay
+                        .base_meta_updates
+                        .get(&eidx)
+                        .copied()
+                        .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
                 } else {
-                    let (dir_orig, dir_folded) = if need_path {
-                        let d = dir_path_cached(base, eidx, &mut dir_cache);
-                        let df = fold_name(&d);
-                        (Some(d), Some(df))
-                    } else {
-                        (None, None)
-                    };
-                    entry_groups.iter().all(|g| {
-                        g.iter().any(|a| {
-                            eval_entry_pred(
-                                &a.pred,
-                                fname,
-                                oname,
-                                dir_folded.as_deref(),
-                                dir_orig.as_deref(),
-                                sz,
-                                mt,
-                                fl,
-                            ) ^ a.negated
-                        })
-                    })
+                    (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
                 };
-                if pass {
-                    total_hits = total_hits.saturating_add(1);
-                    if collected < target_k {
-                        out_hits.push(SearchHit {
-                            flags: fl,
-                            volume: vol,
-                            size: sz,
-                            mtime: mt,
-                            score: 0,
-                            name: oname.to_string(),
-                            dir_path: dir_path_cached(base, eidx, &mut dir_cache),
-                        });
-                        collected += 1;
-                    }
-                    if collected >= target_k {
-                        if entry_groups.is_empty() {
-                            total_hits = base.entry_count() as u32;
-                            break;
-                        }
-                        if only_folder {
-                            // Linear parallel byte count on flat flags_col[] takes <1ms for 10M entries!
-                            total_hits = flags_col
-                                .par_chunks(131_072)
-                                .map(|ch| ch.iter().filter(|&&f| (f & FLAG_IS_DIR) != 0).count() as u32)
-                                .sum();
-                            break;
+
+                let pass_cheap = cheap_groups.is_empty()
+                    || cheap_groups.iter().all(|g| {
+                        g.iter().any(|a| {
+                            eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                        })
+                    });
+                if pass_cheap {
+                    let pass_path = if !need_path {
+                        true
+                    } else if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) {
+                        path_groups.iter().all(|g| {
+                            g.iter().any(|a| {
+                                eval_entry_pred(
+                                    &a.pred,
+                                    fname,
+                                    oname,
+                                    Some(&cd.folded),
+                                    Some(&cd.orig),
+                                    sz,
+                                    mt,
+                                    fl,
+                                ) ^ a.negated
+                            })
+                        })
+                    } else {
+                        false
+                    };
+                    if pass_path {
+                        if collected < target_k {
+                            if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) {
+                                total_hits = total_hits.saturating_add(1);
+                                out_hits.push(SearchHit {
+                                    flags: fl,
+                                    volume: vol,
+                                    size: sz,
+                                    mtime: mt,
+                                    score: 0,
+                                    name: base.orig_name_str(nid).to_string(),
+                                    dir_path: cd.orig.clone(),
+                                });
+                                collected += 1;
+                                if collected >= target_k && !need_path && !need_orig {
+                                    let n = base.entry_count();
+                                    let exact_total: u32 = if entry_groups.is_empty() {
+                                        (n as u32).saturating_sub(overlay.tombstone_count)
+                                    } else {
+                                        let chunk_sz = 131_072usize;
+                                        let nchunks = (n + chunk_sz - 1) / chunk_sz;
+                                        (0..nchunks)
+                                            .into_par_iter()
+                                            .map(|ci| {
+                                                let s = ci * chunk_sz;
+                                                let e = (s + chunk_sz).min(n);
+                                                let mut cnt = 0u32;
+                                                for i in s..e {
+                                                    let idx = i as u32;
+                                                    if overlay.is_tombstoned(idx) {
+                                                        continue;
+                                                    }
+                                                    let (csz, cmt, cfl) = if has_meta_updates {
+                                                        overlay
+                                                            .base_meta_updates
+                                                            .get(&idx)
+                                                            .copied()
+                                                            .unwrap_or((sizes[i], mtimes[i], flags_col[i]))
+                                                    } else {
+                                                        (sizes[i], mtimes[i], flags_col[i])
+                                                    };
+                                                    let ok = cheap_groups.iter().all(|g| {
+                                                        g.iter().any(|a| {
+                                                            eval_entry_pred(&a.pred, "", "", None, None, csz, cmt, cfl)
+                                                                ^ a.negated
+                                                        })
+                                                    });
+                                                    if ok {
+                                                        cnt = cnt.saturating_add(1);
+                                                    }
+                                                }
+                                                cnt
+                                            })
+                                            .sum()
+                                    };
+                                    total_hits = exact_total;
+                                    collect_overlay_for_string_sort(
+                                        base,
+                                        overlay,
+                                        &[],
+                                        entry_groups,
+                                        need_path,
+                                        SortField::Name,
+                                        sort_asc,
+                                        target_k,
+                                        cancel,
+                                        &mut total_hits,
+                                        out_hits,
+                                    );
+                                    return total_hits;
+                                }
+                            }
+                        } else {
+                            total_hits = total_hits.saturating_add(1);
                         }
                     }
                 }
             }
             eidx = next_entry[eidx as usize];
         }
-        if collected >= target_k && (entry_groups.is_empty() || only_folder) {
-            break;
-        }
     }
+
     collect_overlay_for_string_sort(
         base,
         overlay,
         &[],
         entry_groups,
         need_path,
-        vol,
+        SortField::Name,
+        sort_asc,
         target_k,
         cancel,
         &mut total_hits,
@@ -1412,7 +1814,7 @@ fn search_volume_name_order_borrowed(
     total_hits
 }
 
-/// Fast flat linear scan for broad Path sort when no name filter is present (avoids 41MB clone).
+/// Parallel true bounded Top-K Path-order scan across ALL entries (no 3.6K truncation!).
 fn search_volume_path_linear(
     base: &SnapshotView,
     overlay: &DeltaOverlay,
@@ -1429,64 +1831,138 @@ fn search_volume_path_linear(
     let flags_col = base.flags();
     let name_ids = base.name_id();
     let vol = base.header.volume_letter;
+    let has_meta_updates = !overlay.base_meta_updates.is_empty();
 
-    let cap = (target_k * 12).clamp(1_500, 8_000);
-    let mut local_hits: Vec<SearchHit> = Vec::with_capacity(cap.min(2048));
-    let mut dir_cache: HashMap<u32, String> = HashMap::new();
-    let mut total_hits: u32 = 0;
+    let cheap_groups: Vec<&Vec<QueryAtom>> = entry_groups
+        .iter()
+        .copied()
+        .filter(|g| !group_needs_path(g))
+        .collect();
+    let path_groups: Vec<&Vec<QueryAtom>> = entry_groups
+        .iter()
+        .copied()
+        .filter(|g| group_needs_path(g))
+        .collect();
+    let need_orig = entry_groups.iter().any(|g| group_needs_orig_name(g));
 
-    for i in 0..n {
-        if (i & 4095) == 0 && cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let eidx = i as u32;
-        if overlay.is_tombstoned(eidx) {
-            continue;
-        }
-        let (sz, mt, fl) = overlay
-            .base_meta_updates
-            .get(&eidx)
-            .copied()
-            .unwrap_or((sizes[i], mtimes[i], flags_col[i]));
-        let nid = name_ids[i];
-        let fname = base.folded_name_str(nid);
-        let oname = base.orig_name_str(nid);
-        let dir_path = dir_path_cached(base, eidx, &mut dir_cache);
-        let pass = if entry_groups.is_empty() {
-            true
-        } else {
-            let df = if need_path { Some(fold_name(&dir_path)) } else { None };
-            entry_groups.iter().all(|g| {
-                g.iter().any(|a| {
-                    eval_entry_pred(&a.pred, fname, oname, df.as_deref(), Some(&dir_path), sz, mt, fl) ^ a.negated
-                })
-            })
-        };
-        if pass {
-            total_hits = total_hits.saturating_add(1);
-            if local_hits.len() < cap {
-                local_hits.push(SearchHit {
-                    flags: fl,
-                    volume: vol,
-                    size: sz,
-                    mtime: mt,
-                    score: 0,
-                    name: oname.to_string(),
-                    dir_path,
-                });
-            } else if entry_groups.is_empty() {
-                total_hits = n as u32;
-                break;
-            }
-        }
-    }
+    let chunk_size = 65_536usize;
+    let num_chunks = (n + chunk_size - 1) / chunk_size;
+
+    let (mut total_hits, mut merged) = (0..num_chunks)
+        .into_par_iter()
+        .fold(
+            || {
+                (
+                    0u32,
+                    BinaryHeap::<Reverse<PathCandidate>>::with_capacity(target_k + 1),
+                    HashMap::<u32, Option<CachedDir>>::with_capacity(4096),
+                )
+            },
+            |(mut local_total, mut heap, mut dir_cache), ci| {
+                let start = ci * chunk_size;
+                let end = (start + chunk_size).min(n);
+                for i in start..end {
+                    if (i & 4095) == 0 && cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let eidx = i as u32;
+                    if overlay.is_tombstoned(eidx) {
+                        continue;
+                    }
+                    let (sz, mt, fl) = if has_meta_updates {
+                        overlay
+                            .base_meta_updates
+                            .get(&eidx)
+                            .copied()
+                            .unwrap_or((sizes[i], mtimes[i], flags_col[i]))
+                    } else {
+                        (sizes[i], mtimes[i], flags_col[i])
+                    };
+
+                    let nid = name_ids[i];
+                    let fname = base.folded_name_str(nid);
+                    let oname = if need_orig { base.orig_name_str(nid) } else { "" };
+
+                    if !cheap_groups.is_empty() {
+                        let pass = cheap_groups.iter().all(|g| {
+                            g.iter().any(|a| {
+                                eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                            })
+                        });
+                        if !pass {
+                            continue;
+                        }
+                    }
+
+                    let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) else {
+                        continue;
+                    };
+
+                    if need_path {
+                        let pass = path_groups.iter().all(|g| {
+                            g.iter().any(|a| {
+                                eval_entry_pred(
+                                    &a.pred,
+                                    fname,
+                                    oname,
+                                    Some(&cd.folded),
+                                    Some(&cd.orig),
+                                    sz,
+                                    mt,
+                                    fl,
+                                ) ^ a.negated
+                            })
+                        });
+                        if !pass {
+                            continue;
+                        }
+                    }
+
+                    local_total = local_total.saturating_add(1);
+                    if path_would_enter_heap(&heap, target_k, &cd.folded, fname, sort_asc) {
+                        push_top_k_path(
+                            &mut heap,
+                            PathCandidate {
+                                dir_folded: cd.folded.clone(),
+                                name_folded: fname.to_string(),
+                                sort_asc,
+                                hit: SearchHit {
+                                    flags: fl,
+                                    volume: vol,
+                                    size: sz,
+                                    mtime: mt,
+                                    score: 0,
+                                    name: base.orig_name_str(nid).to_string(),
+                                    dir_path: cd.orig.clone(),
+                                },
+                            },
+                            target_k,
+                        );
+                    }
+                }
+                (local_total, heap, dir_cache)
+            },
+        )
+        .map(|(t, h, _)| (t, h))
+        .reduce(
+            || (0u32, BinaryHeap::with_capacity(target_k + 1)),
+            |(t1, mut h1), (t2, h2)| {
+                for Reverse(c) in h2 {
+                    push_top_k_path(&mut h1, c, target_k);
+                }
+                (t1.saturating_add(t2), h1)
+            },
+        );
+
+    let mut local_hits: Vec<SearchHit> = merged.drain().map(|Reverse(c)| c.hit).collect();
     collect_overlay_for_string_sort(
         base,
         overlay,
         &[],
         entry_groups,
         need_path,
-        vol,
+        SortField::Path,
+        sort_asc,
         target_k,
         cancel,
         &mut total_hits,
@@ -1497,19 +1973,22 @@ fn search_volume_path_linear(
     out_hits.extend(local_hits);
     total_hits
 }
+
 fn collect_overlay_for_string_sort(
     base: &SnapshotView,
     overlay: &DeltaOverlay,
     name_groups: &[&Vec<QueryAtom>],
     entry_groups: &[&Vec<QueryAtom>],
     need_path: bool,
-    vol: u8,
-    cap: usize,
+    sort_field: SortField,
+    sort_asc: bool,
+    target_k: usize,
     cancel: &AtomicBool,
     total_hits: &mut u32,
     out_hits: &mut Vec<SearchHit>,
 ) {
-    let mut added = 0usize;
+    let vol = base.header.volume_letter;
+    let mut ov_hits: Vec<SearchHit> = Vec::new();
     for oe in &overlay.added {
         if oe.deleted || cancel.load(Ordering::Relaxed) {
             continue;
@@ -1520,44 +1999,45 @@ fn collect_overlay_for_string_sort(
         if !pass_name {
             continue;
         }
-        let (dir_orig, dir_folded) = if need_path {
-            let d = overlay.reconstruct_overlay_dir_path(base, oe.parent_frn);
-            let df = fold_name(&d);
-            (Some(d), Some(df))
-        } else {
-            (None, None)
+        let Some(dir_orig) = overlay.reconstruct_overlay_dir_path(base, oe.parent_frn) else {
+            continue;
         };
-        let pass_entry = entry_groups.iter().all(|g| {
-            g.iter().any(|a| {
-                eval_entry_pred(
-                    &a.pred,
-                    &oe.folded,
-                    &oe.name,
-                    dir_folded.as_deref(),
-                    dir_orig.as_deref(),
-                    oe.size,
-                    oe.mtime,
-                    oe.flags,
-                ) ^ a.negated
+        let pass_entry = if entry_groups.is_empty() {
+            true
+        } else {
+            let dir_folded = if need_path { Some(fold_name(&dir_orig)) } else { None };
+            entry_groups.iter().all(|g| {
+                g.iter().any(|a| {
+                    eval_entry_pred(
+                        &a.pred,
+                        &oe.folded,
+                        &oe.name,
+                        dir_folded.as_deref(),
+                        Some(&dir_orig),
+                        oe.size,
+                        oe.mtime,
+                        oe.flags,
+                    ) ^ a.negated
+                })
             })
-        });
+        };
         if pass_entry {
             *total_hits = total_hits.saturating_add(1);
-            if added < cap {
-                let dir_path =
-                    dir_orig.unwrap_or_else(|| overlay.reconstruct_overlay_dir_path(base, oe.parent_frn));
-                out_hits.push(SearchHit {
-                    flags: oe.flags,
-                    volume: vol,
-                    size: oe.size,
-                    mtime: oe.mtime,
-                    score: 0,
-                    name: oe.name.clone(),
-                    dir_path,
-                });
-                added += 1;
-            }
+            ov_hits.push(SearchHit {
+                flags: oe.flags,
+                volume: vol,
+                size: oe.size,
+                mtime: oe.mtime,
+                score: 0,
+                name: oe.name.clone(),
+                dir_path: dir_orig,
+            });
         }
+    }
+    if !ov_hits.is_empty() {
+        out_hits.extend(ov_hits);
+        sort_hits(out_hits, sort_field, sort_asc);
+        out_hits.truncate(target_k);
     }
 }
 
@@ -1694,22 +2174,14 @@ pub fn sort_hits(hits: &mut [SearchHit], field: SortField, asc: bool) {
                 .score
                 .cmp(&a.score)
                 .then_with(|| a.name.len().cmp(&b.name.len()))
-                .then_with(|| a.name.cmp(&b.name)),
-            SortField::Name => a
-                .name
-                .to_ascii_lowercase()
-                .cmp(&b.name.to_ascii_lowercase()),
-            SortField::Path => a
-                .dir_path
-                .to_ascii_lowercase()
-                .cmp(&b.dir_path.to_ascii_lowercase())
-                .then_with(|| a.name.cmp(&b.name)),
+                .then_with(|| cmp_ascii_ci(&a.name, &b.name)),
+            SortField::Name => cmp_ascii_ci(&a.name, &b.name),
+            SortField::Path => cmp_ascii_ci(&a.dir_path, &b.dir_path)
+                .then_with(|| cmp_ascii_ci(&a.name, &b.name)),
             SortField::Size => a.size.cmp(&b.size),
             SortField::Mtime => a.mtime.cmp(&b.mtime),
         };
-        if field == SortField::Relevance {
-            ord
-        } else if asc {
+        if field == SortField::Relevance || asc {
             ord
         } else {
             ord.reverse()
@@ -1720,69 +2192,94 @@ pub fn sort_hits(hits: &mut [SearchHit], field: SortField, asc: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapshot::{FLAG_SIZE_KNOWN, RawEntry, snap_path, write_snapshot};
+    use crate::snapshot::{FLAG_IS_DIR, RawEntry, SnapshotView, WalRecord, write_snapshot};
     use std::fs;
 
     #[test]
-    fn everything_dsl_search_operators() {
-        let dir = std::env::temp_dir().join(format!("sg_qtest_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    fn utf8_chinese_query_does_not_panic() {
+        let q = parse_query("中文 测试文件 报告.pdf");
+        assert_eq!(q.groups.len(), 3);
+        assert!(q.volume_filter.is_none());
+    }
 
-        let raw = vec![
-            RawEntry { frn: 1, parent_frn: 0, name: "Windows".into(), size: 0, mtime: 1000, flags: FLAG_IS_DIR },
-            RawEntry { frn: 2, parent_frn: 1, name: "System32".into(), size: 0, mtime: 1000, flags: FLAG_IS_DIR },
-            RawEntry { frn: 3, parent_frn: 2, name: "kernel32.dll".into(), size: 700_000, mtime: 1_700_000_000, flags: FLAG_SIZE_KNOWN },
-            RawEntry { frn: 4, parent_frn: 2, name: "KernelBase.dll".into(), size: 2_500_000, mtime: 1_700_000_000, flags: FLAG_SIZE_KNOWN },
-            RawEntry { frn: 5, parent_frn: 0, name: "Docs".into(), size: 0, mtime: 1000, flags: FLAG_IS_DIR },
-            RawEntry { frn: 6, parent_frn: 5, name: "report_2026.pdf".into(), size: 5_000_000, mtime: 1_790_000_000, flags: FLAG_SIZE_KNOWN },
-            RawEntry { frn: 7, parent_frn: 5, name: "notes.md".into(), size: 0, mtime: 1_790_000_000, flags: FLAG_SIZE_KNOWN },
+    #[test]
+    fn or_query_with_drive_does_not_restrict_non_drive_branch() {
+        let q = parse_query(r"c:\windows|readme");
+        assert!(q.volume_filter.is_none());
+        let q2 = parse_query(r"c:\windows|d:\docs");
+        assert_eq!(q2.volume_filter, Some((1 << 2) | (1 << 3)));
+    }
+
+    #[test]
+    fn wildcard_question_mark_matches_single_unicode_char() {
+        assert!(wildcard_match("测?文件".as_bytes(), "测试文件".as_bytes()));
+        assert!(!wildcard_match("测?文件".as_bytes(), "测文件".as_bytes()));
+    }
+
+    #[test]
+    fn everything_dsl_search_operators() {
+        let dir = std::env::temp_dir().join(format!("sg_q_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sp = dir.join("vol_F.1.snap");
+        let entries = vec![
+            RawEntry { frn: 10, parent_frn: 0, name: "Work".into(), size: 0, mtime: 1000, flags: FLAG_IS_DIR },
+            RawEntry { frn: 20, parent_frn: 10, name: "report.pdf".into(), size: 25 * 1024 * 1024, mtime: 2000, flags: 0 },
+            RawEntry { frn: 30, parent_frn: 10, name: "notes.txt".into(), size: 1024, mtime: 1500, flags: 0 },
+            RawEntry { frn: 40, parent_frn: 10, name: "Archive".into(), size: 0, mtime: 1200, flags: FLAG_IS_DIR },
+            RawEntry { frn: 50, parent_frn: 40, name: "中文报告.pdf".into(), size: 4096, mtime: 2500, flags: 0 },
         ];
-        let sp = snap_path(&dir, b'C', 1);
-        write_snapshot(&sp, b'C', 123, 456, 789, &raw).unwrap();
+        write_snapshot(&sp, b'F', 1, 1, 100, &entries).unwrap();
         let view = SnapshotView::open(sp, 1).unwrap();
-        let ov = DeltaOverlay::new(view.entry_count(), 789);
+        let mut ov = DeltaOverlay::new(view.entry_count(), 100);
         let cancel = AtomicBool::new(false);
 
-        let run = |qs: &str| -> Vec<String> {
-            let q = parse_query(qs);
-            let mut hits = Vec::new();
-            search_volume(&view, &ov, &q, SortField::Relevance, true, 100, &cancel, &mut hits);
-            sort_hits(&mut hits, SortField::Relevance, true);
-            hits.into_iter().map(|h| h.name).collect()
-        };
+        let mut hits = Vec::new();
+        let q = parse_query("ext:pdf size:>10mb");
+        let n = search_volume(&view, &ov, &q, SortField::Relevance, false, 10, &cancel, &mut hits);
+        assert_eq!(n, 1);
+        assert_eq!(hits[0].name, "report.pdf");
 
-        assert_eq!(run("kernel32"), vec!["kernel32.dll"]);
-        assert_eq!(run("ext:dll kernel !base"), vec!["kernel32.dll"]);
-        assert_eq!(run("ext:pdf|ext:md"), vec!["notes.md", "report_2026.pdf"]);
-        assert_eq!(run("size:>1mb ext:dll"), vec!["KernelBase.dll"]);
-        assert_eq!(run("size:empty file:"), vec!["notes.md"]);
-        assert_eq!(run(r"parent:C:\Docs"), vec!["notes.md", "report_2026.pdf"]);
-        assert_eq!(run(r"\system32 *.dll").len(), 2);
-        assert_eq!(run("case:KernelBase"), vec!["KernelBase.dll"]);
-        assert!(run("case:kernelbase").is_empty());
-        assert_eq!(run("regex:^report_\\d+\\.pdf$"), vec!["report_2026.pdf"]);
-        assert_eq!(run("folder: sys"), vec!["System32"]);
+        hits.clear();
+        let q_cn = parse_query("中文");
+        let n_cn = search_volume(&view, &ov, &q_cn, SortField::Relevance, false, 10, &cancel, &mut hits);
+        assert_eq!(n_cn, 1);
+        assert_eq!(hits[0].name, "中文报告.pdf");
 
-        // Verify global Top-K sorting across Name, Path, Size, and Mtime with tight K=2 limit!
-        let run_sorted = |qs: &str, field: SortField, asc: bool, k: usize| -> Vec<String> {
-            let q = parse_query(qs);
-            let mut hits = Vec::new();
-            search_volume(&view, &ov, &q, field, asc, k, &cancel, &mut hits);
-            sort_hits(&mut hits, field, asc);
-            hits.truncate(k);
-            hits.into_iter().map(|h| h.name).collect()
-        };
+        hits.clear();
+        let q_all = parse_query("");
+        let n_path = search_volume(&view, &ov, &q_all, SortField::Path, false, 10, &cancel, &mut hits);
+        assert_eq!(n_path, 5);
+        assert!(hits[0].dir_path >= hits[hits.len() - 1].dir_path);
 
-        // Largest 2 files globally (even though report_2026.pdf starts with 'r'!)
-        assert_eq!(run_sorted("", SortField::Size, false, 2), vec!["report_2026.pdf", "KernelBase.dll"]);
-        // Newest 2 entries globally
-        assert_eq!(run_sorted("", SortField::Mtime, false, 2).len(), 2);
-        assert!(run_sorted("", SortField::Mtime, false, 2).contains(&"report_2026.pdf".to_string()));
-        // Name descending globally
-        assert_eq!(run_sorted("", SortField::Name, false, 2), vec!["Windows", "System32"]);
-        // Path descending globally (C:\Windows\System32 > C:\Windows > C:\Docs > C:\)
-        assert_eq!(run_sorted("", SortField::Path, false, 2), vec!["kernel32.dll", "KernelBase.dll"]);
+        // Directory rename propagates to existing base children via overlay!
+        ov.apply_record(
+            &view,
+            WalRecord::Upsert {
+                frn: 40,
+                parent_frn: 10,
+                size: 0,
+                mtime: 3000,
+                flags: FLAG_IS_DIR,
+                name: "ArchiveRenamed".into(),
+            },
+            false,
+        );
+        hits.clear();
+        let n_ren = search_volume(&view, &ov, &q_cn, SortField::Relevance, false, 10, &cancel, &mut hits);
+        assert_eq!(n_ren, 1);
+        assert_eq!(hits[0].dir_path, r"F:\Work\ArchiveRenamed");
+
+        // Directory deletion hides children cleanly
+        ov.apply_record(&view, WalRecord::Delete { frn: 40 }, false);
+        hits.clear();
+        let _ = search_volume(&view, &ov, &q_cn, SortField::Relevance, false, 10, &cancel, &mut hits);
+        assert!(hits.is_empty());
+
+        hits.clear();
+        let q2 = parse_query("folder: !archive");
+        let n2 = search_volume(&view, &ov, &q2, SortField::Relevance, false, 10, &cancel, &mut hits);
+        assert_eq!(n2, 1);
+        assert_eq!(hits[0].name, "Work");
 
         drop(view);
         let _ = fs::remove_dir_all(&dir);

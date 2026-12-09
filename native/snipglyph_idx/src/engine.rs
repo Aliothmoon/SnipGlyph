@@ -1,16 +1,17 @@
 //! Multi-volume index lifecycle coordinator:
-//! - Warm boot: generational mmap + PrefetchVirtualMemory + WAL replay -> query-ready in <50-120ms
+//! - Warm boot: generational mmap + selective hot-section PrefetchVirtualMemory + WAL replay
 //! - Async USN catch-up (Stale-While-Revalidating) + live blocking tailing
-//! - Periodic WAL flush + background compaction + SERVICE_CONTROL_PRESHUTDOWN fast tail flush.
+//! - Out-of-lock periodic WAL flush + background compaction + idempotent PRESHUTDOWN flush.
 
 use crate::mft::{self, NtfsVolumeInfo};
 use crate::protocol::{SearchHit, SearchReq, SearchResp, SortField, StatusResp, SyncState, VolumeStatus};
 use crate::query::{parse_query, search_volume, sort_hits};
 use crate::snapshot::{
     DeltaOverlay, SnapshotView, WalRecord, read_current_generation, snap_path, wal_path,
-    write_current_generation, write_snapshot,
+    write_current_generation, write_snapshot, write_wal_records,
 };
 use crate::usn::{self, UsnAction, UsnError};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -18,11 +19,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
-use rayon::prelude::*;
 use std::time::{Duration, Instant};
 
 const COMPACT_DELTA_THRESHOLD: usize = 50_000;
+const COMPACT_WAL_BYTES_THRESHOLD: u64 = 32 * 1024 * 1024; // 32 MiB
 const WAL_FLUSH_INTERVAL: Duration = Duration::from_secs(300);
+
+fn sync_state_rank(st: SyncState) -> u8 {
+    match st {
+        SyncState::Building => 0,
+        SyncState::Degraded => 1,
+        SyncState::CatchingUp => 2,
+        SyncState::InSync => 3,
+    }
+}
 
 struct LiveVolume {
     letter: u8,
@@ -31,22 +41,27 @@ struct LiveVolume {
     overlay: RwLock<DeltaOverlay>,
     sync_state: Mutex<SyncState>,
     last_wal_flush: Mutex<Instant>,
+    rescan_requested: AtomicBool,
 }
 
 pub struct IndexEngine {
     data_dir: PathBuf,
     volumes: RwLock<HashMap<u8, Arc<LiveVolume>>>,
     shutdown: Arc<AtomicBool>,
+    flushed: AtomicBool,
     boot_ready_ms: AtomicU32,
 }
 
 impl IndexEngine {
     pub fn new(data_dir: PathBuf) -> Arc<Self> {
         let _ = fs::create_dir_all(&data_dir);
+        #[cfg(windows)]
+        harden_data_dir_acl(&data_dir);
         Arc::new(Self {
             data_dir,
             volumes: RwLock::new(HashMap::new()),
             shutdown: Arc::new(AtomicBool::new(false)),
+            flushed: AtomicBool::new(false),
             boot_ready_ms: AtomicU32::new(0),
         })
     }
@@ -54,6 +69,9 @@ impl IndexEngine {
     pub fn start(self: &Arc<Self>) {
         let t0 = Instant::now();
         let drives = mft::enumerate_fixed_ntfs_drives();
+
+        // Sweep any stale snapshot/WAL files from interrupted prior runs before loading.
+        self.sweep_stale_generations(&drives);
 
         // Phase 1 (Synchronous fast path): warm-load every existing generational mmap snapshot
         // so queries become available immediately (~25-60 ms total on NVMe).
@@ -80,30 +98,60 @@ impl IndexEngine {
             thread::spawn(move || eng.run_volume_usn_loop(lv));
         }
 
-        // Phase 3: Spawn background cold MFT builds for volumes without a valid snapshot.
-        for (letter, info) in need_cold {
+        // Phase 3: Serialize cold MFT builds across volumes in one worker thread to avoid
+        // simultaneous multi-GB peak RAM spikes when rebuilding multiple drives.
+        if !need_cold.is_empty() {
             let eng = self.clone();
             thread::spawn(move || {
-                if let Ok(lv) = eng.cold_build_volume(letter, info, 1) {
-                    eng.volumes.write().unwrap().insert(letter, lv.clone());
-                    eng.run_volume_usn_loop(lv);
+                for (letter, info) in need_cold {
+                    if eng.shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let next_gen = read_current_generation(&eng.data_dir, letter)
+                        .unwrap_or(0)
+                        .saturating_add(1);
+                    if let Ok(lv) = eng.cold_build_volume(letter, info, next_gen) {
+                        eng.volumes.write().unwrap().insert(letter, lv.clone());
+                        let eng_tail = eng.clone();
+                        thread::spawn(move || eng_tail.run_volume_usn_loop(lv));
+                    }
                 }
             });
         }
+    }
 
-        // Trim process working set gently after initial load stabilizes.
-        #[cfg(windows)]
-        {
-            let shutdown = self.shutdown.clone();
-            thread::spawn(move || {
-                for _ in 0..30 {
-                    if shutdown.load(Ordering::Relaxed) {
-                        return;
+    fn sweep_stale_generations(&self, drives: &[u8]) {
+        let mut active: HashMap<u8, u64> = HashMap::new();
+        for &letter in drives {
+            if let Some(generation) = read_current_generation(&self.data_dir, letter) {
+                active.insert(letter.to_ascii_uppercase(), generation);
+            }
+        }
+        let Ok(entries) = fs::read_dir(&self.data_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(name) = fname.to_str() else {
+                continue;
+            };
+            if let Some(rest) = name.strip_prefix("vol_") {
+                let bytes = rest.as_bytes();
+                if bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b'.' {
+                    let letter = bytes[0].to_ascii_uppercase();
+                    let tail = &rest[2..];
+                    let gen_str = tail
+                        .strip_suffix(".snap")
+                        .or_else(|| tail.strip_suffix(".wal"));
+                    if let Some(gs) = gen_str {
+                        if let Ok(generation) = gs.parse::<u64>() {
+                            if active.get(&letter).copied() != Some(generation) {
+                                let _ = fs::remove_file(entry.path());
+                            }
+                        }
                     }
-                    thread::sleep(Duration::from_secs(1));
                 }
-                trim_working_set();
-            });
+            }
         }
     }
 
@@ -125,6 +173,7 @@ impl IndexEngine {
             overlay: RwLock::new(ov),
             sync_state: Mutex::new(SyncState::CatchingUp),
             last_wal_flush: Mutex::new(Instant::now()),
+            rescan_requested: AtomicBool::new(false),
         }))
     }
 
@@ -156,12 +205,25 @@ impl IndexEngine {
             overlay: RwLock::new(ov),
             sync_state: Mutex::new(SyncState::CatchingUp),
             last_wal_flush: Mutex::new(Instant::now()),
+            rescan_requested: AtomicBool::new(false),
         }))
     }
 
     fn run_volume_usn_loop(self: Arc<Self>, mut lv: Arc<LiveVolume>) {
         let letter = lv.letter;
         while !self.shutdown.load(Ordering::Relaxed) {
+            if lv.rescan_requested.swap(false, Ordering::AcqRel) {
+                *lv.sync_state.lock().unwrap() = SyncState::Building;
+                let next_gen = lv.snap.generation + 1;
+                if let Ok(new_lv) = self.cold_build_volume(letter, lv.info, next_gen) {
+                    lv.snap.mark_delete_on_drop();
+                    self.volumes.write().unwrap().insert(letter, new_lv.clone());
+                    lv = new_lv;
+                } else {
+                    *lv.sync_state.lock().unwrap() = SyncState::Degraded;
+                }
+            }
+
             let journal = match usn::ensure_and_query_journal(letter) {
                 Ok(j) => j,
                 Err(_) => {
@@ -179,10 +241,9 @@ impl IndexEngine {
                 *lv.sync_state.lock().unwrap() = SyncState::Building;
                 let next_gen = lv.snap.generation + 1;
                 if let Ok(new_lv) = self.cold_build_volume(letter, lv.info, next_gen) {
-                    let old_gen = lv.snap.generation;
+                    lv.snap.mark_delete_on_drop();
                     self.volumes.write().unwrap().insert(letter, new_lv.clone());
                     lv = new_lv;
-                    self.cleanup_old_generation(letter, old_gen);
                 } else {
                     *lv.sync_state.lock().unwrap() = SyncState::Degraded;
                     thread::sleep(Duration::from_secs(10));
@@ -190,6 +251,7 @@ impl IndexEngine {
                 }
             }
 
+            // OwnedVolHandle automatically closes on scope exit (eliminates double CloseHandle).
             let Ok(vol_handle) = usn::open_volume_read_handle(letter) else {
                 *lv.sync_state.lock().unwrap() = SyncState::Degraded;
                 thread::sleep(Duration::from_secs(5));
@@ -200,9 +262,12 @@ impl IndexEngine {
             let mut caught_up = false;
 
             while !self.shutdown.load(Ordering::Relaxed) {
-                // Non-blocking drain during CatchingUp; once InSync, kernel blocks for 1s max.
+                if lv.rescan_requested.load(Ordering::Acquire) {
+                    break;
+                }
                 let wait_bytes = if caught_up { 1 } else { 0 };
-                match usn::read_usn_batch(vol_handle, journal.journal_id, start_usn, wait_bytes) {
+                match usn::read_usn_batch(vol_handle.raw(), journal.journal_id, start_usn, wait_bytes)
+                {
                     Ok((next_usn, events)) => {
                         let had_events = !events.is_empty();
                         let mut need_size_refresh: Vec<u64> = Vec::new();
@@ -250,14 +315,13 @@ impl IndexEngine {
                             start_usn = next_usn;
                         }
 
-                        // Refresh file sizes/mtimes outside the overlay write lock.
                         if !need_size_refresh.is_empty() {
                             need_size_refresh.sort_unstable();
                             need_size_refresh.dedup();
                             let updates: Vec<(u64, u64, u32, u8)> = need_size_refresh
                                 .into_iter()
                                 .filter_map(|frn| {
-                                    usn::query_file_meta_by_id(vol_handle, frn)
+                                    usn::query_file_meta_by_id(vol_handle.raw(), frn)
                                         .map(|(sz, mt, fl)| (frn, sz, mt, fl))
                                 })
                                 .collect();
@@ -278,39 +342,35 @@ impl IndexEngine {
                             }
                         }
 
-                        if !caught_up && !had_events {
+                        if !caught_up && !had_events && next_usn >= journal.next_usn {
                             caught_up = true;
                             *lv.sync_state.lock().unwrap() = SyncState::InSync;
                         }
 
-                        // Periodic WAL flush (every 5 minutes when dirty) + compaction check.
                         self.maybe_flush_or_compact(&mut lv);
 
                         if caught_up && !had_events {
-                            // Kernel timed out or returned empty; sleep briefly before next check.
                             thread::sleep(Duration::from_millis(250));
                         }
                     }
                     Err(UsnError::NeedRescan) => {
-                        usn::close_handle(vol_handle);
+                        drop(vol_handle);
                         *lv.sync_state.lock().unwrap() = SyncState::Building;
                         let next_gen = lv.snap.generation + 1;
                         if let Ok(new_lv) = self.cold_build_volume(letter, lv.info, next_gen) {
-                            let old_gen = lv.snap.generation;
+                            lv.snap.mark_delete_on_drop();
                             self.volumes.write().unwrap().insert(letter, new_lv.clone());
                             lv = new_lv;
-                            self.cleanup_old_generation(letter, old_gen);
                         }
                         break;
                     }
                     Err(UsnError::Io(_)) => {
-                        usn::close_handle(vol_handle);
+                        drop(vol_handle);
                         thread::sleep(Duration::from_secs(2));
                         break;
                     }
                 }
             }
-            usn::close_handle(vol_handle);
         }
     }
 
@@ -323,14 +383,31 @@ impl IndexEngine {
             return;
         }
         let wp = wal_path(&self.data_dir, lv.letter, lv.snap.generation);
-        let delta_len = {
+        let (batch, delta_len, meta_len) = {
             let mut ov = lv.overlay.write().unwrap();
-            let _ = ov.flush_wal(&wp);
-            ov.added.len()
+            (
+                ov.take_pending_wal(),
+                ov.added.len(),
+                ov.base_meta_updates.len(),
+            )
+        };
+        let wal_bytes = if !batch.is_empty() {
+            match write_wal_records(&wp, &batch) {
+                Ok(sz) => sz,
+                Err(_) => {
+                    lv.overlay.write().unwrap().restore_pending_wal(batch);
+                    0
+                }
+            }
+        } else {
+            fs::metadata(&wp).map(|m| m.len()).unwrap_or(0)
         };
         *lv.last_wal_flush.lock().unwrap() = Instant::now();
 
-        if delta_len >= COMPACT_DELTA_THRESHOLD {
+        if delta_len >= COMPACT_DELTA_THRESHOLD
+            || meta_len >= COMPACT_DELTA_THRESHOLD
+            || wal_bytes >= COMPACT_WAL_BYTES_THRESHOLD
+        {
             let (merged, last_usn) = {
                 let ov = lv.overlay.read().unwrap();
                 (ov.materialize_merged(&lv.snap), ov.last_usn)
@@ -349,7 +426,7 @@ impl IndexEngine {
             {
                 if write_current_generation(&self.data_dir, lv.letter, next_gen).is_ok() {
                     if let Ok(new_snap) = SnapshotView::open(sp, next_gen) {
-                        let old_gen = lv.snap.generation;
+                        lv.snap.mark_delete_on_drop();
                         let new_lv = Arc::new(LiveVolume {
                             letter: lv.letter,
                             info: lv.info,
@@ -357,50 +434,44 @@ impl IndexEngine {
                             overlay: RwLock::new(DeltaOverlay::new(merged.len(), last_usn)),
                             sync_state: Mutex::new(SyncState::InSync),
                             last_wal_flush: Mutex::new(Instant::now()),
+                            rescan_requested: AtomicBool::new(false),
                         });
                         self.volumes
                             .write()
                             .unwrap()
                             .insert(lv.letter, new_lv.clone());
                         *lv = new_lv;
-                        self.cleanup_old_generation(lv.letter, old_gen);
                     }
                 }
             }
         }
     }
 
-    fn cleanup_old_generation(&self, letter: u8, old_gen: u64) {
-        let _ = fs::remove_file(snap_path(&self.data_dir, letter, old_gen));
-        let _ = fs::remove_file(wal_path(&self.data_dir, letter, old_gen));
-    }
-
-    /// Called by SERVICE_CONTROL_PRESHUTDOWN / STOP: flushes tail WAL + LastUsn in <10 ms.
+    /// Idempotent shutdown WAL tail flush (called by PRESHUTDOWN / STOP / service_main exit).
     pub fn flush_and_shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        if self.flushed.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let vols: Vec<Arc<LiveVolume>> = self.volumes.read().unwrap().values().cloned().collect();
         for lv in vols {
             let wp = wal_path(&self.data_dir, lv.letter, lv.snap.generation);
-            let mut ov = lv.overlay.write().unwrap();
-            let usn = ov.last_usn;
-            ov.pending_wal.push(WalRecord::Checkpoint { last_usn: usn });
-            let _ = ov.flush_wal(&wp);
+            let batch = {
+                let mut ov = lv.overlay.write().unwrap();
+                let usn = ov.last_usn;
+                ov.pending_wal.push(WalRecord::Checkpoint { last_usn: usn });
+                ov.take_pending_wal()
+            };
+            let _ = write_wal_records(&wp, &batch);
         }
     }
 
+    /// Signal every owning volume USN loop to perform a clean coalesced rescan
+    /// without spawning conflicting threads or orphaning live USN tailers.
     pub fn trigger_rescan(&self) {
-        let vols: Vec<(u8, NtfsVolumeInfo, u64)> = self
-            .volumes
-            .read()
-            .unwrap()
-            .values()
-            .map(|lv| (lv.letter, lv.info, lv.snap.generation))
-            .collect();
-        for (letter, info, old_gen) in vols {
-            if let Ok(new_lv) = self.cold_build_volume(letter, info, old_gen + 1) {
-                self.volumes.write().unwrap().insert(letter, new_lv);
-                self.cleanup_old_generation(letter, old_gen);
-            }
+        let vols: Vec<Arc<LiveVolume>> = self.volumes.read().unwrap().values().cloned().collect();
+        for lv in vols {
+            lv.rescan_requested.store(true, Ordering::Release);
         }
     }
 
@@ -454,7 +525,7 @@ impl IndexEngine {
         let mut total_hits: u32 = 0;
         let mut overall_state = SyncState::InSync;
         for (st, cnt, local) in per_vol {
-            if (st as u8) < (overall_state as u8) {
+            if sync_state_rank(st) < sync_state_rank(overall_state) {
                 overall_state = st;
             }
             total_hits = total_hits.saturating_add(cnt);
@@ -481,19 +552,19 @@ impl IndexEngine {
         let mut vlist = Vec::with_capacity(vols.len());
         for lv in vols {
             let st = *lv.sync_state.lock().unwrap();
-            if (st as u8) < (overall as u8) {
+            if sync_state_rank(st) < sync_state_rank(overall) {
                 overall = st;
             }
             let ov = lv.overlay.read().unwrap();
-            let base_n = lv.snap.entry_count() as u32;
-            let delta_n = ov.added.len() as u32;
-            total_entries += base_n as u64 + delta_n as u64;
+            let base_live = (lv.snap.entry_count() as u32).saturating_sub(ov.tombstone_count);
+            let delta_live = ov.active_added_count;
+            total_entries += base_live as u64 + delta_live as u64;
             vlist.push(VolumeStatus {
                 letter: lv.letter,
                 sync_state: st,
-                entries: base_n,
+                entries: base_live,
                 unique_names: lv.snap.header.unique_names,
-                delta_count: delta_n,
+                delta_count: delta_live,
                 generation: lv.snap.generation,
                 last_usn: ov.last_usn,
                 snap_bytes: lv.snap.bytes_len(),
@@ -514,15 +585,77 @@ impl IndexEngine {
                 return Path::new(&pd).join("SnipGlyph").join("index");
             }
         }
-        std::env::temp_dir().join("SnipGlyphIndex")
+        std::env::temp_dir().join("SnipGlyph").join("index")
     }
 }
 
+/// Apply an Admin + LocalSystem-only DACL on `%ProgramData%\SnipGlyph\index` so unprivileged
+/// local processes cannot tamper with memory-mapped snapshots.
 #[cfg(windows)]
-fn trim_working_set() {
-    use windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+fn harden_data_dir_acl(dir: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_FILE_OBJECT,
+        SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let sddl: Vec<u16> = "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut sd_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut sd_ptr,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 || sd_ptr.is_null() {
+        return;
+    }
+    let mut dacl_present: i32 = 0;
+    let mut dacl: *mut windows_sys::Win32::Security::ACL = std::ptr::null_mut();
+    let mut dacl_defaulted: i32 = 0;
+    let got = unsafe {
+        GetSecurityDescriptorDacl(sd_ptr, &mut dacl_present, &mut dacl, &mut dacl_defaulted)
+    };
+    if got != 0 && dacl_present != 0 {
+        let mut path_wide: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let _ = SetNamedSecurityInfoW(
+                path_wide.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+            );
+        }
+    }
     unsafe {
-        let _ = SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
+        LocalFree(sd_ptr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_state_degraded_outranks_insync() {
+        assert!(sync_state_rank(SyncState::Building) < sync_state_rank(SyncState::Degraded));
+        assert!(sync_state_rank(SyncState::Degraded) < sync_state_rank(SyncState::CatchingUp));
+        assert!(sync_state_rank(SyncState::CatchingUp) < sync_state_rank(SyncState::InSync));
     }
 }

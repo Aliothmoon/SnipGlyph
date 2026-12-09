@@ -1,9 +1,10 @@
 //! Hardened Win32 Named Pipe server (`\\.\pipe\SnipGlyphIdx_v1`) + client helpers.
-//! Security hardening (lessons from CVE-2025-12683):
-//! - PIPE_REJECT_REMOTE_CLIENTS
-//! - Explicit non-NULL SDDL DACL: `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)`
-//! - Client PID & executable image path check (`GetNamedPipeClientProcessId` + `QueryFullProcessImageNameW`)
-//! - Strict frame length caps & per-request CancelToken cancellation.
+//! Security hardening:
+//! - `PIPE_REJECT_REMOTE_CLIENTS` + `FILE_FLAG_FIRST_PIPE_INSTANCE` on initial instance
+//! - Explicit non-NULL SDDL DACL: `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012019B;;;IU)`
+//!   (Interactive Users get read + write-data + write-attributes ONLY, explicitly excluding `FILE_CREATE_PIPE_INSTANCE`)
+//! - Client PID & executable image verification + bounded concurrency
+//! - Global `(client_pid, req_id)` cancellation registry so `MSG_SEARCH_CANCEL` works across connections.
 
 use crate::engine::IndexEngine;
 use crate::protocol::{
@@ -14,9 +15,61 @@ use crate::protocol::{
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+
+const MAX_PIPE_INSTANCES: u32 = 32;
+const MAX_ACTIVE_WORKERS: usize = 32;
+
+/// Global cancellation registry keyed by `(client_pid, req_id)` so a client can send
+/// `MSG_SEARCH_CANCEL` over a dedicated cancel connection and immediately abort an
+/// in-flight search running on another worker thread.
+#[derive(Default)]
+pub struct CancelRegistry {
+    map: Mutex<HashMap<(u32, u64), Arc<AtomicBool>>>,
+}
+
+impl CancelRegistry {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn register(&self, client_pid: u32, req_id: u64) -> Arc<AtomicBool> {
+        let tok = Arc::new(AtomicBool::new(false));
+        self.map.lock().unwrap().insert((client_pid, req_id), tok.clone());
+        tok
+    }
+
+    pub fn unregister(&self, client_pid: u32, req_id: u64) {
+        self.map.lock().unwrap().remove(&(client_pid, req_id));
+    }
+
+    pub fn cancel(&self, client_pid: u32, req_id: u64) -> bool {
+        let guard = self.map.lock().unwrap();
+        if let Some(tok) = guard.get(&(client_pid, req_id)) {
+            tok.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
+    }
+}
+
+fn is_allowed_client_filename(fname_lower: &str, debug_mode: bool) -> bool {
+    if fname_lower == "snipglyph.exe" || fname_lower == "snipglyph-idx.exe" {
+        return true;
+    }
+    // Support versioned standalone release binaries like `SnipGlyph-v0.4.0-windows-amd64.exe`
+    // and atomic staging binaries like `snipglyph.new.exe`.
+    if fname_lower.starts_with("snipglyph") && fname_lower.ends_with(".exe") {
+        return true;
+    }
+    if debug_mode && (fname_lower.ends_with(".test.exe") || fname_lower.starts_with("snipglyph_idx"))
+    {
+        return true;
+    }
+    false
+}
 
 #[cfg(windows)]
 mod win_pipe {
@@ -30,40 +83,42 @@ mod win_pipe {
     use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-        PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-        PIPE_WAIT,
+        PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
 
     const SDDL_REVISION_1: u32 = 1;
-    // LocalSystem (SY) + Administrators (BA): full; Interactive Users (IU): read/write ONLY.
-    const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+    // LocalSystem (SY) + Administrators (BA): full access;
+    // Interactive Users (IU): 0x0012019B = FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES
+    // (explicitly excludes FILE_CREATE_PIPE_INSTANCE = 0x4 to prevent local pipe squatting).
+    const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012019B;;;IU)";
 
     fn wide_nul(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn verify_client_process(pipe_handle: HANDLE) -> bool {
+    fn verify_client_process(pipe_handle: HANDLE) -> Option<u32> {
         let mut pid: u32 = 0;
         if unsafe { GetNamedPipeClientProcessId(pipe_handle, &mut pid) } == 0 || pid == 0 {
-            return false;
+            return None;
         }
         let h_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if h_proc.is_null() {
-            return false;
+            return None;
         }
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = unsafe { QueryFullProcessImageNameW(h_proc, 0, buf.as_mut_ptr(), &mut len) };
         unsafe { CloseHandle(h_proc) };
         if ok == 0 || len == 0 {
-            return false;
+            return None;
         }
         let client_path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
         let fname = client_path
@@ -71,27 +126,39 @@ mod win_pipe {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        // Allow SnipGlyph GUI, snipglyph-idx CLI, and Go/Cargo test binaries during local dev.
-        let allowed_name = fname == "snipglyph.exe"
-            || fname == "snipglyph-idx.exe"
-            || fname.ends_with(".test.exe")
-            || fname.starts_with("snipglyph_idx");
-        if !allowed_name {
-            return false;
+
+        if !is_allowed_client_filename(&fname, cfg!(debug_assertions)) {
+            return None;
         }
-        // When installed under Program Files / same bin dir, prefer same-directory or signed path.
-        if let Ok(self_exe) = std::env::current_exe() {
-            if let (Some(self_dir), Some(cli_dir)) = (self_exe.parent(), client_path.parent()) {
-                if self_dir
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&cli_dir.to_string_lossy())
-                {
-                    return true;
-                }
-            }
+        Some(pid)
+    }
+
+    fn create_pipe_instance(
+        pipe_wide: &[u16],
+        sd_ptr: *mut std::ffi::c_void,
+        first_instance: bool,
+    ) -> HANDLE {
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd_ptr,
+            bInheritHandle: 0,
+        };
+        let mut open_mode = PIPE_ACCESS_DUPLEX;
+        if first_instance {
+            open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
-        // Also permit SnipGlyph binaries launched from dev/test temp dirs.
-        allowed_name
+        unsafe {
+            CreateNamedPipeW(
+                pipe_wide.as_ptr(),
+                open_mode,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                MAX_PIPE_INSTANCES,
+                256 * 1024,
+                64 * 1024,
+                0,
+                &sa,
+            )
+        }
     }
 
     pub fn serve_named_pipe(engine: Arc<IndexEngine>, shutdown: Arc<AtomicBool>) {
@@ -111,34 +178,30 @@ mod win_pipe {
             return;
         }
 
+        let cancels = CancelRegistry::new();
+        let active_workers = Arc::new(AtomicUsize::new(0));
+
+        // Create initial pipe instance exclusively (blocks squatters from taking our pipe name).
+        let mut cur_handle = create_pipe_instance(&pipe_wide, sd_ptr, true);
+        if cur_handle == INVALID_HANDLE_VALUE || cur_handle.is_null() {
+            thread::sleep(std::time::Duration::from_millis(150));
+            cur_handle = create_pipe_instance(&pipe_wide, sd_ptr, false);
+        }
+
         while !shutdown.load(Ordering::Relaxed) {
-            let sa = SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: sd_ptr,
-                bInheritHandle: 0,
-            };
-            let h = unsafe {
-                CreateNamedPipeW(
-                    pipe_wide.as_ptr(),
-                    PIPE_ACCESS_DUPLEX,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                    PIPE_UNLIMITED_INSTANCES,
-                    256 * 1024,
-                    64 * 1024,
-                    0,
-                    &sa,
-                )
-            };
-            if h == INVALID_HANDLE_VALUE || h.is_null() {
-                thread::sleep(std::time::Duration::from_millis(200));
+            if cur_handle == INVALID_HANDLE_VALUE || cur_handle.is_null() {
+                thread::sleep(std::time::Duration::from_millis(100));
+                cur_handle = create_pipe_instance(&pipe_wide, sd_ptr, false);
                 continue;
             }
 
+            let h = cur_handle;
             let connected = unsafe { ConnectNamedPipe(h, std::ptr::null_mut()) };
             if connected == 0 {
                 let err = io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
                 if err != ERROR_PIPE_CONNECTED {
                     unsafe { CloseHandle(h) };
+                    cur_handle = create_pipe_instance(&pipe_wide, sd_ptr, false);
                     continue;
                 }
             }
@@ -151,7 +214,11 @@ mod win_pipe {
                 break;
             }
 
-            if !verify_client_process(h) {
+            // Immediately create the next listening pipe instance BEFORE verifying/handling
+            // this client so concurrent clients never see a zero-instance gap.
+            cur_handle = create_pipe_instance(&pipe_wide, sd_ptr, false);
+
+            if active_workers.load(Ordering::Relaxed) >= MAX_ACTIVE_WORKERS {
                 unsafe {
                     DisconnectNamedPipe(h);
                     CloseHandle(h);
@@ -160,10 +227,29 @@ mod win_pipe {
             }
 
             let eng = engine.clone();
+            let reg = cancels.clone();
+            let workers = active_workers.clone();
             let raw_addr = h as usize;
+            workers.fetch_add(1, Ordering::Relaxed);
             thread::spawn(move || {
+                struct WorkerGuard(Arc<AtomicUsize>);
+                impl Drop for WorkerGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::Relaxed);
+                    }
+                }
+                let _guard = WorkerGuard(workers);
+
+                let handle = raw_addr as HANDLE;
+                let Some(client_pid) = verify_client_process(handle) else {
+                    unsafe {
+                        DisconnectNamedPipe(handle);
+                        CloseHandle(handle);
+                    }
+                    return;
+                };
                 let file = unsafe { File::from_raw_handle(raw_addr as *mut std::ffi::c_void) };
-                handle_client_stream(file, eng);
+                handle_client_stream(file, client_pid, eng, reg);
             });
         }
 
@@ -181,7 +267,7 @@ mod win_pipe {
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 std::ptr::null(),
                 OPEN_EXISTING,
-                0,
+                SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
                 std::ptr::null_mut(),
             )
         };
@@ -192,11 +278,14 @@ mod win_pipe {
     }
 }
 
-fn handle_client_stream<S>(mut stream: S, engine: Arc<IndexEngine>)
-where
+fn handle_client_stream<S>(
+    mut stream: S,
+    client_pid: u32,
+    engine: Arc<IndexEngine>,
+    cancels: Arc<CancelRegistry>,
+) where
     S: io::Read + io::Write,
 {
-    let cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::new(Mutex::new(HashMap::new()));
     loop {
         let (hdr, payload) = match read_frame(&mut stream, MAX_REQ_BYTES) {
             Ok(v) => v,
@@ -217,24 +306,20 @@ where
             MSG_SEARCH_CANCEL => {
                 if payload.len() >= 8 {
                     let target_id = u64::from_le_bytes(payload[0..8].try_into().unwrap());
-                    if let Some(tok) = cancels.lock().unwrap().get(&target_id) {
-                        tok.store(true, Ordering::Relaxed);
-                    }
+                    cancels.cancel(client_pid, target_id);
                 }
             }
             MSG_RESCAN_REQ => {
-                let eng = engine.clone();
-                thread::spawn(move || eng.trigger_rescan());
+                engine.trigger_rescan();
                 if write_frame(&mut stream, MSG_PONG, 0, hdr.req_id, &[]).is_err() {
                     break;
                 }
             }
             MSG_SEARCH_REQ => match SearchReq::decode(&payload) {
                 Ok(req) => {
-                    let tok = Arc::new(AtomicBool::new(false));
-                    cancels.lock().unwrap().insert(hdr.req_id, tok.clone());
+                    let tok = cancels.register(client_pid, hdr.req_id);
                     let resp = engine.search(&req, &tok);
-                    cancels.lock().unwrap().remove(&hdr.req_id);
+                    cancels.unregister(client_pid, hdr.req_id);
                     if write_frame(&mut stream, MSG_SEARCH_RESP, 0, hdr.req_id, &resp.encode())
                         .is_err()
                     {
@@ -269,48 +354,8 @@ pub fn client_ping() -> io::Result<()> {
     if hdr.msg_type == MSG_PONG {
         Ok(())
     } else {
-        Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected reply"))
+        Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected ping reply"))
     }
-}
-
-#[cfg(windows)]
-pub fn client_status() -> io::Result<StatusResp> {
-    let mut f = win_pipe::open_client_pipe()?;
-    write_frame(&mut f, MSG_STATUS_REQ, 0, 1, &[])?;
-    let (hdr, payload) = read_frame(&mut f, MAX_RESP_BYTES)?;
-    if hdr.msg_type != MSG_STATUS_RESP {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected reply"));
-    }
-    StatusResp::decode(&payload)
-}
-
-#[cfg(windows)]
-pub fn client_query(
-    query: &str,
-    sort_field: SortField,
-    sort_asc: bool,
-    offset: u32,
-    limit: u32,
-    volume_mask: u32,
-) -> io::Result<SearchResp> {
-    let mut f = win_pipe::open_client_pipe()?;
-    let req = SearchReq {
-        query: query.to_string(),
-        sort_field,
-        sort_asc,
-        offset,
-        limit,
-        volume_mask,
-    };
-    write_frame(&mut f, MSG_SEARCH_REQ, 0, 1, &req.encode())?;
-    let (hdr, payload) = read_frame(&mut f, MAX_RESP_BYTES)?;
-    if hdr.msg_type != MSG_SEARCH_RESP {
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            String::from_utf8_lossy(&payload).into_owned(),
-        ));
-    }
-    SearchResp::decode(&payload)
 }
 
 #[cfg(not(windows))]
@@ -318,9 +363,46 @@ pub fn client_ping() -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
 }
 
+#[cfg(windows)]
+pub fn client_status() -> io::Result<StatusResp> {
+    let mut f = win_pipe::open_client_pipe()?;
+    write_frame(&mut f, MSG_STATUS_REQ, 0, 2, &[])?;
+    let (hdr, body) = read_frame(&mut f, MAX_RESP_BYTES)?;
+    if hdr.msg_type != MSG_STATUS_RESP {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected status reply"));
+    }
+    StatusResp::decode(&body)
+}
+
 #[cfg(not(windows))]
 pub fn client_status() -> io::Result<StatusResp> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
+}
+
+#[cfg(windows)]
+pub fn client_query(
+    query: &str,
+    sort_field: SortField,
+    sort_asc: bool,
+    volume_mask: u32,
+    limit: u32,
+    offset: u32,
+) -> io::Result<SearchResp> {
+    let mut f = win_pipe::open_client_pipe()?;
+    let req = SearchReq {
+        query: query.to_string(),
+        limit,
+        offset,
+        volume_mask,
+        sort_field,
+        sort_asc,
+    };
+    write_frame(&mut f, MSG_SEARCH_REQ, 0, 3, &req.encode())?;
+    let (hdr, body) = read_frame(&mut f, MAX_RESP_BYTES)?;
+    if hdr.msg_type != MSG_SEARCH_RESP {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected search reply"));
+    }
+    SearchResp::decode(&body)
 }
 
 #[cfg(not(windows))]
@@ -328,9 +410,62 @@ pub fn client_query(
     _query: &str,
     _sort_field: SortField,
     _sort_asc: bool,
-    _offset: u32,
-    _limit: u32,
     _volume_mask: u32,
+    _limit: u32,
+    _offset: u32,
 ) -> io::Result<SearchResp> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+pub fn client_search(query: &str, limit: u32) -> io::Result<SearchResp> {
+    let mut f = win_pipe::open_client_pipe()?;
+    let req = SearchReq {
+        query: query.to_string(),
+        limit,
+        offset: 0,
+        volume_mask: 0,
+        sort_field: SortField::Relevance,
+        sort_asc: false,
+    };
+    write_frame(&mut f, MSG_SEARCH_REQ, 0, 3, &req.encode())?;
+    let (hdr, body) = read_frame(&mut f, MAX_RESP_BYTES)?;
+    if hdr.msg_type != MSG_SEARCH_RESP {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected search reply"));
+    }
+    SearchResp::decode(&body)
+}
+
+#[cfg(not(windows))]
+pub fn client_search(_query: &str, _limit: u32) -> io::Result<SearchResp> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_registry_cancels_across_connections() {
+        let reg = CancelRegistry::new();
+        let tok = reg.register(4242, 99);
+        assert!(!tok.load(Ordering::Relaxed));
+        assert!(!reg.cancel(9999, 99));
+        assert!(!tok.load(Ordering::Relaxed));
+        assert!(reg.cancel(4242, 99));
+        assert!(tok.load(Ordering::Relaxed));
+        reg.unregister(4242, 99);
+        assert!(!reg.cancel(4242, 99));
+    }
+
+    #[test]
+    fn client_filename_policy_blocks_test_exe_in_release() {
+        assert!(is_allowed_client_filename("snipglyph.exe", false));
+        assert!(is_allowed_client_filename("snipglyph-idx.exe", false));
+        assert!(is_allowed_client_filename("snipglyph-v0.4.0-windows-amd64.exe", false));
+        assert!(!is_allowed_client_filename("evil.test.exe", false));
+        assert!(!is_allowed_client_filename("cmd.exe", false));
+        assert!(is_allowed_client_filename("filesearch.test.exe", true));
+    }
 }
