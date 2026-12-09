@@ -125,22 +125,18 @@ type FileSearchWindow struct {
 	hoverInst   bool
 
 	// Right partial preview pane (ON by default)
-	showPreview    bool
-	previewRect    gfx.Rect
-	previewEd      *text.Editor
-	previewKey     string
-	preview        *launcher.Preview
-	previewReqSeq  uint64
-	previewImgCPU  *image.NRGBA
-	previewImgBmp  *com.ID2D1Bitmap1
-	previewImgW    int
-	previewImgH    int
-	previewOpenBt  widget.Button
-	previewRevBt   widget.Button
-	previewCopyFBt widget.Button
-	previewCopyPBt widget.Button
-	previewViewBt  widget.Button
-	previewPinBt   widget.Button
+	showPreview   bool
+	previewRect   gfx.Rect
+	previewEd     *text.Editor
+	previewKey    string
+	preview       *launcher.Preview
+	previewReqSeq uint64
+	previewImgCPU *image.NRGBA
+	previewImgBmp *com.ID2D1Bitmap1
+	previewImgW   int
+	previewImgH   int
+	previewViewBt widget.Button
+	previewPinBt  widget.Button
 
 	tooltip  widget.Tooltip
 	disposed bool
@@ -245,40 +241,6 @@ func (w *FileSearchWindow) initButtons() {
 		},
 	}
 
-	w.previewOpenBt = widget.Button{
-		Kind: widget.ButtonPrimary,
-		Text: i18n.Tr("打开"),
-		OnClick: func() {
-			w.executeSelected(false)
-		},
-	}
-	w.previewRevBt = widget.Button{
-		Kind:     widget.ButtonStandard,
-		Icon:     icons.Folder,
-		IconSize: 13,
-		Text:     i18n.Tr("定位目录"),
-		OnClick: func() {
-			w.executeSelected(true)
-		},
-	}
-	w.previewCopyFBt = widget.Button{
-		Kind:     widget.ButtonStandard,
-		Icon:     icons.Copy,
-		IconSize: 13,
-		Text:     i18n.Tr("复制文件"),
-		OnClick: func() {
-			w.copySelected(false)
-		},
-	}
-	w.previewCopyPBt = widget.Button{
-		Kind:     widget.ButtonStandard,
-		Icon:     icons.File,
-		IconSize: 13,
-		Text:     i18n.Tr("复制路径"),
-		OnClick: func() {
-			w.copySelected(true)
-		},
-	}
 	w.previewViewBt = widget.Button{
 		Kind:     widget.ButtonStandard,
 		Icon:     icons.Image,
@@ -477,10 +439,6 @@ func (w *FileSearchWindow) Dispose() {
 }
 
 func (w *FileSearchWindow) refreshLabels() {
-	w.previewOpenBt.Text = i18n.Tr("打开")
-	w.previewRevBt.Text = i18n.Tr("定位目录")
-	w.previewCopyFBt.Text = i18n.Tr("复制文件")
-	w.previewCopyPBt.Text = i18n.Tr("复制路径")
 	w.previewViewBt.Text = i18n.Tr("看图器打开")
 	w.previewPinBt.Text = i18n.Tr("贴到屏幕")
 }
@@ -1221,7 +1179,6 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 func (w *FileSearchWindow) allButtons() []*widget.Button {
 	return []*widget.Button{
 		&w.backBt, &w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt,
-		&w.previewOpenBt, &w.previewRevBt, &w.previewCopyFBt, &w.previewCopyPBt,
 		&w.previewViewBt, &w.previewPinBt,
 	}
 }
@@ -1330,10 +1287,6 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	keepAnim := false
 
 	// Reset dynamic preview bounds each frame
-	w.previewOpenBt.Bounds = gfx.Rect{}
-	w.previewRevBt.Bounds = gfx.Rect{}
-	w.previewCopyFBt.Bounds = gfx.Rect{}
-	w.previewCopyPBt.Bounds = gfx.Rect{}
 	w.previewViewBt.Bounds = gfx.Rect{}
 	w.previewPinBt.Bounds = gfx.Rect{}
 	if w.previewEd != nil {
@@ -1730,10 +1683,9 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	}, pal.Ink2)
 	y += 46
 
-	// Bottom action strip reserve (2x2 clean 30 DIP Fluent buttons)
-	actionBarH := float32(78)
-	metaH := float32(len(p.Meta)*21 + 10)
-	availContentH := max(110, pad.Bottom()-y-metaH-actionBarH-10)
+	// Maximize vertical space for preview content; file actions live cleanly in the right-click / Tab menu.
+	metaH := float32(len(p.Meta)*21 + 12)
+	availContentH := max(130, pad.Bottom()-y-metaH-4)
 
 	// Content preview area
 	switch p.Kind {
@@ -1744,7 +1696,7 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 				w.previewImgCPU = nil
 			}
 		}
-		imgH := min(availContentH-38, 270)
+		imgH := min(availContentH-38, 340)
 		imgBox := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: max(124, imgH)}
 		c.FillRoundedRect(imgBox, theme.RadiusCard, pal.Layer)
 		drawSubtleCheckerboard(c, imgBox.Inset(1, 1), th.Dark)
@@ -1814,10 +1766,13 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		y = metaCard.Bottom() + 12
 	}
 
-	// Metadata key-value rows
-	metaLimitY := pad.Bottom() - actionBarH - 6
+	// Metadata key-value rows anchored cleanly below preview content
+	if len(p.Meta) > 0 {
+		c.Line(pad.X, y-4, pad.Right(), y-4, pal.Stroke.MulAlpha(0.75), 1, false)
+		y += 4
+	}
 	for _, kv := range p.Meta {
-		if y+19 > metaLimitY {
+		if y+19 > pad.Bottom() {
 			break
 		}
 		c.DrawText(kv[0], gfx.Rect{X: pad.X, Y: y, W: 64, H: 19}, gfx.TextStyle{
@@ -1827,20 +1782,6 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink2)
 		y += 21
-	}
-
-	// Bottom quick action bar (2x2 clean 30 DIP Fluent buttons with icons)
-	actY := pad.Bottom() - actionBarH
-	c.Line(pad.X, actY, pad.Right(), actY, pal.Stroke, 1, false)
-	bw := (pad.W - 8) * 0.5
-	w.previewOpenBt.Bounds = gfx.Rect{X: pad.X, Y: actY + 10, W: bw, H: 30}
-	w.previewRevBt.Bounds = gfx.Rect{X: pad.X + bw + 8, Y: actY + 10, W: bw, H: 30}
-	w.previewCopyFBt.Bounds = gfx.Rect{X: pad.X, Y: actY + 46, W: bw, H: 30}
-	w.previewCopyPBt.Bounds = gfx.Rect{X: pad.X + bw + 8, Y: actY + 46, W: bw, H: 30}
-	for _, bt := range []*widget.Button{&w.previewOpenBt, &w.previewRevBt, &w.previewCopyFBt, &w.previewCopyPBt} {
-		if bt.Draw(c, th, now) {
-			keep = true
-		}
 	}
 	return keep
 }

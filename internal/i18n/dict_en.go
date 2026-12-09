@@ -1572,7 +1572,6 @@ var enDict = map[string]string{
 	"音视频":                   "Media",
 	"路径":                    "Path",
 	"大小":                    "Size",
-	"定位目录":                  "Reveal",
 	"复制路径":                  "Copy Path",
 	"看图器打开":                 "View Image",
 	"点击左侧文件即可预览内容":          "Select a file to preview",
