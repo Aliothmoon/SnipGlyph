@@ -1543,6 +1543,7 @@ var enDict = map[string]string{
 	"打开历史记录":                                    "Open History",
 	"最近使用":                                      "Recently Used",
 	"快速开始":                                      "Quick Start",
+	"最佳匹配":                                      "Best Matches",
 	"展开 (%d)":                                   "Expand (%d)",
 	"收起":                                        "Collapse",
 	"+ 快捷项":                                     "+ Shortcut",

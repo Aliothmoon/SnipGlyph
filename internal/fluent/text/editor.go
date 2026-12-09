@@ -148,6 +148,7 @@ func (e *Editor) SetPlaceholder(s string)          { e.cfg.Placeholder = s }
 func (e *Editor) Text() string                     { return string(e.runes) }
 func (e *Editor) Len() int                         { return len(e.runes) }
 func (e *Editor) HasSelection() bool               { return e.caret != e.anchor }
+func (e *Editor) CaretAtEnd() bool                 { return e.caret == len(e.runes) && e.anchor == len(e.runes) }
 func (e *Editor) Dragging() bool                   { return e.dragging }
 func (e *Editor) IMEComposing() bool               { return len(e.imeComp) > 0 }
 func (e *Editor) Scroller() *motion.SmoothScroller { return &e.scroller }

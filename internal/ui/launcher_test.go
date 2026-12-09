@@ -130,3 +130,39 @@ func TestComputeFilenameMatchIndices(t *testing.T) {
 		t.Fatalf("expected no match indices for operator-only query, got %v", none)
 	}
 }
+
+func TestLauncherSearchUsesIconGridExceptInstantAnswers(t *testing.T) {
+	l := &Launcher{
+		resp: launcher.QueryResponse{
+			Mode:     launcher.ModeAll,
+			RawQuery: "qq",
+			Items: []launcher.Item{
+				{Key: "app:qq", ProviderID: "app", Title: "QQ"},
+				{Key: "app:qqmusic", ProviderID: "app", Title: "QQ音乐"},
+				{Key: "suggest:translate", ProviderID: "suggest", Title: "翻译"},
+			},
+		},
+	}
+	grid, total, kind := l.gridSection()
+	if kind != gridKindSearch || total != 3 || len(grid) != 3 {
+		t.Fatalf("gridSection() = (len %d, total %d, kind %d), want (3, 3, gridKindSearch)", len(grid), total, kind)
+	}
+	if list := l.lowerListItems(); len(list) != 0 {
+		t.Fatalf("expected no row-list items for app search, got %d", len(list))
+	}
+
+	// Instant calc/devtool answer stays in compact banner list while matching apps stay in icon grid.
+	l.resp.RawQuery = "1+1"
+	l.resp.Items = []launcher.Item{
+		{Key: "calc:2", ProviderID: "calc", Title: "= 2"},
+		{Key: "app:calc", ProviderID: "app", Title: "计算器"},
+	}
+	grid2, _, kind2 := l.gridSection()
+	list2 := l.lowerListItems()
+	if kind2 != gridKindSearch || len(grid2) != 1 || grid2[0].Key != "app:calc" {
+		t.Fatalf("expected app in icon grid, got %+v", grid2)
+	}
+	if len(list2) != 1 || list2[0].Key != "calc:2" {
+		t.Fatalf("expected calc answer in row banner, got %+v", list2)
+	}
+}

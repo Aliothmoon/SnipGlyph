@@ -30,8 +30,8 @@ import (
 )
 
 const (
-	launcherWidthCompactDIP = 700
-	launcherWidthPreviewDIP = 980
+	launcherWidthCompactDIP = 760
+	launcherWidthPreviewDIP = 1040
 	launcherPreviewPaneDIP  = 300
 	launcherSearchBarH      = 60
 	launcherModeStripH      = 42
@@ -40,13 +40,23 @@ const (
 	launcherFooterH         = 34
 	launcherListPadY        = 8
 
-	// Recent icon grid geometry (8-column balanced tile grid on 20 DIP outer margin)
-	launcherGridCols         = 8
-	launcherGridHeaderH      = 32
-	launcherGridTileH        = 92
-	launcherGridPadX         = 16
-	launcherGridMaxExpRows   = 4
-	launcherRegFormHeightDIP = 348
+	// Horizontal icon grid geometry (uTools-class 9-column balanced tile grid)
+	launcherGridCols          = 9
+	launcherGridHeaderH       = 30
+	launcherGridTileH         = 92
+	launcherGridPadX          = 14
+	launcherGridMaxExpRows    = 4
+	launcherGridMaxSearchRows = 3
+	launcherRegFormHeightDIP  = 348
+)
+
+type launcherGridKind uint8
+
+const (
+	gridKindNone launcherGridKind = iota
+	gridKindRecent
+	gridKindStarter
+	gridKindSearch
 )
 
 // LauncherOptions connects the pure-Go Direct2D launcher window to the app engine.
@@ -697,57 +707,92 @@ func (l *Launcher) submitRegForm() {
 // recentGridItems returns the active tile items for the uTools-style grid when
 // the input box is empty in ModeAll, plus whether they are real recents (vs first-run starter grid)
 // and the total count for "展开 (N)".
-func (l *Launcher) recentGridItems() (items []launcher.Item, total int, isRealRecent bool) {
-	if l.regOpen || l.resp.Mode != launcher.ModeAll || strings.TrimSpace(l.resp.RawQuery) != "" {
-		return nil, 0, false
+func isInstantAnswerItem(it launcher.Item) bool {
+	return it.ProviderID == "calc" || it.ProviderID == "devtool"
+}
+
+func (l *Launcher) gridSection() (items []launcher.Item, total int, kind launcherGridKind) {
+	if l.regOpen || l.resp.Mode != launcher.ModeAll {
+		return nil, 0, gridKindNone
 	}
-	if len(l.resp.RecentItems) > 0 {
-		return l.resp.RecentItems, l.resp.RecentTotal, true
+	// 1. Empty home view: show Recently Used (or Quick Start on first run) as a 9-column icon grid.
+	if strings.TrimSpace(l.resp.RawQuery) == "" {
+		if len(l.resp.RecentItems) > 0 {
+			return l.resp.RecentItems, l.resp.RecentTotal, gridKindRecent
+		}
+		var starter []launcher.Item
+		for _, it := range l.resp.Items {
+			if it.ProviderID != "hint" {
+				starter = append(starter, it)
+			}
+		}
+		if len(starter) > 0 {
+			return starter, len(starter), gridKindStarter
+		}
+		return nil, 0, gridKindNone
 	}
-	// First run before any item has been launched: show non-hint items (registered shortcuts + SnipGlyph tools)
-	// in the same crisp icon grid so the empty state always looks great!
-	var starter []launcher.Item
+	// 2. Non-empty search in ModeAll: render apps, shortcuts, tools & suggestions in the horizontal icon grid.
+	var grid []launcher.Item
 	for _, it := range l.resp.Items {
-		if it.ProviderID != "hint" {
-			starter = append(starter, it)
+		if !isInstantAnswerItem(it) {
+			grid = append(grid, it)
 		}
 	}
-	if len(starter) > 0 {
-		return starter, len(starter), false
+	if len(grid) > 0 {
+		return grid, len(grid), gridKindSearch
 	}
-	return nil, 0, false
+	return nil, 0, gridKindNone
 }
 
 func (l *Launcher) visibleGridItems() []launcher.Item {
-	items, _, _ := l.recentGridItems()
+	items, _, kind := l.gridSection()
 	if len(items) == 0 {
 		return nil
 	}
-	if !l.recentExpanded && len(items) > launcherGridCols {
+	if (kind == gridKindRecent || kind == gridKindStarter) && !l.recentExpanded && len(items) > launcherGridCols {
 		return items[:launcherGridCols]
 	}
 	return items
 }
 
-func (l *Launcher) lowerListItems() []launcher.Item {
-	gridItems, _, isRealRecent := l.recentGridItems()
-	if len(gridItems) == 0 {
-		return l.resp.Items
+func (l *Launcher) gridVisibleRows(itemCount int, kind launcherGridKind) int {
+	if itemCount <= 0 {
+		return 0
 	}
-	if l.recentExpanded || !isRealRecent {
-		return nil // starter grid or expanded recent grid fills the body cleanly with zero clutter
-	}
-	// When real recents are shown in top grid, only show user's registered custom shortcuts below (if any).
-	var custom []launcher.Item
-	for _, it := range l.resp.Items {
-		if it.ProviderID == "shortcut" {
-			custom = append(custom, it)
+	rows := (itemCount + launcherGridCols - 1) / launcherGridCols
+	switch kind {
+	case gridKindSearch:
+		if rows > launcherGridMaxSearchRows {
+			rows = launcherGridMaxSearchRows
+		}
+	default:
+		if l.recentExpanded && rows > launcherGridMaxExpRows {
+			rows = launcherGridMaxExpRows
 		}
 	}
-	if len(custom) > 5 {
-		custom = custom[:5]
+	return rows
+}
+
+func (l *Launcher) lowerListItems() []launcher.Item {
+	if l.regOpen {
+		return nil
 	}
-	return custom
+	// Clipboard & Windows modes always use compact readable rows.
+	if l.resp.Mode != launcher.ModeAll {
+		return l.resp.Items
+	}
+	// Empty home view shows only the clean icon grid (no redundant 1-per-row list below).
+	if strings.TrimSpace(l.resp.RawQuery) == "" {
+		return nil
+	}
+	// Non-empty search in ModeAll: keep only inline computed answers (calc / devtool) as wide answer rows.
+	var answers []launcher.Item
+	for _, it := range l.resp.Items {
+		if isInstantAnswerItem(it) {
+			answers = append(answers, it)
+		}
+	}
+	return answers
 }
 
 func (l *Launcher) refreshIndexStatusAsync() {
@@ -787,25 +832,24 @@ func (l *Launcher) desiredHeightDIP() int {
 	if l.regOpen {
 		return launcherSearchBarH + launcherRegFormHeightDIP + launcherFooterH
 	}
+	_, _, kind := l.gridSection()
 	gridItems := l.visibleGridItems()
 	listItems := l.lowerListItems()
 
 	bodyH := 0
-	if len(gridItems) > 0 {
-		rows := (len(gridItems) + launcherGridCols - 1) / launcherGridCols
-		if l.recentExpanded && rows > launcherGridMaxExpRows {
-			rows = launcherGridMaxExpRows
-		}
-		bodyH += launcherGridHeaderH + rows*launcherGridTileH + 8
-	}
 	if len(listItems) > 0 {
 		rows := min(len(listItems), launcherMaxVisibleRows)
 		if len(gridItems) > 0 {
-			rows = min(rows, 5)
+			rows = min(rows, 3)
 		}
 		bodyH += rows*launcherRowH + launcherListPadY*2
-	} else if len(gridItems) == 0 {
-		bodyH = 72
+	}
+	if len(gridItems) > 0 {
+		visRows := l.gridVisibleRows(len(gridItems), kind)
+		bodyH += launcherGridHeaderH + visRows*launcherGridTileH + 8
+	}
+	if bodyH == 0 {
+		bodyH = 76
 	}
 
 	if l.showPreview && bodyH < 280 {
@@ -861,11 +905,12 @@ func (l *Launcher) syncScrollerBounds() {
 		l.scroller.SetBounds(float32(len(listItems)*launcherRowH), viewH)
 	}
 
-	if l.recentExpanded {
-		gridItems := l.visibleGridItems()
-		rows := (len(gridItems) + launcherGridCols - 1) / launcherGridCols
-		visRows := min(rows, launcherGridMaxExpRows)
-		l.recentScroller.SetBounds(float32(rows*launcherGridTileH), float32(visRows*launcherGridTileH))
+	_, _, kind := l.gridSection()
+	gridItems := l.visibleGridItems()
+	if len(gridItems) > 0 {
+		totalRows := (len(gridItems) + launcherGridCols - 1) / launcherGridCols
+		visRows := l.gridVisibleRows(len(gridItems), kind)
+		l.recentScroller.SetBounds(float32(totalRows*launcherGridTileH), float32(visRows*launcherGridTileH))
 	} else {
 		l.recentScroller.SetBounds(0, 0)
 	}
@@ -892,32 +937,42 @@ func (l *Launcher) applyResponse(resp launcher.QueryResponse) {
 		prevKey = cur.Key
 	}
 	l.resp = resp
+	l.recentScroller.SetImmediate(0)
 
 	gridItems := l.visibleGridItems()
 	listItems := l.lowerListItems()
 
-	if len(gridItems) > 0 {
-		l.inRecentGrid = true
-		if l.recentSelected >= len(gridItems) {
-			l.recentSelected = 0
+	// Instant answer cards (calc/devtool) or text-heavy modes (clipboard/windows) take priority when present.
+	if len(listItems) > 0 {
+		l.inRecentGrid = false
+		newSel := 0
+		if prevKey != "" {
+			for i, it := range listItems {
+				if it.Key == prevKey {
+					newSel = i
+					break
+				}
+			}
 		}
+		l.selected = min(newSel, len(listItems)-1)
+		l.recentSelected = 0
+	} else if len(gridItems) > 0 {
+		l.inRecentGrid = true
+		newSel := 0
+		if prevKey != "" {
+			for i, it := range gridItems {
+				if it.Key == prevKey {
+					newSel = i
+					break
+				}
+			}
+		}
+		l.recentSelected = min(newSel, len(gridItems)-1)
 		l.selected = 0
 	} else {
 		l.inRecentGrid = false
-		if len(listItems) == 0 {
-			l.selected = 0
-		} else {
-			newSel := 0
-			if prevKey != "" {
-				for i, it := range listItems {
-					if it.Key == prevKey {
-						newSel = i
-						break
-					}
-				}
-			}
-			l.selected = min(newSel, len(listItems)-1)
-		}
+		l.selected = 0
+		l.recentSelected = 0
 	}
 	l.hovered = -1
 	l.recentHovered = -1
@@ -949,7 +1004,7 @@ func (l *Launcher) activeSelectedItem() (launcher.Item, bool) {
 func (l *Launcher) ensureSelectionVisible(animate bool) {
 	rm := theme.Current().ReducedMotion
 	if l.inRecentGrid {
-		if l.recentExpanded {
+		if l.recentScroller.MaxOffset() > 0 {
 			row := l.recentSelected / launcherGridCols
 			top := float32(row * launcherGridTileH)
 			l.recentScroller.EnsureVisible(top, top+launcherGridTileH, animate, time.Now(), rm)
@@ -969,7 +1024,14 @@ func (l *Launcher) moveSelectionVertical(delta int) {
 	list := l.lowerListItems()
 
 	if l.inRecentGrid && len(grid) > 0 {
-		if delta > 0 {
+		// Single-row grid with no list: let Up/Down step horizontally so 1-handed selection works smoothly.
+		if len(grid) <= launcherGridCols && len(list) == 0 {
+			step := 1
+			if delta < 0 {
+				step = -1
+			}
+			l.recentSelected = (l.recentSelected + step + len(grid)) % len(grid)
+		} else if delta > 0 {
 			next := l.recentSelected + launcherGridCols
 			if next < len(grid) {
 				l.recentSelected = next
@@ -986,15 +1048,19 @@ func (l *Launcher) moveSelectionVertical(delta int) {
 			} else if len(list) > 0 {
 				l.inRecentGrid = false
 				l.selected = len(list) - 1
+			} else {
+				// Wrap from top row to bottom row same column (clamped)
+				lastRowStart := ((len(grid) - 1) / launcherGridCols) * launcherGridCols
+				l.recentSelected = min(len(grid)-1, lastRowStart+(l.recentSelected%launcherGridCols))
 			}
 		}
 	} else if len(list) > 0 {
-		if delta < 0 && l.selected == 0 && len(grid) > 0 {
-			l.inRecentGrid = true
-			l.recentSelected = min(len(grid)-1, ((len(grid)-1)/launcherGridCols)*launcherGridCols)
-		} else if delta > 0 && l.selected == len(list)-1 && len(grid) > 0 {
+		if delta > 0 && l.selected == len(list)-1 && len(grid) > 0 {
 			l.inRecentGrid = true
 			l.recentSelected = 0
+		} else if delta < 0 && l.selected == 0 && len(grid) > 0 {
+			l.inRecentGrid = true
+			l.recentSelected = min(len(grid)-1, ((len(grid)-1)/launcherGridCols)*launcherGridCols)
 		} else {
 			l.selected = (l.selected + delta) % len(list)
 			if l.selected < 0 {
@@ -1607,11 +1673,11 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				l.moveSelectionVertical(-1)
 				return
 			case win.VK_LEFT:
-				if l.ed.Len() == 0 && l.moveGridHorizontal(-1) {
+				if (l.ed.Len() == 0 || (l.ed.CaretAtEnd() && l.recentSelected > 0)) && l.moveGridHorizontal(-1) {
 					return
 				}
 			case win.VK_RIGHT:
-				if l.ed.Len() == 0 && l.moveGridHorizontal(1) {
+				if (l.ed.Len() == 0 || l.ed.CaretAtEnd()) && l.moveGridHorizontal(1) {
 					return
 				}
 			case win.VK_NEXT: // PageDown
@@ -1683,7 +1749,7 @@ func (l *Launcher) handleEvent(ev host.Event) {
 			}
 			return
 		}
-		if l.recentExpanded && l.recentGridRect.Contains(ev.X, ev.Y) {
+		if l.recentScroller.MaxOffset() > 0 && l.recentGridRect.Contains(ev.X, ev.Y) {
 			l.recentScroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
 			l.win.Invalidate()
 			return
@@ -2090,15 +2156,36 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 	curY := bodyTop
 	l.recentGridRect = gfx.Rect{}
 	l.recentExpRect = gfx.Rect{}
+	l.listRect = gfx.Rect{}
 
-	gridItems, gridTotal, isRealRecent := l.recentGridItems()
+	gridItems, gridTotal, gridKind := l.gridSection()
+	listItems := l.lowerListItems()
+
+	// Compact answer rows (calc / devtool) or text-heavy modes (clipboard / windows)
+	if len(listItems) > 0 {
+		listH := max(0, bodyTop+bodyH-curY-launcherListPadY*2)
+		if len(gridItems) > 0 {
+			rows := min(len(listItems), 3)
+			listH = float32(rows * launcherRowH)
+		}
+		l.listRect = gfx.Rect{X: 8, Y: curY + launcherListPadY, W: mainW - 16, H: listH}
+		scrollOff, scrollAnim := l.scroller.Update(now)
+		if scrollAnim {
+			keepAnim = true
+		}
+		l.drawResultList(c, th, l.listRect, listItems, scrollOff)
+		curY = l.listRect.Bottom() + launcherListPadY
+		if len(gridItems) > 0 {
+			c.Line(14, curY, mainW-14, curY, pal.Stroke.MulAlpha(0.75), 1, false)
+			curY += 2
+		}
+	}
+
+	// Horizontal 9-column icon grid (Recently Used / Quick Start / Search Best Matches)
 	if len(gridItems) > 0 {
 		visItems := l.visibleGridItems()
-		rows := (len(visItems) + launcherGridCols - 1) / launcherGridCols
-		if l.recentExpanded && rows > launcherGridMaxExpRows {
-			rows = launcherGridMaxExpRows
-		}
-		gridH := float32(rows * launcherGridTileH)
+		visRows := l.gridVisibleRows(len(visItems), gridKind)
+		gridH := float32(visRows * launcherGridTileH)
 		headerR := gfx.Rect{X: launcherGridPadX, Y: curY, W: mainW - launcherGridPadX*2, H: launcherGridHeaderH}
 		gridR := gfx.Rect{X: launcherGridPadX, Y: curY + launcherGridHeaderH, W: mainW - launcherGridPadX*2, H: gridH}
 		l.recentGridRect = gridR
@@ -2107,25 +2194,11 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 		if gridAnim {
 			keepAnim = true
 		}
-		l.drawRecentGrid(c, th, headerR, gridR, visItems, gridTotal, isRealRecent, gridOff)
-		curY = gridR.Bottom() + 6
-		if len(l.lowerListItems()) > 0 {
-			c.Line(14, curY, mainW-14, curY, pal.Stroke, 1, false)
-			curY += 2
-		}
-	}
-
-	listItems := l.lowerListItems()
-	if len(listItems) > 0 || len(gridItems) == 0 {
+		l.drawRecentGrid(c, th, headerR, gridR, visItems, gridTotal, gridKind, gridOff)
+	} else if len(listItems) == 0 {
 		remH := max(0, bodyTop+bodyH-curY-launcherListPadY*2)
 		l.listRect = gfx.Rect{X: 8, Y: curY + launcherListPadY, W: mainW - 16, H: remH}
-		scrollOff, scrollAnim := l.scroller.Update(now)
-		if scrollAnim {
-			keepAnim = true
-		}
-		l.drawResultList(c, th, l.listRect, listItems, scrollOff)
-	} else {
-		l.listRect = gfx.Rect{}
+		l.drawResultList(c, th, l.listRect, nil, 0)
 	}
 
 	if l.previewEd != nil {
@@ -2302,22 +2375,26 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 	}
 }
 
-func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR gfx.Rect, items []launcher.Item, total int, isRealRecent bool, scrollOff float32) {
+func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR gfx.Rect, items []launcher.Item, total int, kind launcherGridKind, scrollOff float32) {
 	pal := th.Palette
 
-	// Section header: generous top margin, tight bottom rhythm, restrained Ink2 label
-	hdrTitle := i18n.Tr("最近使用")
-	if !isRealRecent {
+	var hdrTitle string
+	switch kind {
+	case gridKindRecent:
+		hdrTitle = i18n.Tr("最近使用")
+	case gridKindSearch:
+		hdrTitle = i18n.Tr("最佳匹配")
+	default:
 		hdrTitle = i18n.Tr("快速开始")
 	}
-	c.DrawText(hdrTitle, gfx.Rect{X: headerR.X + 4, Y: headerR.Y + 6, W: 180, H: headerR.H - 6}, gfx.TextStyle{
+	c.DrawText(hdrTitle, gfx.Rect{X: headerR.X + 4, Y: headerR.Y + 4, W: 180, H: headerR.H - 4}, gfx.TextStyle{
 		Family: th.FontSans,
 		Size:   12,
 		Weight: 600,
 		VAlign: gfx.VAlignCenter,
 	}, pal.Ink2)
 
-	if total > launcherGridCols || l.recentExpanded {
+	if kind != gridKindSearch && (total > launcherGridCols || l.recentExpanded) {
 		expLbl := i18n.Trf("展开 (%d)", total)
 		if l.recentExpanded {
 			expLbl = i18n.Tr("收起")
@@ -2331,7 +2408,7 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 			Tabular: true,
 		}
 		ew, _ := c.Device().MeasureText(expLbl, es, 120, 22)
-		er := gfx.Rect{X: headerR.Right() - (ew + 12), Y: headerR.Y + 7, W: ew + 12, H: 22}
+		er := gfx.Rect{X: headerR.Right() - (ew + 12), Y: headerR.Y + 5, W: ew + 12, H: 22}
 		l.recentExpRect = er
 		fg := pal.Ink3
 		if l.hoverRecentExp {
@@ -2341,7 +2418,7 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 		c.DrawText(expLbl, er, es, fg)
 	}
 
-	// 8-column balanced icon tiles
+	// 9-column balanced horizontal icon tiles
 	c.PushClip(gridR)
 	tileW := gridR.W / float32(launcherGridCols)
 	for i, it := range items {
@@ -2352,9 +2429,9 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 			continue
 		}
 		tileR := gfx.Rect{
-			X: gridR.X + float32(col)*tileW + 3,
+			X: gridR.X + float32(col)*tileW + 2,
 			Y: ty + 3,
-			W: tileW - 6,
+			W: tileW - 4,
 			H: launcherGridTileH - 6,
 		}
 
@@ -2367,12 +2444,12 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 			c.FillRoundedRect(tileR, 10, pal.Hover)
 		}
 
-		// Centered 42x42 squircle icon slot
+		// Centered 40x40 app / tool icon slot
 		iconR := gfx.Rect{
-			X: tileR.X + (tileR.W-42)*0.5,
+			X: tileR.X + (tileR.W-40)*0.5,
 			Y: tileR.Y + 9,
-			W: 42,
-			H: 42,
+			W: 40,
+			H: 40,
 		}
 		l.drawGridTileIcon(c, th, iconR, it)
 
@@ -2385,28 +2462,32 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 			lblCol = pal.Ink
 		}
 		lblR := gfx.Rect{
-			X: tileR.X + 4,
+			X: tileR.X + 3,
 			Y: iconR.Bottom() + 6,
-			W: tileR.W - 8,
+			W: tileR.W - 6,
 			H: tileR.Bottom() - iconR.Bottom() - 8,
 		}
 		c.DrawText(it.Title, lblR, gfx.TextStyle{
 			Family:      th.FontSans,
-			Size:        11.2,
+			Size:        11.5,
 			Weight:      400,
 			Align:       gfx.AlignCenter,
 			VAlign:      gfx.VAlignNear,
 			Wrap:        true,
 			Ellipsis:    true,
-			LineSpacing: 14.2,
+			LineSpacing: 14.5,
 		}, lblCol)
 	}
 	c.PopClip()
 
-	if l.recentExpanded {
+	if l.recentScroller.MaxOffset() > 0 {
 		if thumb, ok := l.recentScroller.ThumbRect(gridR); ok {
 			op, _ := l.recentScroller.BarState()
-			c.FillRoundedRect(thumb, thumb.W*0.5, pal.ScrollThumb.MulAlpha(op))
+			col := pal.ScrollThumb
+			if thumb.W > 5 {
+				col = pal.ScrollThumbHover
+			}
+			c.FillRoundedRect(thumb, thumb.W*0.5, col.MulAlpha(op))
 		}
 	}
 }
@@ -2415,25 +2496,24 @@ func (l *Launcher) drawGridTileIcon(c *gfx.Canvas, th *theme.Theme, box gfx.Rect
 	pal := th.Palette
 	if it.IconPath != "" && l.win != nil && l.icons != nil {
 		if bmp := l.icons.Bitmap(l.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-			c.FillRoundedRect(box, 11, pal.Layer.MulAlpha(0.7))
-			c.StrokeRoundedRect(box, 11, pal.Stroke.MulAlpha(0.55), 1)
-			c.DrawBitmap(bmp, box.Inset(5, 5), 1, false)
+			// Crisp direct app icon without an extra muddy frame (matches uTools native density).
+			c.DrawBitmap(bmp, box.Inset(1, 1), 1, false)
 			return
 		}
 	}
 
-	// Restrained, luminous tinted translucent squircle (coherent with Fluent 2 dark & light Mica)
+	// Built-in / vector tools sit inside a clean tinted squircle matching native app icon weight.
 	tint := iconAccentTone(it.IconKind, pal)
-	fillAlpha := float32(0.16)
+	fillAlpha := float32(0.18)
 	strokeAlpha := float32(0.32)
 	if !th.Dark {
-		fillAlpha = 0.12
+		fillAlpha = 0.13
 		strokeAlpha = 0.24
 	}
-	c.FillRoundedRect(box, 11, tint.WithAlpha(fillAlpha))
-	c.StrokeRoundedRect(box, 11, tint.WithAlpha(strokeAlpha), 1)
+	c.FillRoundedRect(box, 10, tint.WithAlpha(fillAlpha))
+	c.StrokeRoundedRect(box, 10, tint.WithAlpha(strokeAlpha), 1)
 	id, _ := mapLauncherVectorIcon(it.IconKind, pal)
-	icons.Draw(c, id, box.Inset(11, 11), tint)
+	icons.Draw(c, id, box.Inset(10, 10), tint)
 }
 
 func iconAccentTone(k launcher.IconKind, pal theme.Palette) gfx.Color {
@@ -2914,11 +2994,31 @@ func (l *Launcher) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 		c.DrawText(btnLbl, br, bs, pal.Accent)
 	}
 
+	// Show full name / source of the highlighted icon tile cleanly in the middle of the footer.
+	if l.inRecentGrid && l.installR.Empty() {
+		if it, ok := l.activeSelectedItem(); ok {
+			detail := it.Title
+			if it.Subtitle != "" && it.Subtitle != it.Title {
+				detail += "  ·  " + it.Subtitle
+			}
+			midX := x + 6
+			midW := (r.Right() - 230) - midX
+			if midW > 80 {
+				c.DrawText(detail, gfx.Rect{X: midX, Y: r.Y, W: midW, H: r.H}, gfx.TextStyle{
+					Family:   th.FontSans,
+					Size:     11,
+					VAlign:   gfx.VAlignCenter,
+					Ellipsis: true,
+				}, pal.Ink2)
+			}
+		}
+	}
+
 	hint := i18n.Tr("↵ 执行 · Tab 动作 · Ctrl+P 预览")
 	if l.resp.Mode == launcher.ModeFiles {
 		hint = i18n.Tr("↵ 打开 · Ctrl+Enter 定位 · Tab 动作 · Ctrl+P 预览")
 	}
-	c.DrawText(hint, gfx.Rect{X: r.X + 260, Y: r.Y, W: r.W - 274, H: r.H}, gfx.TextStyle{
+	c.DrawText(hint, gfx.Rect{X: r.Right() - 224, Y: r.Y, W: 210, H: r.H}, gfx.TextStyle{
 		Family:   th.FontSans,
 		Size:     11,
 		Align:    gfx.AlignTrailing,
