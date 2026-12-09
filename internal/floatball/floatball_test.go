@@ -38,3 +38,27 @@ func TestClampAndWildcardProcessIgnore(t *testing.T) {
 		t.Fatalf("unexpected match for notepad.exe")
 	}
 }
+
+func TestConfigEffectiveDropAction(t *testing.T) {
+	var c Config
+	if got := c.EffectiveDropAction(); got != DropActionPin {
+		t.Fatalf("empty DropAction = %q, want %q", got, DropActionPin)
+	}
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"editor", DropActionEditor},
+		{" STITCH ", DropActionStitch},
+		{"Compress", DropActionCompress},
+		{"unknown", DropActionPin},
+	} {
+		c.DropAction = tc.in
+		got := c.EffectiveDropAction()
+		if got != tc.want {
+			t.Errorf("EffectiveDropAction(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if DropActionLabel(got) == "" {
+			t.Errorf("empty DropActionLabel(%q)", got)
+		}
+	}
+}

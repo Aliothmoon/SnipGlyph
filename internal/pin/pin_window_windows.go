@@ -38,6 +38,7 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/viewer"
 	"SnipGlyph/internal/winapi"
 	"SnipGlyph/internal/winclip"
 )
@@ -103,6 +104,9 @@ type PinWindow struct {
 	miniBar      *host.Window
 	roiMode      bool
 	roiRect      image.Rectangle
+	ctrlDragPending bool
+	ctrlDragX       float32
+	ctrlDragY       float32
 	roiDragging  bool
 	roiStartX    float32
 	roiStartY    float32
@@ -1201,8 +1205,10 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 		}
 		if ev.Button == host.ButtonLeft {
 			if p.gestureMatch("multi_select", "left", ev.Mods, true, false, false) {
-				p.mgr.toggleSelectPin(p.rec.ID)
-				p.win.Invalidate()
+				// Short Ctrl+Click toggles multi-select; dragging >= 6 DIP launches native OLE drag-out.
+				p.ctrlDragPending = true
+				p.ctrlDragX, p.ctrlDragY = ev.X, ev.Y
+				p.win.SetCapture()
 				return
 			}
 			// Alt+LeftDrag selects Thumbnail ROI region cleanly (never clashes with right-click!)
@@ -1262,6 +1268,14 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 		wasHov := p.hovered
 		p.hovered = true
 		if p.annotating && p.handlePinAnnotMouseMove(ev.X, ev.Y, ev.Mods.Shift) {
+			return
+		}
+		if p.ctrlDragPending {
+			if math.Hypot(float64(ev.X-p.ctrlDragX), float64(ev.Y-p.ctrlDragY)) >= 6 {
+				p.ctrlDragPending = false
+				p.win.ReleaseCapture()
+				p.startPinOLEDragOut()
+			}
 			return
 		}
 		if p.roiDragging {
@@ -1324,6 +1338,13 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 
 	case host.EventMouseUp:
 		if ev.Button == host.ButtonLeft {
+			if p.ctrlDragPending {
+				p.ctrlDragPending = false
+				p.win.ReleaseCapture()
+				p.mgr.toggleSelectPin(p.rec.ID)
+				p.win.Invalidate()
+				return
+			}
 			if p.annotating && p.handlePinAnnotMouseUp(ev.X, ev.Y) {
 				return
 			}
@@ -3301,5 +3322,40 @@ func (p *PinWindow) redoAction() {
 		if p.annotBar != nil {
 			p.annotBar.Invalidate()
 		}
+	}
+}
+
+// startPinOLEDragOut exports the pin's current visible content (or file list for KindFile)
+// and begins a native Windows OLE CF_HDROP drag-out into external applications.
+func (p *PinWindow) startPinOLEDragOut() {
+	var paths []string
+	if p.rec.Kind == KindFile && len(p.rec.Files) > 0 {
+		for _, f := range p.rec.Files {
+			if _, err := os.Stat(f); err == nil {
+				paths = append(paths, f)
+			}
+		}
+	}
+	if len(paths) == 0 {
+		img := p.ExportImage(true)
+		if img == nil {
+			return
+		}
+		dir := filepath.Join(os.TempDir(), "SnipGlyphDrag")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return
+		}
+		dst := filepath.Join(dir, fmt.Sprintf("pin_%d.png", p.rec.ID))
+		data, err := save.Encode(img, save.FormatPNG, save.EncodeOptions{})
+		if err != nil {
+			return
+		}
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			return
+		}
+		paths = []string{dst}
+	}
+	if len(paths) > 0 {
+		viewer.StartOLEFileDragOut(paths)
 	}
 }

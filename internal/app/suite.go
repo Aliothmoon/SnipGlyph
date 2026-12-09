@@ -130,9 +130,10 @@ func (a *App) initSuite() {
 			}
 		},
 		OnDropFiles: func(paths []string) {
-			if a.pinMgr != nil && len(paths) > 0 {
-				ui.Do(func() { _ = a.pinMgr.PinFiles(paths) })
+			if len(paths) == 0 {
+				return
 			}
+			a.routeFloatBallDrop(paths)
 		},
 		OnConfigChange: func(fc floatball.Config) {
 			a.cfg.Suite.FloatBall = fc
@@ -1613,3 +1614,38 @@ func (h *appScriptHost) ToggleWindowTopmostUnderMouse() bool {
 	return hook.ToggleWindowTopmostUnderMouse()
 }
 func (h *appScriptHost) Quit() { ui.Exit(0) }
+
+func (a *App) routeFloatBallDrop(paths []string) {
+	act := a.cfg.Suite.FloatBall.EffectiveDropAction()
+	switch act {
+	case floatball.DropActionEditor:
+		for _, p := range paths {
+			if dec, err := imgcodec.DecodeFile(context.Background(), p, imgcodec.DecodeOptions{}); err == nil && dec != nil {
+				if img := dec.ToNRGBA(); img != nil {
+					ui.Do(func() { a.openImageEditor(img, nil) })
+					return
+				}
+			}
+		}
+		// Non-image files fall back gracefully to pinning.
+		if a.pinMgr != nil {
+			ui.Do(func() { _ = a.pinMgr.PinFiles(paths) })
+		}
+	case floatball.DropActionStitch:
+		ui.Do(func() {
+			if a.ensureWorkspace() == nil && a.workspace != nil {
+				a.workspace.OpenStitchFiles(paths)
+			}
+		})
+	case floatball.DropActionCompress:
+		ui.Do(func() {
+			if a.ensureWorkspace() == nil && a.workspace != nil {
+				a.workspace.OpenInCompress(paths)
+			}
+		})
+	default:
+		if a.pinMgr != nil {
+			ui.Do(func() { _ = a.pinMgr.PinFiles(paths) })
+		}
+	}
+}

@@ -118,6 +118,8 @@ type settingsPage struct {
 	autoShrinkTog *widget.Toggle
 	lsTrimTog     *widget.Toggle
 	fbTog         *widget.Toggle
+	fbDropModes   []string
+	fbDropDD      *widget.Dropdown
 	gmTog         *widget.Toggle
 	mixNumTog     *widget.Toggle
 	gamePauseTog  *widget.Toggle
@@ -386,6 +388,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.autoShrinkTog = newTog(true)
 	p.lsTrimTog = newTog(true)
 	p.fbTog = newTog(false)
+	p.fbDropModes = []string{"pin", "editor", "stitch", "compress"}
+	p.fbDropDD = newDD(nil, 0)
 	p.gmTog = newTog(true)
 	p.mixNumTog = newTog(true)
 	p.gamePauseTog = newTog(true)
@@ -643,6 +647,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.autoShrinkTog.SetChecked(cfg.Suite.Pin.AutoShrinkOversized, instant)
 	p.lsTrimTog.SetChecked(cfg.Suite.LongShot.AutoTrim, instant)
 	p.fbTog.SetChecked(cfg.Suite.FloatBall.Enabled, instant)
+	p.fbDropDD.Selected = max(0, slices.Index(p.fbDropModes, cfg.Suite.FloatBall.EffectiveDropAction()))
 	p.gmTog.SetChecked(cfg.Suite.GlobalMouse.Enabled, instant)
 	p.mixNumTog.SetChecked(cfg.Suite.MixNumpad, instant)
 	p.gamePauseTog.SetChecked(cfg.Suite.PauseInFullscreenGame, instant)
@@ -705,6 +710,7 @@ func (p *settingsPage) reloadLabels() {
 	p.applyKeyBt.Text = tr.BaiduApplyKey
 	p.testBt.Text = tr.SettingsTest
 	p.saveFmtDD.Items = []string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}
+	p.fbDropDD.Items = []string{i18n.Tr("贴到屏幕"), i18n.Tr("标注编辑"), i18n.Tr("图片工作台"), i18n.Tr("图片压缩")}
 	p.lsEntrySeg.Items = []string{i18n.Tr("纵向滚动"), i18n.Tr("横向滚动"), i18n.Tr("手动拼接")}
 	p.pinOrderSeg.Items = []string{i18n.Tr("按最近关闭"), i18n.Tr("按创建时间")}
 	p.hwTestBt.Text = i18n.Tr("立即检测")
@@ -806,6 +812,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.Save.DefaultFormat = pickMode(p.saveFmtModes, p.saveFmtDD.Selected)
 	cfg.Suite.FloatBall.Enabled = p.fbTog.Checked
 	cfg.Suite.FloatBall.PermanentlyClosed = !p.fbTog.Checked
+	cfg.Suite.FloatBall.DropAction = pickMode(p.fbDropModes, p.fbDropDD.Selected)
 	cfg.Suite.GlobalMouse.Enabled = p.gmTog.Checked
 	cfg.Suite.GlobalMouse.PauseInFullscreenGame = p.gamePauseTog.Checked
 	cfg.Suite.MixNumpad = p.mixNumTog.Checked
@@ -977,7 +984,7 @@ func (p *settingsPage) runTestBaidu() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.targetDD, p.saveFmtDD, p.aiProvDD, p.viewerZoomDD, p.viewerCacheDD}
+	return []*widget.Dropdown{p.langDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.aiProvDD, p.viewerZoomDD, p.viewerCacheDD}
 }
 
 // parseFolderList splits a `;`-separated folder list, dropping blanks and trailing
@@ -1267,7 +1274,10 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(settingRow{icon: icons.Menu, title: i18n.Tr("添加到文件资源管理器右键菜单"), desc: i18n.Tr("右键图片或文件即可安全贴到屏幕"), tog: p.expMenuTog})
 
 		header(i18n.Tr("桌面与手势"))
-		add(settingRow{icon: icons.RecordDot, title: i18n.Tr("显示桌面悬浮球"), desc: i18n.Tr("停靠在屏幕边缘，可快速截图或拖入文件贴图"), tog: p.fbTog})
+		add(settingRow{icon: icons.RecordDot, title: i18n.Tr("显示桌面悬浮球"), desc: i18n.Tr("停靠在屏幕边缘，可快速截图或拖入文件处理"), tog: p.fbTog})
+		if p.fbTog.Checked {
+			add(settingRow{icon: icons.File, title: i18n.Tr("悬浮球拖放动作"), desc: i18n.Tr("拖入图片或文件到悬浮球时执行的默认动作"), dd: p.fbDropDD})
+		}
 		add(settingRow{icon: icons.Arrow, title: i18n.Tr("启用全局鼠标手势"), desc: i18n.Tr("按住 Win 键拖拽鼠标即可快捷贴图、复制或识字"), tog: p.gmTog})
 		add(settingRow{icon: icons.Serial, title: i18n.Tr("小键盘按键与主键盘通用"), desc: i18n.Tr("数字小键盘 0-9 和 +/- 等效主键盘快捷键"), tog: p.mixNumTog})
 		add(settingRow{icon: icons.Pause, title: i18n.Tr("全屏应用或游戏中暂停快捷键与手势"), desc: i18n.Tr("防止全屏运行游戏或演示时误触"), tog: p.gamePauseTog})

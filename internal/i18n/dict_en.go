@@ -1706,4 +1706,10 @@ var enDict = map[string]string{
 	"初始化电平监测失败": "Failed to initialize level monitor",
 	"获取采集接口失败": "Failed to acquire capture client",
 	"启动电平监测失败": "Failed to start level monitor",
+	"拖放默认动作: ": "Default drop action: ",
+	"拖放文件动作": "File drop action",
+	"在标注编辑器中编辑": "Edit in Annotate Editor",
+	"停靠在屏幕边缘，可快速截图或拖入文件处理": "Docks to the screen edge for quick capture or file drop routing",
+	"悬浮球拖放动作": "Floating ball drop action",
+	"拖入图片或文件到悬浮球时执行的默认动作": "Default action when dropping images or files onto the floating ball",
 }

@@ -46,7 +46,44 @@ type Config struct {
 	IgnoreProcesses   []string     `json:"ignore_processes"`    // Wildcard `*` process patterns
 	HideUntilDate     string       `json:"hide_until_date"`     // YYYY-MM-DD ("今日不再显示", auto-restores next day!)
 	PermanentlyClosed bool         `json:"permanently_closed"`
+	DropAction        string       `json:"drop_action,omitempty"` // "pin" (default), "editor", "stitch", "compress"
 	Buttons           []ToolButton `json:"buttons"`
+}
+
+// Configurable file drop-target routes for the floating ball / toolbar.
+const (
+	DropActionPin      = "pin"
+	DropActionEditor   = "editor"
+	DropActionStitch   = "stitch"
+	DropActionCompress = "compress"
+)
+
+// EffectiveDropAction returns a valid drop route ("pin" by default).
+func (c Config) EffectiveDropAction() string {
+	switch strings.ToLower(strings.TrimSpace(c.DropAction)) {
+	case DropActionEditor:
+		return DropActionEditor
+	case DropActionStitch:
+		return DropActionStitch
+	case DropActionCompress:
+		return DropActionCompress
+	default:
+		return DropActionPin
+	}
+}
+
+// DropActionLabel returns the localized display name for a drop route.
+func DropActionLabel(act string) string {
+	switch strings.ToLower(strings.TrimSpace(act)) {
+	case DropActionEditor:
+		return i18n.Tr("标注编辑")
+	case DropActionStitch:
+		return i18n.Tr("图片工作台")
+	case DropActionCompress:
+		return i18n.Tr("图片压缩")
+	default:
+		return i18n.Tr("贴到屏幕")
+	}
 }
 
 // DefaultConfig returns Floating Ball defaults.

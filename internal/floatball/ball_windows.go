@@ -673,7 +673,30 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 	if cfg.Mode == ModeToolbar {
 		modeLbl = i18n.Tr("切换为自动收缩悬浮球模式")
 	}
+	curDrop := cfg.EffectiveDropAction()
+	setDrop := func(act string) func() {
+		return func() {
+			c.mu.Lock()
+			c.cfg.DropAction = act
+			nc := c.cfg
+			c.mu.Unlock()
+			if c.cb.OnConfigChange != nil {
+				c.cb.OnConfigChange(nc)
+			}
+			if c.cb.OnToast != nil {
+				c.cb.OnToast(i18n.Tr("拖放默认动作: ") + DropActionLabel(act))
+			}
+		}
+	}
+	dropSub := []widget.MenuItem{
+		{Text: DropActionLabel(DropActionPin), Icon: icons.Pin, Checked: curDrop == DropActionPin, OnClick: setDrop(DropActionPin)},
+		{Text: DropActionLabel(DropActionEditor), Icon: icons.ImageEditor, Checked: curDrop == DropActionEditor, OnClick: setDrop(DropActionEditor)},
+		{Text: DropActionLabel(DropActionStitch), Icon: icons.Stitch, Checked: curDrop == DropActionStitch, OnClick: setDrop(DropActionStitch)},
+		{Text: DropActionLabel(DropActionCompress), Icon: icons.Compress, Checked: curDrop == DropActionCompress, OnClick: setDrop(DropActionCompress)},
+	}
 	items := []widget.MenuItem{
+		{Text: i18n.Tr("拖放文件动作") + " (" + DropActionLabel(curDrop) + ")", Icon: icons.File, Submenu: dropSub},
+		{Separator: true},
 		{Text: modeLbl, Icon: icons.PanelLeft, OnClick: func() {
 			c.mu.Lock()
 			if c.cfg.Mode == ModeBall {

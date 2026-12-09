@@ -33,6 +33,7 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/imgcodec"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/viewer"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -104,6 +105,11 @@ type clipPage struct {
 	sel          int
 	hot          int
 	hotAct       int // 0=none, 1=pin, 2=translate, 3=edit, 4=delete
+	dragArmed    bool
+	dragDetail   bool
+	dragRow      int
+	dragStartX   float32
+	dragStartY   float32
 	query        string
 	filterMode   int // 0=all, 1=text, 2=image, 3=files, 4=links
 	hotFilter    int
@@ -1766,6 +1772,7 @@ func (p *clipPage) openItemMenu(idx int) {
 		items = append(items,
 			widget.MenuItem{Text: i18n.Tr("提取并复制文字"), Icon: icons.OCR, OnClick: func() { p.extractAndCopyImageOCR(itemID) }},
 			widget.MenuItem{Text: i18n.Tr("查看图片"), Icon: icons.Eye, OnClick: func() { p.openItemInViewer(itemID) }},
+			widget.MenuItem{Text: i18n.Tr("在标注编辑器中编辑"), Icon: icons.ImageEditor, OnClick: func() { p.editItemInAnnotator(itemID) }},
 			widget.MenuItem{Text: i18n.Tr("贴到屏幕"), Icon: icons.Pin, OnClick: func() { p.pinClipItem(itemID) }},
 			widget.MenuItem{Text: i18n.Tr("发送到图片工作台"), Icon: icons.Stitch, OnClick: func() { p.sendItemToWorkbench(itemID) }},
 			widget.MenuItem{Text: i18n.Tr("发送到 BBox 坐标工具"), Icon: icons.Crop, OnClick: func() { p.sendItemToBBox(itemID) }},
@@ -2205,8 +2212,12 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 			p.detailImgHot = false
 			dirty = true
 		} else if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && p.detailImgR.Contains(ev.X, ev.Y) {
-			p.openSelectedInViewer()
-			return true, true
+			p.dragArmed = true
+			p.dragDetail = true
+			p.dragRow = p.sel
+			p.dragStartX, p.dragStartY = ev.X, ev.Y
+			win.SetCapture()
+			return true, false
 		}
 	}
 
@@ -2262,6 +2273,31 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 				win.SetCursor(host.CursorArrow)
 			}
 			return true, true
+		}
+	}
+
+	if p.dragArmed {
+		switch ev.Kind {
+		case host.EventMouseMove:
+			if math.Hypot(float64(ev.X-p.dragStartX), float64(ev.Y-p.dragStartY)) >= 6 {
+				row := p.dragRow
+				p.dragArmed = false
+				p.dragDetail = false
+				win.ReleaseCapture()
+				p.startClipRowOLEDrag(row)
+				return true, false
+			}
+			return true, false
+		case host.EventMouseUp:
+			wasDetail := p.dragDetail
+			p.dragArmed = false
+			p.dragDetail = false
+			win.ReleaseCapture()
+			if wasDetail && p.detailImgR.Contains(ev.X, ev.Y) {
+				p.openSelectedInViewer()
+				return true, true
+			}
+			return true, false
 		}
 	}
 
@@ -2328,6 +2364,13 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 				p.setSel(row, true)
 				p.previewEd.Focus(win, false, th.ReducedMotion)
 				p.ws.search.Focus(win, true, th.ReducedMotion)
+				if it.Kind == cliphist.Image || it.Kind == cliphist.Files {
+					p.dragArmed = true
+					p.dragDetail = false
+					p.dragRow = row
+					p.dragStartX, p.dragStartY = ev.X, ev.Y
+					win.SetCapture()
+				}
 				return true, true
 			}
 		}
@@ -3122,4 +3165,83 @@ func (p *clipPage) exportCurrentList() {
 			p.ws.invalidate()
 		})
 	}()
+}
+
+func (p *clipPage) editItemInAnnotator(id int64) {
+	if p.ws.opts.OnStitchEdit == nil {
+		return
+	}
+	go func() {
+		img, _, err := p.loadFullClipImage(id)
+		if err != nil || img == nil {
+			return
+		}
+		Post(func() {
+			if !p.ws.disposed && p.ws.opts.OnStitchEdit != nil {
+				p.ws.opts.OnStitchEdit(img)
+			}
+		})
+	}()
+}
+
+// startClipRowOLEDrag materializes temporary PNG(s) (or reuses file paths) and runs a native
+// Win32 OLE CF_HDROP drag-out so clipboard pictures can be dropped straight into external apps.
+func (p *clipPage) startClipRowOLEDrag(row int) {
+	if row < 0 || row >= len(p.items) || p.ws.opts.ClipStore == nil {
+		return
+	}
+	s := p.items[row]
+	var paths []string
+	switch {
+	case s.IsImageSet():
+		ctx, cancel := storeCtx()
+		it, err := p.ws.opts.ClipStore.Get(ctx, s.ID)
+		cancel()
+		if err == nil {
+			for i, si := range it.SetImages() {
+				if img, decErr := decodeSetImage(si); decErr == nil && img != nil {
+					if fp, wErr := writeClipDragTempPNG(fmt.Sprintf("clip_%d_%d.png", s.ID, i+1), img); wErr == nil {
+						paths = append(paths, fp)
+					}
+				}
+			}
+		}
+	case s.Kind == cliphist.Files:
+		ctx, cancel := storeCtx()
+		it, err := p.ws.opts.ClipStore.Get(ctx, s.ID)
+		cancel()
+		if err == nil {
+			for _, f := range it.Paths() {
+				if _, stErr := os.Stat(f); stErr == nil {
+					paths = append(paths, f)
+				}
+			}
+		}
+	case s.Kind == cliphist.Image:
+		img, _, err := p.loadFullClipImage(s.ID)
+		if err == nil && img != nil {
+			if fp, err := writeClipDragTempPNG(fmt.Sprintf("clip_%d.png", s.ID), img); err == nil {
+				paths = []string{fp}
+			}
+		}
+	}
+	if len(paths) > 0 {
+		viewer.StartOLEFileDragOut(paths)
+	}
+}
+
+func writeClipDragTempPNG(name string, img *image.NRGBA) (string, error) {
+	dir := filepath.Join(os.TempDir(), "SnipGlyphDrag")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(dir, name)
+	data, err := save.Encode(img, save.FormatPNG, save.EncodeOptions{})
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		return "", err
+	}
+	return dst, nil
 }

@@ -568,6 +568,17 @@ func (ws *Workspace) OpenStitchImages(imgs ...*image.NRGBA) {
 	ws.OpenPage(PageStitch)
 }
 
+// OpenStitchFiles switches Workspace to PageStitch and imports local image files.
+func (ws *Workspace) OpenStitchFiles(paths []string) {
+	if ws.disposed {
+		return
+	}
+	if len(paths) > 0 && ws.stitchP != nil && ws.stitchP.view != nil {
+		ws.stitchP.view.AddFiles(paths)
+	}
+	ws.OpenPage(PageStitch)
+}
+
 // OpenInFormula opens the Workspace on the Formula Workbench prefilled with optional LaTeX.
 func (ws *Workspace) OpenInFormula(latex string) {
 	if ws.disposed {
