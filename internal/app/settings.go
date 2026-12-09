@@ -175,6 +175,11 @@ func (a *App) toggleWorkspace() {
 	if a.workspace != nil && a.workspace.RecentlyAutoHidden(180*time.Millisecond) {
 		return
 	}
+	a.openMainPanel()
+}
+
+// openMainPanel shows the unified workspace on the page it was last on. UI thread.
+func (a *App) openMainPanel() {
 	page := ui.PageClipboard
 	if a.workspace != nil {
 		page = a.workspace.ActivePage()

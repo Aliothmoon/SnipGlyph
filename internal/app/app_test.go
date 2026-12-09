@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/launcher"
 	"SnipGlyph/internal/ocr"
 )
 
@@ -111,6 +113,19 @@ func TestMatchIgnoredProcess(t *testing.T) {
 	for _, tc := range cases {
 		if got := matchIgnoredProcess(tc.src, tc.list); got != tc.want {
 			t.Errorf("matchIgnoredProcess(%q, %v) = %v, want %v", tc.src, tc.list, got, tc.want)
+		}
+	}
+}
+
+func TestLauncherFindsMainPanelCommand(t *testing.T) {
+	p := launcher.NewSnipGlyphProvider((&App{}).buildLauncherSnipCmds())
+	for _, q := range []string{"主面板", "主窗口", "zmb", "main"} {
+		found := false
+		for _, it := range p.Query(context.Background(), q, launcher.ModeAll) {
+			found = found || it.Key == "snip:main_panel"
+		}
+		if !found {
+			t.Errorf("query %q does not offer the main panel command", q)
 		}
 	}
 }

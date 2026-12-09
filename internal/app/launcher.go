@@ -519,6 +519,11 @@ func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 			Run:     func() { a.trigger(RestoreAllTrayWindows) },
 		},
 		{
+			ID: "main_panel", Title: i18n.Tr("打开主面板"), Icon: launcher.IconSnip,
+			Aliases: []string{"主窗口", "主界面", "main", "panel", "home", "workspace", "snipglyph", "zhumianban", "mianban", "zhuchuangkou", "zck"},
+			Run:     func() { a.openMainPanel() },
+		},
+		{
 			ID: "history", Title: i18n.Tr("打开历史记录"), Icon: launcher.IconClock,
 			Aliases: []string{"history", "lishi", "ls"},
 			Run:     func() { a.openWorkspacePage(ui.PageHistory) },

@@ -1550,6 +1550,7 @@ var enDict = map[string]string{
 	"坐标标注 (BBox)":                     "BBox Annotation",
 	"打开设置":                            "Open Settings",
 	"打开历史记录":                          "Open History",
+	"打开主面板":                           "Open Main Panel",
 	"最近使用":                            "Recently Used",
 	"快速开始":                            "Quick Start",
 	"最佳匹配":                            "Best Matches",
