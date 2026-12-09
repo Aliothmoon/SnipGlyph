@@ -310,15 +310,7 @@ func (c *Client) Rescan(ctx context.Context) error {
 func FindIndexServiceExe(mainExe string) string {
 	dir := filepath.Dir(mainExe)
 	cand := filepath.Join(dir, "snipglyph-idx.exe")
-	staged := filepath.Join(dir, "snipglyph-idx.new.exe")
-	stMain, errMain := os.Stat(cand)
-	stNew, errNew := os.Stat(staged)
-	if errNew == nil && !stNew.IsDir() {
-		if errMain != nil || stMain.IsDir() || stNew.ModTime().After(stMain.ModTime()) {
-			return staged
-		}
-	}
-	if errMain == nil && !stMain.IsDir() {
+	if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 		return cand
 	}
 	return ""

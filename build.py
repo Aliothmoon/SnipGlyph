@@ -28,6 +28,12 @@ REPO_ROOT = Path(__file__).resolve().parent
 STATIC_LIB_REL = Path("native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a")
 IDX_TARGET = "x86_64-pc-windows-msvc" if os.name == "nt" else "x86_64-pc-windows-gnu"
 IDX_BIN_REL = Path(f"native/snipglyph_idx/target/{IDX_TARGET}/release/snipglyph-idx.exe")
+# Locked (still running) binaries are moved here so bin/ only ever holds the newest
+# build. Same volume as bin/ (Windows can rename a running image but not delete it);
+# entries are purged on the next build once their process has exited.
+STALE_BIN_DIR = REPO_ROOT / "native" / "snipglyph_idx" / "target" / "stale-bin"
+# Side-by-side copies left by older staging logic or by `go build` (it renames a busy target to "<exe>~").
+LEGACY_BIN_LEFTOVERS = ("*.new.exe", "*.old.*.exe", "*.exe.old.*", "*.exe~")
 FORBIDDEN_DLL_RE = re.compile(
     r"^(snipglyph|libgcc|libstdc\+\+|libwinpthread|libunwind|cargo|rust)",
     re.IGNORECASE,
@@ -205,6 +211,41 @@ exec "${ZIG_EXE:-__ZIG_EXE__}" __SUB_ARGS__ "$@"
 
 def log(msg: str) -> None:
     print(f"==> {msg}", flush=True)
+
+
+def evict_output_binary(path: Path) -> None:
+    """Free the output slot so the new build replaces it in place.
+
+    A binary that is still running (e.g. the SnipGlyphIndex service or the tray app)
+    cannot be overwritten or deleted on Windows, but it can be renamed; move it out
+    of bin/ into STALE_BIN_DIR instead of staging side-by-side copies."""
+    if not path.exists():
+        return
+    try:
+        path.unlink()
+        return
+    except PermissionError:
+        pass
+    STALE_BIN_DIR.mkdir(parents=True, exist_ok=True)
+    parked = STALE_BIN_DIR / f"{path.stem}.{time.time_ns()}{path.suffix}"
+    path.rename(parked)
+    log(f"{path.name} is in use; moved the running copy out of bin/ to {parked}")
+
+
+def purge_stale_binaries(bin_dir: Path) -> None:
+    """Delete parked binaries whose processes have exited and legacy side-by-side copies in bin/."""
+    if STALE_BIN_DIR.is_dir():
+        for f in STALE_BIN_DIR.iterdir():
+            try:
+                f.unlink()
+            except OSError:
+                pass  # still running; retried on the next build
+    if not bin_dir.is_dir():
+        return
+    for pattern in LEGACY_BIN_LEFTOVERS:
+        for f in bin_dir.glob(pattern):
+            if f.is_file():
+                evict_output_binary(f)
 
 
 def run_cmd(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
@@ -575,18 +616,14 @@ def build_idx_binary(out_idx: Path, toolchain: dict[str, str]) -> Path:
     if not built.is_file():
         raise FileNotFoundError(f"Expected index binary not produced: {built}")
     out_idx.parent.mkdir(parents=True, exist_ok=True)
-    dest = out_idx
-    try:
-        shutil.copy2(built, out_idx)
-    except PermissionError:
-        # Running Windows index service may hold an exclusive lock on bin/snipglyph-idx.exe.
-        dest = out_idx.with_name(f"{out_idx.stem}.new{out_idx.suffix}")
-        shutil.copy2(built, dest)
-        log(f"Note: {out_idx} is locked by the running service; staged updated binary to {dest}")
-    imported = verify_pe_binary(dest)
-    size_mb = dest.stat().st_size / (1024 * 1024)
-    log(f"Index service ready: {dest} ({size_mb:.2f} MB, {len(imported)} system DLLs)")
-    return dest
+    # The running SnipGlyphIndex service locks bin/snipglyph-idx.exe; park it outside
+    # bin/ and replace in place (the service picks up the new binary on its next start).
+    evict_output_binary(out_idx)
+    shutil.copy2(built, out_idx)
+    imported = verify_pe_binary(out_idx)
+    size_mb = out_idx.stat().st_size / (1024 * 1024)
+    log(f"Index service ready: {out_idx} ({size_mb:.2f} MB, {len(imported)} system DLLs)")
+    return out_idx
 
 
 def parse_semver_tag(raw_tag: str) -> dict[str, str]:
@@ -876,6 +913,8 @@ def main() -> int:
     if args.stamp_winres:
         stamp_winres(args.stamp_winres)
 
+    purge_stale_binaries(REPO_ROOT / "bin")
+
     static_lib = REPO_ROOT / STATIC_LIB_REL
     if args.rebuild_native or is_native_archive_stale(static_lib):
         build_native_archive(toolchain, fast_native=args.fast_native)
@@ -908,6 +947,10 @@ def main() -> int:
     ldflags = f"-H=windowsgui -s -w -X main.version={version} -extldflags=-Wl,--subsystem,windows,--gc-sections,-S"
 
     log(f"Linking single-executable {out_exe} (version={version}, {pgo_flag}, WINDOWS_GUI)...")
+    # Link outside bin/ first so a failed build never removes the working binary, then
+    # swap it in place (a running copy is parked outside bin/ rather than left as "<exe>~").
+    build_out = STALE_BIN_DIR.parent / "build-out" / out_exe.name
+    build_out.parent.mkdir(parents=True, exist_ok=True)
     run_cmd(
         [
             "go",
@@ -916,11 +959,13 @@ def main() -> int:
             "-trimpath",
             f"-ldflags={ldflags}",
             "-o",
-            str(out_exe),
+            str(build_out),
             "./cmd/snipglyph",
         ],
         cwd=REPO_ROOT,
     )
+    evict_output_binary(out_exe)
+    shutil.move(str(build_out), str(out_exe))
 
     imported_dlls = verify_pe_binary(out_exe)
     size_mb = out_exe.stat().st_size / (1024 * 1024)
