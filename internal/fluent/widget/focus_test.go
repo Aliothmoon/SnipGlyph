@@ -1,0 +1,88 @@
+//go:build windows
+
+package widget
+
+import (
+	"testing"
+
+	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/host"
+)
+
+func TestFocusChainMovesAndSkipsDisabled(t *testing.T) {
+	r := gfx.Rect{W: 40, H: 20}
+	a := &Button{Bounds: r}
+	b := &Button{Bounds: r, Disabled: true}
+	c := NewToggle(false)
+	c.Bounds = r
+	items := []Focusable{a, b, c}
+
+	var f FocusChain
+	if got := f.Move(items, false); got != Focusable(a) || !f.Visible() {
+		t.Fatalf("first Tab = %v, want the first button with the ring shown", got)
+	}
+	if got := f.Move(items, false); got != Focusable(c) {
+		t.Fatalf("second Tab = %v, want the toggle (the disabled button is skipped)", got)
+	}
+	if got := f.Move(items, false); got != Focusable(a) {
+		t.Fatalf("Tab past the end = %v, want to wrap to the first button", got)
+	}
+	if got := f.Move(items, true); got != Focusable(c) {
+		t.Fatalf("Shift+Tab from the first = %v, want to wrap to the toggle", got)
+	}
+
+	f.SetQuiet(a)
+	if f.Visible() {
+		t.Fatal("a click must move focus without showing the ring")
+	}
+}
+
+func TestFocusKeysActivateControls(t *testing.T) {
+	th := theme.Resolve(theme.DefaultSettings())
+	r := gfx.Rect{W: 120, H: 32}
+	key := func(vk uint32) host.Event { return host.Event{Kind: host.EventKeyDown, VK: vk} }
+
+	clicked := false
+	bt := &Button{Bounds: r, OnClick: func() { clicked = true }}
+	var f FocusChain
+	f.SetQuiet(bt)
+	if !f.Key(nil, key(vkSpace), th) || !clicked || !f.Visible() {
+		t.Fatal("Space on a focused button must click it and show the ring")
+	}
+
+	tog := NewToggle(false)
+	tog.Bounds = r
+	f.SetQuiet(tog)
+	f.Key(nil, key(vkEnter), th)
+	if !tog.Checked {
+		t.Fatal("Enter on a focused toggle must switch it on")
+	}
+
+	seg := NewSegmentedControl([]string{"a", "b", "c"}, 0)
+	seg.Bounds = r
+	changed := -1
+	seg.OnChange = func(i int) { changed = i }
+	f.SetQuiet(seg)
+	f.Key(nil, key(vkRight), th)
+	if seg.Selected != 1 || changed != 1 {
+		t.Fatalf("Right on a segmented control: selected=%d changed=%d, want 1", seg.Selected, changed)
+	}
+	f.Key(nil, key(vkLeft), th)
+	f.Key(nil, key(vkLeft), th)
+	if seg.Selected != 0 {
+		t.Fatalf("Left past the first segment: selected=%d, want 0", seg.Selected)
+	}
+
+	dd := NewDropdown([]string{"x", "y"}, 0)
+	dd.Bounds = r
+	f.SetQuiet(dd)
+	f.Key(nil, key(vkDown), th)
+	if dd.Selected != 1 || dd.IsOpen() {
+		t.Fatalf("Down on a closed dropdown: selected=%d open=%v, want 1 and closed", dd.Selected, dd.IsOpen())
+	}
+	f.Key(nil, key(vkEnter), th)
+	if !dd.IsOpen() {
+		t.Fatal("Enter on a focused dropdown must open it")
+	}
+}

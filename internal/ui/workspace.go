@@ -960,8 +960,18 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		return
 	}
 
-	// 3. Global Argus workspace shortcuts: Ctrl+1..4 switch pages, Ctrl+F focus search, Esc hides
+	// 3. Global workspace shortcuts: Ctrl+1..9 pick a page, Ctrl+Tab / Ctrl+Shift+Tab cycle
+	// through them, Ctrl+F focuses search, Esc hides.
 	if ev.Kind == host.EventKeyDown {
+		if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 0x09 {
+			n := int(PageSettings) + 1
+			step := 1
+			if ev.Mods.Shift {
+				step = n - 1
+			}
+			ws.SelectPage(Page((int(ws.page) + step) % n))
+			return
+		}
 		if ev.Mods.Ctrl && !ev.Mods.Alt && !ev.Mods.Shift {
 			switch ev.VK {
 			case '1':

@@ -57,6 +57,7 @@ type settingsPage struct {
 	tabSlide motion.FloatTween
 	scroller motion.SmoothScroller
 	rows     []settingRow // rows of the active tab as last laid out
+	focus    widget.FocusChain
 
 	// General
 	langCodes        []i18n.Lang
@@ -200,6 +201,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		p.closeAllDropdowns()
 		p.stopAllHotkeyRec()
 		p.blurEditors()
+		p.focus.Clear()
 		p.flush()
 		p.scroller.SetImmediate(0)
 		p.tabSlide.SetImmediate(14)
@@ -1026,7 +1028,49 @@ func (p *settingsPage) stopAllHotkeyRec() {
 func (p *settingsPage) leave() {
 	p.closeAllDropdowns()
 	p.stopAllHotkeyRec()
+	p.focus.Clear()
 	p.flush()
+}
+
+// moveFocus moves keyboard focus to the next (or previous) control of the active tab and
+// scrolls its row into view.
+func (p *settingsPage) moveFocus(back bool, th *theme.Theme, now time.Time) {
+	items, rects := settingFocusables(p.rows)
+	if ef, ok := p.focus.Current().(editorFocus); ok && ef.ed.Focused() {
+		ef.ed.Focus(p.ws.win, false, th.ReducedMotion)
+		p.flush()
+	}
+	next := p.focus.Move(items, back)
+	if next == nil {
+		return
+	}
+	if ef, ok := next.(editorFocus); ok {
+		ef.ed.Focus(p.ws.win, true, th.ReducedMotion)
+	}
+	for i, it := range items {
+		if it == next {
+			// Content coordinates: rows start 6 DIP below the viewport top at offset 0.
+			top := rects[i].Y - (p.contentRect.Y + 6 - p.scroller.Offset() + p.tabSlide.Value())
+			p.scroller.EnsureVisible(top-8, top+rects[i].H+8, true, now, th.ReducedMotion)
+			break
+		}
+	}
+}
+
+// focusAt moves focus quietly to the control under a click, or drops it.
+func (p *settingsPage) focusAt(x, y float32) {
+	items, _ := settingFocusables(p.rows)
+	for _, it := range items {
+		r, _ := it.FocusRect()
+		if ef, ok := it.(editorFocus); ok {
+			r = ef.ed.Bounds()
+		}
+		if r.Contains(x, y) {
+			p.focus.SetQuiet(it)
+			return
+		}
+	}
+	p.focus.Clear()
 }
 
 func (p *settingsPage) close() {
@@ -1310,6 +1354,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 	dirty := false
 
 	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
+		p.focusAt(ev.X, ev.Y)
 		blurred := false
 		for _, ed := range p.allEditors() {
 			if ed.Focused() && !ed.Bounds().Contains(ev.X, ev.Y) {
@@ -1324,6 +1369,13 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 
 	if ev.Kind == host.EventKeyDown && ev.Mods.Ctrl && ev.VK == 'S' {
 		p.save()
+		return true, true
+	}
+	if widget.IsTabKey(ev) {
+		p.moveFocus(ev.Mods.Shift, th, now)
+		return true, true
+	}
+	if _, inField := p.focus.Current().(editorFocus); !inField && p.focus.Key(p.ws.win, ev, th) {
 		return true, true
 	}
 
@@ -1394,6 +1446,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 	if drawSettingRows(c, th, p.rows, p.contentRect, now) {
 		keep = true
 	}
+	p.focus.Draw(c, th)
 	if thumb, ok := p.scroller.ThumbRect(p.contentRect); ok {
 		op, _ := p.scroller.BarState()
 		c.FillRoundedRect(thumb, thumb.W*0.5, th.Palette.ScrollThumb.MulAlpha(op))

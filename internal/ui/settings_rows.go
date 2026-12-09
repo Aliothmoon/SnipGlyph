@@ -340,3 +340,38 @@ func handleSettingRows(rows []settingRow, win *host.Window, ev host.Event, th *t
 	}
 	return false, dirty
 }
+
+// editorFocus lets Tab land in a text field. The caret shows the focus, so it has no ring.
+type editorFocus struct{ ed *text.Editor }
+
+func (e editorFocus) CanFocus() bool                                       { return !e.ed.Bounds().Empty() }
+func (e editorFocus) FocusRect() (gfx.Rect, float32)                       { return gfx.Rect{}, 0 }
+func (e editorFocus) FocusKey(*host.Window, host.Event, *theme.Theme) bool { return false }
+
+// settingFocusables lists the controls of rows in Tab order, each with its row's rect.
+func settingFocusables(rows []settingRow) (items []widget.Focusable, rects []gfx.Rect) {
+	for i := range rows {
+		r := &rows[i]
+		add := func(f widget.Focusable) {
+			items = append(items, f)
+			rects = append(rects, r.rect)
+		}
+		switch {
+		case r.ed != nil:
+			add(editorFocus{r.ed})
+		case r.dd != nil:
+			add(r.dd)
+		case r.seg != nil:
+			add(r.seg)
+		case r.hk != nil:
+			add(r.hk)
+		}
+		for _, b := range r.btns {
+			add(b)
+		}
+		if r.tog != nil {
+			add(r.tog)
+		}
+	}
+	return items, rects
+}

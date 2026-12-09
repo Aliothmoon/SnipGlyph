@@ -408,6 +408,52 @@ func TestSettingsAutosaveGPU(t *testing.T) {
 	if limitNow != 500 {
 		t.Fatalf("limit after leaving = %d, want 500", limitNow)
 	}
+
+	// 4. Tab walks the controls in order; Space switches the focused toggle.
+	tab := host.Event{Kind: host.EventKeyDown, VK: 0x09}
+	shiftTab := tab
+	shiftTab.Mods.Shift = true
+	var autoBefore, autoAfter, ringShown bool
+	var afterTab, afterBack widget.Focusable
+	Do(func() {
+		ws.SelectPage(PageSettings)
+		ws.invalidate()
+	})
+	time.Sleep(200 * time.Millisecond)
+	Do(func() {
+		autoBefore = ws.setP.autoTog.Checked
+		ws.handleEvent(tab) // language
+		ws.handleEvent(tab) // autostart
+		afterTab = ws.setP.focus.Current()
+		ws.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x20})
+		autoAfter = ws.setP.autoTog.Checked
+		ringShown = ws.setP.focus.Visible()
+		ws.invalidate()
+	})
+	time.Sleep(300 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_settings_focus.png")
+		ws.handleEvent(shiftTab)
+		afterBack = ws.setP.focus.Current()
+	})
+	if afterTab != widget.Focusable(ws.setP.autoTog) || autoAfter == autoBefore || !ringShown {
+		t.Fatalf("Tab, Tab, Space: focus=%v toggled=%v ring=%v, want the autostart toggle switched with the ring", afterTab, autoAfter != autoBefore, ringShown)
+	}
+	if afterBack != widget.Focusable(ws.setP.langDD) {
+		t.Fatalf("Shift+Tab: focus=%v, want the language dropdown", afterBack)
+	}
+
+	// 5. Ctrl+Tab cycles pages and wraps from the last to the first.
+	ctrlTab := tab
+	ctrlTab.Mods.Ctrl = true
+	var page Page
+	Do(func() {
+		ws.handleEvent(ctrlTab)
+		page = ws.page
+	})
+	if page != PageClipboard {
+		t.Fatalf("Ctrl+Tab from Settings = page %d, want Clipboard", page)
+	}
 }
 
 func TestTrayPopupMenuUnifiedGPU(t *testing.T) {
