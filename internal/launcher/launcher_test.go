@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
@@ -313,6 +314,39 @@ func TestRecordSelectionExcludesLocalFilesFromRecent(t *testing.T) {
 	items, total := eng.RecentItems(16)
 	if total != 1 || len(items) != 1 || items[0].Key != "app:qq" {
 		t.Fatalf("expected only app:qq in RecentItems, got total=%d items=%+v", total, items)
+	}
+}
+
+func TestBestMatchesPutRecentlyUsedFirst(t *testing.T) {
+	st, err := OpenFrecencyStore(filepath.Join(t.TempDir(), "frecency.db"))
+	if err != nil {
+		t.Fatalf("OpenFrecencyStore: %v", err)
+	}
+	defer st.Close()
+	now := time.Now().Unix()
+	for _, r := range []RecentRecord{
+		{Key: "app:code", ProviderID: ProviderApps, Title: "Visual Studio Code", LastUsed: now - 3600},
+		{Key: "app:cursor", ProviderID: ProviderApps, Title: "Cursor", LastUsed: now - 60},
+		{Key: "app:calc", ProviderID: ProviderApps, Title: "Calendar", LastUsed: now - 30},
+	} {
+		st.RecordRecent(r)
+	}
+	eng := &Engine{frecency: st}
+	items := []Item{
+		{Key: "app:chrome", ProviderID: ProviderApps, Title: "Chrome", Score: 880},           // prefix, never used
+		{Key: "app:code", ProviderID: ProviderApps, Title: "Visual Studio Code", Score: 700}, // used an hour ago
+		{Key: "smart:calc", ProviderID: ProviderSmart, Title: "c = 299792458 m/s", Score: 1150},
+		{Key: "app:cursor", ProviderID: ProviderApps, Title: "Cursor", Score: 860}, // used a minute ago
+		{Key: "app:calc", ProviderID: ProviderApps, Title: "Calendar", Score: 450}, // weak fuzzy match
+	}
+	eng.applyRanking("c", items)
+	var got []string
+	for _, it := range items {
+		got = append(got, it.Key)
+	}
+	want := []string{"smart:calc", "app:cursor", "app:code", "app:chrome", "app:calc"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("ranking = %v, want %v", got, want)
 	}
 }
 

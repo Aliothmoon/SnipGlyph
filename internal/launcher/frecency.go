@@ -386,6 +386,18 @@ func (s *FrecencyStore) RecordRecent(rec RecentRecord) {
 	})
 }
 
+// RecentLastUsed reports when an item of the Recent Items list (pinned ones included) was
+// last used.
+func (s *FrecencyStore) RecentLastUsed(itemKey string) (int64, bool) {
+	if s == nil || itemKey == "" {
+		return 0, false
+	}
+	s.mu.RLock()
+	r, ok := s.recent[itemKey]
+	s.mu.RUnlock()
+	return r.LastUsed, ok
+}
+
 // RecentItems returns up to limit recent items sorted by Pinned DESC, LastUsed DESC,
 // along with the total number of stored recent entries.
 func (s *FrecencyStore) RecentItems(limit int) ([]RecentRecord, int) {

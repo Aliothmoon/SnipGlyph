@@ -451,18 +451,56 @@ func (e *Engine) wrapRecentActions(rec RecentRecord, openFn func() ActionResult,
 	return out
 }
 
+const (
+	// recentMatchFloor is the weakest match that still lifts a recently used item to the
+	// top; scattered subsequence matches score below it.
+	recentMatchFloor = 600
+	// instantAnswerScore marks computed answers (calculator, conversions, the file search
+	// action), which stay above recently used items.
+	instantAnswerScore = 1100
+)
+
+// applyRanking orders the best matches: instant answers, then matching items of the
+// Recent Items list (most recently used first), then the rest by match score plus usage
+// frequency and query muscle memory.
 func (e *Engine) applyRanking(raw string, items []Item) {
+	tier := make([]int, len(items))
+	used := make([]int64, len(items))
 	for i := range items {
+		eligible := IsRecentEligibleProvider(items[i].ProviderID)
+		if !eligible && items[i].Score >= instantAnswerScore {
+			tier[i] = 0
+		} else if t, ok := e.frecency.RecentLastUsed(items[i].Key); ok && eligible && items[i].Score >= recentMatchFloor {
+			tier[i], used[i] = 1, t
+		} else {
+			tier[i] = 2
+		}
 		if e.frecency != nil {
 			items[i].Score += e.frecency.Bonus(raw, items[i].Key)
 		}
 	}
-	sort.SliceStable(items, func(i, j int) bool {
+	order := make([]int, len(items))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		i, j := order[a], order[b]
+		if tier[i] != tier[j] {
+			return tier[i] < tier[j]
+		}
+		if used[i] != used[j] {
+			return used[i] > used[j]
+		}
 		if items[i].Score != items[j].Score {
 			return items[i].Score > items[j].Score
 		}
 		return len(items[i].Title) < len(items[j].Title)
 	})
+	sorted := make([]Item, len(items))
+	for k, i := range order {
+		sorted[k] = items[i]
+	}
+	copy(items, sorted)
 }
 
 func truncateSuggestion(s string, maxRunes int) string {
