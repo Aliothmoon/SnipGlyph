@@ -56,11 +56,14 @@ var (
 	activeMenu          *PopupMenu
 	cachedRootMenu      *PopupMenu
 	lastMenuBlurCloseAt time.Time
+	// menuOpening is set while ShowPopupMenu shows a menu: activating the menu window
+	// deactivates its owner before activeMenu is set.
+	menuOpening bool
 )
 
-// IsMenuOpen reports whether a floating Fluent PopupMenu is open (or fading in).
+// IsMenuOpen reports whether a floating Fluent PopupMenu is open (or opening, or fading in).
 func IsMenuOpen() bool {
-	return activeMenu != nil && activeMenu.win != nil && activeMenu.win.Visible()
+	return menuOpening || activeMenu != nil && activeMenu.win != nil && activeMenu.win.Visible()
 }
 
 // ConsumeMenuBlurDismiss reports whether the active menu began closing due to
@@ -113,7 +116,9 @@ func DisposeMenuCache() {
 // reusing a single pre-allocated root GPU window for instant zero-stall opens
 // and seamless mid-fade reversal on rapid tray toggling.
 func ShowPopupMenu(screenPtPx image.Point, items []MenuItem, onClose func()) error {
+	menuOpening = true
 	m, err := openMenuWindow(screenPtPx, items, true, onClose)
+	menuOpening = false
 	if err != nil {
 		return err
 	}
