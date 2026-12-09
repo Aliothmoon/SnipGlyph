@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -29,6 +30,7 @@ import (
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
 	"SnipGlyph/internal/toast"
+	"SnipGlyph/internal/updater"
 	"SnipGlyph/internal/viewer"
 	"SnipGlyph/internal/whiteboard"
 )
@@ -241,6 +243,8 @@ type App struct {
 	launcherPrev win.HWND
 
 	whiteboard *whiteboard.Overlay
+	updateMu   sync.Mutex
+	lastUpdate *updater.CheckResult
 
 	clipboard
 	suiteState
@@ -294,6 +298,9 @@ func Run(opts Options) error {
 	a.initSuite()
 	if a.cfg.Suite.EcoQoS {
 		_ = ApplyEcoQoS(true)
+	}
+	if a.cfg.Suite.AutoCheckUpdates {
+		a.scheduleQuietUpdateCheck()
 	}
 	defer a.closeSuite()
 	a.initLauncher()
@@ -670,4 +677,41 @@ func (a *App) closeWhiteboard() {
 		a.whiteboard.Close()
 		a.whiteboard = nil
 	}
+}
+
+// scheduleQuietUpdateCheck runs a single quiet GitHub Releases check shortly after launch
+// when enabled by the user. Results are cached for the Settings page with zero popup banners.
+func (a *App) scheduleQuietUpdateCheck() {
+	go func() {
+		time.Sleep(12 * time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		cli := updater.NewClient(updater.Options{
+			CurrentVersion: a.opts.Version,
+			Proxy:          a.cfg.Translate.Baidu.Proxy,
+		})
+		res, err := cli.CheckLatest(ctx)
+		if err != nil {
+			slog.Debug("quiet update check skipped", "err", err)
+			return
+		}
+		a.updateMu.Lock()
+		cp := res
+		a.lastUpdate = &cp
+		a.updateMu.Unlock()
+	}()
+}
+
+// hasActiveWorkForUpdate guards against restarting while a screen recording or capture is active.
+func (a *App) hasActiveWorkForUpdate() bool {
+	if a.busy.Load() {
+		return true
+	}
+	a.recMu.Lock()
+	recording := a.activeRec != nil || a.recSetup != nil
+	a.recMu.Unlock()
+	if recording {
+		return true
+	}
+	return a.whiteboard != nil && a.whiteboard.Open()
 }

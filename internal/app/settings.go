@@ -24,6 +24,7 @@ import (
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/updater"
 	"SnipGlyph/internal/viewer"
 	"SnipGlyph/internal/winclip"
 )
@@ -143,6 +144,51 @@ func (a *App) ensureWorkspace() error {
 			st := ComputeStorageStats(a.dataDir(), a.opts.ClipboardPath, a.opts.HistoryPath)
 			bundle := BuildRedactedDiagnostics(a.opts.Version, a.cfg, st)
 			winclip.SetTextAsync(bundle, winclip.WriteOptions{}, nil)
+			return nil
+		},
+		AppVersion: a.opts.Version,
+		CachedUpdate: func() *updater.CheckResult {
+			a.updateMu.Lock()
+			defer a.updateMu.Unlock()
+			if a.lastUpdate == nil {
+				return nil
+			}
+			cp := *a.lastUpdate
+			return &cp
+		},
+		CheckUpdate: func(ctx context.Context) (updater.CheckResult, error) {
+			cli := updater.NewClient(updater.Options{
+				CurrentVersion: a.opts.Version,
+				Proxy:          a.cfg.Translate.Baidu.Proxy,
+			})
+			res, err := cli.CheckLatest(ctx)
+			if err == nil {
+				a.updateMu.Lock()
+				cp := res
+				a.lastUpdate = &cp
+				a.updateMu.Unlock()
+			}
+			return res, err
+		},
+		DownloadUpdate: func(ctx context.Context, res updater.CheckResult, onProgress func(done, total int64)) (string, error) {
+			cli := updater.NewClient(updater.Options{
+				CurrentVersion: a.opts.Version,
+				Proxy:          a.cfg.Translate.Baidu.Proxy,
+			})
+			return cli.DownloadAndVerify(ctx, res, filepath.Join(a.dataDir(), "updates"), onProgress)
+		},
+		ApplyUpdate: func(stagedPath string) error {
+			if a.hasActiveWorkForUpdate() {
+				return fmt.Errorf("%s", i18n.Tr("当前正在录屏或存在未保存编辑，请先完成后再重启更新"))
+			}
+			var args []string
+			if a.opts.Portable {
+				args = append(args, "--portable")
+			}
+			if err := updater.ApplyAndRelaunch(a.opts.Exe, stagedPath, args); err != nil {
+				return err
+			}
+			ui.Exit(0)
 			return nil
 		},
 		TriggerHotkeyAction: func(rowIdx int) {

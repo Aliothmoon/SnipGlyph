@@ -25,6 +25,7 @@ import (
 	"SnipGlyph/internal/mcpserver"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/translate"
+	"SnipGlyph/internal/updater"
 )
 
 const baiduSignupURL = "https://fanyi-api.baidu.com"
@@ -71,6 +72,18 @@ type settingsPage struct {
 	storClrBt        widget.Button
 	diagCopyBt       widget.Button
 	diagMsg          string
+	autoUpdTog       *widget.Toggle
+	updCheckBt       widget.Button
+	updDlBt          widget.Button
+	updCancelBt      widget.Button
+	updApplyBt       widget.Button
+	updCancelFn      context.CancelFunc
+	updBusy          bool
+	updDownloading   bool
+	updStagedPath    string
+	updRes           *updater.CheckResult
+	updMsg           string
+	updErr           bool
 	histTog          *widget.Toggle
 	clipTog          *widget.Toggle
 	clipLimitEd      *text.Editor
@@ -330,6 +343,114 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		if err := ws.opts.CopyDiagnostics(); err == nil {
 			p.diagMsg = i18n.Tr("已复制脱敏诊断包")
 			p.setStatus(p.diagMsg, false)
+			ws.invalidate()
+		}
+	}}
+	p.autoUpdTog = newTog(false)
+	p.updCheckBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Refresh, OnClick: func() {
+		if ws.opts.CheckUpdate == nil || p.updBusy || p.updDownloading {
+			return
+		}
+		p.updBusy = true
+		p.updErr = false
+		p.updStagedPath = ""
+		p.updMsg = i18n.Tr("正在检查更新…")
+		p.updCheckBt.Disabled = true
+		ws.invalidate()
+		go func() {
+			ctx, cancel := context.WithTimeout(Context(), 20*time.Second)
+			res, err := ws.opts.CheckUpdate(ctx)
+			cancel()
+			Post(func() {
+				if ws.disposed {
+					return
+				}
+				p.updBusy = false
+				p.updCheckBt.Disabled = false
+				if err != nil {
+					p.updErr = true
+					p.updMsg = i18n.Tr("检查更新失败: ") + err.Error()
+				} else {
+					cp := res
+					p.updRes = &cp
+					p.updErr = false
+					if cp.HasUpdate {
+						p.updMsg = i18n.Trf("发现新版本 %s", cp.LatestVersion)
+					} else {
+						p.updMsg = i18n.Trf("已是最新版本 (%s)", cp.LatestVersion)
+					}
+				}
+				p.layoutControls()
+				ws.invalidate()
+			})
+		}()
+	}}
+	p.updDlBt = widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Save, OnClick: func() {
+		if ws.opts.DownloadUpdate == nil || p.updRes == nil || p.updDownloading {
+			return
+		}
+		resCopy := *p.updRes
+		ctx, cancel := context.WithCancel(Context())
+		p.updCancelFn = cancel
+		p.updDownloading = true
+		p.updErr = false
+		p.updStagedPath = ""
+		p.updMsg = i18n.Trf("正在下载 %s (%.0f%%)…", resCopy.LatestVersion, 0.0)
+		p.layoutControls()
+		ws.invalidate()
+		go func() {
+			var lastPct float64 = -1
+			staged, err := ws.opts.DownloadUpdate(ctx, resCopy, func(done, total int64) {
+				pct := 0.0
+				if total > 0 {
+					pct = float64(done) * 100.0 / float64(total)
+				}
+				if pct-lastPct >= 2 || pct >= 100 {
+					lastPct = pct
+					Post(func() {
+						if ws.disposed || !p.updDownloading {
+							return
+						}
+						p.updMsg = i18n.Trf("正在下载 %s (%.0f%%)…", resCopy.LatestVersion, pct)
+						ws.invalidate()
+					})
+				}
+			})
+			cancel()
+			Post(func() {
+				if ws.disposed {
+					return
+				}
+				p.updDownloading = false
+				p.updCancelFn = nil
+				if err != nil {
+					p.updErr = true
+					p.updMsg = i18n.Tr("下载失败: ") + err.Error()
+				} else {
+					p.updErr = false
+					p.updStagedPath = staged
+					p.updMsg = i18n.Tr("已校验 SHA256 · 点击重启并应用更新")
+				}
+				p.layoutControls()
+				ws.invalidate()
+			})
+		}()
+	}}
+	p.updCancelBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Close, OnClick: func() {
+		if p.updCancelFn != nil {
+			p.updCancelFn()
+		}
+	}}
+	p.updApplyBt = widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Refresh, OnClick: func() {
+		if ws.opts.ApplyUpdate == nil || p.updStagedPath == "" {
+			return
+		}
+		p.updMsg = i18n.Tr("正在应用更新并重启…")
+		p.updErr = false
+		ws.invalidate()
+		if err := ws.opts.ApplyUpdate(p.updStagedPath); err != nil {
+			p.updErr = true
+			p.updMsg = err.Error()
 			ws.invalidate()
 		}
 	}}
@@ -862,6 +983,16 @@ func (p *settingsPage) reloadFromConfig() {
 	p.clipLimitEd.SetText(strconv.Itoa(p.savedClipLimit))
 	p.trayLiveTog.SetChecked(cfg.Suite.TrayMin.LivePreview, instant)
 	p.ecoQoSTog.SetChecked(cfg.Suite.EcoQoS, instant)
+	p.autoUpdTog.SetChecked(cfg.Suite.AutoCheckUpdates, instant)
+	if p.updRes == nil && p.ws != nil && p.ws.opts.CachedUpdate != nil {
+		if cached := p.ws.opts.CachedUpdate(); cached != nil {
+			cp := *cached
+			p.updRes = &cp
+			if cp.HasUpdate {
+				p.updMsg = i18n.Trf("发现新版本 %s", cp.LatestVersion)
+			}
+		}
+	}
 	p.refreshStorageStats()
 	p.launcherTog.SetChecked(cfg.Launcher.Enabled, instant)
 	p.launcherIdxTog.SetChecked(cfg.Launcher.UseIndexService, instant)
@@ -1002,6 +1133,10 @@ func (p *settingsPage) reloadLabels() {
 	p.storRefBt.Text = i18n.Tr("刷新")
 	p.storClrBt.Text = i18n.Tr("清理缓存")
 	p.diagCopyBt.Text = i18n.Tr("复制诊断包")
+	p.updCheckBt.Text = i18n.Tr("检查更新")
+	p.updDlBt.Text = i18n.Tr("下载并校验")
+	p.updCancelBt.Text = i18n.Tr("取消下载")
+	p.updApplyBt.Text = i18n.Tr("重启并更新")
 	p.aiConcSeg.Items = []string{"2", "4", "8", "12"}
 	for i := range p.hotkeys {
 		p.hotkeys[i].testBt.Text = i18n.Tr("试调")
@@ -1065,6 +1200,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	}
 	cfg.Suite.TrayMin.LivePreview = p.trayLiveTog.Checked
 	cfg.Suite.EcoQoS = p.ecoQoSTog.Checked
+	cfg.Suite.AutoCheckUpdates = p.autoUpdTog.Checked
 	cfg.Launcher.Enabled = p.launcherTog.Checked
 	cfg.Launcher.UseIndexService = p.launcherIdxTog.Checked
 	cfg.Launcher.HideHidden = p.fsHiddenTog.Checked
@@ -1397,6 +1533,10 @@ func (p *settingsPage) focusAt(x, y float32) {
 }
 
 func (p *settingsPage) close() {
+	if p.updCancelFn != nil {
+		p.updCancelFn()
+		p.updCancelFn = nil
+	}
 	p.stopAllHotkeyRec()
 	for _, ed := range p.allEditors() {
 		ed.Close()
@@ -1506,6 +1646,40 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			diagDesc = p.diagMsg
 		}
 		add(settingRow{icon: icons.Copy, title: i18n.Tr("脱敏诊断包"), desc: diagDesc, btns: btns(&p.diagCopyBt)})
+
+		header(i18n.Tr("软件更新"))
+		ver := "dev"
+		if p.ws != nil && strings.TrimSpace(p.ws.opts.AppVersion) != "" {
+			ver = p.ws.opts.AppVersion
+		}
+		updRow := settingRow{icon: icons.Refresh, title: i18n.Trf("当前版本 %s", ver), desc: i18n.Tr("检查更新")}
+		if p.updMsg != "" {
+			updRow.desc = p.updMsg
+		}
+		switch {
+		case p.updErr:
+			updRow.dot = pal.Danger
+		case p.updStagedPath != "":
+			updRow.dot = pal.Success
+		case p.updRes != nil && p.updRes.HasUpdate:
+			updRow.dot = pal.Accent
+		case p.updRes != nil && !p.updRes.HasUpdate:
+			updRow.dot = pal.Success
+		default:
+			updRow.dot = pal.Ink3
+		}
+		switch {
+		case p.updDownloading:
+			updRow.btns = btns(&p.updCancelBt)
+		case p.updStagedPath != "":
+			updRow.btns = btns(&p.updApplyBt, &p.updCheckBt)
+		case p.updRes != nil && p.updRes.HasUpdate && p.updRes.AssetURL != "":
+			updRow.btns = btns(&p.updDlBt, &p.updCheckBt)
+		default:
+			updRow.btns = btns(&p.updCheckBt)
+		}
+		add(updRow)
+		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("静默定期检查更新"), desc: i18n.Tr("启动后按需静默检查 GitHub Releases，仅在设置页提示，不弹打扰横幅"), tog: p.autoUpdTog})
 
 	case 1: // Appearance & motion
 		header(i18n.Tr("外观"))

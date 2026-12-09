@@ -26,6 +26,7 @@ import (
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/script"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/updater"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -196,6 +197,7 @@ func run(cli cliArgs) int {
 	if err != nil {
 		return fatal(tr.FatalExePath, err)
 	}
+	updater.CleanupOldBinary(exe)
 	portable := appdir.IsPortable(exe, forcePortable)
 	paths, err := appdir.Resolve(exe, portable)
 	if err != nil {

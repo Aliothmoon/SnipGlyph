@@ -22,6 +22,7 @@ import (
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/stitch"
+	"SnipGlyph/internal/updater"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/traymin"
 )
@@ -102,6 +103,11 @@ type WorkspaceOptions struct {
 	StorageSummary          func() (clip, pin, hist, cache string)
 	ClearTempCaches         func() error
 	CopyDiagnostics         func() error
+	AppVersion              string
+	CachedUpdate            func() *updater.CheckResult
+	CheckUpdate             func(ctx context.Context) (updater.CheckResult, error)
+	DownloadUpdate          func(ctx context.Context, res updater.CheckResult, onProgress func(done, total int64)) (string, error)
+	ApplyUpdate             func(stagedPath string) error
 	OnPrtScTakeover         func(enable bool) error
 	OnExplorerMenu          func(enable bool) error
 	OnOpenViewer            func(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int)
