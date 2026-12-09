@@ -333,6 +333,14 @@ func (l *Launcher) HWND() win.HWND {
 	return win.HWND(l.win.HWND())
 }
 
+// CurrentQuery returns the current search box query text.
+func (l *Launcher) CurrentQuery() string {
+	if l == nil || l.ed == nil {
+		return ""
+	}
+	return l.ed.Text()
+}
+
 // Toggle shows the launcher if hidden, or hides it if visible.
 func (l *Launcher) Toggle() {
 	if l.Visible() {

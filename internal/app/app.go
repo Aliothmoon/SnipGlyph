@@ -440,7 +440,7 @@ func (a *App) menu() []ui.MenuItem {
 	items := []ui.MenuItem{
 		{Text: tr.TrayOpenMain, Primary: true, OnClick: func() { a.openWorkspacePage(ui.PageClipboard) }},
 		item(QuickLauncher),
-		{Text: i18n.Tr("本地文件搜索"), OnClick: func() { ui.Do(func() { a.openFileSearchWindow("") }) }},
+		{Text: i18n.Tr("本地文件搜索"), OnClick: func() { ui.Do(func() { a.openFileSearchWindow("", false, "") }) }},
 		{},
 		item(InteractiveCapture),
 		item(PinClipboard),

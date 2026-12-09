@@ -57,13 +57,14 @@ var fileSearchFilters = []fileFilterSpec{
 
 // FileSearchWindowOptions connects the dedicated secondary File Search GPU window to the app.
 type FileSearchWindowOptions struct {
-	Engine            *launcher.Engine
-	OnActionResult    func(res launcher.ActionResult)
-	OnOpenShortcutReg func(draft *launcher.ShortcutDraft)
-	OnViewImage       func(path string)
-	OnPinImage        func(path string)
-	OnInstallService  func()
-	CanInstallService func() bool
+	Engine             *launcher.Engine
+	OnActionResult     func(res launcher.ActionResult)
+	OnOpenShortcutReg  func(draft *launcher.ShortcutDraft)
+	OnReturnToLauncher func(returnQuery string)
+	OnViewImage        func(path string)
+	OnPinImage         func(path string)
+	OnInstallService   func()
+	CanInstallService  func() bool
 }
 
 // FileSearchWindow is SnipGlyph's dedicated secondary Everything-class local file
@@ -77,10 +78,15 @@ type FileSearchWindow struct {
 	icons      *launcherIconCache
 
 	// Window chrome buttons
+	backBt    widget.Button
 	prevTogBt widget.Button
 	minBt     widget.Button
 	maxBt     widget.Button
 	closeBt   widget.Button
+
+	// Navigation origin (when opened from the built-in Quick Launcher)
+	fromLauncher bool
+	returnQuery  string
 
 	// Search, filter & sort state
 	activeFilter int
@@ -184,6 +190,13 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 }
 
 func (w *FileSearchWindow) initButtons() {
+	w.backBt = widget.Button{
+		Kind: widget.ButtonIcon,
+		Icon: icons.ChevronLeft,
+		OnClick: func() {
+			w.closeOrReturn()
+		},
+	}
 	w.prevTogBt = widget.Button{
 		Kind: widget.ButtonIcon,
 		Icon: icons.PanelLeft,
@@ -213,7 +226,7 @@ func (w *FileSearchWindow) initButtons() {
 		Kind: widget.ButtonIcon,
 		Icon: icons.Close,
 		OnClick: func() {
-			w.Hide()
+			w.closeOrReturn()
 		},
 	}
 
@@ -296,7 +309,7 @@ func (w *FileSearchWindow) ensureWindow() error {
 		OnRender:     w.render,
 		OnEvent:      w.handleEvent,
 		OnCloseRequest: func() bool {
-			w.Hide()
+			w.closeOrReturn()
 			return false
 		},
 	})
@@ -309,7 +322,7 @@ func (w *FileSearchWindow) ensureWindow() error {
 
 func (w *FileSearchWindow) hitTest(x, y float32) host.HitResult {
 	if y >= 0 && y < fsTitleBarH {
-		for _, r := range []gfx.Rect{w.prevTogBt.Bounds, w.minBt.Bounds, w.maxBt.Bounds, w.closeBt.Bounds, w.installR} {
+		for _, r := range []gfx.Rect{w.backBt.Bounds, w.prevTogBt.Bounds, w.minBt.Bounds, w.maxBt.Bounds, w.closeBt.Bounds, w.installR} {
 			if !r.Empty() && r.Contains(x, y) {
 				return host.HitClient
 			}
@@ -319,8 +332,26 @@ func (w *FileSearchWindow) hitTest(x, y float32) host.HitResult {
 	return host.HitClient
 }
 
-// Open shows the dedicated secondary File Search window and searches initialQuery immediately.
+// HWND returns the underlying Win32 handle, or 0 if not yet created / closed.
+func (w *FileSearchWindow) HWND() win.HWND {
+	if w == nil || w.win == nil || w.win.Closed() {
+		return 0
+	}
+	return win.HWND(w.win.HWND())
+}
+
+// Open shows the dedicated secondary File Search window standalone (e.g. from the system tray).
 func (w *FileSearchWindow) Open(initialQuery string) {
+	w.openInternal(initialQuery, false, "")
+}
+
+// OpenFromLauncher opens the File Search window from the built-in Quick Launcher so that
+// closing it (×, Back button, or empty Esc) returns seamlessly to the Quick Launcher.
+func (w *FileSearchWindow) OpenFromLauncher(initialQuery, returnQuery string) {
+	w.openInternal(initialQuery, true, returnQuery)
+}
+
+func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, returnQuery string) {
 	if w.disposed {
 		return
 	}
@@ -328,6 +359,8 @@ func (w *FileSearchWindow) Open(initialQuery string) {
 		return
 	}
 
+	w.fromLauncher = fromLauncher
+	w.returnQuery = returnQuery
 	w.ed.SetPlaceholder(i18n.Tr("搜索文件名或路径…"))
 	w.refreshLabels()
 
@@ -351,8 +384,32 @@ func (w *FileSearchWindow) Open(initialQuery string) {
 	w.win.RenderNow()
 }
 
+// takeReturnToLauncher consumes and resets the pending return-to-launcher state.
+func (w *FileSearchWindow) takeReturnToLauncher() (bool, string) {
+	shouldReturn := w.fromLauncher && w.opts.OnReturnToLauncher != nil
+	retQ := w.returnQuery
+	w.fromLauncher = false
+	w.returnQuery = ""
+	return shouldReturn, retQ
+}
+
+// closeOrReturn hides the File Search window and, when opened from the built-in
+// Quick Launcher, immediately returns focus back to the Quick Launcher.
+func (w *FileSearchWindow) closeOrReturn() {
+	shouldReturn, retQ := w.takeReturnToLauncher()
+	w.Hide()
+	if shouldReturn {
+		cb := w.opts.OnReturnToLauncher
+		Post(func() {
+			cb(retQ)
+		})
+	}
+}
+
 // Hide hides the secondary window while keeping resources warm for fast re-open.
 func (w *FileSearchWindow) Hide() {
+	w.fromLauncher = false
+	w.returnQuery = ""
 	if w.win == nil || w.win.Closed() {
 		return
 	}
@@ -722,7 +779,7 @@ func (w *FileSearchWindow) handleEscape() {
 		w.runSearch()
 		return
 	}
-	w.Hide()
+	w.closeOrReturn()
 }
 
 func (w *FileSearchWindow) handleEvent(ev host.Event) {
@@ -759,6 +816,10 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				if w.selected >= 0 && w.selected < len(w.items) {
 					w.openContextMenu(w.selected, w.selectedMenuAnchorPx())
 				}
+				return
+			}
+			if ev.Mods.Alt && !ev.Mods.Ctrl && ev.VK == win.VK_LEFT && w.fromLauncher {
+				w.closeOrReturn()
 				return
 			}
 			if ev.Mods.Ctrl && !ev.Mods.Alt {
@@ -959,7 +1020,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 
 func (w *FileSearchWindow) allButtons() []*widget.Button {
 	return []*widget.Button{
-		&w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt,
+		&w.backBt, &w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt,
 		&w.previewOpenBt, &w.previewRevBt, &w.previewCopyFBt, &w.previewCopyPBt,
 		&w.previewCopyTBt, &w.previewViewBt, &w.previewPinBt,
 	}
@@ -1057,8 +1118,18 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	c.StrokeRoundedRect(gfx.Rect{X: 0.5, Y: 0.5, W: width - 1, H: height - 1}, theme.RadiusWindow, pal.StrokeStrong, 1)
 
 	// 1. Custom Fluent 2 Titlebar
-	icons.Draw(c, icons.Search, gfx.Rect{X: 16, Y: 12, W: 16, H: 16}, pal.Accent)
-	c.DrawText(i18n.Tr("本地文件搜索"), gfx.Rect{X: 38, Y: 0, W: 220, H: fsTitleBarH}, gfx.TextStyle{
+	titleLeft := float32(16)
+	if w.fromLauncher && w.opts.OnReturnToLauncher != nil {
+		w.backBt.Bounds = gfx.Rect{X: 8, Y: 4, W: 32, H: 32}
+		if w.backBt.Draw(c, th, now) {
+			keepAnim = true
+		}
+		titleLeft = 44
+	} else {
+		w.backBt.Bounds = gfx.Rect{}
+	}
+	icons.Draw(c, icons.Search, gfx.Rect{X: titleLeft, Y: 12, W: 16, H: 16}, pal.Accent)
+	c.DrawText(i18n.Tr("本地文件搜索"), gfx.Rect{X: titleLeft + 22, Y: 0, W: 220, H: fsTitleBarH}, gfx.TextStyle{
 		Family: th.FontSans, Size: 13.5, Weight: 600, VAlign: gfx.VAlignCenter,
 	}, pal.Ink)
 

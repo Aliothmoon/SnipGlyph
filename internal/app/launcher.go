@@ -111,7 +111,9 @@ func (a *App) ensureLauncherUI() *ui.Launcher {
 		},
 		OnWillShow: func() {
 			fg := win.GetForegroundWindow()
-			if fg != 0 && (a.launcherUI == nil || fg != a.launcherUI.HWND()) {
+			if fg != 0 &&
+				(a.launcherUI == nil || fg != a.launcherUI.HWND()) &&
+				(a.fileSearchUI == nil || fg != a.fileSearchUI.HWND()) {
 				a.launcherPrev = fg
 			}
 		},
@@ -148,6 +150,13 @@ func (a *App) ensureFileSearchUI() *ui.FileSearchWindow {
 			l := a.ensureLauncherUI()
 			l.ShowRegisterShortcut(draft)
 		},
+		OnReturnToLauncher: func(returnQuery string) {
+			if !a.cfg.Launcher.Enabled || a.launcherEng == nil {
+				return
+			}
+			l := a.ensureLauncherUI()
+			l.Show(returnQuery)
+		},
 		OnViewImage: func(path string) {
 			a.openViewerFiles([]string{path}, viewer.OpenOptions{})
 		},
@@ -171,12 +180,30 @@ func (a *App) ensureFileSearchUI() *ui.FileSearchWindow {
 }
 
 // openFileSearchWindow opens the dedicated secondary File Search GPU window. UI thread.
-func (a *App) openFileSearchWindow(initialQuery string) {
+func (a *App) openFileSearchWindow(initialQuery string, fromLauncher bool, returnQuery string) {
 	if a.launcherEng == nil {
 		return
 	}
 	w := a.ensureFileSearchUI()
-	w.Open(initialQuery)
+	if fromLauncher {
+		w.OpenFromLauncher(initialQuery, returnQuery)
+	} else {
+		w.Open(initialQuery)
+	}
+}
+
+func launcherReturnQuery(l *ui.Launcher) string {
+	if l == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(l.CurrentQuery())
+	if raw == "" {
+		return ""
+	}
+	if mode, _ := launcher.DetectMode(raw); mode == launcher.ModeFiles {
+		return ""
+	}
+	return raw
 }
 
 // openTranslateWithText opens SnipGlyph's instant Translate popup pre-filled with text and starts translating.
@@ -280,7 +307,8 @@ func (a *App) handleLauncherResult(res launcher.ActionResult) {
 	}
 	if res.OpenFileSearch != "" || res.OpenFileSearchEmpty {
 		q := res.OpenFileSearch
-		ui.Post(func() { a.openFileSearchWindow(q) })
+		retQ := launcherReturnQuery(a.launcherUI)
+		ui.Post(func() { a.openFileSearchWindow(q, true, retQ) })
 		return
 	}
 	if res.TranslateText != "" {
@@ -400,7 +428,7 @@ func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 		{
 			ID: "file_search", Title: i18n.Tr("本地文件搜索"), Icon: launcher.IconSearch,
 			Aliases: []string{"files", "everything", "wenjian", "wj", "sousuo", "ss", "local", "search"},
-			Run:     func() { ui.Post(func() { a.openFileSearchWindow("") }) },
+			Run:     func() { ui.Post(func() { a.openFileSearchWindow("", true, "") }) },
 		},
 		{
 			ID: "interactive_capture", Title: i18n.Tr("交互截图"), Icon: launcher.IconSnip,

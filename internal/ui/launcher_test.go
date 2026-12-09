@@ -74,3 +74,41 @@ func TestLauncherIconCacheKeyAndSizing(t *testing.T) {
 		t.Fatalf("preview height too small: %d", h)
 	}
 }
+
+func TestFileSearchWindowCloseOrReturn(t *testing.T) {
+	var returned []string
+	w := &FileSearchWindow{
+		opts: FileSearchWindowOptions{
+			OnReturnToLauncher: func(q string) {
+				returned = append(returned, q)
+			},
+		},
+		fromLauncher: true,
+		returnQuery:  "hello world",
+	}
+	// Trigger closeOrReturn without a live UI loop: verify state reset and post behavior.
+	shouldReturn, retQ := w.takeReturnToLauncher()
+	if !shouldReturn || retQ != "hello world" {
+		t.Fatalf("takeReturnToLauncher() = (%v, %q), want (true, %q)", shouldReturn, retQ, "hello world")
+	}
+	// Second call must not re-trigger after reset.
+	shouldReturn2, retQ2 := w.takeReturnToLauncher()
+	if shouldReturn2 || retQ2 != "" {
+		t.Fatalf("second takeReturnToLauncher() = (%v, %q), want (false, \"\")", shouldReturn2, retQ2)
+	}
+
+	// Standalone open (from tray) must never return to launcher.
+	w2 := &FileSearchWindow{
+		opts: FileSearchWindowOptions{
+			OnReturnToLauncher: func(q string) {
+				returned = append(returned, q)
+			},
+		},
+		fromLauncher: false,
+		returnQuery:  "ignored",
+	}
+	if sr, _ := w2.takeReturnToLauncher(); sr {
+		t.Fatalf("expected standalone FileSearchWindow not to return to launcher")
+	}
+	_ = returned
+}
