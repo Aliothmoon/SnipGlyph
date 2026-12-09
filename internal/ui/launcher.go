@@ -1987,7 +1987,7 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 		label string
 		key   string
 	}{
-		{i18n.Tr("全部"), ""},
+		{i18n.Tr("应用"), ""},
 		{i18n.Tr("文件"), "f"},
 		{i18n.Tr("剪贴板"), "cb"},
 		{i18n.Tr("窗口"), "w"},

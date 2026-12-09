@@ -157,6 +157,7 @@ var enDict = map[string]string{
 	"全选当前屏/虚拟屏":         "Select Screen / All",
 	"全遮挡":               "Mask All",
 	"全部":                "All",
+	"应用":                "Apps",
 	"全部取消遮挡":            "Unmask All",
 	"全部来源":              "All Sources",
 	"全部遮挡":              "Mask All",
