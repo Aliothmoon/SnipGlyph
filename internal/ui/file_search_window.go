@@ -1866,28 +1866,6 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		}
 		y = bodyBox.Bottom() + 10
 
-	default:
-		// Binary / Office / Archive summary tile
-		metaCard := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: 116}
-		c.FillRoundedRect(metaCard, theme.RadiusCard, pal.Layer)
-		c.StrokeRoundedRect(metaCard, theme.RadiusCard, pal.Stroke, 1)
-		bigIcon := gfx.Rect{X: metaCard.X + (metaCard.W-48)*0.5, Y: metaCard.Y + 20, W: 48, H: 48}
-		if it.IconPath != "" && w.win != nil && w.icons != nil {
-			if bmp := w.icons.Bitmap(w.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-				c.DrawBitmap(bmp, bigIcon, 1, false)
-			} else {
-				id, col := mapLauncherVectorIcon(it.IconKind, pal)
-				icons.Draw(c, id, bigIcon.Inset(8, 8), col)
-			}
-		}
-		ext := strings.ToUpper(strings.TrimPrefix(filepath.Ext(it.CopyFilePath), "."))
-		if ext == "" {
-			ext = "FILE"
-		}
-		c.DrawText(ext+" · "+formatFileBytesShort(it.FileSize), gfx.Rect{X: metaCard.X + 8, Y: bigIcon.Bottom() + 8, W: metaCard.W - 16, H: 20}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true,
-		}, pal.Ink2)
-		y = metaCard.Bottom() + 12
 	}
 
 	// Metadata key-value rows anchored cleanly below preview content
