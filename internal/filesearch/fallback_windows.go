@@ -3,6 +3,7 @@
 package filesearch
 
 import (
+	"container/heap"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,11 +28,13 @@ type fallbackEntry struct {
 // FallbackIndex is a non-privileged, portable directory index used automatically
 // when the SnipGlyphIndex Windows service is not installed or for non-NTFS folders.
 type FallbackIndex struct {
-	mu       sync.RWMutex
-	folders  []string
-	entries  []fallbackEntry
-	scanning atomic.Bool
-	lastScan time.Time
+	mu           sync.RWMutex
+	folders      []string
+	entries      []fallbackEntry
+	scanning     atomic.Bool
+	rescanQueued atomic.Bool
+	closed       atomic.Bool
+	lastScan     time.Time
 }
 
 const maxFallbackEntries = 250_000
@@ -74,6 +77,17 @@ func NewFallbackIndex(folders []string) *FallbackIndex {
 	return &FallbackIndex{folders: append([]string(nil), folders...)}
 }
 
+func (f *FallbackIndex) Close() {
+	f.closed.Store(true)
+}
+
+// Clear frees in-memory fallback entries (called once the NTFS service is confirmed online).
+func (f *FallbackIndex) Clear() {
+	f.mu.Lock()
+	f.entries = nil
+	f.mu.Unlock()
+}
+
 func (f *FallbackIndex) SetFolders(folders []string) {
 	f.mu.Lock()
 	if len(folders) == 0 {
@@ -82,15 +96,28 @@ func (f *FallbackIndex) SetFolders(folders []string) {
 		f.folders = append([]string(nil), folders...)
 	}
 	f.mu.Unlock()
+	if f.scanning.Load() {
+		f.rescanQueued.Store(true)
+	}
 }
 
 func (f *FallbackIndex) StartAsync() {
+	if f.closed.Load() {
+		return
+	}
 	if !f.scanning.CompareAndSwap(false, true) {
+		f.rescanQueued.Store(true)
 		return
 	}
 	go func() {
 		defer f.scanning.Store(false)
-		f.ScanNow()
+		for {
+			f.rescanQueued.Store(false)
+			f.ScanNow()
+			if f.closed.Load() || !f.rescanQueued.Load() {
+				break
+			}
+		}
 	}()
 }
 
@@ -113,7 +140,7 @@ func (f *FallbackIndex) ScanNow() {
 			var local []fallbackEntry
 			var walk func(dir string, depth int)
 			walk = func(dir string, depth int) {
-				if depth > 10 || int(count.Load()) >= maxFallbackEntries {
+				if f.closed.Load() || depth > 10 || int(count.Load()) >= maxFallbackEntries {
 					return
 				}
 				dents, err := os.ReadDir(dir)
@@ -121,12 +148,16 @@ func (f *FallbackIndex) ScanNow() {
 					return
 				}
 				dirLower := strings.ToLower(dir)
-				var vol byte
+				var vol byte = 'C'
 				if len(dir) >= 2 && dir[1] == ':' {
-					vol = strings.ToUpper(dir[:1])[0]
+					v := dir[0]
+					if v >= 'a' && v <= 'z' {
+						v -= 32
+					}
+					vol = v
 				}
 				for _, de := range dents {
-					if int(count.Load()) >= maxFallbackEntries {
+					if f.closed.Load() || int(count.Load()) >= maxFallbackEntries {
 						return
 					}
 					name := de.Name()
@@ -141,11 +172,12 @@ func (f *FallbackIndex) ScanNow() {
 					var mt uint32
 					var fl uint8
 					if isDir {
-						fl |= FlagIsDir
+						fl |= FlagIsDir | FlagSizeKnown
 					}
 					if info, ierr := de.Info(); ierr == nil {
-						if !isDir && info.Size() > 0 {
-							sz = uint64(info.Size())
+						if !isDir {
+							sz = uint64(max(0, info.Size()))
+							fl |= FlagSizeKnown
 						}
 						if sec := info.ModTime().Unix(); sec > 0 {
 							mt = uint32(sec)
@@ -175,6 +207,9 @@ func (f *FallbackIndex) ScanNow() {
 	}
 	wg.Wait()
 
+	if f.closed.Load() {
+		return
+	}
 	f.mu.Lock()
 	f.entries = collected
 	f.lastScan = time.Now()
@@ -188,7 +223,84 @@ func (f *FallbackIndex) Stats() (entries int, scanning bool) {
 	return entries, f.scanning.Load()
 }
 
-// Search evaluates core Everything-style filters over the fallback index.
+type fbCand struct {
+	entry *fallbackEntry
+	score uint32
+}
+
+// fbBetter reports whether a ranks STRICTLY BETTER than b under (sortField, sortAsc).
+// Enforces strict weak ordering (fbBetter(x, x) == false) for all fields including ties!
+func fbBetter(a, b fbCand, field SortField, asc bool) bool {
+	if field == SortRelevance {
+		if a.score != b.score {
+			return a.score > b.score
+		}
+		if len(a.entry.nameLower) != len(b.entry.nameLower) {
+			return len(a.entry.nameLower) < len(b.entry.nameLower)
+		}
+		if a.entry.mtime != b.entry.mtime {
+			return a.entry.mtime > b.entry.mtime
+		}
+		return a.entry.nameLower < b.entry.nameLower
+	}
+	var cmp int
+	switch field {
+	case SortName:
+		cmp = strings.Compare(a.entry.nameLower, b.entry.nameLower)
+		if cmp == 0 {
+			cmp = strings.Compare(a.entry.dirLower, b.entry.dirLower)
+		}
+	case SortPath:
+		cmp = strings.Compare(a.entry.dirLower, b.entry.dirLower)
+		if cmp == 0 {
+			cmp = strings.Compare(a.entry.nameLower, b.entry.nameLower)
+		}
+	case SortSize:
+		if a.entry.size < b.entry.size {
+			cmp = -1
+		} else if a.entry.size > b.entry.size {
+			cmp = 1
+		} else {
+			cmp = strings.Compare(a.entry.nameLower, b.entry.nameLower)
+		}
+	case SortMtime:
+		if a.entry.mtime < b.entry.mtime {
+			cmp = -1
+		} else if a.entry.mtime > b.entry.mtime {
+			cmp = 1
+		} else {
+			cmp = strings.Compare(a.entry.nameLower, b.entry.nameLower)
+		}
+	}
+	if asc {
+		return cmp < 0
+	}
+	return cmp > 0
+}
+
+// fbTopKHeap is a min-heap whose root (index 0) is the WORST candidate among the Top-K.
+type fbTopKHeap struct {
+	items []fbCand
+	field SortField
+	asc   bool
+}
+
+func (h *fbTopKHeap) Len() int { return len(h.items) }
+func (h *fbTopKHeap) Less(i, j int) bool {
+	// Root = worst candidate: i is "less" (closer to root) when j is BETTER than i.
+	return fbBetter(h.items[j], h.items[i], h.field, h.asc)
+}
+func (h *fbTopKHeap) Swap(i, j int) { h.items[i], h.items[j] = h.items[j], h.items[i] }
+func (h *fbTopKHeap) Push(x any)    { h.items = append(h.items, x.(fbCand)) }
+func (h *fbTopKHeap) Pop() any {
+	n := len(h.items)
+	v := h.items[n-1]
+	h.items = h.items[:n-1]
+	return v
+}
+
+// Search evaluates Everything-style filters over the fallback index using a bounded Top-K heap
+// (zero per-comparison lowercase allocations and never pins a 250K backing array).
 func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 	t0 := time.Now()
 	terms := parseFallbackTerms(req.Query)
@@ -201,6 +313,15 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 	if limit <= 0 {
 		limit = 50
 	}
+	offset := int(req.Offset)
+	if offset < 0 {
+		offset = 0
+	}
+	targetK := offset + limit
+	if targetK > 5000 {
+		targetK = 5000
+	}
+
 	var primary string
 	for _, g := range terms {
 		if len(g) == 1 && !g[0].neg && g[0].kind == fbSubstr && !g[0].matchPath {
@@ -210,7 +331,11 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 		}
 	}
 
-	hits := make([]SearchHit, 0, min(len(entries), 256))
+	h := &fbTopKHeap{
+		items: make([]fbCand, 0, min(targetK+1, 256)),
+		field: req.SortField,
+		asc:   req.SortAsc,
+	}
 	var total uint32
 	for i := range entries {
 		e := &entries[i]
@@ -218,49 +343,44 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 			continue
 		}
 		total++
-		hits = append(hits, SearchHit{
+		var sc uint32
+		if req.SortField == SortRelevance {
+			if primary == "" {
+				sc = e.mtime
+			} else {
+				sc = scoreFallback(e.nameLower, primary, e.flags&FlagIsDir != 0)
+			}
+		}
+		cand := fbCand{entry: e, score: sc}
+		if len(h.items) < targetK {
+			heap.Push(h, cand)
+		} else if len(h.items) > 0 && fbBetter(cand, h.items[0], req.SortField, req.SortAsc) {
+			h.items[0] = cand
+			heap.Fix(h, 0)
+		}
+	}
+
+	// Sort only the bounded Top-K slice (typically <= 300 items).
+	sort.Slice(h.items, func(i, j int) bool {
+		return fbBetter(h.items[i], h.items[j], req.SortField, req.SortAsc)
+	})
+
+	start := min(offset, len(h.items))
+	end := min(start+limit, len(h.items))
+	out := make([]SearchHit, 0, end-start)
+	for _, c := range h.items[start:end] {
+		e := c.entry
+		out = append(out, SearchHit{
 			Flags:   e.flags,
 			Volume:  e.volume,
 			Size:    e.size,
 			Mtime:   e.mtime,
-			Score:   scoreFallback(e.nameLower, primary, e.flags&FlagIsDir != 0),
+			Score:   c.score,
 			Name:    e.name,
 			DirPath: e.dirPath,
 		})
 	}
 
-	sort.Slice(hits, func(i, j int) bool {
-		a, b := &hits[i], &hits[j]
-		var less bool
-		switch req.SortField {
-		case SortName:
-			less = strings.ToLower(a.Name) < strings.ToLower(b.Name)
-		case SortPath:
-			less = strings.ToLower(a.DirPath) < strings.ToLower(b.DirPath)
-		case SortSize:
-			less = a.Size < b.Size
-		case SortMtime:
-			less = a.Mtime < b.Mtime
-		default:
-			if a.Score != b.Score {
-				return a.Score > b.Score
-			}
-			return len(a.Name) < len(b.Name)
-		}
-		if req.SortAsc {
-			return less
-		}
-		return !less
-	})
-
-	start := int(req.Offset)
-	if start > len(hits) {
-		start = len(hits)
-	}
-	end := start + limit
-	if end > len(hits) {
-		end = len(hits)
-	}
 	state := SyncInSync
 	if f.scanning.Load() {
 		state = SyncBuilding
@@ -269,7 +389,7 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 		TotalHits: total,
 		SyncState: state,
 		ElapsedUs: uint32(time.Since(t0).Microseconds()),
-		Items:     hits[start:end],
+		Items:     out,
 	}
 }
 
@@ -277,11 +397,14 @@ type fbKind uint8
 
 const (
 	fbSubstr fbKind = iota
+	fbWildcard
 	fbExt
 	fbFileOnly
 	fbFolderOnly
 	fbSizeMin
 	fbSizeMax
+	fbMtimeRange
+	fbParent
 )
 
 type fbAtom struct {
@@ -291,16 +414,42 @@ type fbAtom struct {
 	val       string
 	exts      []string
 	sizeBound uint64
+	mtimeLo   uint32
+	mtimeHi   uint32
+}
+
+// tokenizeFallback splits by whitespace while preserving `"quoted phrases with spaces"`.
+func tokenizeFallback(q string) []string {
+	var out []string
+	var cur strings.Builder
+	inQuote := false
+	for _, r := range q {
+		switch {
+		case r == '"':
+			inQuote = !inQuote
+		case (r == ' ' || r == '\t' || r == '\n' || r == '\r') && !inQuote:
+			if cur.Len() > 0 {
+				out = append(out, cur.String())
+				cur.Reset()
+			}
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
 }
 
 func parseFallbackTerms(q string) [][]fbAtom {
-	fields := strings.Fields(q)
+	fields := tokenizeFallback(q)
 	var groups [][]fbAtom
 	for _, tok := range fields {
 		parts := strings.Split(tok, "|")
 		var grp []fbAtom
 		for _, p := range parts {
-			p = strings.TrimSpace(strings.ReplaceAll(p, `"`, ""))
+			p = strings.TrimSpace(p)
 			if p == "" {
 				continue
 			}
@@ -323,10 +472,26 @@ func parseFallbackTerms(q string) [][]fbAtom {
 						a.exts = append(a.exts, "."+e)
 					}
 				}
+			case strings.HasPrefix(pl, "parent:"):
+				a.kind = fbParent
+				a.val = strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(pl[7:]), "/", `\`), `\`)
 			case strings.HasPrefix(pl, "path:"):
-				a.kind = fbSubstr
+				v := strings.ReplaceAll(pl[5:], "/", `\`)
 				a.matchPath = true
-				a.val = strings.ReplaceAll(pl[5:], "/", `\`)
+				a.val = v
+				if strings.ContainsAny(v, "*?") {
+					a.kind = fbWildcard
+				} else {
+					a.kind = fbSubstr
+				}
+			case strings.HasPrefix(pl, "dm:") || strings.HasPrefix(pl, "dc:"):
+				if lo, hi, ok := parseFallbackDateRange(pl[3:]); ok {
+					a.kind = fbMtimeRange
+					a.mtimeLo = lo
+					a.mtimeHi = hi
+				} else {
+					continue
+				}
 			case strings.HasPrefix(pl, "size:>"):
 				if sz, ok := parseSimpleSize(pl[6:]); ok {
 					a.kind = fbSizeMin
@@ -342,12 +507,16 @@ func parseFallbackTerms(q string) [][]fbAtom {
 					continue
 				}
 			default:
-				a.kind = fbSubstr
-				if strings.ContainsAny(pl, `\/`) {
+				v := pl
+				if strings.ContainsAny(v, `\/`) {
 					a.matchPath = true
-					a.val = strings.ReplaceAll(pl, "/", `\`)
+					v = strings.ReplaceAll(v, "/", `\`)
+				}
+				a.val = v
+				if strings.ContainsAny(v, "*?") {
+					a.kind = fbWildcard
 				} else {
-					a.val = pl
+					a.kind = fbSubstr
 				}
 			}
 			grp = append(grp, a)
@@ -357,6 +526,39 @@ func parseFallbackTerms(q string) [][]fbAtom {
 		}
 	}
 	return groups
+}
+
+func parseFallbackDateRange(raw string) (lo, hi uint32, ok bool) {
+	now := time.Now()
+	nowU := uint32(max(0, now.Unix()))
+	s := strings.TrimSpace(strings.ToLower(raw))
+	localMidnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	switch s {
+	case "today":
+		return uint32(max(0, localMidnight.Unix())), 0, true
+	case "yesterday":
+		yest := localMidnight.Add(-24 * time.Hour)
+		return uint32(max(0, yest.Unix())), uint32(max(0, localMidnight.Unix())), true
+	case "thisweek", "7d", "lastweek":
+		return nowU - min(nowU, 7*86400), 0, true
+	case "thismonth", "30d", "lastmonth":
+		return nowU - min(nowU, 30*86400), 0, true
+	case "thisyear", "365d":
+		return nowU - min(nowU, 365*86400), 0, true
+	}
+	if strings.HasSuffix(s, "d") {
+		if n, err := strconv.ParseUint(strings.TrimSuffix(s, "d"), 10, 32); err == nil {
+			d := uint32(n) * 86400
+			return nowU - min(nowU, d), 0, true
+		}
+	}
+	if strings.HasSuffix(s, "h") {
+		if n, err := strconv.ParseUint(strings.TrimSuffix(s, "h"), 10, 32); err == nil {
+			d := uint32(n) * 3600
+			return nowU - min(nowU, d), 0, true
+		}
+	}
+	return 0, 0, false
 }
 
 func parseSimpleSize(s string) (uint64, bool) {
@@ -383,6 +585,33 @@ func parseSimpleSize(s string) (uint64, bool) {
 		return n * 1024 * 1024 * 1024, true
 	}
 	return 0, false
+}
+
+func wildcardMatchRunes(pat, text string) bool {
+	pr := []rune(pat)
+	tr := []rune(text)
+	pi, ti := 0, 0
+	starP, starT := -1, 0
+	for ti < len(tr) {
+		if pi < len(pr) && (pr[pi] == '?' || pr[pi] == tr[ti]) {
+			pi++
+			ti++
+		} else if pi < len(pr) && pr[pi] == '*' {
+			starP = pi
+			pi++
+			starT = ti
+		} else if starP >= 0 {
+			pi = starP + 1
+			starT++
+			ti = starT
+		} else {
+			return false
+		}
+	}
+	for pi < len(pr) && pr[pi] == '*' {
+		pi++
+	}
+	return pi == len(pr)
 }
 
 func matchFallbackGroups(e *fallbackEntry, groups [][]fbAtom) bool {
@@ -418,10 +647,25 @@ func evalFallbackAtom(e *fallbackEntry, a *fbAtom) bool {
 			}
 		}
 		return false
+	case fbParent:
+		return strings.TrimRight(e.dirLower, `\`) == a.val
 	case fbSizeMin:
 		return e.flags&FlagIsDir == 0 && e.size >= a.sizeBound
 	case fbSizeMax:
 		return e.flags&FlagIsDir == 0 && e.size <= a.sizeBound
+	case fbMtimeRange:
+		if a.mtimeLo > 0 && e.mtime < a.mtimeLo {
+			return false
+		}
+		if a.mtimeHi > 0 && e.mtime > a.mtimeHi {
+			return false
+		}
+		return true
+	case fbWildcard:
+		if a.matchPath {
+			return wildcardMatchRunes(a.val, e.dirLower+`\`+e.nameLower)
+		}
+		return wildcardMatchRunes(a.val, e.nameLower)
 	default:
 		if a.matchPath {
 			return strings.Contains(e.dirLower+`\`+e.nameLower, a.val)

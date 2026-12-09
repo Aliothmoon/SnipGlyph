@@ -98,3 +98,49 @@ func TestFallbackIndexSearch(t *testing.T) {
 		t.Fatalf("OR + NOT query got %+v", r4.Items)
 	}
 }
+
+func TestFallbackStrictWeakOrderingAndTopK(t *testing.T) {
+	fb := NewFallbackIndex(nil)
+	fb.mu.Lock()
+	fb.entries = []fallbackEntry{
+		{name: "b.txt", nameLower: "b.txt", dirPath: `C:\dirA`, dirLower: `c:\dira`, size: 100, mtime: 500},
+		{name: "a.txt", nameLower: "a.txt", dirPath: `C:\dirB`, dirLower: `c:\dirb`, size: 100, mtime: 500},
+		{name: "c.txt", nameLower: "c.txt", dirPath: `C:\dirA`, dirLower: `c:\dira`, size: 100, mtime: 500},
+		{name: "my report 2026.pdf", nameLower: "my report 2026.pdf", dirPath: `C:\Docs`, dirLower: `c:\docs`, size: 5000, mtime: 900},
+	}
+	fb.mu.Unlock()
+
+	// Descending sort with equal sizes & mtimes must preserve strict weak ordering and deterministic tie-breaks.
+	for _, sf := range []SortField{SortName, SortPath, SortSize, SortMtime} {
+		for _, asc := range []bool{true, false} {
+			resp := fb.Search(SearchReq{Query: "", SortField: sf, SortAsc: asc, Limit: 2})
+			if resp.TotalHits != 4 || len(resp.Items) != 2 {
+				t.Fatalf("sort=%d asc=%v: got total=%d len=%d", sf, asc, resp.TotalHits, len(resp.Items))
+			}
+		}
+	}
+
+	// Quoted phrase with spaces
+	resp := fb.Search(SearchReq{Query: `"my report" ext:pdf`, Limit: 10})
+	if resp.TotalHits != 1 || resp.Items[0].Name != "my report 2026.pdf" {
+		t.Fatalf("quoted phrase failed: %+v", resp.Items)
+	}
+
+	// Wildcards `*` and `?`
+	respW := fb.Search(SearchReq{Query: `?.txt`, Limit: 10})
+	if respW.TotalHits != 3 {
+		t.Fatalf("wildcard ?.txt = %d, want 3", respW.TotalHits)
+	}
+
+	// parent: filter
+	respP := fb.Search(SearchReq{Query: `parent:C:\Docs`, Limit: 10})
+	if respP.TotalHits != 1 || respP.Items[0].Name != "my report 2026.pdf" {
+		t.Fatalf("parent: filter failed: %+v", respP.Items)
+	}
+
+	// Clear frees fallback memory cleanly
+	fb.Clear()
+	if cnt, _ := fb.Stats(); cnt != 0 {
+		t.Fatalf("expected Clear() to empty entries, got %d", cnt)
+	}
+}

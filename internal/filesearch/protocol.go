@@ -60,20 +60,22 @@ type FrameHeader struct {
 }
 
 func WriteFrame(w io.Writer, msgType, flags uint16, reqID uint64, payload []byte) error {
-	var hdr [HeaderSize]byte
-	binary.LittleEndian.PutUint32(hdr[0:4], uint32(len(payload)))
-	binary.LittleEndian.PutUint16(hdr[4:6], msgType)
-	binary.LittleEndian.PutUint16(hdr[6:8], flags)
-	binary.LittleEndian.PutUint64(hdr[8:16], reqID)
-	if _, err := w.Write(hdr[:]); err != nil {
+	if len(payload) == 0 {
+		var hdr [HeaderSize]byte
+		binary.LittleEndian.PutUint16(hdr[4:6], msgType)
+		binary.LittleEndian.PutUint16(hdr[6:8], flags)
+		binary.LittleEndian.PutUint64(hdr[8:16], reqID)
+		_, err := w.Write(hdr[:])
 		return err
 	}
-	if len(payload) > 0 {
-		if _, err := w.Write(payload); err != nil {
-			return err
-		}
-	}
-	return nil
+	frame := make([]byte, HeaderSize+len(payload))
+	binary.LittleEndian.PutUint32(frame[0:4], uint32(len(payload)))
+	binary.LittleEndian.PutUint16(frame[4:6], msgType)
+	binary.LittleEndian.PutUint16(frame[6:8], flags)
+	binary.LittleEndian.PutUint64(frame[8:16], reqID)
+	copy(frame[HeaderSize:], payload)
+	_, err := w.Write(frame)
+	return err
 }
 
 func ReadFrame(r io.Reader, maxPayload int) (FrameHeader, []byte, error) {

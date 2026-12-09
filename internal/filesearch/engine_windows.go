@@ -22,19 +22,19 @@ type Engine struct {
 	mainExe  string
 
 	mu            sync.Mutex
+	probeMu       sync.Mutex
 	useService    bool
 	serviceOnline bool
 	lastProbe     time.Time
 }
 
 func NewEngine(mainExe string, extraFolders []string) *Engine {
-	e := &Engine{
+	return &Engine{
 		client:     NewClient(),
 		fallback:   NewFallbackIndex(extraFolders),
 		mainExe:    mainExe,
 		useService: true,
 	}
-	return e
 }
 
 // SetUseService toggles whether to query the privileged NTFS service or stick to portable fallback.
@@ -76,13 +76,16 @@ func (e *Engine) StartAsync() {
 		online := e.serviceOnline
 		e.mu.Unlock()
 
-		if !online {
+		if online {
+			e.fallback.Clear()
+		} else {
 			e.fallback.StartAsync()
 		}
 	}()
 }
 
 func (e *Engine) Close() {
+	e.fallback.Close()
 	e.client.Close()
 }
 
@@ -97,7 +100,22 @@ func (e *Engine) ServiceOnline() bool {
 	e.mu.Unlock()
 
 	if !online && stale {
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		e.probeMu.Lock()
+		defer e.probeMu.Unlock()
+		// Re-check inside probeMu so concurrent callers coalesce into a single ping.
+		e.mu.Lock()
+		if !e.useService {
+			e.mu.Unlock()
+			return false
+		}
+		if e.serviceOnline || time.Since(e.lastProbe) <= 5*time.Second {
+			online = e.serviceOnline
+			e.mu.Unlock()
+			return online
+		}
+		e.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 		err := e.client.Ping(ctx)
 		cancel()
 		e.mu.Lock()
@@ -105,6 +123,10 @@ func (e *Engine) ServiceOnline() bool {
 		e.lastProbe = time.Now()
 		online = e.serviceOnline
 		e.mu.Unlock()
+		if online {
+			// Reclaim fallback RAM once service is confirmed online.
+			e.fallback.Clear()
+		}
 	}
 	return online
 }
@@ -140,6 +162,10 @@ func (e *Engine) Status(ctx context.Context) (StatusResp, bool, error) {
 		if err == nil {
 			return st, false, nil
 		}
+		// Never treat caller context timeout/cancel as service death!
+		if ctx.Err() != nil {
+			return StatusResp{}, false, ctx.Err()
+		}
 		e.mu.Lock()
 		e.serviceOnline = false
 		e.lastProbe = time.Now()
@@ -172,7 +198,6 @@ func (e *Engine) Search(ctx context.Context, req SearchReq) (SearchResult, error
 		e.fallback.StartAsync()
 	}
 
-	// Seamless non-admin portable fallback.
 	if cnt, scanning := e.fallback.Stats(); cnt == 0 && !scanning {
 		e.fallback.StartAsync()
 	}

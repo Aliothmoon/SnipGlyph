@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -22,16 +23,41 @@ import (
 // ErrServiceUnavailable indicates the SnipGlyphIndex Windows service is not running.
 var ErrServiceUnavailable = errors.New("snipglyph-idx service unavailable")
 
+var (
+	modKernel32FS     = windows.NewLazySystemDLL("kernel32.dll")
+	procWaitNamedPipe = modKernel32FS.NewProc("WaitNamedPipeW")
+)
+
+const (
+	securitySQOSPresent = 0x00100000
+	securityAnonymous   = 0x00000000
+	errorPipeBusy       = windows.Errno(231)
+	maxIdlePipeConns    = 4
+)
+
 type pipeConn struct {
-	h windows.Handle
+	mu     sync.Mutex
+	h      windows.Handle
+	closed bool
+}
+
+func (c *pipeConn) rawHandle() windows.Handle {
+	c.mu.Lock()
+	h := c.h
+	c.mu.Unlock()
+	return h
 }
 
 func (c *pipeConn) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	h := c.rawHandle()
+	if h == 0 || h == windows.InvalidHandle {
+		return 0, io.ErrClosedPipe
+	}
 	var n uint32
-	if err := windows.ReadFile(c.h, p, &n, nil); err != nil {
+	if err := windows.ReadFile(h, p, &n, nil); err != nil {
 		return int(n), err
 	}
 	if n == 0 {
@@ -44,19 +70,40 @@ func (c *pipeConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	h := c.rawHandle()
+	if h == 0 || h == windows.InvalidHandle {
+		return 0, io.ErrClosedPipe
+	}
 	var n uint32
-	if err := windows.WriteFile(c.h, p, &n, nil); err != nil {
+	if err := windows.WriteFile(h, p, &n, nil); err != nil {
 		return int(n), err
 	}
 	return int(n), nil
 }
 
+func (c *pipeConn) CancelIO() {
+	c.mu.Lock()
+	h := c.h
+	closed := c.closed
+	c.mu.Unlock()
+	if !closed && h != 0 && h != windows.InvalidHandle {
+		_ = windows.CancelIoEx(h, nil)
+	}
+}
+
 func (c *pipeConn) Close() error {
-	if c.h == 0 || c.h == windows.InvalidHandle {
+	c.mu.Lock()
+	if c.closed || c.h == 0 || c.h == windows.InvalidHandle {
+		c.closed = true
+		c.h = windows.InvalidHandle
+		c.mu.Unlock()
 		return nil
 	}
 	h := c.h
+	c.closed = true
 	c.h = windows.InvalidHandle
+	c.mu.Unlock()
+	_ = windows.CancelIoEx(h, nil)
 	return windows.CloseHandle(h)
 }
 
@@ -65,26 +112,40 @@ func dialPipe() (*pipeConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := windows.CreateFile(
-		p,
-		windows.GENERIC_READ|windows.GENERIC_WRITE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
-		nil,
-		windows.OPEN_EXISTING,
-		0,
-		0,
-	)
-	if err != nil {
-		return nil, ErrServiceUnavailable
+	for attempt := range 3 {
+		h, cerr := windows.CreateFile(
+			p,
+			windows.GENERIC_READ|windows.GENERIC_WRITE,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
+			nil,
+			windows.OPEN_EXISTING,
+			securitySQOSPresent|securityAnonymous,
+			0,
+		)
+		runtime.KeepAlive(p)
+		if cerr == nil {
+			return &pipeConn{h: h}, nil
+		}
+		if cerr == errorPipeBusy && attempt < 2 {
+			r1, _, _ := procWaitNamedPipe.Call(uintptr(unsafe.Pointer(p)), 300)
+			runtime.KeepAlive(p)
+			if r1 != 0 {
+				continue
+			}
+		}
+		break
 	}
-	return &pipeConn{h: h}, nil
+	return nil, ErrServiceUnavailable
 }
 
 // Client talks to the SnipGlyphIndex Rust service over \\.\pipe\SnipGlyphIdx_v1.
+// Uses a small idle connection pool so Status/Ping and concurrent Searches never
+// suffer head-of-line blocking behind a single mutex.
 type Client struct {
-	mu    sync.Mutex
-	conn  *pipeConn
-	reqID atomic.Uint64
+	poolMu sync.Mutex
+	idle   []*pipeConn
+	closed bool
+	reqID  atomic.Uint64
 }
 
 func NewClient() *Client {
@@ -92,30 +153,52 @@ func NewClient() *Client {
 }
 
 func (c *Client) Close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.conn != nil {
-		_ = c.conn.Close()
-		c.conn = nil
+	c.poolMu.Lock()
+	c.closed = true
+	conns := c.idle
+	c.idle = nil
+	c.poolMu.Unlock()
+	for _, conn := range conns {
+		_ = conn.Close()
 	}
 }
 
-func (c *Client) ensureConnLocked() (*pipeConn, error) {
-	if c.conn != nil {
-		return c.conn, nil
+func (c *Client) acquireConn() (*pipeConn, error) {
+	c.poolMu.Lock()
+	if c.closed {
+		c.poolMu.Unlock()
+		return nil, ErrServiceUnavailable
 	}
-	conn, err := dialPipe()
-	if err != nil {
-		return nil, err
+	if n := len(c.idle); n > 0 {
+		conn := c.idle[n-1]
+		c.idle = c.idle[:n-1]
+		c.poolMu.Unlock()
+		return conn, nil
 	}
-	c.conn = conn
-	return conn, nil
+	c.poolMu.Unlock()
+	return dialPipe()
 }
 
-func (c *Client) dropConnLocked() {
-	if c.conn != nil {
-		_ = c.conn.Close()
-		c.conn = nil
+func (c *Client) releaseConn(conn *pipeConn) {
+	if conn == nil {
+		return
+	}
+	c.poolMu.Lock()
+	if c.closed || len(c.idle) >= maxIdlePipeConns {
+		c.poolMu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	c.idle = append(c.idle, conn)
+	c.poolMu.Unlock()
+}
+
+func (c *Client) sendCancelAsync(targetID uint64) {
+	if cancelConn, err := dialPipe(); err == nil {
+		var cpay [8]byte
+		binary.LittleEndian.PutUint64(cpay[:], targetID)
+		_ = WriteFrame(cancelConn, MsgSearchCancel, 0, targetID, cpay[:])
+		_ = cancelConn.Close()
 	}
 }
 
@@ -125,46 +208,58 @@ func (c *Client) roundTrip(ctx context.Context, msgType uint16, payload []byte) 
 	}
 	id := c.reqID.Add(1)
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	for attempt := range 2 {
-		conn, err := c.ensureConnLocked()
+		if err := ctx.Err(); err != nil {
+			return FrameHeader{}, nil, err
+		}
+		conn, err := c.acquireConn()
 		if err != nil {
 			return FrameHeader{}, nil, err
 		}
-		// If context cancels mid-call, close handle to abort blocking ReadFile cleanly.
+		if err := ctx.Err(); err != nil {
+			c.releaseConn(conn)
+			return FrameHeader{}, nil, err
+		}
+
+		// When ctx cancels mid-request: (1) signal the Rust global (pid, req_id) cancel
+		// registry on a separate pipe, and (2) CancelIoEx on this pipe to unblock ReadFile immediately.
 		stopCancel := context.AfterFunc(ctx, func() {
-			// Best-effort separate cancel packet or immediate close
-			if cancelConn, cerr := dialPipe(); cerr == nil {
-				var cpay [8]byte
-				binary.LittleEndian.PutUint64(cpay[:], id)
-				_ = WriteFrame(cancelConn, MsgSearchCancel, 0, id, cpay[:])
-				_ = cancelConn.Close()
+			if msgType == MsgSearchReq {
+				go c.sendCancelAsync(id)
 			}
+			conn.CancelIO()
 		})
 
 		werr := WriteFrame(conn, msgType, 0, id, payload)
 		if werr != nil {
 			stopCancel()
-			c.dropConnLocked()
+			_ = conn.Close()
+			if ctx.Err() != nil {
+				return FrameHeader{}, nil, ctx.Err()
+			}
 			if attempt == 0 {
 				continue
 			}
 			return FrameHeader{}, nil, ErrServiceUnavailable
 		}
+
 		hdr, resp, rerr := ReadFrame(conn, MaxRespBytes)
 		stopCancel()
 		if rerr != nil {
-			c.dropConnLocked()
-			if attempt == 0 && ctx.Err() == nil {
-				continue
-			}
+			_ = conn.Close()
 			if ctx.Err() != nil {
 				return FrameHeader{}, nil, ctx.Err()
 			}
+			if attempt == 0 {
+				continue
+			}
 			return FrameHeader{}, nil, ErrServiceUnavailable
 		}
+		if hdr.ReqID != id {
+			_ = conn.Close()
+			return FrameHeader{}, nil, fmt.Errorf("mismatched pipe req_id: got %d want %d", hdr.ReqID, id)
+		}
+		c.releaseConn(conn)
 		if hdr.MsgType == MsgError {
 			return hdr, nil, fmt.Errorf("snipglyph-idx error: %s", string(resp))
 		}
@@ -235,11 +330,23 @@ func runElevatedIdx(idxExe, flag string) error {
 	if idxExe == "" {
 		return errors.New("snipglyph-idx.exe not found next to snipglyph.exe")
 	}
-	verb, _ := windows.UTF16PtrFromString("runas")
-	file, _ := windows.UTF16PtrFromString(idxExe)
-	params, _ := windows.UTF16PtrFromString(flag)
-	dir, _ := windows.UTF16PtrFromString(filepath.Dir(idxExe))
-	r1, _, err := winapi.ShellExecuteW.Call(
+	verb, err := windows.UTF16PtrFromString("runas")
+	if err != nil {
+		return err
+	}
+	file, err := windows.UTF16PtrFromString(idxExe)
+	if err != nil {
+		return err
+	}
+	params, err := windows.UTF16PtrFromString(flag)
+	if err != nil {
+		return err
+	}
+	dir, err := windows.UTF16PtrFromString(filepath.Dir(idxExe))
+	if err != nil {
+		return err
+	}
+	r1, _, callErr := winapi.ShellExecuteW.Call(
 		0,
 		uintptr(unsafe.Pointer(verb)),
 		uintptr(unsafe.Pointer(file)),
@@ -247,9 +354,13 @@ func runElevatedIdx(idxExe, flag string) error {
 		uintptr(unsafe.Pointer(dir)),
 		0, // SW_HIDE
 	)
+	runtime.KeepAlive(verb)
+	runtime.KeepAlive(file)
+	runtime.KeepAlive(params)
+	runtime.KeepAlive(dir)
 	if r1 <= 32 {
-		if err != nil && err != windows.ERROR_SUCCESS {
-			return fmt.Errorf("ShellExecuteW(runas %s): %w", flag, err)
+		if callErr != nil && callErr != windows.ERROR_SUCCESS {
+			return fmt.Errorf("ShellExecuteW(runas %s): %w", flag, callErr)
 		}
 		return fmt.Errorf("ShellExecuteW(runas %s) failed: code %d", flag, r1)
 	}
