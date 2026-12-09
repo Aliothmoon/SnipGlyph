@@ -3163,8 +3163,12 @@ func (s *interactiveSession) stepShotHistory(delta int) {
 	rec := shots[s.shotHistIdx]
 	r := rec.Bounds.Add(-s.vs.Left, -s.vs.Top).Intersect(Rect{0, 0, s.f.w, s.f.h})
 	if !r.Empty() {
-		if len(rec.Pix) >= rec.Bounds.Dx()*rec.Bounds.Dy()*4 && r.Dx() == rec.Bounds.Dx() && r.Dy() == rec.Bounds.Dy() {
-			s.historyOverrideImg = BGRAToNRGBA(rec.Pix, rec.Bounds.Dx(), rec.Bounds.Dy(), true)
+		var pix []byte
+		if r.Dx() == rec.Bounds.Dx() && r.Dy() == rec.Bounds.Dy() {
+			pix = rec.Pixels()
+		}
+		if len(pix) >= rec.Bounds.Dx()*rec.Bounds.Dy()*4 {
+			s.historyOverrideImg = BGRAToNRGBA(pix, rec.Bounds.Dx(), rec.Bounds.Dy(), true)
 		} else {
 			s.historyOverrideImg = nil
 		}

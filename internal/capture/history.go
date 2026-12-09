@@ -1,19 +1,43 @@
 package capture
 
 import (
+	"bytes"
+	"compress/flate"
+	"io"
 	"sync"
 	"time"
 )
 
-// DefaultMaxShotBytes bounds resident memory retained by GlobalHistory to 128 MiB
+// DefaultMaxShotBytes caps the uncompressed pixel bytes GlobalHistory retains at 128 MiB
 // (~16 full 1080p frames or 4 full 4K frames, down from up to 3.09 GiB unbounded).
+// Frames are stored DEFLATE-compressed, so the resident cost is typically ~10x lower.
 const DefaultMaxShotBytes int64 = 128 << 20
 
 // ShotRecord stores a completed capture frame and its screen bounds for `,`/`.` history replay.
 type ShotRecord struct {
 	Bounds    Rect
-	Pix       []byte // BGRA top-down
 	CreatedAt time.Time
+
+	seq    uint64
+	rawLen int
+	raw    []byte // BGRA top-down until the background compressor replaces it with packed
+	packed []byte // DEFLATE(BestSpeed) of the BGRA frame
+}
+
+// Pixels returns the frame's top-down BGRA pixels, or nil if they cannot be decoded.
+// The returned slice must be treated as read-only.
+func (r ShotRecord) Pixels() []byte {
+	if r.raw != nil {
+		return r.raw
+	}
+	if r.packed == nil {
+		return nil
+	}
+	out := make([]byte, r.rawLen)
+	if _, err := io.ReadFull(flate.NewReader(bytes.NewReader(r.packed)), out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // History holds bounded in-memory capture image history and selection-rect history.
@@ -21,10 +45,12 @@ type History struct {
 	mu       sync.RWMutex
 	maxShots int
 	maxBytes int64
-	curBytes int64
+	curBytes int64 // uncompressed bytes, so retention does not depend on frame content
 	maxRects int
+	nextSeq  uint64
 	shots    []ShotRecord
 	rects    []Rect
+	packing  sync.WaitGroup
 }
 
 // GlobalHistory is the shared process-wide capture & selection-rect history.
@@ -40,9 +66,6 @@ func NewHistory(maxShots, maxRects int) *History {
 	}
 }
 
-// SetLimits updates count retention limits and immediately evicts excess older entries.
-
-
 // SetByteLimit updates the maximum total pixel bytes retained across screenshot history
 // (0 disables the byte cap, enforcing only maxShots) and immediately evicts oldest entries.
 func (h *History) SetByteLimit(maxBytes int64) {
@@ -52,7 +75,7 @@ func (h *History) SetByteLimit(maxBytes int64) {
 	h.trimShotsLocked()
 }
 
-// ByteSize returns the current total pixel byte size held in screenshot history.
+// ByteSize returns the uncompressed pixel byte size of the frames in screenshot history.
 func (h *History) ByteSize() int64 {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -68,7 +91,7 @@ func (h *History) trimShotsLocked() {
 	}
 	drop := 0
 	for len(h.shots)-drop > h.maxShots || (h.maxBytes > 0 && h.curBytes > h.maxBytes && drop < len(h.shots)) {
-		h.curBytes -= int64(len(h.shots[drop].Pix))
+		h.curBytes -= int64(h.shots[drop].rawLen)
 		drop++
 	}
 	if h.curBytes < 0 {
@@ -85,6 +108,7 @@ func (h *History) trimShotsLocked() {
 
 // PushShot records a screenshot (deep-copying pix so callers can reuse buffers)
 // and evicts oldest frames whenever either the count limit or total byte limit is exceeded.
+// The copy is compressed in the background so the capture path never waits on it.
 func (h *History) PushShot(bounds Rect, pix []byte) {
 	if bounds.Empty() || len(pix) == 0 {
 		return
@@ -96,9 +120,34 @@ func (h *History) PushShot(bounds Rect, pix []byte) {
 	}
 	cp := make([]byte, len(pix))
 	copy(cp, pix)
-	h.shots = append(h.shots, ShotRecord{Bounds: bounds, Pix: cp, CreatedAt: time.Now()})
+	h.nextSeq++
+	seq := h.nextSeq
+	h.shots = append(h.shots, ShotRecord{Bounds: bounds, CreatedAt: time.Now(), seq: seq, rawLen: len(cp), raw: cp})
 	h.curBytes += int64(len(cp))
 	h.trimShotsLocked()
+	h.packing.Add(1)
+	go h.pack(seq, cp)
+}
+
+// pack compresses a frame and swaps it in for the raw copy, unless the frame was evicted first.
+func (h *History) pack(seq uint64, raw []byte) {
+	defer h.packing.Done()
+	var buf bytes.Buffer
+	buf.Grow(len(raw) / 8)
+	w, _ := flate.NewWriter(&buf, flate.BestSpeed)
+	if _, err := w.Write(raw); err != nil || w.Close() != nil {
+		return
+	}
+	packed := bytes.Clone(buf.Bytes()) // drop the growth slack
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range h.shots {
+		if h.shots[i].seq == seq {
+			h.shots[i].packed = packed
+			h.shots[i].raw = nil
+			return
+		}
+	}
 }
 
 // PushRect records a finalized selection rectangle (deduping consecutive duplicates).
@@ -150,9 +199,6 @@ func (h *History) Shots() []ShotRecord {
 	copy(out, h.shots)
 	return out
 }
-
-// ClearShots deletes all stored screenshot history records and releases pixel memory.
-
 
 // ClearRects deletes all stored selection-rectangle history records.
 func (h *History) ClearRects() {

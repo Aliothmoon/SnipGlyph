@@ -84,15 +84,15 @@ func TestHistoryEnforcesByteCapAndEvictsOldestFirst(t *testing.T) {
 	}
 	// Surviving shots must be the 4 most recent (7, 8, 9, 10).
 	for idx, wantTag := range []byte{7, 8, 9, 10} {
-		if shots[idx].Pix[0] != wantTag {
-			t.Fatalf("shot[%d] tag = %d, want %d", idx, shots[idx].Pix[0], wantTag)
+		if shots[idx].Pixels()[0] != wantTag {
+			t.Fatalf("shot[%d] tag = %d, want %d", idx, shots[idx].Pixels()[0], wantTag)
 		}
 	}
 
 	// Tightening byte cap dynamically immediately evicts oldest remaining entries.
 	h.SetByteLimit(2 * frameBytes)
 	shots = h.Shots()
-	if len(shots) != 2 || shots[0].Pix[0] != 9 || shots[1].Pix[0] != 10 {
+	if len(shots) != 2 || shots[0].Pixels()[0] != 9 || shots[1].Pixels()[0] != 10 {
 		t.Fatalf("unexpected shots after dynamic SetByteLimit: len=%d", len(shots))
 	}
 }
