@@ -9,7 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 // CleanupOldBinary removes the previous executable left behind as `<exe>.old` after a self-update.
@@ -20,38 +23,57 @@ func CleanupOldBinary(currentExe string) {
 	_ = os.Remove(currentExe + ".old")
 }
 
+// WaitForPIDExit waits up to timeoutMs for the given process ID to exit cleanly
+// (used by a self-updated binary before acquiring the single-instance mutex).
+func WaitForPIDExit(pid int, timeoutMs uint32) {
+	if pid <= 0 {
+		return
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(h)
+	_, _ = windows.WaitForSingleObject(h, timeoutMs)
+}
+
 // ApplyAndRelaunch atomically swaps the running Windows executable with the SHA256-verified
-// staged binary and launches the updated process detached so the caller can exit cleanly.
+// staged binary and launches the updated process detached with `--wait-pid <oldPID>` so
+// the new instance waits for the old process to exit and release its single-instance mutex.
 func ApplyAndRelaunch(currentExe, stagedExe string, extraArgs []string) error {
 	if currentExe == "" || stagedExe == "" {
 		return errors.New("updater: missing executable path")
 	}
 	st, err := os.Stat(stagedExe)
-	if err != nil || st.Size() < 1024 {
+	if err != nil {
 		return fmt.Errorf("updater: staged binary invalid: %w", err)
+	}
+	if st.Size() < 1024 {
+		return fmt.Errorf("updater: staged binary too small (%d bytes)", st.Size())
 	}
 
 	backup := currentExe + ".old"
 	_ = os.Remove(backup)
 
-	// Windows allows renaming a currently executing image while running.
 	if err := os.Rename(currentExe, backup); err != nil {
 		return fmt.Errorf("updater: rename running binary: %w", err)
 	}
 
 	if err := moveOrCopyFile(stagedExe, currentExe); err != nil {
-		// Roll back immediately so the user is never left without a binary.
 		_ = os.Rename(backup, currentExe)
 		return fmt.Errorf("updater: install updated binary: %w", err)
 	}
 
-	cmd := exec.Command(currentExe, extraArgs...)
+	launchArgs := make([]string, 0, len(extraArgs)+2)
+	launchArgs = append(launchArgs, "--wait-pid", strconv.Itoa(os.Getpid()))
+	launchArgs = append(launchArgs, extraArgs...)
+
+	cmd := exec.Command(currentExe, launchArgs...)
 	cmd.Dir = filepath.Dir(currentExe)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP,
 	}
 	if err := cmd.Start(); err != nil {
-		// Roll back if the new binary failed to spawn.
 		_ = os.Remove(currentExe)
 		_ = os.Rename(backup, currentExe)
 		return fmt.Errorf("updater: relaunch updated binary: %w", err)

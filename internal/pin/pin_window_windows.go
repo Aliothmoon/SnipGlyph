@@ -1274,8 +1274,8 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				p.win.SetCapture()
 				return
 			}
-			// Alt+LeftDrag selects Thumbnail ROI region cleanly (never clashes with right-click!)
-			if p.gestureMatch("roi_select", "leftdrag", ev.Mods, false, false, true) && p.rec.Kind == KindImage && !p.annotating && p.baseImg != nil {
+			// Alt+LeftDrag moves the window when in-place OCR text selection is active; otherwise selects Thumbnail ROI.
+			if !(p.ocrSelectOn && p.ocrReady) && p.gestureMatch("roi_select", "leftdrag", ev.Mods, false, false, true) && p.rec.Kind == KindImage && !p.annotating && p.baseImg != nil {
 				p.roiDragging = true
 				p.roiStartX, p.roiStartY = ev.X, ev.Y
 				p.roiCurX, p.roiCurY = ev.X, ev.Y
@@ -2652,6 +2652,12 @@ func (p *PinWindow) applyTwoStageCrop() {
 	}
 	bx0, by0 := p.mapPinToBaseCoords(p.cropBoxDIP.X, p.cropBoxDIP.Y)
 	bx1, by1 := p.mapPinToBaseCoords(p.cropBoxDIP.X+p.cropBoxDIP.W, p.cropBoxDIP.Y+p.cropBoxDIP.H)
+	if bx0 > bx1 {
+		bx0, bx1 = bx1, bx0
+	}
+	if by0 > by1 {
+		by0, by1 = by1, by0
+	}
 	b := p.baseImg.Bounds()
 	x0 := max(b.Min.X, min(b.Max.X-1, int(math.Round(float64(bx0)))))
 	y0 := max(b.Min.Y, min(b.Max.Y-1, int(math.Round(float64(by0)))))
@@ -2680,6 +2686,13 @@ func (p *PinWindow) applyTwoStageCrop() {
 	p.ocrWords = nil
 	p.clearOCRSelection()
 	p.bmpDirty = true
+	if p.mgr != nil && p.mgr.store != nil {
+		if pngBytes, err := save.Encode(cropped, save.FormatPNG, save.EncodeOptions{Quality: 100}); err == nil {
+			if blob, err := p.mgr.store.SaveBlob(".png", pngBytes); err == nil {
+				p.rec.BlobPath = blob
+			}
+		}
+	}
 	if p.win != nil && !p.win.Closed() {
 		sc := float32(p.win.DPI()) / 96.0
 		wb := p.win.BoundsPx()

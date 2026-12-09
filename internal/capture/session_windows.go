@@ -3284,8 +3284,8 @@ func (s *interactiveSession) cloneLastRegionAtCursor() {
 	if w < 4 || h < 4 {
 		return
 	}
-	cx := s.mouseX - s.vs.Left
-	cy := s.mouseY - s.vs.Top
+	cx := s.mouseX
+	cy := s.mouseY
 	left := max(0, min(s.f.w-w, cx-w/2))
 	top := max(0, min(s.f.h-h, cy-h/2))
 	r := Rect{Left: left, Top: top, Right: left + w, Bottom: top + h}.Intersect(Rect{0, 0, s.f.w, s.f.h})

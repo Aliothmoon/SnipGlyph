@@ -99,6 +99,9 @@ func ClearTempCaches(dataDir string) error {
 			firstErr = err
 		}
 	}
+	for _, tmpSub := range []string{"SnipGlyphMCP", "SnipGlyphDrag"} {
+		_ = os.RemoveAll(filepath.Join(os.TempDir(), tmpSub))
+	}
 	return firstErr
 }
 

@@ -530,7 +530,10 @@ func nv12ToNRGBA(src []byte, w, h, stride int) *image.NRGBA {
 		dRow := y * dst.Stride
 		for x := 0; x < w; x++ {
 			yv := int(src[yRow+x])
-			uvo := uvRow + (x &^ 1)
+			uvo := uvRow + min(stride-2, x&^1)
+			if uvo < 0 || uvo+1 >= len(src) {
+				continue
+			}
 			u, v := int(src[uvo]), int(src[uvo+1])
 			r, g, b := yuvToRGB(yv, u, v)
 			do := dRow + x*4

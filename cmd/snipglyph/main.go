@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	
 	"golang.org/x/sys/windows"
@@ -45,6 +46,7 @@ const (
 	fullscreenFlag = "--fullscreen"
 	newWindowFlag  = "--new-window"
 	slideshowFlag  = "--slideshow"
+	waitPIDFlag    = "--wait-pid"
 )
 
 func main() {
@@ -85,6 +87,13 @@ func main() {
 			cli.viewNewWindow = true
 		case slideshowFlag, "-slideshow":
 			cli.viewSlideshow = true
+		case waitPIDFlag:
+			if i+1 < len(os.Args) {
+				i++
+				if pid, err := strconv.Atoi(os.Args[i]); err == nil && pid > 0 {
+					updater.WaitForPIDExit(pid, 8000)
+				}
+			}
 		case "-r", "--run":
 			if i+1 < len(os.Args) {
 				i++

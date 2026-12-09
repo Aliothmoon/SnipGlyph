@@ -45,7 +45,8 @@ var (
 	procCreateNamedPip = winapi.Kernel32.NewProc("CreateNamedPipeW")
 	procConnectNamedP  = winapi.Kernel32.NewProc("ConnectNamedPipe")
 	procDisconnectNP   = winapi.Kernel32.NewProc("DisconnectNamedPipe")
-	procWaitNamedPipe  = winapi.Kernel32.NewProc("WaitNamedPipeW")
+	procWaitNamedPipe         = winapi.Kernel32.NewProc("WaitNamedPipeW")
+	procSetNamedPipeHandleSt = winapi.Kernel32.NewProc("SetNamedPipeHandleState")
 )
 
 const (
@@ -101,14 +102,24 @@ func SendIPCRequestNamed(pipeName string, req IPCRequest) (IPCResponse, error) {
 	}
 	defer windows.CloseHandle(h)
 
+	const pipeReadModeMessage = 0x00000002 // PIPE_READMODE_MESSAGE
+	readMode := uint32(pipeReadModeMessage)
+	_, _, _ = procSetNamedPipeHandleSt.Call(uintptr(h), uintptr(unsafe.Pointer(&readMode)), 0, 0)
+
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return IPCResponse{}, err
 	}
 	raw = append(raw, '\n')
-	var written uint32
-	if err := windows.WriteFile(h, raw, &written, nil); err != nil {
-		return IPCResponse{}, err
+	for off := 0; off < len(raw); {
+		var written uint32
+		if err := windows.WriteFile(h, raw[off:], &written, nil); err != nil {
+			return IPCResponse{}, err
+		}
+		if written == 0 {
+			return IPCResponse{}, errors.New("ipc short write")
+		}
+		off += int(written)
 	}
 
 	var full []byte
@@ -276,7 +287,16 @@ func readPipeOverlapped(h windows.Handle, buf []byte, ioEv, stopEv windows.Handl
 	var n uint32
 	err := windows.ReadFile(h, buf, &n, &ov)
 	if err == nil {
+		if n == 0 {
+			_ = windows.GetOverlappedResult(h, &ov, &n, false)
+		}
 		return n, nil
+	}
+	if errors.Is(err, windows.ERROR_MORE_DATA) {
+		if n == 0 {
+			_ = windows.GetOverlappedResult(h, &ov, &n, false)
+		}
+		return n, err
 	}
 	if !errors.Is(err, windows.ERROR_IO_PENDING) {
 		return 0, err
@@ -296,23 +316,39 @@ func readPipeOverlapped(h windows.Handle, buf []byte, ioEv, stopEv windows.Handl
 }
 
 func writePipeOverlapped(h windows.Handle, data []byte, ioEv, stopEv windows.Handle) error {
-	if err := windows.ResetEvent(ioEv); err != nil {
-		return err
+	for off := 0; off < len(data); {
+		if err := windows.ResetEvent(ioEv); err != nil {
+			return err
+		}
+		var ov windows.Overlapped
+		ov.HEvent = ioEv
+		var n uint32
+		err := windows.WriteFile(h, data[off:], &n, &ov)
+		if err == nil {
+			if n == 0 {
+				_ = windows.GetOverlappedResult(h, &ov, &n, false)
+			}
+			if n == 0 {
+				return errors.New("ipc zero write")
+			}
+			off += int(n)
+			continue
+		}
+		if !errors.Is(err, windows.ERROR_IO_PENDING) {
+			return err
+		}
+		waitRes, wErr := windows.WaitForMultipleObjects([]windows.Handle{ioEv, stopEv}, false, ipcIOTimeout)
+		if wErr != nil || waitRes != windows.WAIT_OBJECT_0 {
+			_ = windows.CancelIoEx(h, &ov)
+			return errors.New("ipc write cancelled or timed out")
+		}
+		if err := windows.GetOverlappedResult(h, &ov, &n, false); err != nil {
+			return err
+		}
+		if n == 0 {
+			return errors.New("ipc zero overlapped write")
+		}
+		off += int(n)
 	}
-	var ov windows.Overlapped
-	ov.HEvent = ioEv
-	var n uint32
-	err := windows.WriteFile(h, data, &n, &ov)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, windows.ERROR_IO_PENDING) {
-		return err
-	}
-	waitRes, wErr := windows.WaitForMultipleObjects([]windows.Handle{ioEv, stopEv}, false, ipcIOTimeout)
-	if wErr != nil || waitRes != windows.WAIT_OBJECT_0 {
-		_ = windows.CancelIoEx(h, &ov)
-		return errors.New("ipc write cancelled or timed out")
-	}
-	return windows.GetOverlappedResult(h, &ov, &n, false)
+	return nil
 }

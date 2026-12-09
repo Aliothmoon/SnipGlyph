@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"SnipGlyph/internal/fluent/icons"
@@ -34,10 +35,16 @@ type EditorOptions struct {
 }
 
 var (
-	edWinMu sync.Mutex
+	activeEditors atomic.Int32
+	edWinMu       sync.Mutex
 	edLastW = 960
 	edLastH = 640
 )
+
+// ActiveEditorCount returns the number of currently open standalone annotation editor windows.
+func ActiveEditorCount() int {
+	return int(activeEditors.Load())
+}
 
 // OpenImageEditor launches the standalone Fluent 2 Image Annotation Editor window
 // with all 13 vector icon tools, hover tooltips, contextual stroke/shape/color controls,
@@ -315,13 +322,13 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 
 	var compBuf *image.NRGBA
 	type baseDocSnap struct {
-		base *image.NRGBA
-		doc  *Document
+		base     *image.NRGBA
+		doc      *Document
+		docDepth int
 	}
 	var baseUndo []baseDocSnap
 	var baseRedo []baseDocSnap
-	var undoIsBase []bool
-	var redoIsBase []bool
+	var stripStartPt Pt
 	btnStrip.OnClick = func() {
 		commitText()
 		stripMode = !stripMode
@@ -359,12 +366,10 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 
 	btnUndo.OnClick = func() {
 		commitText()
-		if len(undoIsBase) > 0 && undoIsBase[len(undoIsBase)-1] && len(baseUndo) > 0 {
-			undoIsBase = undoIsBase[:len(undoIsBase)-1]
+		if len(baseUndo) > 0 && baseUndo[len(baseUndo)-1].docDepth == doc.UndoLen() {
 			snap := baseUndo[len(baseUndo)-1]
 			baseUndo = baseUndo[:len(baseUndo)-1]
-			baseRedo = append(baseRedo, baseDocSnap{base: opts.Base, doc: doc.Clone()})
-			redoIsBase = append(redoIsBase, true)
+			baseRedo = append(baseRedo, baseDocSnap{base: opts.Base, doc: doc.Clone(), docDepth: doc.UndoLen()})
 			opts.Base = snap.base
 			doc = snap.doc
 			com.Release(&bmp)
@@ -373,22 +378,17 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 			return
 		}
 		if doc.Undo() {
-			if len(undoIsBase) > 0 {
-				undoIsBase = undoIsBase[:len(undoIsBase)-1]
-			}
-			redoIsBase = append(redoIsBase, false)
+			baseRedo = nil
 			bmpDirty = true
 			win.Invalidate()
 		}
 	}
 	btnRedo.OnClick = func() {
 		commitText()
-		if len(redoIsBase) > 0 && redoIsBase[len(redoIsBase)-1] && len(baseRedo) > 0 {
-			redoIsBase = redoIsBase[:len(redoIsBase)-1]
+		if len(baseRedo) > 0 && baseRedo[len(baseRedo)-1].docDepth == doc.UndoLen() {
 			snap := baseRedo[len(baseRedo)-1]
 			baseRedo = baseRedo[:len(baseRedo)-1]
-			baseUndo = append(baseUndo, baseDocSnap{base: opts.Base, doc: doc.Clone()})
-			undoIsBase = append(undoIsBase, true)
+			baseUndo = append(baseUndo, baseDocSnap{base: opts.Base, doc: doc.Clone(), docDepth: doc.UndoLen()})
 			opts.Base = snap.base
 			doc = snap.doc
 			com.Release(&bmp)
@@ -397,10 +397,6 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 			return
 		}
 		if doc.Redo() {
-			if len(redoIsBase) > 0 {
-				redoIsBase = redoIsBase[:len(redoIsBase)-1]
-			}
-			undoIsBase = append(undoIsBase, false)
 			bmpDirty = true
 			win.Invalidate()
 		}
@@ -573,6 +569,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		Round:        host.RoundDefault,
 		OnHitTest:    func(x, y float32) host.HitResult { return tb.HitTest(x, y) },
 		OnDestroy: func() {
+			activeEditors.Add(-1)
 			saveNormalSize()
 			com.Release(&bmp)
 		},
@@ -955,6 +952,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 				if stripMode {
 					if pt, ok := toCanvasPt(ev.X, ev.Y); ok {
 						stripDragging = true
+						stripStartPt = pt
 						stripVertical = ev.Mods.Shift
 						if stripVertical {
 							stripStartPx, stripEndPx = pt.X, pt.X
@@ -1084,9 +1082,9 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 				if stripDragging {
 					stripVertical = ev.Mods.Shift
 					if stripVertical {
-						stripEndPx = pt.X
+						stripStartPx, stripEndPx = stripStartPt.X, pt.X
 					} else {
-						stripEndPx = pt.Y
+						stripStartPx, stripEndPx = stripStartPt.Y, pt.Y
 					}
 					win.Invalidate()
 					return
@@ -1239,10 +1237,8 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					if s1-s0 >= 2 {
 						cropped := StripCropNRGBA(opts.Base, stripVertical, s0, s1)
 						if cropped != nil {
-							baseUndo = append(baseUndo, baseDocSnap{base: opts.Base, doc: doc.Clone()})
-							undoIsBase = append(undoIsBase, true)
+							baseUndo = append(baseUndo, baseDocSnap{base: opts.Base, doc: doc.Clone(), docDepth: doc.UndoLen()})
 							baseRedo = nil
-							redoIsBase = nil
 							opts.Base = cropped
 							doc.ApplyStripCrop(stripVertical, s0, s1)
 							com.Release(&bmp)
@@ -1435,6 +1431,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 			win.Invalidate()
 		}
 	}
+	activeEditors.Add(1)
 	win.FadeShow(true, th.ReducedMotion)
 	return win, nil
 }

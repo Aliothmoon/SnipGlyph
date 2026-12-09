@@ -29,6 +29,8 @@ import (
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/annotate"
+	"SnipGlyph/internal/recorder"
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/updater"
 	"SnipGlyph/internal/viewer"
@@ -710,7 +712,7 @@ func (a *App) hasActiveWorkForUpdate() bool {
 	a.recMu.Lock()
 	recording := a.activeRec != nil || a.recSetup != nil
 	a.recMu.Unlock()
-	if recording {
+	if recording || recorder.ActivePlaybackCount() > 0 || annotate.ActiveEditorCount() > 0 {
 		return true
 	}
 	return a.whiteboard != nil && a.whiteboard.Open()

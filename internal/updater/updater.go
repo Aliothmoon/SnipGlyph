@@ -22,7 +22,10 @@ import (
 	"SnipGlyph/internal/netx"
 )
 
-const DefaultLatestReleaseURL = "https://api.github.com/repos/Aliothmoon/SnipGlyph/releases/latest"
+const (
+	DefaultLatestReleaseURL = "https://api.github.com/repos/Aliothmoon/SnipGlyph/releases/latest"
+	MaxDownloadBytes        = 256 << 20 // 256 MiB hard safety cap
+)
 
 var (
 	ErrNoMatchingAsset  = errors.New("updater: no compatible Windows binary asset in release")
@@ -81,13 +84,24 @@ func NewClient(opts Options) *Client {
 	if hc == nil {
 		if c, err := netx.Client(opts.Proxy); err == nil && c != nil {
 			cp := *c
-			cp.Timeout = 0 // Controlled via per-request context timeouts so large downloads never truncate.
+			cp.Timeout = 0
 			hc = &cp
 		} else {
 			hc = &http.Client{}
 		}
 	}
-	return &Client{opts: opts, http: hc}
+	cl := &Client{opts: opts, http: hc}
+	if hc.CheckRedirect == nil {
+		hcCopy := *hc
+		hcCopy.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("updater: too many redirects")
+			}
+			return cl.validateURL(req.URL.String())
+		}
+		cl.http = &hcCopy
+	}
+	return cl
 }
 
 // CompareSemVer compares semantic version strings (e.g. "v0.3.0" vs "0.4.0-rc.1").
@@ -276,19 +290,31 @@ func (c *Client) fetchChecksums(ctx context.Context, rawURL string) (map[string]
 	return ParseSHA256Sums(string(raw)), nil
 }
 
+func isAllowedReleaseHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if i := strings.IndexByte(h, ':'); i >= 0 {
+		h = h[:i]
+	}
+	switch h {
+	case "github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
+		return true
+	}
+	return strings.HasSuffix(h, ".githubusercontent.com")
+}
+
 func (c *Client) validateURL(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u == nil || u.Host == "" {
 		return ErrUnsafeDownload
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme == "https" {
+	if c.opts.AllowInsecureHTTP && (scheme == "http" || scheme == "https") {
 		return nil
 	}
-	if scheme == "http" && c.opts.AllowInsecureHTTP {
-		return nil
+	if scheme != "https" || !isAllowedReleaseHost(u.Host) {
+		return ErrUnsafeDownload
 	}
-	return ErrUnsafeDownload
+	return nil
 }
 
 // DownloadAndVerify streams res.AssetURL to destDir with cancellation & progress reporting
@@ -345,12 +371,16 @@ func (c *Client) DownloadAndVerify(ctx context.Context, res CheckResult, destDir
 		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			done += int64(n)
+			if done > MaxDownloadBytes {
+				cleanupPart()
+				return "", fmt.Errorf("updater: download exceeds %d byte limit", MaxDownloadBytes)
+			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				cleanupPart()
 				return "", werr
 			}
 			_, _ = hasher.Write(buf[:n])
-			done += int64(n)
 			if onProgress != nil {
 				onProgress(done, total)
 			}

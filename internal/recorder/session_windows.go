@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"SnipGlyph/internal/capture"
@@ -932,6 +933,13 @@ type PlaybackEditor struct {
 	hot           string
 }
 
+var activePlaybacks atomic.Int32
+
+// ActivePlaybackCount returns the number of currently open recording playback editor windows.
+func ActivePlaybackCount() int {
+	return int(activePlaybacks.Load())
+}
+
 // OpenPlaybackEditor opens the centered, non-blocking recording playback and editing window.
 func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*PlaybackEditor, error) {
 	th := theme.Current()
@@ -982,6 +990,7 @@ func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*Playba
 		OnRender:     pe.render,
 		OnEvent:      pe.handleEvent,
 		OnDestroy: func() {
+			activePlaybacks.Add(-1)
 			com.Release(&pe.frameBmp)
 			pe.mu.Lock()
 			if !pe.closed {
@@ -1012,6 +1021,7 @@ func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*Playba
 	tb.OnMaximize = func() { pe.win.ToggleMaximize() }
 
 	go pe.playbackWorker()
+	activePlaybacks.Add(1)
 	pe.win.FadeShow(true, th.ReducedMotion)
 	return pe, nil
 }

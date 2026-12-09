@@ -109,11 +109,19 @@ func (v *WorkbenchView) handleSplitCanvasEvent(win *host.Window, ev host.Event) 
 				ny = max(4, min(caps.Height-4, ny))
 				v.splitHCuts[v.splitDragIdx] = ny
 				sort.Ints(v.splitHCuts)
+				if idx := sort.SearchInts(v.splitHCuts, ny); idx < len(v.splitHCuts) {
+					v.splitDragIdx = idx
+					v.splitSelIdx = idx
+				}
 			} else if !v.splitDragVert && v.splitDragIdx < len(v.splitVCuts) {
 				nx := int(math.Round(float64((ev.X - ox) / sc)))
 				nx = max(4, min(caps.Width-4, nx))
 				v.splitVCuts[v.splitDragIdx] = nx
 				sort.Ints(v.splitVCuts)
+				if idx := sort.SearchInts(v.splitVCuts, nx); idx < len(v.splitVCuts) {
+					v.splitDragIdx = idx
+					v.splitSelIdx = idx
+				}
 			}
 			return true, true
 		}

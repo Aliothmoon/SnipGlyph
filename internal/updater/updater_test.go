@@ -144,3 +144,25 @@ func TestCheckLatestDownloadVerifyAndRejectTampered(t *testing.T) {
 		t.Fatalf("expected dirCan clean after cancel, found %d files in %s", len(entries), filepath.Join(dirCan))
 	}
 }
+
+func TestUpdaterRejectsUnsafeHostsAndDowngrade(t *testing.T) {
+	cli := NewClient(Options{CurrentVersion: "v0.4.0"})
+	for _, bad := range []string{
+		"http://github.com/Aliothmoon/SnipGlyph/releases/download/v0.5.0/app.exe",
+		"https://evil.example.com/SnipGlyph.exe",
+		"file:///C:/Windows/calc.exe",
+	} {
+		if err := cli.validateURL(bad); !errors.Is(err, ErrUnsafeDownload) {
+			t.Fatalf("expected ErrUnsafeDownload for %q, got %v", bad, err)
+		}
+	}
+	for _, good := range []string{
+		"https://api.github.com/repos/Aliothmoon/SnipGlyph/releases/latest",
+		"https://github.com/Aliothmoon/SnipGlyph/releases/download/v0.5.0/SnipGlyph.exe",
+		"https://objects.githubusercontent.com/github-production-release-asset-2e65be/x",
+	} {
+		if err := cli.validateURL(good); err != nil {
+			t.Fatalf("expected valid GitHub URL %q allowed, got %v", good, err)
+		}
+	}
+}
