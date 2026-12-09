@@ -30,23 +30,23 @@ import (
 )
 
 const (
-	launcherWidthCompactDIP = 684
-	launcherWidthPreviewDIP = 960
-	launcherPreviewPaneDIP  = 292
-	launcherSearchBarH      = 56
-	launcherModeStripH      = 36
-	launcherRowH            = 52
+	launcherWidthCompactDIP = 700
+	launcherWidthPreviewDIP = 980
+	launcherPreviewPaneDIP  = 300
+	launcherSearchBarH      = 60
+	launcherModeStripH      = 42
+	launcherRowH            = 50
 	launcherMaxVisibleRows  = 8
-	launcherFooterH         = 30
-	launcherListPadY        = 6
+	launcherFooterH         = 34
+	launcherListPadY        = 8
 
-	// Recent icon grid geometry (uTools-inspired 8-column tile grid)
+	// Recent icon grid geometry (8-column balanced tile grid on 20 DIP outer margin)
 	launcherGridCols         = 8
-	launcherGridHeaderH      = 30
-	launcherGridTileH        = 88
-	launcherGridPadX         = 14
+	launcherGridHeaderH      = 32
+	launcherGridTileH        = 92
+	launcherGridPadX         = 16
 	launcherGridMaxExpRows   = 4
-	launcherRegFormHeightDIP = 342
+	launcherRegFormHeightDIP = 348
 )
 
 // LauncherOptions connects the pure-Go Direct2D launcher window to the app engine.
@@ -146,7 +146,7 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 	}
 	l.ed = text.New(text.Config{
 		Borderless:  true,
-		FontSize:    17,
+		FontSize:    18,
 		LeadingIcon: icons.Search,
 		ClearButton: true,
 		Placeholder: i18n.Tr("搜索应用、命令或输入内容…"),
@@ -1837,35 +1837,37 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 		return keepAnim
 	}
 
-	l.prevBtnR = gfx.Rect{X: w - 42, Y: 12, W: 30, H: 32}
-	l.ed.SetBounds(gfx.Rect{X: 12, Y: 6, W: w - 60, H: launcherSearchBarH - 12})
+	l.prevBtnR = gfx.Rect{X: w - 48, Y: 14, W: 32, H: 32}
+	l.ed.SetBounds(gfx.Rect{X: 12, Y: 8, W: w - 68, H: launcherSearchBarH - 16})
 	if l.ed.Draw(c, th, now) {
 		keepAnim = true
 	}
 
-	// Preview pane toggle icon button
+	// Preview pane toggle icon button (optically aligned with right 16 DIP margin)
 	prevBg := gfx.Color{}
 	if l.showPreview {
-		prevBg = pal.SelectedBg
+		prevBg = pal.Accent.WithAlpha(0.15)
 	} else if l.hoverPrev {
 		prevBg = pal.Hover
 	}
 	if prevBg.A > 0 {
-		c.FillRoundedRect(l.prevBtnR, theme.RadiusControl, prevBg)
+		c.FillRoundedRect(l.prevBtnR, 6, prevBg)
+	}
+	if l.showPreview {
+		c.StrokeRoundedRect(l.prevBtnR, 6, pal.Accent.WithAlpha(0.32), 1)
 	}
 	prevCol := pal.Ink2
 	if l.showPreview {
 		prevCol = pal.Accent
 	}
-	icons.Draw(c, icons.PanelLeft, l.prevBtnR.Inset(7, 8), prevCol)
+	icons.Draw(c, icons.PanelLeft, l.prevBtnR.Inset(8, 8), prevCol)
 
-	// Hairline divider under search bar
-	c.Line(12, launcherSearchBarH, w-12, launcherSearchBarH, pal.Stroke, 1, false)
+	// Subtle inset hairline under search header (no double-boxed divider below mode bar)
+	c.Line(16, launcherSearchBarH, w-16, launcherSearchBarH, pal.Stroke.MulAlpha(0.65), 1, false)
 
-	// 2. Refined Fluent 2 Mode & Action Strip (crisp 6 DIP rounded tabs, zero ugly ovals!)
+	// 2. Unified Segmented Mode Bar + Quick Action
 	stripY := float32(launcherSearchBarH)
 	l.drawModeStrip(c, th, stripY, w)
-	c.Line(12, stripY+launcherModeStripH, w-12, stripY+launcherModeStripH, pal.Stroke, 1, false)
 
 	// 3. Main Body (Recent Icon Grid + Result List + optional Preview Pane)
 	bodyTop := stripY + launcherModeStripH
@@ -1923,9 +1925,10 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 		l.drawPreviewPane(c, th, previewRect)
 	}
 
-	// 4. Footer Status Bar
+	// 4. Recessed Footer Status Bar
 	footerY := h - launcherFooterH
-	c.Line(0, footerY, w, footerY, pal.Stroke, 1, false)
+	c.FillRect(gfx.Rect{X: 1, Y: footerY, W: w - 2, H: launcherFooterH - 1}, pal.Layer.MulAlpha(0.55))
+	c.Line(0, footerY, w, footerY, pal.Stroke.MulAlpha(0.65), 1, false)
 	l.drawFooter(c, th, gfx.Rect{X: 0, Y: footerY, W: w, H: launcherFooterH})
 
 	return keepAnim
@@ -1958,32 +1961,40 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 		VAlign: gfx.VAlignCenter,
 	}
 
-	x := float32(14)
+	// Pre-measure tabs to render a unified recessed Fluent 2 segmented track.
+	var tabW, lblW, keyW [4]float32
+	totalTrackW := float32(6)
 	for i, tab := range tabs {
-		tw, _ := c.Device().MeasureText(tab.label, lblStyle, 100, 26)
-		kw := float32(0)
+		tw, _ := c.Device().MeasureText(tab.label, lblStyle, 100, 24)
+		lblW[i] = tw
 		if tab.key != "" {
-			mw, _ := c.Device().MeasureText(tab.key, keyStyle, 40, 16)
-			kw = mw + 9
+			mw, _ := c.Device().MeasureText(tab.key, keyStyle, 40, 15)
+			keyW[i] = mw + 8
 		}
-		padX := float32(10)
-		pw := padX + tw + padX
-		if kw > 0 {
-			pw += 5 + kw
+		pw := 10 + tw + 10
+		if keyW[i] > 0 {
+			pw += 5 + keyW[i]
 		}
-		r := gfx.Rect{X: x, Y: y + 5, W: pw, H: 26}
+		tabW[i] = pw
+		totalTrackW += pw + 2
+	}
+	totalTrackW += 2
+
+	trackR := gfx.Rect{X: 16, Y: y + 7, W: totalTrackW, H: 30}
+	c.FillRoundedRect(trackR, 8, pal.Layer)
+	c.StrokeRoundedRect(trackR, 8, pal.Stroke.MulAlpha(0.75), 1)
+
+	x := trackR.X + 3
+	for i, tab := range tabs {
+		r := gfx.Rect{X: x, Y: trackR.Y + 3, W: tabW[i], H: 24}
 		l.modeRects[i] = r
 
 		active := l.resp.Mode == launcher.Mode(i)
 		if active {
-			// Crisp Fluent 2 rounded segmented tab + bottom accent indicator bar (NOT an oval!)
-			c.FillRoundedRect(r, theme.RadiusSubCard, pal.SelectedBg)
-			c.StrokeRoundedRect(r, theme.RadiusSubCard, pal.Stroke, 1)
-			barW := max(14, r.W*0.42)
-			barR := gfx.Rect{X: r.X + (r.W-barW)*0.5, Y: r.Bottom() - 2.5, W: barW, H: 2.5}
-			c.FillRoundedRect(barR, 1.25, pal.Accent)
+			c.FillRoundedRect(r, 6, pal.LayerStrong)
+			c.StrokeRoundedRect(r, 6, pal.StrokeStrong, 1)
 		} else if l.hoverMode == i {
-			c.FillRoundedRect(r, theme.RadiusSubCard, pal.Hover)
+			c.FillRoundedRect(r, 6, pal.Hover)
 		}
 
 		fg := pal.Ink2
@@ -1992,11 +2003,11 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 			fg = pal.Ink
 			st.Weight = 600
 		}
-		c.DrawText(tab.label, gfx.Rect{X: r.X + padX, Y: r.Y, W: tw + 2, H: r.H - 1}, st, fg)
+		c.DrawText(tab.label, gfx.Rect{X: r.X + 10, Y: r.Y, W: lblW[i] + 2, H: r.H}, st, fg)
 
-		if kw > 0 {
-			kr := gfx.Rect{X: r.X + padX + tw + 5, Y: r.Y + (r.H-16)*0.5, W: kw, H: 16}
-			kBg := pal.Control
+		if keyW[i] > 0 {
+			kr := gfx.Rect{X: r.X + 10 + lblW[i] + 5, Y: r.Y + (r.H-15)*0.5, W: keyW[i], H: 15}
+			kBg := pal.Control.MulAlpha(0.85)
 			kFg := pal.Ink3
 			if active {
 				kBg = pal.Accent.WithAlpha(0.16)
@@ -2005,11 +2016,10 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 			c.FillRoundedRect(kr, 4, kBg)
 			c.DrawText(tab.key, kr, keyStyle, kFg)
 		}
-
-		x += pw + 6
+		x += tabW[i] + 2
 	}
 
-	// Right side: Sort cycle button in ModeFiles, or "+ 快捷项" button in ModeAll
+	// Right side: optically matched "+ 快捷项" action button (or Sort button in ModeFiles)
 	l.sortRect = gfx.Rect{}
 	l.addScRect = gfx.Rect{}
 	btnStyle := gfx.TextStyle{
@@ -2025,6 +2035,8 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 		switch sf {
 		case filesearch.SortName:
 			sortLbl = i18n.Tr("按文件名")
+		case filesearch.SortPath:
+			sortLbl = i18n.Tr("按路径")
 		case filesearch.SortSize:
 			sortLbl = i18n.Tr("按大小")
 		case filesearch.SortMtime:
@@ -2041,29 +2053,33 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 		}
 		tw, _ := c.Device().MeasureText(sortLbl, btnStyle, 140, 24)
 		pw := tw + 18
-		r := gfx.Rect{X: w - pw - 14, Y: y + 6, W: pw, H: 24}
+		r := gfx.Rect{X: w - pw - 16, Y: trackR.Y, W: pw, H: 30}
 		l.sortRect = r
-		bg := pal.Control
+		bg := pal.Layer
+		fg := pal.Ink2
 		if l.hoverSort {
 			bg = pal.ControlHover
+			fg = pal.Ink
 		}
-		c.FillRoundedRect(r, theme.RadiusControl, bg)
-		c.StrokeRoundedRect(r, theme.RadiusControl, pal.Stroke, 1)
-		c.DrawText(sortLbl, r, btnStyle, pal.Ink2)
+		c.FillRoundedRect(r, 7, bg)
+		c.StrokeRoundedRect(r, 7, pal.Stroke, 1)
+		c.DrawText(sortLbl, r, btnStyle, fg)
 	} else {
 		addLbl := i18n.Tr("+ 快捷项")
 		tw, _ := c.Device().MeasureText(addLbl, btnStyle, 120, 24)
-		pw := tw + 16
-		r := gfx.Rect{X: w - pw - 14, Y: y + 6, W: pw, H: 24}
+		pw := tw + 18
+		r := gfx.Rect{X: w - pw - 16, Y: trackR.Y, W: pw, H: 30}
 		l.addScRect = r
-		bg := pal.Control
+		bg := pal.Layer
 		fg := pal.Ink2
+		stroke := pal.Stroke
 		if l.hoverAddSc {
-			bg = pal.Accent.WithAlpha(0.15)
+			bg = pal.Accent.WithAlpha(0.14)
 			fg = pal.Accent
+			stroke = pal.Accent.WithAlpha(0.35)
 		}
-		c.FillRoundedRect(r, theme.RadiusControl, bg)
-		c.StrokeRoundedRect(r, theme.RadiusControl, pal.Stroke, 1)
+		c.FillRoundedRect(r, 7, bg)
+		c.StrokeRoundedRect(r, 7, stroke, 1)
 		c.DrawText(addLbl, r, btnStyle, fg)
 	}
 }
@@ -2071,17 +2087,17 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR gfx.Rect, items []launcher.Item, total int, isRealRecent bool, scrollOff float32) {
 	pal := th.Palette
 
-	// Header row: bold "最近使用" on left + clickable "展开 (N)" / "收起" on right
+	// Section header: generous top margin, tight bottom rhythm, restrained Ink2 label
 	hdrTitle := i18n.Tr("最近使用")
 	if !isRealRecent {
 		hdrTitle = i18n.Tr("快速开始")
 	}
-	c.DrawText(hdrTitle, gfx.Rect{X: headerR.X + 4, Y: headerR.Y, W: 180, H: headerR.H}, gfx.TextStyle{
+	c.DrawText(hdrTitle, gfx.Rect{X: headerR.X + 4, Y: headerR.Y + 6, W: 180, H: headerR.H - 6}, gfx.TextStyle{
 		Family: th.FontSans,
-		Size:   12.5,
+		Size:   12,
 		Weight: 600,
 		VAlign: gfx.VAlignCenter,
-	}, pal.Ink)
+	}, pal.Ink2)
 
 	if total > launcherGridCols || l.recentExpanded {
 		expLbl := i18n.Trf("展开 (%d)", total)
@@ -2097,17 +2113,17 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 			Tabular: true,
 		}
 		ew, _ := c.Device().MeasureText(expLbl, es, 120, 22)
-		er := gfx.Rect{X: headerR.Right() - (ew + 14), Y: headerR.Y + 4, W: ew + 14, H: 22}
+		er := gfx.Rect{X: headerR.Right() - (ew + 12), Y: headerR.Y + 7, W: ew + 12, H: 22}
 		l.recentExpRect = er
-		fg := pal.Ink2
+		fg := pal.Ink3
 		if l.hoverRecentExp {
-			c.FillRoundedRect(er, theme.RadiusControl, pal.Hover)
+			c.FillRoundedRect(er, 5, pal.Hover)
 			fg = pal.Accent
 		}
 		c.DrawText(expLbl, er, es, fg)
 	}
 
-	// 8-column uTools-style icon tiles
+	// 8-column balanced icon tiles
 	c.PushClip(gridR)
 	tileW := gridR.W / float32(launcherGridCols)
 	for i, it := range items {
@@ -2118,39 +2134,41 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 			continue
 		}
 		tileR := gfx.Rect{
-			X: gridR.X + float32(col)*tileW + 2,
-			Y: ty + 2,
-			W: tileW - 4,
-			H: launcherGridTileH - 4,
+			X: gridR.X + float32(col)*tileW + 3,
+			Y: ty + 3,
+			W: tileW - 6,
+			H: launcherGridTileH - 6,
 		}
 
 		selected := l.inRecentGrid && i == l.recentSelected
 		hovered := i == l.recentHovered
 		if selected {
-			c.FillRoundedRect(tileR, theme.RadiusCard, pal.SelectedBg)
-			c.StrokeRoundedRect(tileR, theme.RadiusCard, pal.StrokeStrong, 1)
+			c.FillRoundedRect(tileR, 10, pal.SelectedBg)
+			c.StrokeRoundedRect(tileR, 10, pal.Accent.WithAlpha(0.35), 1)
 		} else if hovered {
-			c.FillRoundedRect(tileR, theme.RadiusCard, pal.Hover)
+			c.FillRoundedRect(tileR, 10, pal.Hover)
 		}
 
-		// Centered 38x38 icon
+		// Centered 42x42 squircle icon slot
 		iconR := gfx.Rect{
-			X: tileR.X + (tileR.W-38)*0.5,
-			Y: tileR.Y + 8,
-			W: 38,
-			H: 38,
+			X: tileR.X + (tileR.W-42)*0.5,
+			Y: tileR.Y + 9,
+			W: 42,
+			H: 42,
 		}
 		l.drawGridTileIcon(c, th, iconR, it)
 
-		// Subtle pin indicator dot in top-right corner when pinned
 		if it.Pinned {
 			c.FillCircle(tileR.Right()-8, tileR.Y+9, 2.5, pal.Accent)
 		}
 
-		// Centered 2-line wrapped label below icon
+		lblCol := pal.Ink2
+		if selected || hovered {
+			lblCol = pal.Ink
+		}
 		lblR := gfx.Rect{
 			X: tileR.X + 4,
-			Y: iconR.Bottom() + 5,
+			Y: iconR.Bottom() + 6,
 			W: tileR.W - 8,
 			H: tileR.Bottom() - iconR.Bottom() - 8,
 		}
@@ -2162,8 +2180,8 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 			VAlign:      gfx.VAlignNear,
 			Wrap:        true,
 			Ellipsis:    true,
-			LineSpacing: 14.5,
-		}, pal.Ink)
+			LineSpacing: 14.2,
+		}, lblCol)
 	}
 	c.PopClip()
 
@@ -2176,49 +2194,62 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 }
 
 func (l *Launcher) drawGridTileIcon(c *gfx.Canvas, th *theme.Theme, box gfx.Rect, it launcher.Item) {
+	pal := th.Palette
 	if it.IconPath != "" && l.win != nil && l.icons != nil {
 		if bmp := l.icons.Bitmap(l.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-			c.DrawBitmap(bmp, box.Inset(2, 2), 1, false)
+			c.FillRoundedRect(box, 11, pal.Layer.MulAlpha(0.7))
+			c.StrokeRoundedRect(box, 11, pal.Stroke.MulAlpha(0.55), 1)
+			c.DrawBitmap(bmp, box.Inset(5, 5), 1, false)
 			return
 		}
 	}
 
-	// Vibrant rounded tile icon when no shell bitmap is available (mirrors uTools crisp rounded-square icons)
-	bg, fg := gridIconColors(it.IconKind, th.Palette)
-	c.FillRoundedRect(box, 10, bg)
-	id, _ := mapLauncherVectorIcon(it.IconKind, th.Palette)
-	icons.Draw(c, id, box.Inset(9, 9), fg)
+	// Restrained, luminous tinted translucent squircle (coherent with Fluent 2 dark & light Mica)
+	tint := iconAccentTone(it.IconKind, pal)
+	fillAlpha := float32(0.16)
+	strokeAlpha := float32(0.32)
+	if !th.Dark {
+		fillAlpha = 0.12
+		strokeAlpha = 0.24
+	}
+	c.FillRoundedRect(box, 11, tint.WithAlpha(fillAlpha))
+	c.StrokeRoundedRect(box, 11, tint.WithAlpha(strokeAlpha), 1)
+	id, _ := mapLauncherVectorIcon(it.IconKind, pal)
+	icons.Draw(c, id, box.Inset(11, 11), tint)
 }
 
-func gridIconColors(k launcher.IconKind, pal theme.Palette) (bg, fg gfx.Color) {
-	white := gfx.RGB(255, 255, 255)
+func iconAccentTone(k launcher.IconKind, pal theme.Palette) gfx.Color {
 	switch k {
-	case launcher.IconSnip:
-		return pal.Accent, white
-	case launcher.IconFolder:
-		return gfx.Hex(0xE0A020, 1), white
-	case launcher.IconFile:
-		return gfx.Hex(0x2F74D0, 1), white
-	case launcher.IconWeb:
-		return gfx.Hex(0x0E9F6E, 1), white
-	case launcher.IconClipboard:
-		return gfx.Hex(0x7C3AED, 1), white
-	case launcher.IconWindow:
-		return gfx.Hex(0x0284C7, 1), white
-	case launcher.IconSystem:
-		return gfx.Hex(0x4B5563, 1), white
-	case launcher.IconTranslate:
-		return gfx.Hex(0x0D9488, 1), white
 	case launcher.IconSearch:
-		return gfx.Hex(0x1D6CE0, 1), white
+		return gfx.Hex(0x3B82F6, 1) // crisp blue
+	case launcher.IconSnip:
+		return gfx.Hex(0x0EA5E9, 1) // sky cyan
 	case launcher.IconOCR:
-		return gfx.Hex(0x4F46E5, 1), white
+		return gfx.Hex(0x818CF8, 1) // soft indigo
+	case launcher.IconTranslate:
+		return gfx.Hex(0x2DD4BF, 1) // refined teal
 	case launcher.IconPin:
-		return gfx.Hex(0xD97706, 1), white
+		return gfx.Hex(0xF59E0B, 1) // warm amber
+	case launcher.IconClipboard:
+		return gfx.Hex(0xA78BFA, 1) // calm violet
 	case launcher.IconImage:
-		return gfx.Hex(0x059669, 1), white
+		return gfx.Hex(0x34D399, 1) // fresh emerald
+	case launcher.IconFolder:
+		return gfx.Hex(0xEAB308, 1) // folder gold
+	case launcher.IconFile:
+		return gfx.Hex(0x60A5FA, 1) // file blue
+	case launcher.IconWeb:
+		return gfx.Hex(0x10B981, 1) // web green
+	case launcher.IconWindow:
+		return gfx.Hex(0x38BDF8, 1) // window sky
+	case launcher.IconCalc:
+		return gfx.Hex(0xF472B6, 1) // rose math
+	case launcher.IconClock:
+		return gfx.Hex(0xFB923C, 1) // warm orange
+	case launcher.IconSystem:
+		return pal.Ink2
 	default:
-		return gfx.Hex(0x2563EB, 1), white
+		return pal.Accent
 	}
 }
 
@@ -2358,11 +2389,10 @@ func (l *Launcher) drawRow(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, idx int, 
 	hovered := idx == l.hovered
 
 	if selected {
-		c.FillRoundedRect(r, theme.RadiusSubCard, pal.SelectedBg)
-		ind := gfx.Rect{X: r.X + 2, Y: r.Y + 12, W: theme.IndicatorThick, H: r.H - 24}
-		c.FillRoundedRect(ind, 2, pal.Accent)
+		c.FillRoundedRect(r, 8, pal.SelectedBg)
+		c.StrokeRoundedRect(r, 8, pal.Accent.WithAlpha(0.32), 1)
 	} else if hovered {
-		c.FillRoundedRect(r, theme.RadiusSubCard, pal.Hover)
+		c.FillRoundedRect(r, 8, pal.Hover)
 	}
 
 	// Left 32x32 icon slot
@@ -2471,10 +2501,11 @@ func (l *Launcher) drawItemIcon(c *gfx.Canvas, th *theme.Theme, box gfx.Rect, it
 		}
 	}
 
-	c.FillRoundedRect(box, 7, pal.Control)
-	c.StrokeRoundedRect(box, 7, pal.Stroke, 1)
-	id, col := mapLauncherVectorIcon(it.IconKind, pal)
-	icons.Draw(c, id, box.Inset(7, 7), col)
+	tint := iconAccentTone(it.IconKind, pal)
+	c.FillRoundedRect(box, 8, tint.WithAlpha(0.14))
+	c.StrokeRoundedRect(box, 8, tint.WithAlpha(0.28), 1)
+	id, _ := mapLauncherVectorIcon(it.IconKind, pal)
+	icons.Draw(c, id, box.Inset(7, 7), tint)
 }
 
 func mapLauncherVectorIcon(k launcher.IconKind, pal theme.Palette) (icons.ID, gfx.Color) {

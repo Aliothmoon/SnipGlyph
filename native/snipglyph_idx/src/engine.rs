@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
+use rayon::prelude::*;
 use std::time::{Duration, Instant};
 
 const COMPACT_DELTA_THRESHOLD: usize = 50_000;
@@ -418,34 +419,46 @@ impl IndexEngine {
         if req.sort_field == SortField::Path && !req.sort_asc {
             vols.reverse();
         }
+        let active_vols: Vec<Arc<LiveVolume>> = vols
+            .into_iter()
+            .filter(|lv| {
+                let bit = 1u32 << (lv.letter.to_ascii_uppercase().saturating_sub(b'A'));
+                effective_mask == 0 || (effective_mask & bit) != 0
+            })
+            .collect();
         let target_k = ((req.offset as usize).saturating_add(req.limit as usize)).clamp(1, 5_000);
+        let per_vol: Vec<(SyncState, u32, Vec<SearchHit>)> = active_vols
+            .into_par_iter()
+            .map(|lv| {
+                let st = *lv.sync_state.lock().unwrap();
+                if cancel.load(Ordering::Relaxed) {
+                    return (st, 0, Vec::new());
+                }
+                let ov = lv.overlay.read().unwrap();
+                let mut local = Vec::with_capacity(target_k.min(512));
+                let cnt = search_volume(
+                    &lv.snap,
+                    &ov,
+                    &parsed,
+                    req.sort_field,
+                    req.sort_asc,
+                    target_k,
+                    cancel,
+                    &mut local,
+                );
+                (st, cnt, local)
+            })
+            .collect();
+
         let mut all_hits: Vec<SearchHit> = Vec::with_capacity(target_k.min(1024));
         let mut total_hits: u32 = 0;
         let mut overall_state = SyncState::InSync;
-
-        for lv in vols {
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            let bit = 1u32 << (lv.letter.to_ascii_uppercase().saturating_sub(b'A'));
-            if effective_mask != 0 && (effective_mask & bit) == 0 {
-                continue;
-            }
-            let st = *lv.sync_state.lock().unwrap();
+        for (st, cnt, local) in per_vol {
             if (st as u8) < (overall_state as u8) {
                 overall_state = st;
             }
-            let ov = lv.overlay.read().unwrap();
-            total_hits = total_hits.saturating_add(search_volume(
-                &lv.snap,
-                &ov,
-                &parsed,
-                req.sort_field,
-                req.sort_asc,
-                target_k,
-                cancel,
-                &mut all_hits,
-            ));
+            total_hits = total_hits.saturating_add(cnt);
+            all_hits.extend(local);
         }
 
         sort_hits(&mut all_hits, req.sort_field, req.sort_asc);

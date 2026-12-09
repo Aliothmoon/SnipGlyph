@@ -52,19 +52,19 @@ type undoSnap struct {
 
 // Config configures a GPU Text Editor.
 type Config struct {
-	Multiline    bool
-	Monospace    bool
-	ReadOnly     bool
-	Password     bool
-	Borderless   bool // inside a card that already draws its own border
-	Placeholder  string
-	FontSize     float32 // 0 = theme.BaseFontSize
-	LeadingIcon  icons.ID
-	ClearButton  bool
-	PasswordEye  bool
-	OnChange     func(text string)
-	OnSubmit     func(text string)
-	OnEscape     func()
+	Multiline   bool
+	Monospace   bool
+	ReadOnly    bool
+	Password    bool
+	Borderless  bool // inside a card that already draws its own border
+	Placeholder string
+	FontSize    float32 // 0 = theme.BaseFontSize
+	LeadingIcon icons.ID
+	ClearButton bool
+	PasswordEye bool
+	OnChange    func(text string)
+	OnSubmit    func(text string)
+	OnEscape    func()
 }
 
 // Editor is a pure Direct2D/DirectWrite text input & viewer widget.
@@ -135,16 +135,16 @@ func (e *Editor) fontFamily(th *theme.Theme) string {
 	return th.FontSans
 }
 
-func (e *Editor) Bounds() gfx.Rect          { return e.bounds }
-func (e *Editor) SetBounds(r gfx.Rect)      { e.bounds = r }
-func (e *Editor) Focused() bool             { return e.focused }
-func (e *Editor) ReadOnly() bool            { return e.cfg.ReadOnly }
-func (e *Editor) SetReadOnly(ro bool)       { e.cfg.ReadOnly = ro }
-func (e *Editor) SetPlaceholder(s string)   { e.cfg.Placeholder = s }
-func (e *Editor) Text() string              { return string(e.runes) }
-func (e *Editor) Len() int                  { return len(e.runes) }
-func (e *Editor) HasSelection() bool        { return e.caret != e.anchor }
-func (e *Editor) IMEComposing() bool        { return len(e.imeComp) > 0 }
+func (e *Editor) Bounds() gfx.Rect                 { return e.bounds }
+func (e *Editor) SetBounds(r gfx.Rect)             { e.bounds = r }
+func (e *Editor) Focused() bool                    { return e.focused }
+func (e *Editor) ReadOnly() bool                   { return e.cfg.ReadOnly }
+func (e *Editor) SetReadOnly(ro bool)              { e.cfg.ReadOnly = ro }
+func (e *Editor) SetPlaceholder(s string)          { e.cfg.Placeholder = s }
+func (e *Editor) Text() string                     { return string(e.runes) }
+func (e *Editor) Len() int                         { return len(e.runes) }
+func (e *Editor) HasSelection() bool               { return e.caret != e.anchor }
+func (e *Editor) IMEComposing() bool               { return len(e.imeComp) > 0 }
 func (e *Editor) Scroller() *motion.SmoothScroller { return &e.scroller }
 
 func (e *Editor) SetText(s string) {
@@ -242,15 +242,28 @@ func (e *Editor) invalidateLayout() {
 	com.Release(&e.layout)
 }
 
+func (e *Editor) leadingIconMetrics() (offX, size float32) {
+	size = 15
+	if e.cfg.FontSize >= 16 {
+		size = 18
+	}
+	offX = 11
+	if e.cfg.Borderless {
+		offX = 8
+	}
+	return offX, size
+}
+
 func (e *Editor) textViewport() gfx.Rect {
 	padL := float32(10)
 	padR := float32(10)
 	padY := float32(6)
 	if e.cfg.Borderless {
-		padL, padR, padY = 2, 12, 2
+		padL, padR, padY = 4, 12, 2
 	}
 	if e.cfg.LeadingIcon != icons.None {
-		padL += 22
+		offX, sz := e.leadingIconMetrics()
+		padL = offX + sz + 11 // crisp 11 DIP optical gap between icon and first glyph
 	}
 	if e.hasClearBtn() || e.cfg.PasswordEye {
 		padR += 26
@@ -990,10 +1003,15 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 	// 2. Leading icon (e.g. search magnifying glass)
 	if e.cfg.LeadingIcon != icons.None {
-		icR := gfx.Rect{X: e.bounds.X + 10, Y: e.bounds.Y + (e.bounds.H-15)*0.5, W: 15, H: 15}
+		offX, sz := e.leadingIconMetrics()
+		icR := gfx.Rect{X: e.bounds.X + offX, Y: e.bounds.Y + (e.bounds.H-sz)*0.5, W: sz, H: sz}
 		icCol := pal.Ink3
 		if e.focused {
-			icCol = pal.Accent
+			if e.cfg.Borderless && len(e.runes) == 0 {
+				icCol = pal.Ink2
+			} else {
+				icCol = pal.Accent
+			}
 		}
 		icons.Draw(c, e.cfg.LeadingIcon, icR, icCol)
 	}

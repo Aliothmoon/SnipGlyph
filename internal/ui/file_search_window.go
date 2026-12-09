@@ -1137,30 +1137,41 @@ func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, widt
 	style := gfx.TextStyle{
 		Family: th.FontSans, Size: 12, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
 	}
-	x := float32(16)
+
+	// Measure filter buttons first so we can frame them inside a single recessed segmented tray.
+	widths := make([]float32, len(fileSearchFilters))
+	totalW := float32(6)
+	for i, flt := range fileSearchFilters {
+		tw, _ := c.Device().MeasureText(i18n.Tr(flt.labelZh), style, 100, 24)
+		widths[i] = tw + 18
+		totalW += widths[i] + 2
+	}
+	totalW += 2
+
+	trackR := gfx.Rect{X: 16, Y: y + 4, W: totalW, H: 30}
+	c.FillRoundedRect(trackR, 8, pal.Layer)
+	c.StrokeRoundedRect(trackR, 8, pal.Stroke.MulAlpha(0.75), 1)
+
+	x := trackR.X + 3
 	for i, flt := range fileSearchFilters {
 		lbl := i18n.Tr(flt.labelZh)
-		tw, _ := c.Device().MeasureText(lbl, style, 100, 24)
-		pw := tw + 18
-		r := gfx.Rect{X: x, Y: y + 6, W: pw, H: 25}
+		r := gfx.Rect{X: x, Y: trackR.Y + 3, W: widths[i], H: 24}
 		w.filterRects[i] = r
 
 		active := w.activeFilter == i
 		if active {
-			c.FillRoundedRect(r, theme.RadiusSubCard, pal.SelectedBg)
-			c.StrokeRoundedRect(r, theme.RadiusSubCard, pal.Stroke, 1)
-			barW := max(14, r.W*0.42)
-			c.FillRoundedRect(gfx.Rect{X: r.X + (r.W-barW)*0.5, Y: r.Bottom() - 2.5, W: barW, H: 2.5}, 1.25, pal.Accent)
+			c.FillRoundedRect(r, 6, pal.LayerStrong)
+			c.StrokeRoundedRect(r, 6, pal.StrokeStrong, 1)
 			st := style
 			st.Weight = 600
 			c.DrawText(lbl, r, st, pal.Ink)
 		} else {
 			if w.hoverFilter == i {
-				c.FillRoundedRect(r, theme.RadiusSubCard, pal.Hover)
+				c.FillRoundedRect(r, 6, pal.Hover)
 			}
 			c.DrawText(lbl, r, style, pal.Ink2)
 		}
-		x += pw + 6
+		x += widths[i] + 2
 	}
 
 	// Right sort cycle button
@@ -1186,15 +1197,17 @@ func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, widt
 	}
 	sw, _ := c.Device().MeasureText(sortLbl, style, 140, 24)
 	pw := sw + 18
-	sr := gfx.Rect{X: width - pw - 16, Y: y + 6, W: pw, H: 25}
+	sr := gfx.Rect{X: width - pw - 16, Y: y + 4, W: pw, H: 30}
 	w.sortRect = sr
-	bg := pal.Control
+	bg := pal.Layer
+	fg := pal.Ink2
 	if w.hoverSort {
 		bg = pal.ControlHover
+		fg = pal.Ink
 	}
-	c.FillRoundedRect(sr, theme.RadiusControl, bg)
-	c.StrokeRoundedRect(sr, theme.RadiusControl, pal.Stroke, 1)
-	c.DrawText(sortLbl, sr, style, pal.Ink2)
+	c.FillRoundedRect(sr, 7, bg)
+	c.StrokeRoundedRect(sr, 7, pal.Stroke, 1)
+	c.DrawText(sortLbl, sr, style, fg)
 }
 
 func (w *FileSearchWindow) columnLayout(r gfx.Rect) (nameR, pathR, sizeR, mtimeR gfx.Rect) {
@@ -1278,10 +1291,10 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 		selected := i == w.selected
 		hovered := i == w.hovered
 		if selected {
-			c.FillRoundedRect(rowR, theme.RadiusControl, pal.SelectedBg)
-			c.FillRoundedRect(gfx.Rect{X: rowR.X + 2, Y: rowR.Y + 8, W: theme.IndicatorThick, H: rowR.H - 16}, 1.5, pal.Accent)
+			c.FillRoundedRect(rowR, 6, pal.SelectedBg)
+			c.StrokeRoundedRect(rowR, 6, pal.Accent.WithAlpha(0.32), 1)
 		} else if hovered {
-			c.FillRoundedRect(rowR, theme.RadiusControl, pal.Hover)
+			c.FillRoundedRect(rowR, 6, pal.Hover)
 		}
 
 		nameR, pathR, sizeR, mtimeR := w.columnLayout(rowR)
