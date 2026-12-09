@@ -181,7 +181,8 @@ type Workspace struct {
 	recChipR   gfx.Rect // recording chip in the status bar; empty on pages without one
 	recChipHot bool
 
-	undo undoBar // offers to undo the last delete
+	undo     undoBar  // offers to undo the last delete
+	clipTips clipTips // text cut short in the last frame
 }
 
 // NewWorkspace creates the unified hidden SnipGlyph GPU workspace. UI thread only.
@@ -958,7 +959,15 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 	if ev.Kind == host.EventMouseMove {
 		ws.win.SetCursor(host.CursorArrow)
 		ws.tooltip.BeginMove()
-		defer ws.tooltip.EndMove()
+		defer func() {
+			// Nothing under the pointer has a tooltip of its own: name text cut short there.
+			if !ws.tooltip.Touched() && !ws.confirm.Active() {
+				if ct, ok := ws.clipTips.at(ev.X, ev.Y); ok {
+					ws.tooltip.SetTarget(ct.text, ct.r, now)
+				}
+			}
+			ws.tooltip.EndMove()
+		}()
 	}
 
 	// 1. Modal confirm dialog intercepts everything
@@ -1129,6 +1138,7 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 }
 
 func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
+	ws.clipTips.reset()
 	th := theme.Current()
 	pal := th.Palette
 	keep := false

@@ -213,7 +213,7 @@ func placeSettingRows(rows []settingRow, x, y, w float32, dev *gfx.Device, th *t
 }
 
 // drawSettingRows paints rows placed by placeSettingRows; rows outside clip are skipped.
-func drawSettingRows(c *gfx.Canvas, th *theme.Theme, rows []settingRow, clip gfx.Rect, now time.Time) bool {
+func drawSettingRows(c *gfx.Canvas, th *theme.Theme, rows []settingRow, clip gfx.Rect, tips *clipTips, now time.Time) bool {
 	pal := th.Palette
 	keep := false
 	draw := func(d interface {
@@ -263,7 +263,9 @@ func drawSettingRows(c *gfx.Canvas, th *theme.Theme, rows []settingRow, clip gfx
 		}
 		tx := r.rect.X + setTextX
 		ty := r.rect.Y + (blockH-r.textH)*0.5
-		c.DrawText(r.title, gfx.Rect{X: tx, Y: ty, W: max(1, r.textW), H: setTitleH}, setTitleStyle(th), pal.Ink)
+		titleR := gfx.Rect{X: tx, Y: ty, W: max(1, r.textW), H: setTitleH}
+		c.DrawText(r.title, titleR, setTitleStyle(th), pal.Ink)
+		tips.note(r.title, titleR, clip, setTitleStyle(th))
 		if r.desc != "" {
 			dx := tx
 			if r.dot.A > 0 {
@@ -274,7 +276,9 @@ func drawSettingRows(c *gfx.Canvas, th *theme.Theme, rows []settingRow, clip gfx
 			if r.warn {
 				col = pal.Danger
 			}
-			c.DrawText(r.desc, gfx.Rect{X: dx, Y: ty + setTitleH, W: max(1, tx+r.textW-dx), H: r.descH}, setDescStyle(th), col)
+			descR := gfx.Rect{X: dx, Y: ty + setTitleH, W: max(1, tx+r.textW-dx), H: r.descH}
+			c.DrawText(r.desc, descR, setDescStyle(th), col)
+			tips.note(r.desc, descR, clip, setDescStyle(th))
 		}
 
 		switch {

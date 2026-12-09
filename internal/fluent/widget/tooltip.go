@@ -35,6 +35,9 @@ type Tooltip struct {
 // tooltip goes away.
 func (t *Tooltip) BeginMove() { t.tracked, t.touched = true, false }
 
+// Touched reports whether a target was set since BeginMove.
+func (t *Tooltip) Touched() bool { return t.touched }
+
 func (t *Tooltip) EndMove() {
 	if t.tracked && !t.touched && t.text != "" {
 		t.Dismiss()

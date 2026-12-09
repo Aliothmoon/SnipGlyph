@@ -868,3 +868,50 @@ func TestPageKeyboardFocusGPU(t *testing.T) {
 		t.Fatal("leaving the page must drop its keyboard focus")
 	}
 }
+
+func TestClippedTextTooltipGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			SearchHistory: func(context.Context, string, int) ([]history.Entry, int, error) { return nil, 0, nil },
+			Engines:       func() ([]string, int) { return []string{"百度翻译"}, 0 },
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageSettings)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(350 * time.Millisecond)
+
+	long := "常用目录模式 · 正在扫描桌面、文档、下载与图片文件夹中的全部文件"
+	var n int
+	var tip string
+	Do(func() {
+		th := theme.Current()
+		st := gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}
+		ws.clipTips.reset()
+		r := gfx.Rect{X: 300, Y: 300, W: 120, H: 18}
+		ws.clipTips.note("短文本", r, gfx.Rect{}, st)
+		ws.clipTips.note(long, r, gfx.Rect{}, st)
+		ws.clipTips.note(long, gfx.Rect{X: 300, Y: 900, W: 120, H: 18}, gfx.Rect{X: 0, Y: 0, W: 800, H: 600}, st) // scrolled away
+		n = len(ws.clipTips.items)
+		ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: 320, Y: 309})
+		tip = ws.tooltip.Text()
+	})
+	if n != 1 {
+		t.Fatalf("noted %d clipped texts, want 1 (text that fits and text off screen are skipped)", n)
+	}
+	if tip != long {
+		t.Fatalf("hovering clipped text: tooltip %q, want the whole text", tip)
+	}
+}

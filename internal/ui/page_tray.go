@@ -779,9 +779,12 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 			tx := iconBox.Right() + 10
 			tw := max(40, rowR.Right()-tx-10)
-			c.DrawText(it.Title, gfx.Rect{X: tx, Y: rowR.Y + 10, W: tw, H: 20}, gfx.TextStyle{
+			titleR := gfx.Rect{X: tx, Y: rowR.Y + 10, W: tw, H: 20}
+			titleSt := gfx.TextStyle{
 				Family: th.FontSans, Size: 13, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
-			}, pal.Ink)
+			}
+			c.DrawText(it.Title, titleR, titleSt, pal.Ink)
+			p.ws.clipTips.note(it.Title, titleR, p.listViewR, titleSt)
 
 			// Second line: process name + mode badge + hidden time
 			badge := i18n.Tr("实时")

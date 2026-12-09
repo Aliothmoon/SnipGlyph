@@ -1443,7 +1443,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		keep = true
 	}
 	c.PushClip(p.contentRect)
-	if drawSettingRows(c, th, p.rows, p.contentRect, now) {
+	if drawSettingRows(c, th, p.rows, p.contentRect, &p.ws.clipTips, now) {
 		keep = true
 	}
 	p.focus.Draw(c, th)
