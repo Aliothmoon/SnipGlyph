@@ -141,9 +141,16 @@ func (a *App) ensureWorkspace() error {
 			return ClearTempCaches(a.dataDir())
 		},
 		CopyDiagnostics: func() error {
-			st := ComputeStorageStats(a.dataDir(), a.opts.ClipboardPath, a.opts.HistoryPath)
-			bundle := BuildRedactedDiagnostics(a.opts.Version, a.cfg, st)
-			winclip.SetTextAsync(bundle, winclip.WriteOptions{}, nil)
+			cfgSnap := a.configSnapshot()
+			dataDir := a.dataDir()
+			clipPath := a.opts.ClipboardPath
+			histPath := a.opts.HistoryPath
+			ver := a.opts.Version
+			go func() {
+				st := ComputeStorageStats(dataDir, clipPath, histPath)
+				bundle := BuildRedactedDiagnostics(ver, cfgSnap, st)
+				winclip.SetTextAsync(bundle, winclip.WriteOptions{}, nil)
+			}()
 			return nil
 		},
 		AppVersion: a.opts.Version,
@@ -159,7 +166,7 @@ func (a *App) ensureWorkspace() error {
 		CheckUpdate: func(ctx context.Context) (updater.CheckResult, error) {
 			cli := updater.NewClient(updater.Options{
 				CurrentVersion: a.opts.Version,
-				Proxy:          a.cfg.Translate.Baidu.Proxy,
+				Proxy:          a.configSnapshot().Translate.Baidu.Proxy,
 			})
 			res, err := cli.CheckLatest(ctx)
 			if err == nil {
@@ -173,7 +180,7 @@ func (a *App) ensureWorkspace() error {
 		DownloadUpdate: func(ctx context.Context, res updater.CheckResult, onProgress func(done, total int64)) (string, error) {
 			cli := updater.NewClient(updater.Options{
 				CurrentVersion: a.opts.Version,
-				Proxy:          a.cfg.Translate.Baidu.Proxy,
+				Proxy:          a.configSnapshot().Translate.Baidu.Proxy,
 			})
 			return cli.DownloadAndVerify(ctx, res, filepath.Join(a.dataDir(), "updates"), onProgress)
 		},
@@ -311,7 +318,9 @@ func (a *App) saveSettings(cfg config.Config, autostartOn bool) ([]string, error
 
 	prevLang := i18n.Active()
 	prevOCRDir := a.cfg.OCR.Dir
+	a.cfgMu.Lock()
 	a.cfg = cfg
+	a.cfgMu.Unlock()
 	i18n.Set(i18n.Parse(cfg.Language))
 	ui.ApplyAppearance(cfg.Appearance)
 	a.ocrDir.Store(cfg.OCR.Dir)

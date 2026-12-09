@@ -113,6 +113,7 @@ type PinWindow struct {
 	ocrSelectOn  bool
 	ocrRunning   bool
 	ocrReady     bool
+	ocrGen       uint64
 	ocrWords     []pinOCRWord
 	ocrDragging  bool
 	ocrAnchorIdx int
@@ -358,7 +359,9 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 	}
 	if p.rec.Kind == KindImage && m.opts.AutoOCRSelect {
 		p.ocrSelectOn = true
-		p.triggerBackgroundOCR()
+		if rec.State != StateHidden {
+			p.triggerBackgroundOCR()
+		}
 	}
 	return p, nil
 }
@@ -456,6 +459,9 @@ func (p *PinWindow) SetHidden(hide bool) {
 	} else {
 		p.rec.State = StateOpen
 		p.win.FadeShow(false, th.ReducedMotion)
+		if p.ocrSelectOn && !p.ocrReady && !p.ocrRunning {
+			p.triggerBackgroundOCR()
+		}
 	}
 	p.syncAnnotRecord()
 	p.persistPin("restore_state")
@@ -1377,7 +1383,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			return
 		}
 		if p.ocrDragging {
-			if idx := p.nearestOCRWordDIP(ev.X, ev.Y); idx >= 0 {
+			if idx := p.nearestOCRWordDIP(ev.X, ev.Y); idx >= 0 && idx != p.ocrCurIdx {
 				p.ocrCurIdx = idx
 				p.ocrSelStart = min(p.ocrAnchorIdx, p.ocrCurIdx)
 				p.ocrSelEnd = max(p.ocrAnchorIdx, p.ocrCurIdx)
@@ -2682,6 +2688,8 @@ func (p *PinWindow) applyTwoStageCrop() {
 	p.roiMode = false
 	p.roiRect = image.Rectangle{}
 	p.rec.Width, p.rec.Height = cw, ch
+	p.ocrGen++
+	p.ocrRunning = false
 	p.ocrReady = false
 	p.ocrWords = nil
 	p.clearOCRSelection()

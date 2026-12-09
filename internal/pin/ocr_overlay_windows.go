@@ -291,14 +291,25 @@ func toggleOCRQuickMarkup(doc *annotate.Document, words []pinOCRWord, start, end
 }
 
 func (p *PinWindow) triggerBackgroundOCR() {
-	if p.rec.Kind != KindImage || p.baseImg == nil || p.ocrRunning || p.ocrReady || p.mgr == nil || p.mgr.opts.OnOCRResult == nil {
+	if p.rec.Kind != KindImage || p.rec.State == StateHidden || p.baseImg == nil || p.ocrRunning || p.ocrReady || p.mgr == nil || p.mgr.opts.OnOCRResult == nil {
 		return
 	}
 	p.ocrRunning = true
+	p.ocrGen++
+	gen := p.ocrGen
 	imgSnap := p.baseImg
+	sem := p.mgr.ocrSem
+	ocrFn := p.mgr.opts.OnOCRResult
 	go func() {
-		res, err := p.mgr.opts.OnOCRResult(imgSnap)
+		if sem != nil {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+		}
+		res, err := ocrFn(imgSnap)
 		host.Post(func() {
+			if p.ocrGen != gen {
+				return
+			}
 			p.ocrRunning = false
 			if p.win == nil || p.win.Closed() || err != nil {
 				return

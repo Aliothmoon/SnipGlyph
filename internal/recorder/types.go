@@ -429,6 +429,11 @@ func CreateArchive(rootDir string, width, height, fps int) (*SessionArchive, err
 // pointing the new FrameIndexEntry at the previous {Offset, Length} with zero
 // zlib CPU work and zero disk bytes written.
 func (a *SessionArchive) AppendFrame(tsMs int64, img *image.NRGBA) error {
+	return a.AppendFrameAt(tsMs, img, 0, 0)
+}
+
+// AppendFrameAt records a frame along with its virtual-screen capture origin (for follow-mouse panning).
+func (a *SessionArchive) AppendFrameAt(tsMs int64, img *image.NRGBA, originX, originY int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.frameFile == nil || img == nil {
@@ -463,6 +468,8 @@ func (a *SessionArchive) AppendFrame(tsMs int64, img *image.NRGBA) error {
 			TimestampMs: tsMs,
 			Offset:      prev.Offset,
 			Length:      prev.Length,
+			OriginX:     originX,
+			OriginY:     originY,
 		}
 		a.Manifest.Frames = append(a.Manifest.Frames, ent)
 		if tsMs > a.Manifest.DurationMs {
@@ -514,6 +521,8 @@ func (a *SessionArchive) AppendFrame(tsMs int64, img *image.NRGBA) error {
 		TimestampMs: tsMs,
 		Offset:      off,
 		Length:      cw.n,
+		OriginX:     originX,
+		OriginY:     originY,
 	}
 	a.Manifest.Frames = append(a.Manifest.Frames, ent)
 	if tsMs > a.Manifest.DurationMs {

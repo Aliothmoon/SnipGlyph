@@ -52,10 +52,7 @@ func (s *Setup) openAudioMeter(p setupPart, loopback bool) {
 		loopback: loopback,
 	}
 	gainFn := func() float64 {
-		if loopback {
-			return s.sysGain
-		}
-		return s.micGain
+		return s.getAudioGain(loopback)
 	}
 	f.mon = StartAudioLevelMonitor(loopback, gainFn)
 
@@ -145,21 +142,11 @@ func (f *audioMeterFlyout) cancelClose() {
 }
 
 func (f *audioMeterFlyout) currentGain() float64 {
-	if f.loopback {
-		return f.owner.sysGain
-	}
-	return f.owner.micGain
+	return f.owner.getAudioGain(f.loopback)
 }
 
 func (f *audioMeterFlyout) setGainDB(db float64) {
-	lin := GainDBToLinear(db)
-	if f.loopback {
-		f.owner.sysGain = lin
-		f.owner.sysGainChanged = true
-	} else {
-		f.owner.micGain = lin
-		f.owner.micGainChanged = true
-	}
+	f.owner.setAudioGain(f.loopback, GainDBToLinear(db))
 	if f.win != nil {
 		f.win.Invalidate()
 	}

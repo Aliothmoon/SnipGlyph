@@ -173,11 +173,47 @@ type WebcamStream struct {
 	seq    atomic.Uint64
 }
 
+var (
+	webcamCloseMu   sync.Mutex
+	webcamCloseWait []<-chan struct{}
+)
+
+func waitPendingWebcamCloses() {
+	webcamCloseMu.Lock()
+	waits := webcamCloseWait
+	webcamCloseWait = nil
+	webcamCloseMu.Unlock()
+	for _, ch := range waits {
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+// CloseAsync signals the webcam stream to stop immediately without blocking the caller
+// (safe on the UI thread), and registers its shutdown channel so the next OpenWebcamStream
+// waits for Media Foundation to release the hardware device first.
+func (ws *WebcamStream) CloseAsync() {
+	if ws == nil {
+		return
+	}
+	select {
+	case <-ws.stopCh:
+	default:
+		close(ws.stopCh)
+	}
+	webcamCloseMu.Lock()
+	webcamCloseWait = append(webcamCloseWait, ws.doneCh)
+	webcamCloseMu.Unlock()
+}
+
 // OpenWebcamStream opens the camera at deviceIndex and begins streaming frames asynchronously.
 func OpenWebcamStream(deviceIndex int, onFrame func()) (*WebcamStream, error) {
 	if err := checkWebcamMFAvailable(); err != nil {
 		return nil, err
 	}
+	waitPendingWebcamCloses()
 	ws := &WebcamStream{
 		deviceIndex: max(0, deviceIndex),
 		onFrame:     onFrame,

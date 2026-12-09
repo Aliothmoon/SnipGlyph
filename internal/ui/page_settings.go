@@ -1456,7 +1456,11 @@ func parseFolderList(s string) []string {
 }
 
 func (p *settingsPage) allEditors() []*text.Editor {
-	return []*text.Editor{p.clipLimitEd, p.fsExcludeEd, p.baiduID, p.baiduKey, p.proxyURL, p.ignoreProcEd, p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret}
+	return []*text.Editor{
+		p.clipLimitEd, p.fsExcludeEd, p.baiduID, p.baiduKey, p.proxyURL, p.ignoreProcEd,
+		p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret,
+		p.s3NameEd, p.s3EndpointEd, p.s3RegionEd, p.s3BucketEd, p.s3AKEd, p.s3SKEd, p.s3PrefixEd, p.s3CDNEd,
+	}
 }
 
 func (p *settingsPage) blurEditors() {

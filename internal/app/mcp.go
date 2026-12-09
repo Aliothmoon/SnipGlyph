@@ -24,7 +24,7 @@ import (
 )
 
 func (a *App) handleMCPRequest(req script.IPCRequest) script.IPCResponse {
-	if !a.cfg.Suite.MCP.Enabled {
+	if !a.configSnapshot().Suite.MCP.Enabled {
 		return script.IPCResponse{OK: false, Error: "local MCP server is disabled in SnipGlyph Settings"}
 	}
 	a.mcpCalls.Add(1)

@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"net/http"
 	"net/http/httptest"
@@ -134,5 +135,56 @@ func TestNormalizeOpenAIBaseURLAndStripThinkAndFetchModels(t *testing.T) {
 	models, err := cli.FetchModels(context.Background())
 	if err != nil || len(models) != 2 || models[0] != "gpt-4o-mini" || models[1] != "qwen2.5-vl" {
 		t.Fatalf("FetchModels got (%v, %v)", models, err)
+	}
+}
+
+func TestVisionDisabledGuardAndStreamingThinkStrip(t *testing.T) {
+	cli := NewClient(Config{
+		Provider:      ProviderOpenAI,
+		BaseURL:       "http://127.0.0.1:11434/v1",
+		Model:         "qwen2.5",
+		DisableVision: true,
+	})
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	if _, err := cli.chatCompletion(context.Background(), "describe", img); !errors.Is(err, ErrVisionDisabled) {
+		t.Fatalf("expected ErrVisionDisabled, got %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunks := []string{
+			"data: {\"choices\":[{\"delta\":{\"content\":\"<think>step 1\"}}]}\n\n",
+			"data: {\"choices\":[{\"delta\":{\"content\":\" step 2</think>\"}}]}\n\n",
+			"data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n",
+			"data: {\"choices\":[{\"delta\":{\"content\":\"World\"}}]}\n\n",
+			"data: [DONE]\n\n",
+		}
+		for _, ch := range chunks {
+			_, _ = w.Write([]byte(ch))
+		}
+	}))
+	defer srv.Close()
+
+	scli := NewClient(Config{
+		Provider:  ProviderOpenAI,
+		BaseURL:   srv.URL + "/v1",
+		APIKey:    "k",
+		Model:     "r1",
+		Reasoning: true,
+	})
+	var partials []string
+	out, err := scli.chatCompletionStream(context.Background(), "hi", func(s string) {
+		partials = append(partials, s)
+	})
+	if err != nil {
+		t.Fatalf("chatCompletionStream err: %v", err)
+	}
+	if out != "Hello World" {
+		t.Fatalf("expected stripped output 'Hello World', got %q", out)
+	}
+	for _, p := range partials {
+		if strings.Contains(strings.ToLower(p), "<think>") || strings.Contains(p, "step 1") {
+			t.Fatalf("partial leaked think block: %q", p)
+		}
 	}
 }

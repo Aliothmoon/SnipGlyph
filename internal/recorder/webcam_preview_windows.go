@@ -66,36 +66,51 @@ func (s *Setup) toggleWebcam(p setupPart) {
 		s.webcamChanged = true
 		s.stopWebcamPreview()
 		s.showTooltip(p, true)
-		return
-	}
-	devs, err := EnumerateWebcams()
-	if err != nil || len(devs) == 0 {
-		msg := i18n.Tr("未检测到可用摄像头")
-		if err != nil {
-			msg = err.Error()
-		}
 		if s.win != nil {
-			wb := s.win.BoundsPx()
-			sc := float32(s.win.DPI()) / 96.0
-			r := partRect(p)
-			widget.ShowPopupTooltip(image.Rect(
-				wb.Min.X+int(r.X*sc), wb.Min.Y+int(r.Y*sc),
-				wb.Min.X+int(r.Right()*sc), wb.Min.Y+int(r.Bottom()*sc),
-			), msg, "")
+			s.win.Invalidate()
 		}
 		return
 	}
-	if s.webcam.DeviceIndex < 0 || s.webcam.DeviceIndex >= len(devs) {
-		s.webcam.DeviceIndex = 0
-	}
-	if s.webcam.Width < webcamMinPx || s.webcam.Height < webcamMinPx {
-		def := DefaultWebcamConfig(s.rect.Dx(), s.rect.Dy())
-		s.webcam = def
-	}
-	s.webcam.Enabled = true
-	s.webcamChanged = true
-	s.clampWebcamToRegion()
-	s.startWebcamPreview(devs)
+	s.camOpGen++
+	gen := s.camOpGen
+	go func() {
+		devs, err := EnumerateWebcams()
+		host.Post(func() {
+			if s.done || s.camOpGen != gen {
+				return
+			}
+			if err != nil || len(devs) == 0 {
+				msg := i18n.Tr("未检测到可用摄像头")
+				if err != nil {
+					msg = err.Error()
+				}
+				if s.win != nil && !s.win.Closed() {
+					wb := s.win.BoundsPx()
+					sc := float32(s.win.DPI()) / 96.0
+					r := partRect(p)
+					widget.ShowPopupTooltip(image.Rect(
+						wb.Min.X+int(r.X*sc), wb.Min.Y+int(r.Y*sc),
+						wb.Min.X+int(r.Right()*sc), wb.Min.Y+int(r.Bottom()*sc),
+					), msg, "")
+				}
+				return
+			}
+			if s.webcam.DeviceIndex < 0 || s.webcam.DeviceIndex >= len(devs) {
+				s.webcam.DeviceIndex = 0
+			}
+			if s.webcam.Width < webcamMinPx || s.webcam.Height < webcamMinPx {
+				def := DefaultWebcamConfig(s.rect.Dx(), s.rect.Dy())
+				s.webcam = def
+			}
+			s.webcam.Enabled = true
+			s.webcamChanged = true
+			s.clampWebcamToRegion()
+			if s.win != nil && !s.win.Closed() {
+				s.win.Invalidate()
+			}
+			s.startWebcamPreview(devs)
+		})
+	}()
 }
 
 func (s *Setup) clampWebcamToRegion() {
@@ -115,68 +130,87 @@ func (s *Setup) clampWebcamToRegion() {
 
 func (s *Setup) startWebcamPreview(devs []WebcamDevice) {
 	s.stopWebcamPreview()
+	gen := s.camOpGen
+	devIdx := s.webcam.DeviceIndex
 	wp := &webcamPreview{
 		owner:   s,
 		devices: devs,
 	}
 	var lastInv time.Time
-	stream, err := OpenWebcamStream(s.webcam.DeviceIndex, func() {
-		now := time.Now()
-		if now.Sub(lastInv) < 28*time.Millisecond {
-			return
-		}
-		lastInv = now
-		host.Post(func() {
-			if wp.win != nil && !wp.win.Closed() {
-				wp.win.Invalidate()
+	go func() {
+		stream, err := OpenWebcamStream(devIdx, func() {
+			now := time.Now()
+			if now.Sub(lastInv) < 28*time.Millisecond {
+				return
 			}
+			lastInv = now
+			host.Post(func() {
+				if wp.win != nil && !wp.win.Closed() {
+					wp.win.Invalidate()
+				}
+			})
 		})
-	})
-	if err != nil {
-		s.webcam.Enabled = false
-		return
-	}
-	wp.stream = stream
-	s.camStream = stream
+		host.Post(func() {
+			if s.done || s.camOpGen != gen {
+				if stream != nil {
+					stream.CloseAsync()
+				}
+				return
+			}
+			if err != nil {
+				s.webcam.Enabled = false
+				if s.win != nil && !s.win.Closed() {
+					s.win.Invalidate()
+				}
+				return
+			}
+			wp.stream = stream
+			s.camStream = stream
 
-	th := theme.Current()
-	w, err := host.NewWindow(host.WindowConfig{
-		Title:       "SnipGlyph Webcam Preview",
-		WidthDIP:    s.webcam.Width,
-		HeightDIP:   s.webcam.Height,
-		Frameless:   true,
-		PopupStyle:  true,
-		ToolWindow:  true,
-		OwnedHidden: true,
-		TopMost:     true,
-		Backdrop:    host.BackdropTransparent,
-		Dark:        th.Dark,
-		Round:       host.RoundNone,
-		OnRender:    wp.render,
-		OnEvent:     wp.handleEvent,
-		OnDestroy: func() {
-			com.Release(&wp.frameBm)
-		},
-	})
-	if err != nil {
-		stream.Close()
-		s.camStream = nil
-		s.webcam.Enabled = false
-		return
-	}
-	wp.win = w
-	s.camPreview = wp
-	wp.syncToRegion(s.rect)
-	w.Show(false)
+			th := theme.Current()
+			w, err := host.NewWindow(host.WindowConfig{
+				Title:       "SnipGlyph Webcam Preview",
+				WidthDIP:    s.webcam.Width,
+				HeightDIP:   s.webcam.Height,
+				Frameless:   true,
+				PopupStyle:  true,
+				ToolWindow:  true,
+				OwnedHidden: true,
+				TopMost:     true,
+				Backdrop:    host.BackdropTransparent,
+				Dark:        th.Dark,
+				Round:       host.RoundNone,
+				OnRender:    wp.render,
+				OnEvent:     wp.handleEvent,
+				OnDestroy: func() {
+					com.Release(&wp.frameBm)
+				},
+			})
+			if err != nil {
+				stream.CloseAsync()
+				s.camStream = nil
+				s.webcam.Enabled = false
+				if s.win != nil && !s.win.Closed() {
+					s.win.Invalidate()
+				}
+				return
+			}
+			wp.win = w
+			s.camPreview = wp
+			wp.syncToRegion(s.rect)
+			w.Show(false)
+		})
+	}()
 }
 
 func (s *Setup) stopWebcamPreview() {
+	s.camOpGen++
 	if s.camPreview != nil {
 		s.camPreview.close()
 		s.camPreview = nil
 	}
 	if s.camStream != nil {
-		s.camStream.Close()
+		s.camStream.CloseAsync()
 		s.camStream = nil
 	}
 }

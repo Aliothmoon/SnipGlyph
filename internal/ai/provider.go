@@ -47,6 +47,7 @@ type Config struct {
 	HTTP           *http.Client `json:"-"`
 	TimeoutSec     int          `json:"timeout_sec"`
 	Vision         bool         `json:"vision,omitempty"`
+	DisableVision  bool         `json:"disable_vision,omitempty"`
 	Reasoning      bool         `json:"reasoning,omitempty"`
 	MaxConcurrency int          `json:"max_concurrency,omitempty"`
 }
@@ -278,8 +279,9 @@ const (
 )
 
 var (
-	ErrUnconfigured = errors.New("ai: provider API key / endpoint not configured")
-	ErrImageTooBig  = errors.New("ai: image exceeds table recognition size limit (8000x30000 px)")
+	ErrUnconfigured   = errors.New("ai: provider API key / endpoint not configured")
+	ErrImageTooBig    = errors.New("ai: image exceeds table recognition size limit (8000x30000 px)")
+	ErrVisionDisabled = errors.New("ai: vision input is disabled for the selected model")
 )
 
 // Client calls the configured pluggable AI/translation provider.
@@ -512,6 +514,9 @@ func (c *Client) RecognizeDocument(ctx context.Context, img *image.NRGBA) (Docum
 // ---------- OpenAI-Compatible Multimodal Chat Completions ----------
 
 func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.NRGBA) (string, error) {
+	if img != nil && c.cfg.DisableVision {
+		return "", ErrVisionDisabled
+	}
 	base := NormalizeOpenAIBaseURL(c.cfg.BaseURL)
 	if base == "" {
 		return "", ErrUnconfigured
@@ -661,6 +666,9 @@ func (c *Client) chatCompletionStream(ctx context.Context, prompt string, partia
 			return "", errors.New("ai: empty choices in completion response")
 		}
 		out := strings.TrimSpace(parsed.Choices[0].Message.Content)
+		if c.cfg.Reasoning {
+			out = StripReasoningThink(out)
+		}
 		if partial != nil && out != "" {
 			partial(out)
 		}
@@ -705,7 +713,13 @@ func (c *Client) chatCompletionStream(ctx context.Context, prompt string, partia
 		if delta != "" {
 			acc.WriteString(delta)
 			if partial != nil {
-				partial(acc.String())
+				cur := acc.String()
+				if c.cfg.Reasoning {
+					cur = StripReasoningThink(cur)
+				}
+				if cur != "" {
+					partial(cur)
+				}
 			}
 		}
 	}
@@ -713,6 +727,9 @@ func (c *Client) chatCompletionStream(ctx context.Context, prompt string, partia
 		return "", err
 	}
 	out := strings.TrimSpace(acc.String())
+	if c.cfg.Reasoning {
+		out = StripReasoningThink(out)
+	}
 	if out == "" {
 		return "", errors.New("ai: empty streaming completion response")
 	}

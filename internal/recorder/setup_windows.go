@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"sync"
 	"time"
 
 	"SnipGlyph/internal/capture"
@@ -59,11 +60,13 @@ type Setup struct {
 
 	fpsIdx, qualIdx, delayIdx, modeIdx int
 	sysAudio, mic, input, followMouse  bool
+	gainMu                             sync.Mutex
 	sysGain, micGain                   float64
 	sysGainChanged, micGainChanged     bool
 	webcam                             WebcamConfig
 	webcamChanged                      bool
 
+	camOpGen   uint64
 	camStream  *WebcamStream
 	camPreview *webcamPreview
 	meter      *audioMeterFlyout
@@ -187,16 +190,39 @@ func (s *Setup) Chosen() Config {
 	cfg.RecordMic = s.mic
 	cfg.RecordInputEvents = s.input
 	cfg.FollowMouse = s.followMouse
+	s.gainMu.Lock()
 	if s.sysGainChanged || s.cfg.SystemGain > 0 {
 		cfg.SystemGain = s.sysGain
 	}
 	if s.micGainChanged || s.cfg.MicGain > 0 {
 		cfg.MicGain = s.micGain
 	}
+	s.gainMu.Unlock()
 	if s.webcamChanged || s.cfg.Webcam.Enabled {
 		cfg.Webcam = s.webcam
 	}
 	return cfg
+}
+
+func (s *Setup) getAudioGain(loopback bool) float64 {
+	s.gainMu.Lock()
+	defer s.gainMu.Unlock()
+	if loopback {
+		return s.sysGain
+	}
+	return s.micGain
+}
+
+func (s *Setup) setAudioGain(loopback bool, lin float64) {
+	s.gainMu.Lock()
+	if loopback {
+		s.sysGain = lin
+		s.sysGainChanged = true
+	} else {
+		s.micGain = lin
+		s.micGainChanged = true
+	}
+	s.gainMu.Unlock()
 }
 
 func (s *Setup) start() {
@@ -205,6 +231,8 @@ func (s *Setup) start() {
 	}
 	s.done = true
 	widget.DismissActiveMenu()
+	// Release camera preview asynchronously right away so LiveSession can acquire the camera cleanly.
+	s.stopWebcamPreview()
 	// Recording opens its own mask and toolbar before this bar goes, so the frame never blinks.
 	if s.cb.OnStart != nil {
 		s.cb.OnStart(s.rect, s.Chosen())

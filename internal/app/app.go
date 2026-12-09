@@ -207,6 +207,7 @@ const ocrIdle = 10 * time.Minute
 
 type App struct {
 	opts            Options
+	cfgMu           sync.RWMutex
 	cfg             config.Config
 	hk              *hotkey.Manager
 	tray            *ui.Tray
@@ -683,6 +684,12 @@ func (a *App) closeWhiteboard() {
 
 // scheduleQuietUpdateCheck runs a single quiet GitHub Releases check shortly after launch
 // when enabled by the user. Results are cached for the Settings page with zero popup banners.
+func (a *App) configSnapshot() config.Config {
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
+	return a.cfg
+}
+
 func (a *App) scheduleQuietUpdateCheck() {
 	go func() {
 		time.Sleep(12 * time.Second)
@@ -690,7 +697,7 @@ func (a *App) scheduleQuietUpdateCheck() {
 		defer cancel()
 		cli := updater.NewClient(updater.Options{
 			CurrentVersion: a.opts.Version,
-			Proxy:          a.cfg.Translate.Baidu.Proxy,
+			Proxy:          a.configSnapshot().Translate.Baidu.Proxy,
 		})
 		res, err := cli.CheckLatest(ctx)
 		if err != nil {

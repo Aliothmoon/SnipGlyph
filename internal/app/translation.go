@@ -89,6 +89,7 @@ func (a *App) buildEngines() []string {
 			Model:          model,
 			Proxy:          t.Baidu.Proxy,
 			Vision:         ac.Vision,
+			DisableVision:  !ac.Vision,
 			Reasoning:      ac.Reasoning,
 			MaxConcurrency: ac.MaxConcurrency,
 		})

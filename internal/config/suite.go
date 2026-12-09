@@ -117,7 +117,7 @@ type AISettings struct {
 	AppSecret    Secret `json:"app_secret"`
 	PrimaryLang    string `json:"primary_lang"`
 	FallbackLang   string `json:"fallback_lang"`
-	Vision         bool   `json:"vision,omitempty"`
+	Vision         bool   `json:"vision"`
 	Reasoning      bool   `json:"reasoning,omitempty"`
 	MaxConcurrency int    `json:"max_concurrency,omitempty"`
 }
@@ -297,6 +297,7 @@ func DefaultSuiteConfig() SuiteConfig {
 			Model:        "gpt-4o-mini",
 			PrimaryLang:  "zh",
 			FallbackLang: "en",
+			Vision:       true,
 		},
 		MixNumpad:             true,
 		BuiltInShortcuts:      DefaultBuiltInShortcuts(),

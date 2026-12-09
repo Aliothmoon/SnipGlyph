@@ -620,6 +620,8 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		translatedText string
 		loading        bool
 		errMsg         string
+		transGen       uint64
+		transCancel    context.CancelFunc
 		origBmp        *com.ID2D1Bitmap1
 		trBmp          *com.ID2D1Bitmap1
 		trDirty        bool
@@ -683,6 +685,13 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		}
 		targetCode := ai.SupportedLanguages[langIdx].Code
 		srcBlocks := append([]ai.TranslateBlock(nil), blocks...)
+		if transCancel != nil {
+			transCancel()
+		}
+		transGen++
+		gen := transGen
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		transCancel = cancel
 		loading = true
 		errMsg = ""
 		scrollY = 0
@@ -692,11 +701,14 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		}
 
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
 			if len(srcBlocks) > 0 && img != nil {
 				resBlks, err := client.TranslateBlocks(ctx, srcBlocks, "auto", targetCode)
 				mu.Lock()
+				if gen != transGen {
+					mu.Unlock()
+					return
+				}
 				loading = false
 				if err != nil {
 					errMsg = err.Error()
@@ -714,6 +726,10 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			} else {
 				tr, err := client.TranslateText(ctx, rawText, "auto", targetCode)
 				mu.Lock()
+				if gen != transGen {
+					mu.Unlock()
+					return
+				}
 				loading = false
 				if err != nil {
 					errMsg = err.Error()
@@ -1059,6 +1075,14 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			}
 		},
 		OnDestroy: func() {
+			mu.Lock()
+			transGen++
+			if transCancel != nil {
+				transCancel()
+				transCancel = nil
+			}
+			mu.Unlock()
+			blockEd.Close()
 			saveWindowSize("translate", win)
 			com.Release(&origBmp)
 			com.Release(&trBmp)

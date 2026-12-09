@@ -72,6 +72,7 @@ type Manager struct {
 	selectedIDs   map[int64]bool
 	allHidden     bool
 	groupHUD      *host.Window
+	ocrSem        chan struct{}
 }
 
 // NewManager opens pins.db and initializes the Pin Manager.
@@ -101,6 +102,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		activeGroupID: st.DefaultGroupID(),
 		pins:          make(map[int64]*PinWindow),
 		selectedIDs:   make(map[int64]bool),
+		ocrSem:        make(chan struct{}, 2),
 	}
 	return m, nil
 }

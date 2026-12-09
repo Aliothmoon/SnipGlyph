@@ -41,14 +41,15 @@ func (a *App) uploadImageToCloud(img *image.NRGBA) {
 	if img == nil || img.Bounds().Empty() {
 		return
 	}
-	cp, ok := a.cfg.Suite.Cloud.ActiveProfile()
+	cfgSnap := a.configSnapshot()
+	cp, ok := cfgSnap.Suite.Cloud.ActiveProfile()
 	if !ok {
 		toast.Show(i18n.Tr("请先在「设置 › AI 与集成」中配置 S3 云图床"), image.Rectangle{})
 		return
 	}
-	proxy := a.cfg.Suite.Cloud.Proxy
+	proxy := cfgSnap.Suite.Cloud.Proxy
 	if proxy == "" {
-		proxy = a.cfg.Translate.Baidu.Proxy
+		proxy = cfgSnap.Translate.Baidu.Proxy
 	}
 	toast.Show(i18n.Tr("正在编码并上传到云图床…"), image.Rectangle{})
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

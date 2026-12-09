@@ -2579,7 +2579,8 @@ func (s *interactiveSession) startAsyncAutoMosaicScan() {
 		if ocrFn != nil {
 			ocrBoxes = ocrFn(sel, bgra)
 		}
-		targets := annotate.DetectPIITargets(ocrBoxes, codes, true)
+		baseImg := BGRAToNRGBA(bgra, sel.Dx(), sel.Dy(), true)
+		targets := annotate.DetectAllPIITargets(baseImg, ocrBoxes, codes, true)
 		s.autoMosMu.Lock()
 		s.autoMosPending = targets
 		s.autoMosMu.Unlock()

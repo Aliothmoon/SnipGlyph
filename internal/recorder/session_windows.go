@@ -292,6 +292,8 @@ func (s *LiveSession) recordLoop() {
 	type capturedFrame struct {
 		arch       *SessionArchive
 		tsMs       int64
+		originX    int
+		originY    int
 		img        *image.NRGBA
 		flushIndex bool
 		checkpoint bool
@@ -310,7 +312,7 @@ func (s *LiveSession) recordLoop() {
 		defer close(writerDone)
 		for item := range workCh {
 			if item.arch != nil && item.img != nil {
-				_ = item.arch.AppendFrame(item.tsMs, item.img)
+				_ = item.arch.AppendFrameAt(item.tsMs, item.img, item.originX, item.originY)
 				if item.flushIndex {
 					_ = item.arch.FlushIndex()
 				}
@@ -341,6 +343,7 @@ func (s *LiveSession) recordLoop() {
 	defer ticker.Stop()
 
 	manifestTick := 0
+	prevRect := s.rect
 	for {
 		select {
 		case <-s.stopCh:
@@ -378,24 +381,27 @@ func (s *LiveSession) recordLoop() {
 				img *image.NRGBA
 				err error
 			)
-			curRect := s.rect
+			curRect := prevRect
 			if follower != nil {
 				cur := host.CursorPos()
 				curRect = follower.Step(cur.X, cur.Y, interval.Seconds())
-				if grabber != nil {
-					grabber.SetOrigin(curRect.Left, curRect.Top)
-				}
-				s.mu.Lock()
-				s.rect = curRect
-				s.mu.Unlock()
-				if s.inputRec != nil {
-					s.inputRec.SetOrigin(curRect.Left, curRect.Top)
-				}
-				host.Post(func() {
-					if s.maskWin != nil && !s.maskWin.Closed() {
-						s.maskWin.Invalidate()
+				if curRect != prevRect {
+					prevRect = curRect
+					if grabber != nil {
+						grabber.SetOrigin(curRect.Left, curRect.Top)
 					}
-				})
+					s.mu.Lock()
+					s.rect = curRect
+					s.mu.Unlock()
+					if s.inputRec != nil {
+						s.inputRec.SetOrigin(curRect.Left, curRect.Top)
+					}
+					host.Post(func() {
+						if s.maskWin != nil && !s.maskWin.Closed() {
+							s.maskWin.Invalidate()
+						}
+					})
+				}
 			}
 			if grabber != nil {
 				img, err = grabber.GrabInto(buf, s.cfg.Mode == ModeQuickMP4, captureLayered)
@@ -426,6 +432,8 @@ func (s *LiveSession) recordLoop() {
 			workCh <- capturedFrame{
 				arch:       arch,
 				tsMs:       tsMs,
+				originX:    curRect.Left,
+				originY:    curRect.Top,
 				img:        img,
 				flushIndex: manifestTick%fps == 0,
 				checkpoint: manifestTick%(fps*30) == 0,
@@ -1607,18 +1615,19 @@ func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 	s.mu.Lock()
 	rem := s.countdownRem
 	paused := s.paused
+	rect := s.rect
 	s.mu.Unlock()
 
 	accent := gfx.RGBA(239, 68, 68, 1) // Recording Red
-	badgeTxt := i18n.Trf("录屏中  %d×%d", s.rect.Dx(), s.rect.Dy())
+	badgeTxt := i18n.Trf("录屏中  %d×%d", rect.Dx(), rect.Dy())
 	if rem > 0 {
 		accent = regionAccentBlue
-		badgeTxt = i18n.Trf("准备录屏 (%ds)  %d×%d", rem, s.rect.Dx(), s.rect.Dy())
+		badgeTxt = i18n.Trf("准备录屏 (%ds)  %d×%d", rem, rect.Dx(), rect.Dy())
 	} else if paused {
 		accent = gfx.RGBA(245, 158, 11, 1) // Paused Amber
-		badgeTxt = i18n.Trf("录屏已暂停  %d×%d", s.rect.Dx(), s.rect.Dy())
+		badgeTxt = i18n.Trf("录屏已暂停  %d×%d", rect.Dx(), rect.Dy())
 	}
-	hole := drawRegionMask(c, s.maskWin.DPI(), s.rect, s.maskOrigin, accent, badgeTxt)
+	hole := drawRegionMask(c, s.maskWin.DPI(), rect, s.maskOrigin, accent, badgeTxt)
 	hx, hy, hw, hh := hole.X, hole.Y, hole.W, hole.H
 	th := theme.Current()
 

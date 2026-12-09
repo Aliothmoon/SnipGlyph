@@ -1057,6 +1057,16 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 							it.StrokeWidth = max(16, strokeW*4)
 						} else if activeTool == ToolMosaic {
 							it.StrokeWidth = max(12, strokeW*3)
+							if ev.Mods.Shift {
+								it.MosaicMode = MosaicInpaint
+							}
+						}
+					case ToolArrow:
+						if snapped, tid, anc, ok := SnapArrowEndpoint(doc, pt, 0, 14); ok {
+							it.Start = snapped
+							it.End = snapped
+							it.StartBindID = tid
+							it.StartBindAnchor = anc
 						}
 					case ToolBrokenLine:
 						it.Points = []Pt{pt, pt}
@@ -1064,6 +1074,9 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					case ToolAutoMosaic:
 						it.Tool = ToolMosaic
 						it.MosaicBrush = false
+						if ev.Mods.Shift {
+							it.MosaicMode = MosaicInpaint
+						}
 					case ToolSerial:
 						serialNext++
 					}
