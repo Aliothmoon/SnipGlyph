@@ -2,7 +2,7 @@
 
 mod engine;
 mod mft;
-#[allow(dead_code)] // standalone until wired into the query engine
+#[allow(dead_code)] // the free functions and span API are exercised by its tests only
 mod pinyin;
 mod pipe;
 mod protocol;

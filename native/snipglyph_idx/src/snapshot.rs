@@ -10,8 +10,11 @@ use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 pub const SNAP_MAGIC: [u8; 4] = *b"SGI1";
 // v2 drops unused first_child/next_sibling (-79 MiB) and compacts FRN table to 4B u32 slots (-236 MiB).
-pub const SNAP_VERSION: u32 = 2;
-pub const HEADER_BYTES: usize = 128;
+// v3 adds the cold ExtCols section (ctime/atime/attributes/security id) and stores recursive
+// folder sizes in the size column.
+pub const SNAP_VERSION: u32 = 3;
+pub const HEADER_BYTES: usize = 256;
+pub const SECTION_COUNT: usize = 7;
 pub const ROOT_PARENT: u32 = u32::MAX;
 pub const NO_LINK: u32 = u32::MAX;
 pub const ORIG_SAME_AS_FOLDED: u32 = u32::MAX;
@@ -21,7 +24,26 @@ pub const FLAG_HIDDEN: u8 = 1 << 1;
 pub const FLAG_SYSTEM: u8 = 1 << 2;
 pub const FLAG_SIZE_KNOWN: u8 = 1 << 3;
 
-pub const WAL_MAGIC: [u8; 4] = *b"SGW1";
+/// Synthetic bits stored above the Win32 attribute range in [`ExtMeta::attrs`]: set when some
+/// ancestor directory (not the entry itself) is hidden / system.
+pub const ATTR_UNDER_HIDDEN: u32 = 1 << 30;
+pub const ATTR_UNDER_SYSTEM: u32 = 1 << 31;
+pub const ATTR_SYNTHETIC_MASK: u32 = ATTR_UNDER_HIDDEN | ATTR_UNDER_SYSTEM;
+
+/// Cold per-entry metadata kept out of the hot scan columns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExtMeta {
+    /// Creation time, Unix seconds.
+    pub ctime: u32,
+    /// Last access time, Unix seconds.
+    pub atime: u32,
+    /// Win32 `FILE_ATTRIBUTE_*` bits plus the synthetic `ATTR_UNDER_*` bits.
+    pub attrs: u32,
+    /// NTFS security id from `$STANDARD_INFORMATION` (0 = unknown / no ACL).
+    pub sec_id: u32,
+}
+
+pub const WAL_MAGIC: [u8; 4] = *b"SGW2";
 const WAL_OP_UPSERT: u8 = 1;
 const WAL_OP_DELETE: u8 = 2;
 const WAL_OP_META: u8 = 3;
@@ -50,6 +72,7 @@ pub struct RawEntry {
     pub size: u64,
     pub mtime: u32,
     pub flags: u8,
+    pub ext: ExtMeta,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,7 +100,7 @@ pub struct SnapHeader {
     pub entry_count: u32,
     pub unique_names: u32,
     pub frn_table_cap: u32,
-    pub sections: [(u64, u64); 6],
+    pub sections: [(u64, u64); SECTION_COUNT],
     pub checksum: u64,
 }
 
@@ -93,13 +116,12 @@ impl SnapHeader {
         b[32..40].copy_from_slice(&self.base_usn.to_le_bytes());
         b[40..44].copy_from_slice(&self.entry_count.to_le_bytes());
         b[44..48].copy_from_slice(&self.unique_names.to_le_bytes());
+        b[48..56].copy_from_slice(&self.checksum.to_le_bytes());
         for (i, (off, len)) in self.sections.iter().enumerate() {
-            let p = 48 + i * 12;
-            let len32 = u32::try_from(*len).unwrap_or(u32::MAX);
+            let p = 64 + i * 16;
             b[p..p + 8].copy_from_slice(&off.to_le_bytes());
-            b[p + 8..p + 12].copy_from_slice(&len32.to_le_bytes());
+            b[p + 8..p + 16].copy_from_slice(&len.to_le_bytes());
         }
-        b[120..128].copy_from_slice(&self.checksum.to_le_bytes());
         b
     }
 
@@ -114,11 +136,11 @@ impl SnapHeader {
                 format!("unsupported snapshot version {version}"),
             ));
         }
-        let mut sections = [(0u64, 0u64); 6];
+        let mut sections = [(0u64, 0u64); SECTION_COUNT];
         for (i, slot) in sections.iter_mut().enumerate() {
-            let p = 48 + i * 12;
+            let p = 64 + i * 16;
             let off = u64::from_le_bytes(b[p..p + 8].try_into().unwrap());
-            let len = u32::from_le_bytes(b[p + 8..p + 12].try_into().unwrap()) as u64;
+            let len = u64::from_le_bytes(b[p + 8..p + 16].try_into().unwrap());
             *slot = (off, len);
         }
         Ok(Self {
@@ -131,7 +153,7 @@ impl SnapHeader {
             entry_count: u32::from_le_bytes(b[40..44].try_into().unwrap()),
             unique_names: u32::from_le_bytes(b[44..48].try_into().unwrap()),
             sections,
-            checksum: u64::from_le_bytes(b[120..128].try_into().unwrap()),
+            checksum: u64::from_le_bytes(b[48..56].try_into().unwrap()),
         })
     }
 }
@@ -291,6 +313,8 @@ pub struct SnapshotView {
     pub generation: u64,
     pub path: PathBuf,
     delete_on_drop: AtomicBool,
+    /// Name ids containing CJK ideographs (pinyin candidates), built on first pinyin query.
+    cjk_nids: std::sync::OnceLock<Vec<u32>>,
 }
 
 impl Drop for SnapshotView {
@@ -314,6 +338,17 @@ fn entry_cols_min_bytes(n: usize) -> Option<usize> {
 }
 
 impl SnapshotView {
+    /// Name ids whose original name contains a CJK ideograph (pinyin match candidates).
+    pub fn cjk_name_ids(&self) -> &[u32] {
+        use rayon::prelude::*;
+        self.cjk_nids.get_or_init(|| {
+            (0..self.name_meta().len() as u32)
+                .into_par_iter()
+                .filter(|&nid| crate::pinyin::has_cjk(self.orig_name_str(nid)))
+                .collect()
+        })
+    }
+
     pub fn mark_delete_on_drop(&self) {
         self.delete_on_drop.store(true, Ordering::Release);
     }
@@ -364,10 +399,18 @@ impl SnapshotView {
         )
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "sec5 overflow"))?;
 
+        let min_s6 = align64(
+            n.checked_mul(4)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ext_cols overflow"))?,
+        )
+        .checked_mul(4)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ext_cols overflow"))?;
+
         if (header.sections[2].1 as usize) < min_s2
             || (header.sections[3].1 as usize) < min_s3
             || (header.sections[4].1 as usize) < min_s4
             || (header.sections[5].1 as usize) < min_s5
+            || (header.sections[6].1 as usize) < min_s6
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -407,6 +450,7 @@ impl SnapshotView {
             generation,
             path,
             delete_on_drop: AtomicBool::new(false),
+            cjk_nids: std::sync::OnceLock::new(),
         })
     }
 
@@ -492,6 +536,44 @@ impl SnapshotView {
         let n = self.entry_count();
         let off = align64(n * 4) * 3 + align64(n * 8) * 2;
         self.entry_cols_slice::<u8>(off, n)
+    }
+
+    #[inline]
+    fn ext_col(&self, k: usize) -> &[u32] {
+        let s = self.section(6);
+        let n = self.entry_count();
+        let off = align64(n * 4) * k;
+        unsafe { std::slice::from_raw_parts(s.as_ptr().add(off) as *const u32, n) }
+    }
+
+    /// Creation times (Unix seconds).
+    #[inline]
+    pub fn ctime(&self) -> &[u32] {
+        self.ext_col(0)
+    }
+
+    /// Last access times (Unix seconds).
+    #[inline]
+    pub fn atime(&self) -> &[u32] {
+        self.ext_col(1)
+    }
+
+    /// Win32 attributes plus synthetic `ATTR_UNDER_*` bits.
+    #[inline]
+    pub fn attrs(&self) -> &[u32] {
+        self.ext_col(2)
+    }
+
+    /// NTFS security ids.
+    #[inline]
+    pub fn sec_id(&self) -> &[u32] {
+        self.ext_col(3)
+    }
+
+    #[inline]
+    pub fn ext_meta(&self, idx: u32) -> ExtMeta {
+        let i = idx as usize;
+        ExtMeta { ctime: self.ctime()[i], atime: self.atime()[i], attrs: self.attrs()[i], sec_id: self.sec_id()[i] }
     }
 
     #[inline]
@@ -680,6 +762,9 @@ pub trait EntrySource {
     fn size(&self, i: usize) -> u64;
     fn mtime(&self, i: usize) -> u32;
     fn flags(&self, i: usize) -> u8;
+    fn ext(&self, _i: usize) -> ExtMeta {
+        ExtMeta::default()
+    }
 }
 
 impl EntrySource for [RawEntry] {
@@ -704,6 +789,9 @@ impl EntrySource for [RawEntry] {
     fn flags(&self, i: usize) -> u8 {
         self[i].flags
     }
+    fn ext(&self, i: usize) -> ExtMeta {
+        self[i].ext
+    }
 }
 
 /// Cold-build output: fixed-width columns plus names that stay in the UTF-8 byte arenas the
@@ -715,6 +803,7 @@ pub struct EntryBatch {
     size: Vec<u64>,
     mtime: Vec<u32>,
     flags: Vec<u8>,
+    ext: Vec<ExtMeta>,
     /// arena id (16 bits) | byte offset (32 bits) | byte length (16 bits)
     name_ref: Vec<u64>,
     arenas: Vec<Vec<u8>>,
@@ -727,6 +816,7 @@ impl EntryBatch {
         self.size.reserve(additional);
         self.mtime.reserve(additional);
         self.flags.reserve(additional);
+        self.ext.reserve(additional);
         self.name_ref.reserve(additional);
     }
 
@@ -740,12 +830,24 @@ impl EntryBatch {
 
     /// Appends one entry whose name is `arenas[arena][off..off + len]` (must be valid UTF-8).
     #[allow(clippy::too_many_arguments)]
-    pub fn push(&mut self, frn: u64, parent_frn: u64, size: u64, mtime: u32, flags: u8, arena: u16, off: u32, len: u16) {
+    pub fn push(
+        &mut self,
+        frn: u64,
+        parent_frn: u64,
+        size: u64,
+        mtime: u32,
+        flags: u8,
+        ext: ExtMeta,
+        arena: u16,
+        off: u32,
+        len: u16,
+    ) {
         self.frn.push(frn);
         self.parent_frn.push(parent_frn);
         self.size.push(size);
         self.mtime.push(mtime);
         self.flags.push(flags);
+        self.ext.push(ext);
         self.name_ref.push(((arena as u64) << 48) | ((off as u64) << 16) | len as u64);
     }
 }
@@ -778,6 +880,9 @@ impl EntrySource for EntryBatch {
     }
     fn flags(&self, i: usize) -> u8 {
         self.flags[i]
+    }
+    fn ext(&self, i: usize) -> ExtMeta {
+        self.ext[i]
     }
 }
 
@@ -883,6 +988,12 @@ impl EntrySource for MergedSource<'_> {
         match self.split(i) {
             Ok(idx) => self.base_meta(idx).2,
             Err(e) => e.flags,
+        }
+    }
+    fn ext(&self, i: usize) -> ExtMeta {
+        match self.split(i) {
+            Ok(idx) => self.overlay.ext_override(idx as u32).unwrap_or_else(|| self.base.ext_meta(idx as u32)),
+            Err(e) => e.ext,
         }
     }
 }
@@ -1003,6 +1114,60 @@ pub fn write_snapshot<S: EntrySource + ?Sized>(
         });
     }
 
+    // Recursive folder sizes (sum of descendant file sizes) and ancestor hidden/system bits.
+    // Walks are capped at MAX_DEPTH so corrupt parent cycles cannot hang the writer.
+    const MAX_DEPTH: usize = 256;
+    let mut dir_size = vec![0u64; n];
+    for i in 0..n {
+        if (src.flags(i) & FLAG_IS_DIR) != 0 {
+            continue;
+        }
+        let sz = src.size(i);
+        if sz == 0 {
+            continue;
+        }
+        let mut cur = parent_idx[i];
+        let mut depth = 0;
+        while cur != ROOT_PARENT && depth < MAX_DEPTH {
+            dir_size[cur as usize] = dir_size[cur as usize].saturating_add(sz);
+            cur = parent_idx[cur as usize];
+            depth += 1;
+        }
+    }
+    // anc[i]: bit0 = some ancestor hidden, bit1 = some ancestor system, bit7 = resolved.
+    let mut anc = vec![0u8; n];
+    let own_bits = |i: usize| -> u8 {
+        let f = src.flags(i);
+        u8::from((f & FLAG_HIDDEN) != 0) | (u8::from((f & FLAG_SYSTEM) != 0) << 1)
+    };
+    let mut chain: Vec<u32> = Vec::with_capacity(64);
+    for i in 0..n {
+        if (anc[i] & 0x80) != 0 {
+            continue;
+        }
+        chain.clear();
+        let mut cur = i as u32;
+        let mut inherited = 0u8;
+        loop {
+            chain.push(cur);
+            let p = parent_idx[cur as usize];
+            if p == ROOT_PARENT || chain.len() >= MAX_DEPTH {
+                break;
+            }
+            if (anc[p as usize] & 0x80) != 0 {
+                inherited = (anc[p as usize] & 0x03) | own_bits(p as usize);
+                break;
+            }
+            cur = p;
+        }
+        let mut bits = inherited;
+        for &c in chain.iter().rev() {
+            anc[c as usize] = 0x80 | bits;
+            bits |= own_bits(c as usize);
+        }
+    }
+    drop(chain);
+
     // Intern distinct names (keyed by original spelling; the folded form derives from it)
     // through an open-addressing table of name ids, folding only first occurrences.
     let name_cap = ((n * 4) / 3 + 1).max(16);
@@ -1061,7 +1226,7 @@ pub fn write_snapshot<S: EntrySource + ?Sized>(
     w.write_all(&[0u8; HEADER_BYTES])?;
 
     let mut pos: u64 = HEADER_BYTES as u64;
-    let mut sections = [(0u64, 0u64); 6];
+    let mut sections = [(0u64, 0u64); SECTION_COUNT];
     let mut hot_hasher = Xxh3::new();
     const ZEROS: [u8; 64] = [0u8; 64];
 
@@ -1109,9 +1274,15 @@ pub fn write_snapshot<S: EntrySource + ?Sized>(
     write_pod_aligned(&mut w, &mut pos, &parent_idx, None)?;
     write_pod_aligned(&mut w, &mut pos, &entry_name_ids, None)?;
     write_col_aligned(&mut w, &mut pos, n, |i| src.frn(i))?;
-    write_col_aligned(&mut w, &mut pos, n, |i| src.size(i))?;
+    write_col_aligned(&mut w, &mut pos, n, |i| {
+        if (src.flags(i) & FLAG_IS_DIR) != 0 { dir_size[i] } else { src.size(i) }
+    })?;
+    drop(dir_size);
     write_col_aligned(&mut w, &mut pos, n, |i| src.mtime(i))?;
-    write_col_aligned(&mut w, &mut pos, n, |i| src.flags(i))?;
+    write_col_aligned(&mut w, &mut pos, n, |i| {
+        let f = src.flags(i);
+        if (f & FLAG_IS_DIR) != 0 { f | FLAG_SIZE_KNOWN } else { f }
+    })?;
     sections[3] = (s3_off, pos - s3_off);
 
     // Section 4: name_next_entry ONLY (hot)
@@ -1125,14 +1296,17 @@ pub fn write_snapshot<S: EntrySource + ?Sized>(
     write_pod_aligned(&mut w, &mut pos, &frn_slots, None)?;
     sections[5] = (s5_off, pos - s5_off);
 
-    for &(_, slen) in &sections {
-        if slen > u32::MAX as u64 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "snapshot section exceeds 4 GiB header limit",
-            ));
-        }
-    }
+    // Section 6: ExtCols (ctime | atime | attrs | sec_id, each 64B aligned; cold)
+    let s6_off = pos;
+    write_col_aligned(&mut w, &mut pos, n, |i| src.ext(i).ctime)?;
+    write_col_aligned(&mut w, &mut pos, n, |i| src.ext(i).atime)?;
+    write_col_aligned(&mut w, &mut pos, n, |i| {
+        let a = anc[i];
+        let synth = if (a & 1) != 0 { ATTR_UNDER_HIDDEN } else { 0 } | if (a & 2) != 0 { ATTR_UNDER_SYSTEM } else { 0 };
+        (src.ext(i).attrs & !ATTR_SYNTHETIC_MASK) | synth
+    })?;
+    write_col_aligned(&mut w, &mut pos, n, |i| src.ext(i).sec_id)?;
+    sections[6] = (s6_off, pos - s6_off);
 
     let header = SnapHeader {
         version: SNAP_VERSION,
@@ -1224,6 +1398,7 @@ pub struct OverlayEntry {
     pub size: u64,
     pub mtime: u32,
     pub flags: u8,
+    pub ext: ExtMeta,
     pub deleted: bool,
 }
 
@@ -1235,6 +1410,7 @@ pub enum WalRecord {
         size: u64,
         mtime: u32,
         flags: u8,
+        ext: ExtMeta,
         name: String,
     },
     Delete {
@@ -1245,6 +1421,7 @@ pub enum WalRecord {
         size: u64,
         mtime: u32,
         flags: u8,
+        ext: ExtMeta,
     },
     Checkpoint {
         last_usn: i64,
@@ -1259,9 +1436,11 @@ pub struct DeltaOverlay {
     pub added: Vec<OverlayEntry>,
     pub active_added_count: u32,
     pub frn_to_added: HashMap<u64, u32>,
-    /// In-place size/mtime updates for base entries not renamed.
+    /// In-place size/mtime updates for base entries not renamed (folder sizes included).
     pub base_meta_updates: HashMap<u32, (u64, u32, u8)>,
-    /// Bitset over base entry_idx mirroring `base_meta_updates` keys, so hot scan loops skip
+    /// In-place ctime/atime/attribute/security updates for base entries not renamed.
+    base_ext_updates: HashMap<u32, ExtMeta>,
+    /// Bitset over base entry_idx marking keys of either update map, so hot scan loops skip
     /// the HashMap probe for the >99% of entries without an update.
     meta_bits: Vec<u64>,
     /// True once any directory entry in base or overlay has been renamed, moved, or deleted.
@@ -1280,6 +1459,7 @@ impl DeltaOverlay {
             active_added_count: 0,
             frn_to_added: HashMap::new(),
             base_meta_updates: HashMap::new(),
+            base_ext_updates: HashMap::new(),
             has_dir_mutations: false,
             last_usn: base_usn,
             pending_wal: Vec::new(),
@@ -1304,6 +1484,122 @@ impl DeltaOverlay {
         }
     }
 
+    /// In-place ext metadata update for a base entry, if any.
+    #[inline]
+    pub fn ext_override(&self, idx: u32) -> Option<ExtMeta> {
+        let w = (idx as usize) >> 6;
+        if w < self.meta_bits.len() && (self.meta_bits[w] & (1u64 << (idx & 63))) != 0 {
+            self.base_ext_updates.get(&idx).copied()
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn mark_meta_bit(&mut self, idx: u32) {
+        let w = (idx as usize) >> 6;
+        if w < self.meta_bits.len() {
+            self.meta_bits[w] |= 1u64 << (idx & 63);
+        }
+    }
+
+    #[inline]
+    fn base_triple(&self, base: &SnapshotView, idx: u32) -> (u64, u32, u8) {
+        self.meta_override(idx).unwrap_or_else(|| {
+            let i = idx as usize;
+            (base.size()[i], base.mtime()[i], base.flags()[i])
+        })
+    }
+
+    /// Frn of a base entry's parent directory (0 = volume root).
+    #[inline]
+    fn base_parent_frn(base: &SnapshotView, idx: u32) -> u64 {
+        let p = base.parent_idx()[idx as usize];
+        if p == ROOT_PARENT { 0 } else { base.frn()[p as usize] }
+    }
+
+    /// Live location of `frn` before a record is applied: (parent frn, size, flags).
+    fn live_entry(&self, base: &SnapshotView, frn: u64) -> Option<(u64, u64, u8)> {
+        if let Some(&ai) = self.frn_to_added.get(&frn) {
+            let e = &self.added[ai as usize];
+            return (!e.deleted).then_some((e.parent_frn, e.size, e.flags));
+        }
+        let bi = base.lookup_frn(frn)?;
+        if self.is_tombstoned(bi) {
+            return None;
+        }
+        let (sz, _, fl) = self.base_triple(base, bi);
+        Some((Self::base_parent_frn(base, bi), sz, fl))
+    }
+
+    /// Live ext metadata of `frn` before a record is applied.
+    fn live_ext(&self, base: &SnapshotView, frn: u64) -> Option<ExtMeta> {
+        if let Some(&ai) = self.frn_to_added.get(&frn) {
+            let e = &self.added[ai as usize];
+            return (!e.deleted).then_some(e.ext);
+        }
+        let bi = base.lookup_frn(frn)?;
+        if self.is_tombstoned(bi) {
+            return None;
+        }
+        Some(self.ext_override(bi).unwrap_or_else(|| base.ext_meta(bi)))
+    }
+
+    /// Adds `delta` bytes to the recursive size of directory `frn` and all its ancestors.
+    fn add_dir_size(&mut self, base: &SnapshotView, mut frn: u64, delta: i64) {
+        if delta == 0 {
+            return;
+        }
+        let apply = |v: u64| if delta < 0 { v.saturating_sub(delta.unsigned_abs()) } else { v.saturating_add(delta as u64) };
+        for _ in 0..256 {
+            if frn == 0 {
+                return;
+            }
+            if let Some(&ai) = self.frn_to_added.get(&frn) {
+                let e = &mut self.added[ai as usize];
+                if e.deleted {
+                    return;
+                }
+                e.size = apply(e.size);
+                if e.parent_frn == frn {
+                    return;
+                }
+                frn = e.parent_frn;
+            } else if let Some(bi) = base.lookup_frn(frn) {
+                if self.is_tombstoned(bi) {
+                    return;
+                }
+                let (sz, mt, fl) = self.base_triple(base, bi);
+                self.base_meta_updates.insert(bi, (apply(sz), mt, fl));
+                self.mark_meta_bit(bi);
+                frn = Self::base_parent_frn(base, bi);
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// Synthetic `ATTR_UNDER_*` bits for a child of directory `parent_frn`.
+    fn inherited_attr_bits(&self, base: &SnapshotView, parent_frn: u64) -> u32 {
+        let (attrs, flags) = if let Some(&ai) = self.frn_to_added.get(&parent_frn) {
+            let e = &self.added[ai as usize];
+            (e.ext.attrs, e.flags)
+        } else if let Some(bi) = base.lookup_frn(parent_frn) {
+            let attrs = self.ext_override(bi).map_or(base.attrs()[bi as usize], |x| x.attrs);
+            (attrs, self.base_triple(base, bi).2)
+        } else {
+            return 0;
+        };
+        let mut bits = attrs & ATTR_SYNTHETIC_MASK;
+        if (flags & FLAG_HIDDEN) != 0 {
+            bits |= ATTR_UNDER_HIDDEN;
+        }
+        if (flags & FLAG_SYSTEM) != 0 {
+            bits |= ATTR_UNDER_SYSTEM;
+        }
+        bits
+    }
+
     #[inline]
     fn set_tombstone(&mut self, idx: u32) {
         let w = (idx as usize) >> 6;
@@ -1325,8 +1621,11 @@ impl DeltaOverlay {
                 size,
                 mtime,
                 flags,
+                ext,
                 name,
             } => {
+                let old = self.live_entry(base, *frn);
+                let old_ext = self.live_ext(base, *frn);
                 let mut preserved_size = *size;
                 let mut eff_flags = *flags;
                 let base_idx_opt = base.lookup_frn(*frn);
@@ -1351,7 +1650,25 @@ impl DeltaOverlay {
                 }
                 if (eff_flags & FLAG_IS_DIR) != 0 {
                     self.has_dir_mutations = true;
+                    // A directory's size is the recursive total of its contents; renames keep it.
+                    preserved_size = old.map_or(0, |o| o.1);
+                    eff_flags |= FLAG_SIZE_KNOWN;
                 }
+                let mut eff_ext = *ext;
+                if let Some(prev) = old_ext {
+                    // Journal records carry no creation/access time or security id; keep the
+                    // known values until the metadata refresh that follows a rename.
+                    if eff_ext.ctime == 0 {
+                        eff_ext.ctime = prev.ctime;
+                    }
+                    if eff_ext.atime == 0 {
+                        eff_ext.atime = prev.atime;
+                    }
+                    if eff_ext.sec_id == 0 {
+                        eff_ext.sec_id = prev.sec_id;
+                    }
+                }
+                eff_ext.attrs = (eff_ext.attrs & !ATTR_SYNTHETIC_MASK) | self.inherited_attr_bits(base, *parent_frn);
                 let folded = fold_name(name);
                 if let Some(&add_idx) = self.frn_to_added.get(frn) {
                     let e = &mut self.added[add_idx as usize];
@@ -1370,6 +1687,7 @@ impl DeltaOverlay {
                     e.size = preserved_size;
                     e.mtime = *mtime;
                     e.flags = eff_flags;
+                    e.ext = eff_ext;
                     e.deleted = false;
                 } else {
                     let idx = self.added.len() as u32;
@@ -1381,13 +1699,27 @@ impl DeltaOverlay {
                         size: preserved_size,
                         mtime: *mtime,
                         flags: eff_flags,
+                        ext: eff_ext,
                         deleted: false,
                     });
                     self.frn_to_added.insert(*frn, idx);
                     self.active_added_count = self.active_added_count.saturating_add(1);
                 }
+                match old {
+                    Some((old_parent, old_size, _)) if old_parent != *parent_frn => {
+                        self.add_dir_size(base, old_parent, -(old_size as i64));
+                        self.add_dir_size(base, *parent_frn, preserved_size as i64);
+                    }
+                    Some((_, old_size, _)) => {
+                        self.add_dir_size(base, *parent_frn, preserved_size as i64 - old_size as i64);
+                    }
+                    None => self.add_dir_size(base, *parent_frn, preserved_size as i64),
+                }
             }
             WalRecord::Delete { frn } => {
+                if let Some((old_parent, old_size, _)) = self.live_entry(base, *frn) {
+                    self.add_dir_size(base, old_parent, -(old_size as i64));
+                }
                 if let Some(base_idx) = base.lookup_frn(*frn) {
                     if (base.flags()[base_idx as usize] & FLAG_IS_DIR) != 0 {
                         self.has_dir_mutations = true;
@@ -1410,19 +1742,28 @@ impl DeltaOverlay {
                 size,
                 mtime,
                 flags,
+                ext,
             } => {
-                if let Some(&add_idx) = self.frn_to_added.get(frn) {
-                    let e = &mut self.added[add_idx as usize];
-                    e.size = *size;
-                    e.mtime = *mtime;
-                    e.flags = *flags;
-                } else if let Some(base_idx) = base.lookup_frn(*frn) {
-                    if !self.is_tombstoned(base_idx) {
-                        self.base_meta_updates.insert(base_idx, (*size, *mtime, *flags));
-                        let w = (base_idx as usize) >> 6;
-                        if w < self.meta_bits.len() {
-                            self.meta_bits[w] |= 1u64 << (base_idx & 63);
-                        }
+                if let Some((parent, old_size, old_flags)) = self.live_entry(base, *frn) {
+                    let is_dir = ((*flags | old_flags) & FLAG_IS_DIR) != 0;
+                    // Folder sizes are maintained from their contents, never from the file system.
+                    let (new_size, new_flags) =
+                        if is_dir { (old_size, *flags | FLAG_IS_DIR | FLAG_SIZE_KNOWN) } else { (*size, *flags) };
+                    let mut eff_ext = *ext;
+                    eff_ext.attrs = (eff_ext.attrs & !ATTR_SYNTHETIC_MASK) | self.inherited_attr_bits(base, parent);
+                    if let Some(&add_idx) = self.frn_to_added.get(frn) {
+                        let e = &mut self.added[add_idx as usize];
+                        e.size = new_size;
+                        e.mtime = *mtime;
+                        e.flags = new_flags;
+                        e.ext = eff_ext;
+                    } else if let Some(base_idx) = base.lookup_frn(*frn) {
+                        self.base_meta_updates.insert(base_idx, (new_size, *mtime, new_flags));
+                        self.base_ext_updates.insert(base_idx, eff_ext);
+                        self.mark_meta_bit(base_idx);
+                    }
+                    if !is_dir {
+                        self.add_dir_size(base, parent, new_size as i64 - old_size as i64);
                     }
                 }
             }
@@ -1607,6 +1948,7 @@ impl DeltaOverlay {
                 size: sz,
                 mtime: mt,
                 flags: fl,
+                ext: self.ext_override(i as u32).unwrap_or_else(|| base.ext_meta(i as u32)),
             });
         }
         for e in &self.added {
@@ -1620,6 +1962,7 @@ impl DeltaOverlay {
                 size: e.size,
                 mtime: e.mtime,
                 flags: e.flags,
+                ext: e.ext,
             });
         }
         out
@@ -1635,6 +1978,7 @@ fn encode_wal_record(out: &mut Vec<u8>, rec: &WalRecord) {
             size,
             mtime,
             flags,
+            ext,
             name,
         } => {
             let nb = name.as_bytes();
@@ -1645,6 +1989,7 @@ fn encode_wal_record(out: &mut Vec<u8>, rec: &WalRecord) {
             body.extend_from_slice(&parent_frn.to_le_bytes());
             body.extend_from_slice(&size.to_le_bytes());
             body.extend_from_slice(&mtime.to_le_bytes());
+            encode_ext(&mut body, ext);
             body.extend_from_slice(&nb[..nb.len().min(u16::MAX as usize)]);
         }
         WalRecord::Delete { frn } => {
@@ -1656,12 +2001,14 @@ fn encode_wal_record(out: &mut Vec<u8>, rec: &WalRecord) {
             size,
             mtime,
             flags,
+            ext,
         } => {
             body.push(WAL_OP_META);
             body.push(*flags);
             body.extend_from_slice(&frn.to_le_bytes());
             body.extend_from_slice(&size.to_le_bytes());
             body.extend_from_slice(&mtime.to_le_bytes());
+            encode_ext(&mut body, ext);
         }
         WalRecord::Checkpoint { last_usn } => {
             body.push(WAL_OP_CHECKPOINT);
@@ -1674,15 +2021,31 @@ fn encode_wal_record(out: &mut Vec<u8>, rec: &WalRecord) {
     out.extend_from_slice(&body);
 }
 
+fn encode_ext(body: &mut Vec<u8>, ext: &ExtMeta) {
+    body.extend_from_slice(&ext.ctime.to_le_bytes());
+    body.extend_from_slice(&ext.atime.to_le_bytes());
+    body.extend_from_slice(&ext.attrs.to_le_bytes());
+    body.extend_from_slice(&ext.sec_id.to_le_bytes());
+}
+
+fn decode_ext(b: &[u8]) -> Option<ExtMeta> {
+    Some(ExtMeta {
+        ctime: u32::from_le_bytes(b.get(0..4)?.try_into().ok()?),
+        atime: u32::from_le_bytes(b.get(4..8)?.try_into().ok()?),
+        attrs: u32::from_le_bytes(b.get(8..12)?.try_into().ok()?),
+        sec_id: u32::from_le_bytes(b.get(12..16)?.try_into().ok()?),
+    })
+}
+
 fn decode_wal_record(body: &[u8]) -> Option<WalRecord> {
     if body.is_empty() {
         return None;
     }
     match body[0] {
-        WAL_OP_UPSERT if body.len() >= 32 => {
+        WAL_OP_UPSERT if body.len() >= 48 => {
             let flags = body[1];
             let nlen = u16::from_le_bytes([body[2], body[3]]) as usize;
-            if 32 + nlen > body.len() {
+            if 48 + nlen > body.len() {
                 return None;
             }
             Some(WalRecord::Upsert {
@@ -1691,17 +2054,19 @@ fn decode_wal_record(body: &[u8]) -> Option<WalRecord> {
                 parent_frn: u64::from_le_bytes(body[12..20].try_into().ok()?),
                 size: u64::from_le_bytes(body[20..28].try_into().ok()?),
                 mtime: u32::from_le_bytes(body[28..32].try_into().ok()?),
-                name: String::from_utf8_lossy(&body[32..32 + nlen]).into_owned(),
+                ext: decode_ext(&body[32..48])?,
+                name: String::from_utf8_lossy(&body[48..48 + nlen]).into_owned(),
             })
         }
         WAL_OP_DELETE if body.len() >= 9 => Some(WalRecord::Delete {
             frn: u64::from_le_bytes(body[1..9].try_into().ok()?),
         }),
-        WAL_OP_META if body.len() >= 22 => Some(WalRecord::MetaUpdate {
+        WAL_OP_META if body.len() >= 38 => Some(WalRecord::MetaUpdate {
             flags: body[1],
             frn: u64::from_le_bytes(body[2..10].try_into().ok()?),
             size: u64::from_le_bytes(body[10..18].try_into().ok()?),
             mtime: u32::from_le_bytes(body[18..22].try_into().ok()?),
+            ext: decode_ext(&body[22..38])?,
         }),
         WAL_OP_CHECKPOINT if body.len() >= 9 => Some(WalRecord::Checkpoint {
             last_usn: i64::from_le_bytes(body[1..9].try_into().ok()?),
@@ -1813,24 +2178,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore]
-    fn bench_peak_legacy_writer() {
-        let n = bench_n();
-        let dir = temp_dir("bench_legacy");
-        let entries: Vec<RawEntry> = (0..n)
-            .map(|i| {
-                let (frn, parent_frn, size, mtime, flags) = bench_entry(i);
-                RawEntry { frn, parent_frn, name: bench_name(i), size, mtime, flags }
-            })
-            .collect();
-        let t = std::time::Instant::now();
-        write_snapshot_legacy(&dir.join("a.snap"), b'F', 1, 1, 1, &entries).unwrap();
-        println!("legacy writer: n={n} {:?} peak_private={:.0} MiB", t.elapsed(), peak_private_mib());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore]
     fn bench_peak_stream_writer() {
         let n = bench_n();
         let dir = temp_dir("bench_stream");
@@ -1846,7 +2193,7 @@ mod tests {
         let aid = batch.add_arena(arena).unwrap();
         for (i, (off, len)) in refs.into_iter().enumerate() {
             let (frn, parent_frn, size, mtime, flags) = bench_entry(i);
-            batch.push(frn, parent_frn, size, mtime, flags, aid, off, len);
+            batch.push(frn, parent_frn, size, mtime, flags, ExtMeta::default(), aid, off, len);
         }
         let t = std::time::Instant::now();
         write_snapshot(&dir.join("b.snap"), b'F', 1, 1, 1, &batch).unwrap();
@@ -1862,7 +2209,7 @@ mod tests {
             let entries: Vec<RawEntry> = (0..n)
                 .map(|i| {
                     let (frn, parent_frn, size, mtime, flags) = bench_entry(i);
-                    RawEntry { frn, parent_frn, name: bench_name(i), size, mtime, flags }
+                    RawEntry { frn, parent_frn, name: bench_name(i), size, mtime, flags, ext: Default::default() }
                 })
                 .collect();
             write_snapshot(&sp, b'F', 1, 1, 1, entries.as_slice()).unwrap();
@@ -1873,26 +2220,12 @@ mod tests {
             let frn = 1000 + (k * 97) % n as u64;
             let rec = match k % 3 {
                 0 => WalRecord::Delete { frn },
-                1 => WalRecord::MetaUpdate { frn, size: k, mtime: 5, flags: FLAG_SIZE_KNOWN },
-                _ => WalRecord::Upsert { frn: 50_000_000 + k, parent_frn: frn, size: 1, mtime: 2, flags: 0, name: format!("new_{k}.txt") },
+                1 => WalRecord::MetaUpdate { frn, size: k, mtime: 5, flags: FLAG_SIZE_KNOWN, ext: Default::default() },
+                _ => WalRecord::Upsert { frn: 50_000_000 + k, parent_frn: frn, size: 1, mtime: 2, flags: 0, name: format!("new_{k}.txt"), ext: Default::default() },
             };
             ov.apply_record(&view, rec, false);
         }
         (view, ov)
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore]
-    fn bench_peak_compaction_legacy() {
-        let dir = std::env::temp_dir().join("sg_idx_bench_compact_legacy");
-        let _ = fs::create_dir_all(&dir);
-        let (view, ov) = bench_base_with_overlay(&dir);
-        let base_peak = peak_private_mib();
-        let t = std::time::Instant::now();
-        let merged = ov.materialize_merged(&view);
-        write_snapshot_legacy(&dir.join("c.snap"), b'F', 1, 1, 2, &merged).unwrap();
-        println!("legacy compaction: {:?} peak_private={:.0} MiB (before={base_peak:.0})", t.elapsed(), peak_private_mib());
     }
 
     #[cfg(windows)]
@@ -1907,237 +2240,6 @@ mod tests {
         let merged = MergedSource::new(&view, &ov);
         write_snapshot(&dir.join("d.snap"), b'F', 1, 1, 2, &merged).unwrap();
         println!("stream compaction: {:?} peak_private={:.0} MiB (before={base_peak:.0})", t.elapsed(), peak_private_mib());
-    }
-
-    /// Original `Vec<RawEntry>` writer, kept to prove the streaming writer is byte-identical.
-    fn write_snapshot_legacy(
-        path: &Path,
-        volume_letter: u8,
-        volume_serial: u64,
-        usn_journal_id: u64,
-        base_usn: i64,
-        entries: &[RawEntry],
-    ) -> io::Result<()> {
-        let n = entries.len();
-        // Map FRN -> first entry_idx (for resolving parent_frn -> parent_idx).
-        // Directories have a single canonical FRN; files with hardlinks share FRN but aren't parents.
-        let mut frn_to_idx: HashMap<u64, u32> = HashMap::with_capacity(n);
-        for (i, e) in entries.iter().enumerate() {
-            frn_to_idx.entry(e.frn).or_insert(i as u32);
-        }
-
-        // Intern distinct names by (folded, orig) pair -> name_id.
-        // Using folded as primary grouping gives ~3-4x deduplication on Windows drives.
-        let mut folded_arena: Vec<u8> = Vec::with_capacity(n * 8);
-        let mut orig_arena: Vec<u8> = Vec::with_capacity(n * 3);
-        let mut name_map: HashMap<(String, String), u32> = HashMap::with_capacity(n / 3 + 16);
-        let mut name_metas: Vec<NameMeta> = Vec::with_capacity(n / 3 + 16);
-        let mut entry_name_ids: Vec<u32> = Vec::with_capacity(n);
-        let mut name_next_entry: Vec<u32> = vec![NO_LINK; n];
-
-        for (i, e) in entries.iter().enumerate() {
-            let folded = fold_name(&e.name);
-            let key = (folded, e.name.clone());
-            let nid = if let Some(&id) = name_map.get(&key) {
-                id
-            } else {
-                let id = name_metas.len() as u32;
-                let folded_off = folded_arena.len() as u32;
-                let fb = key.0.as_bytes();
-                let flen = fb.len().min(u16::MAX as usize);
-                folded_arena.extend_from_slice(&fb[..flen]);
-                folded_arena.push(0);
-
-                let (orig_off, orig_len) = if key.0 == key.1 {
-                    (ORIG_SAME_AS_FOLDED, flen as u16)
-                } else {
-                    let off = orig_arena.len() as u32;
-                    let ob = key.1.as_bytes();
-                    let olen = ob.len().min(u16::MAX as usize);
-                    orig_arena.extend_from_slice(&ob[..olen]);
-                    orig_arena.push(0);
-                    (off, olen as u16)
-                };
-
-                name_metas.push(NameMeta {
-                    folded_off,
-                    folded_len: flen as u16,
-                    flags: 0,
-                    orig_off,
-                    orig_len,
-                    _pad: 0,
-                    first_entry: NO_LINK,
-                    count: 0,
-                });
-                name_map.insert(key, id);
-                id
-            };
-            entry_name_ids.push(nid);
-            let meta = &mut name_metas[nid as usize];
-            name_next_entry[i] = meta.first_entry;
-            meta.first_entry = i as u32;
-            meta.count += 1;
-        }
-
-        // Build flat EntryCols vectors (no dead first_child/next_sibling -> saves ~79 MiB).
-        let mut parent_idx: Vec<u32> = Vec::with_capacity(n);
-        let mut frns: Vec<u64> = Vec::with_capacity(n);
-        let mut sizes: Vec<u64> = Vec::with_capacity(n);
-        let mut mtimes: Vec<u32> = Vec::with_capacity(n);
-        let mut flags: Vec<u8> = Vec::with_capacity(n);
-
-        for e in entries {
-            let pidx = if e.parent_frn == 0 || e.parent_frn == e.frn {
-                ROOT_PARENT
-            } else {
-                frn_to_idx.get(&e.parent_frn).copied().unwrap_or(ROOT_PARENT)
-            };
-            parent_idx.push(pidx);
-            frns.push(e.frn);
-            sizes.push(e.size);
-            mtimes.push(e.mtime);
-            flags.push(e.flags);
-        }
-        drop(frn_to_idx);
-        drop(name_map);
-
-        // Pre-sort distinct name IDs lexicographically by folded name for O(1) name-sorted streaming.
-        let unique_names = name_metas.len();
-        let mut name_sorted_ids: Vec<u32> = (0..unique_names as u32).collect();
-        name_sorted_ids.sort_unstable_by(|&a, &b| {
-            let ma = &name_metas[a as usize];
-            let mb = &name_metas[b as usize];
-            let sa = &folded_arena[ma.folded_off as usize..ma.folded_off as usize + ma.folded_len as usize];
-            let sb = &folded_arena[mb.folded_off as usize..mb.folded_off as usize + mb.folded_len as usize];
-            sa.cmp(sb)
-        });
-
-        // Compact 4-byte FRN slot table (~0.75 load factor, non-power-of-2 Lemire fast-range -> saves ~236 MiB).
-        // Each slot stores `entry_idx + 1` (0 = empty) and compares keys against `frns[entry_idx]`.
-        let frn_cap = ((n * 4) / 3 + 1).max(16);
-        let mut frn_slots = vec![0u32; frn_cap];
-        for (i, &f) in frns.iter().enumerate() {
-            if f == 0 {
-                continue;
-            }
-            let mut slot = ((frn_hash(f) as u128 * frn_cap as u128) >> 64) as usize;
-            loop {
-                let cur = frn_slots[slot];
-                if cur == 0 {
-                    frn_slots[slot] = (i as u32) + 1;
-                    break;
-                }
-                if frns[(cur - 1) as usize] == f {
-                    break; // keep first entry for hardlinked FRN
-                }
-                slot += 1;
-                if slot == frn_cap {
-                    slot = 0;
-                }
-            }
-        }
-
-        // Stream sections directly to BufWriter (eliminates duplicating 600+ MiB into an intermediate body Vec).
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let file = File::create(path)?;
-        let mut w = BufWriter::with_capacity(1024 * 1024, file);
-        w.write_all(&[0u8; HEADER_BYTES])?;
-
-        let mut pos: u64 = HEADER_BYTES as u64;
-        let mut sections = [(0u64, 0u64); 6];
-        let mut hot_hasher = Xxh3::new();
-        const ZEROS: [u8; 64] = [0u8; 64];
-
-        let write_pad = |w: &mut BufWriter<File>, pos: &mut u64| -> io::Result<()> {
-            let rem = (*pos as usize) & 63;
-            if rem != 0 {
-                let pad = 64 - rem;
-                w.write_all(&ZEROS[..pad])?;
-                *pos += pad as u64;
-            }
-            Ok(())
-        };
-
-        // Section 0: FoldedNameArena (hot)
-        let s0_off = pos;
-        w.write_all(&folded_arena)?;
-        hot_hasher.update(&folded_arena);
-        pos += folded_arena.len() as u64;
-        sections[0] = (s0_off, folded_arena.len() as u64);
-        write_pad(&mut w, &mut pos)?;
-
-        // Section 1: OrigNameArena (cold)
-        let s1_off = pos;
-        w.write_all(&orig_arena)?;
-        pos += orig_arena.len() as u64;
-        sections[1] = (s1_off, orig_arena.len() as u64);
-        write_pad(&mut w, &mut pos)?;
-
-        // Section 2: NameMeta (hot)
-        let s2_off = pos;
-        let s2_bytes = unsafe {
-            std::slice::from_raw_parts(
-                name_metas.as_ptr() as *const u8,
-                name_metas.len() * std::mem::size_of::<NameMeta>(),
-            )
-        };
-        w.write_all(s2_bytes)?;
-        hot_hasher.update(s2_bytes);
-        pos += s2_bytes.len() as u64;
-        sections[2] = (s2_off, s2_bytes.len() as u64);
-        write_pad(&mut w, &mut pos)?;
-
-        // Section 3: EntryCols (parent_idx | name_id | frn | size | mtime | flags, each 64B aligned)
-        let s3_off = pos;
-        write_pod_aligned(&mut w, &mut pos, &parent_idx, None)?;
-        write_pod_aligned(&mut w, &mut pos, &entry_name_ids, None)?;
-        write_pod_aligned(&mut w, &mut pos, &frns, None)?;
-        write_pod_aligned(&mut w, &mut pos, &sizes, None)?;
-        write_pod_aligned(&mut w, &mut pos, &mtimes, None)?;
-        write_pod_aligned(&mut w, &mut pos, &flags, None)?;
-        sections[3] = (s3_off, pos - s3_off);
-
-        // Section 4: name_next_entry ONLY (hot)
-        let s4_off = pos;
-        write_pod_aligned(&mut w, &mut pos, &name_next_entry, Some(&mut hot_hasher))?;
-        sections[4] = (s4_off, pos - s4_off);
-
-        // Section 5: PreSorted + Compact 4B FRN Slot Table (cold)
-        let s5_off = pos;
-        write_pod_aligned(&mut w, &mut pos, &name_sorted_ids, None)?;
-        write_pod_aligned(&mut w, &mut pos, &frn_slots, None)?;
-        sections[5] = (s5_off, pos - s5_off);
-
-        for &(_, slen) in &sections {
-            if slen > u32::MAX as u64 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "snapshot section exceeds 4 GiB header limit",
-                ));
-            }
-        }
-
-        let header = SnapHeader {
-            version: SNAP_VERSION,
-            volume_letter,
-            volume_serial,
-            usn_journal_id,
-            base_usn,
-            entry_count: n as u32,
-            unique_names: unique_names as u32,
-            frn_table_cap: frn_cap as u32,
-            sections,
-            checksum: hot_hasher.digest(),
-        };
-
-        w.flush()?;
-        let mut inner = w.into_inner().map_err(|e| e.into_error())?;
-        inner.seek(SeekFrom::Start(0))?;
-        inner.write_all(&header.encode())?;
-        inner.sync_all()?;
-        Ok(())
     }
 
     /// Deterministic synthetic volume: duplicate names (dedup), case variants (orig arena),
@@ -2179,23 +2281,10 @@ mod tests {
                 size: next() % 1_000_000,
                 mtime: (next() % 2_000_000_000) as u32,
                 flags: (next() % 16) as u8,
+                ext: Default::default(),
             });
         }
         out
-    }
-
-    #[test]
-    fn streaming_writer_is_byte_identical_to_legacy() {
-        let dir = temp_dir("writer_equiv");
-        for (n, seed) in [(0usize, 1u64), (1, 2), (37, 3), (20_000, 4)] {
-            let entries = synthetic_entries(n, seed);
-            let a = dir.join(format!("legacy_{n}.snap"));
-            let b = dir.join(format!("stream_{n}.snap"));
-            write_snapshot_legacy(&a, b'F', 9, 8, 7, &entries).unwrap();
-            write_snapshot(&b, b'F', 9, 8, 7, entries.as_slice()).unwrap();
-            assert!(fs::read(&a).unwrap() == fs::read(&b).unwrap(), "snapshot bytes differ for n={n}");
-        }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2209,7 +2298,7 @@ mod tests {
         for (k, e) in base_entries.iter().enumerate().filter(|(_, e)| e.frn != 0).step_by(13) {
             let rec = match k % 4 {
                 0 => WalRecord::Delete { frn: e.frn },
-                1 => WalRecord::MetaUpdate { frn: e.frn, size: 123, mtime: 456, flags: FLAG_SIZE_KNOWN },
+                1 => WalRecord::MetaUpdate { frn: e.frn, size: 123, mtime: 456, flags: FLAG_SIZE_KNOWN, ext: Default::default() },
                 2 => WalRecord::Upsert {
                     frn: e.frn,
                     parent_frn: 1000,
@@ -2217,6 +2306,7 @@ mod tests {
                     mtime: 9,
                     flags: 0,
                     name: format!("renamed_{k}.TXT"),
+                    ext: Default::default(),
                 },
                 _ => WalRecord::Upsert {
                     frn: 9_000_000 + k as u64,
@@ -2225,6 +2315,7 @@ mod tests {
                     mtime: 10,
                     flags: FLAG_SIZE_KNOWN,
                     name: format!("新文件{k}"),
+                    ext: Default::default(),
                 },
             };
             ov.apply_record(&view, rec, false);
@@ -2233,7 +2324,7 @@ mod tests {
 
         let a = dir.join("legacy.snap");
         let b = dir.join("merged.snap");
-        write_snapshot_legacy(&a, b'F', 9, 8, 11, &ov.materialize_merged(&view)).unwrap();
+        write_snapshot(&a, b'F', 9, 8, 11, ov.materialize_merged(&view).as_slice()).unwrap();
         let merged = MergedSource::new(&view, &ov);
         write_snapshot(&b, b'F', 9, 8, 11, &merged).unwrap();
         assert!(fs::read(&a).unwrap() == fs::read(&b).unwrap(), "compacted snapshot bytes differ");
@@ -2257,10 +2348,10 @@ mod tests {
     fn snapshot_mmap_and_wal_roundtrip() {
         let dir = temp_dir("snap_wal");
         let raw = vec![
-            RawEntry { frn: 10, parent_frn: 0, name: "Project".into(), size: 0, mtime: 100, flags: FLAG_IS_DIR },
-            RawEntry { frn: 20, parent_frn: 10, name: "SnipGlyph".into(), size: 0, mtime: 110, flags: FLAG_IS_DIR },
-            RawEntry { frn: 30, parent_frn: 20, name: "Main.go".into(), size: 2048, mtime: 120, flags: FLAG_SIZE_KNOWN },
-            RawEntry { frn: 31, parent_frn: 20, name: "readme.md".into(), size: 512, mtime: 130, flags: FLAG_SIZE_KNOWN },
+            RawEntry { frn: 10, parent_frn: 0, name: "Project".into(), size: 0, mtime: 100, flags: FLAG_IS_DIR, ext: Default::default() },
+            RawEntry { frn: 20, parent_frn: 10, name: "SnipGlyph".into(), size: 0, mtime: 110, flags: FLAG_IS_DIR, ext: Default::default() },
+            RawEntry { frn: 30, parent_frn: 20, name: "Main.go".into(), size: 2048, mtime: 120, flags: FLAG_SIZE_KNOWN, ext: Default::default() },
+            RawEntry { frn: 31, parent_frn: 20, name: "readme.md".into(), size: 512, mtime: 130, flags: FLAG_SIZE_KNOWN, ext: Default::default() },
         ];
         let sp = snap_path(&dir, b'F', 1);
         write_snapshot(&sp, b'F', 0xDEAD_BEEF, 999, 1000, raw.as_slice()).unwrap();
@@ -2287,6 +2378,7 @@ mod tests {
                 mtime: 200,
                 flags: FLAG_SIZE_KNOWN,
                 name: "Launcher.rs".into(),
+                ext: Default::default(),
             },
             true,
         );
@@ -2325,6 +2417,7 @@ mod tests {
             size: 42,
             mtime: 1000,
             flags: 0,
+            ext: Default::default(),
         }];
         write_snapshot(&sp, b'C', 1, 1, 1, entries.as_slice()).unwrap();
         let mut raw = fs::read(&sp).unwrap();
@@ -2353,6 +2446,7 @@ mod tests {
             size: 1,
             mtime: 100,
             flags: 0,
+            ext: Default::default(),
         }];
         write_snapshot(&sp, b'D', 1, 1, 1, entries.as_slice()).unwrap();
         {
@@ -2360,6 +2454,100 @@ mod tests {
             view.mark_delete_on_drop();
         }
         assert!(!sp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn ent(frn: u64, parent_frn: u64, name: &str, size: u64, flags: u8) -> RawEntry {
+        RawEntry { frn, parent_frn, name: name.into(), size, mtime: 1, flags, ext: ExtMeta { ctime: 7, atime: 8, attrs: 0x20, sec_id: 0x101 } }
+    }
+
+    /// Effective recursive size of `frn` (base entry with overlay updates, or overlay entry).
+    fn eff_size(view: &SnapshotView, ov: &DeltaOverlay, frn: u64) -> u64 {
+        if let Some(&ai) = ov.frn_to_added.get(&frn) {
+            return ov.added[ai as usize].size;
+        }
+        let bi = view.lookup_frn(frn).unwrap();
+        ov.meta_override(bi).map_or(view.size()[bi as usize], |m| m.0)
+    }
+
+    fn eff_attrs(view: &SnapshotView, ov: &DeltaOverlay, frn: u64) -> u32 {
+        if let Some(&ai) = ov.frn_to_added.get(&frn) {
+            return ov.added[ai as usize].ext.attrs;
+        }
+        let bi = view.lookup_frn(frn).unwrap();
+        ov.ext_override(bi).map_or(view.attrs()[bi as usize], |x| x.attrs)
+    }
+
+    #[test]
+    fn folder_sizes_and_hidden_ancestors_follow_overlay_changes() {
+        let dir = temp_dir("dirsizes");
+        let sp = dir.join("vol_F.1.snap");
+        let entries = vec![
+            ent(22, 12, "f3.txt", 7, 0),
+            ent(10, 0, "A", 999, FLAG_IS_DIR | FLAG_HIDDEN),
+            ent(11, 10, "B", 0, FLAG_IS_DIR),
+            ent(20, 11, "f1.txt", 100, 0),
+            ent(21, 10, "f2.txt", 50, 0),
+            ent(12, 0, "C", 0, FLAG_IS_DIR),
+        ];
+        write_snapshot(&sp, b'F', 1, 1, 1, entries.as_slice()).unwrap();
+        let view = SnapshotView::open(sp, 1).unwrap();
+        let none = DeltaOverlay::new(view.entry_count(), 1);
+        assert_eq!(eff_size(&view, &none, 10), 150);
+        assert_eq!(eff_size(&view, &none, 11), 100);
+        assert_eq!(eff_size(&view, &none, 12), 7);
+        assert_eq!(eff_attrs(&view, &none, 10) & ATTR_SYNTHETIC_MASK, 0);
+        assert_eq!(eff_attrs(&view, &none, 11) & ATTR_SYNTHETIC_MASK, ATTR_UNDER_HIDDEN);
+        assert_eq!(eff_attrs(&view, &none, 20), 0x20 | ATTR_UNDER_HIDDEN);
+        assert_eq!(eff_attrs(&view, &none, 22), 0x20);
+        let bi = view.lookup_frn(11).unwrap();
+        assert_eq!(view.ext_meta(bi), ExtMeta { ctime: 7, atime: 8, attrs: 0x20 | ATTR_UNDER_HIDDEN, sec_id: 0x101 });
+        assert!((view.flags()[bi as usize] & FLAG_SIZE_KNOWN) != 0);
+
+        let x = |sec_id: u32| ExtMeta { ctime: 1, atime: 2, attrs: 0x20, sec_id };
+        let records = vec![
+            WalRecord::MetaUpdate { frn: 20, size: 300, mtime: 2, flags: FLAG_SIZE_KNOWN, ext: x(0) },
+            WalRecord::Upsert { frn: 20, parent_frn: 12, size: 0, mtime: 2, flags: 0, ext: x(0), name: "f1.txt".into() },
+            WalRecord::Delete { frn: 22 },
+            WalRecord::Upsert { frn: 30, parent_frn: 11, size: 0, mtime: 3, flags: 0, ext: x(0), name: "g".into() },
+            WalRecord::MetaUpdate { frn: 30, size: 5, mtime: 3, flags: FLAG_SIZE_KNOWN, ext: x(0) },
+            WalRecord::Upsert { frn: 11, parent_frn: 12, size: 0, mtime: 4, flags: FLAG_IS_DIR, ext: x(0), name: "B".into() },
+            WalRecord::MetaUpdate { frn: 11, size: 0, mtime: 4, flags: FLAG_IS_DIR, ext: x(0x222) },
+        ];
+        let mut ov = DeltaOverlay::new(view.entry_count(), 1);
+        for r in records.clone() {
+            ov.apply_record(&view, r, true);
+        }
+        let check = |ov: &DeltaOverlay| {
+            assert_eq!(eff_size(&view, ov, 10), 50, "A keeps only f2");
+            assert_eq!(eff_size(&view, ov, 11), 5, "B holds g");
+            assert_eq!(eff_size(&view, ov, 12), 305, "C holds f1 and B");
+            assert_eq!(eff_attrs(&view, ov, 20) & ATTR_SYNTHETIC_MASK, 0, "f1 left the hidden tree");
+            assert_eq!(eff_attrs(&view, ov, 11) & ATTR_SYNTHETIC_MASK, 0, "B left the hidden tree");
+            let b = &ov.added[ov.frn_to_added[&11] as usize];
+            assert_eq!((b.ext.ctime, b.ext.sec_id), (1, 0x222));
+        };
+        check(&ov);
+
+        // The WAL replays to the same state.
+        let wal = dir.join("vol_F.1.wal");
+        ov.flush_wal(&wal).unwrap();
+        let mut replayed = DeltaOverlay::new(view.entry_count(), 1);
+        assert_eq!(replayed.replay_wal(&view, &wal).unwrap(), records.len());
+        check(&replayed);
+
+        // Compaction recomputes the same folder sizes from file sizes.
+        let sp2 = dir.join("vol_F.2.snap");
+        write_snapshot(&sp2, b'F', 1, 1, 1, &MergedSource::new(&view, &ov)).unwrap();
+        let v2 = SnapshotView::open(sp2, 2).unwrap();
+        let fresh = DeltaOverlay::new(v2.entry_count(), 1);
+        for frn in [10u64, 11, 12] {
+            assert_eq!(eff_size(&v2, &fresh, frn), eff_size(&view, &ov, frn), "frn {frn}");
+        }
+        let gi = v2.lookup_frn(11).unwrap();
+        assert_eq!(v2.sec_id()[gi as usize], 0x222);
+        drop(v2);
+        drop(view);
         let _ = fs::remove_dir_all(&dir);
     }
 }

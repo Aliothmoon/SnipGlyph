@@ -19,6 +19,15 @@ pub const MSG_PING: u16 = 0x0007;
 pub const MSG_PONG: u16 = 0x0008;
 pub const MSG_ERROR: u16 = 0x00FF;
 
+/// `SearchReq::flags`: drop entries with the hidden attribute or inside hidden folders.
+pub const SEARCH_HIDE_HIDDEN: u32 = 1 << 0;
+/// `SearchReq::flags`: drop entries with the system attribute or inside system folders.
+pub const SEARCH_HIDE_SYSTEM: u32 = 1 << 1;
+/// `SearchReq::flags`: plain name terms also match CJK names by pinyin.
+pub const SEARCH_PINYIN: u32 = 1 << 2;
+/// Most excluded folders one request may carry.
+pub const MAX_EXCLUDE_PATHS: usize = 256;
+
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncState {
@@ -141,6 +150,12 @@ pub struct SearchReq {
     pub offset: u32,
     pub limit: u32,
     pub volume_mask: u32, // bit 0 = 'A', bit 2 = 'C', 0 = all volumes
+    /// `SEARCH_*` option bits.
+    pub flags: u32,
+    /// Full result list the client is paging through (0 = none yet).
+    pub list_id: u32,
+    /// Excluded folders (full paths).
+    pub exclude: Vec<String>,
 }
 
 impl SearchReq {
@@ -154,6 +169,15 @@ impl SearchReq {
         out.extend_from_slice(&self.volume_mask.to_le_bytes());
         out.extend_from_slice(&(qb.len() as u32).to_le_bytes());
         out.extend_from_slice(qb);
+        out.extend_from_slice(&self.flags.to_le_bytes());
+        out.extend_from_slice(&self.list_id.to_le_bytes());
+        let n = self.exclude.len().min(MAX_EXCLUDE_PATHS);
+        out.extend_from_slice(&(n as u16).to_le_bytes());
+        for e in &self.exclude[..n] {
+            let b = &e.as_bytes()[..e.len().min(u16::MAX as usize)];
+            out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            out.extend_from_slice(b);
+        }
         out
     }
 
@@ -170,8 +194,33 @@ impl SearchReq {
         if 18 + qlen > data.len() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "SearchReq query truncated"));
         }
+        let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
         let query = String::from_utf8(data[18..18 + qlen].to_vec())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        // Options trail the query; requests from older clients end at the query.
+        let mut pos = 18 + qlen;
+        let (mut flags, mut list_id, mut exclude) = (SEARCH_PINYIN, 0, Vec::new());
+        if data.len() >= pos + 10 {
+            flags = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+            list_id = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap());
+            let n = u16::from_le_bytes([data[pos + 8], data[pos + 9]]) as usize;
+            pos += 10;
+            if n > MAX_EXCLUDE_PATHS {
+                return Err(bad("SearchReq exclude list too long"));
+            }
+            for _ in 0..n {
+                if data.len() < pos + 2 {
+                    return Err(bad("SearchReq exclude truncated"));
+                }
+                let l = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
+                pos += 2;
+                if data.len() < pos + l {
+                    return Err(bad("SearchReq exclude truncated"));
+                }
+                exclude.push(String::from_utf8_lossy(&data[pos..pos + l]).into_owned());
+                pos += l;
+            }
+        }
         Ok(Self {
             query,
             sort_field,
@@ -179,6 +228,9 @@ impl SearchReq {
             offset,
             limit,
             volume_mask,
+            flags,
+            list_id,
+            exclude,
         })
     }
 }
@@ -199,6 +251,9 @@ pub struct SearchResp {
     pub total_hits: u32,
     pub sync_state: SyncState,
     pub elapsed_us: u32,
+    /// Full result list the page came from (0 = Top-K window); a change invalidates
+    /// pages the client fetched from another list.
+    pub list_id: u16,
     pub items: Vec<SearchHit>,
 }
 
@@ -207,7 +262,8 @@ impl SearchResp {
         let mut out = Vec::with_capacity(16 + self.items.len() * 64);
         out.extend_from_slice(&self.total_hits.to_le_bytes());
         out.push(self.sync_state as u8);
-        out.extend_from_slice(&[0u8; 3]); // reserved
+        out.push(0); // reserved
+        out.extend_from_slice(&self.list_id.to_le_bytes());
         out.extend_from_slice(&self.elapsed_us.to_le_bytes());
         out.extend_from_slice(&(self.items.len() as u32).to_le_bytes());
         for it in &self.items {
@@ -233,6 +289,7 @@ impl SearchResp {
         }
         let total_hits = u32::from_le_bytes(data[0..4].try_into().unwrap());
         let sync_state = SyncState::from_u8(data[4]);
+        let list_id = u16::from_le_bytes([data[6], data[7]]);
         let elapsed_us = u32::from_le_bytes(data[8..12].try_into().unwrap());
         let count = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
         let mut pos = 16;
@@ -270,6 +327,7 @@ impl SearchResp {
             total_hits,
             sync_state,
             elapsed_us,
+            list_id,
             items,
         })
     }
@@ -366,6 +424,9 @@ mod tests {
             offset: 10,
             limit: 100,
             volume_mask: 1 << 2,
+            flags: SEARCH_HIDE_HIDDEN | SEARCH_PINYIN,
+            list_id: 7,
+            exclude: vec![r"C:\Windows\WinSxS".into(), "D:\\".into()],
         };
         let mut buf = Vec::new();
         write_frame(&mut buf, MSG_SEARCH_REQ, 0, 42, &req.encode()).unwrap();
@@ -373,11 +434,16 @@ mod tests {
         assert_eq!(hdr.msg_type, MSG_SEARCH_REQ);
         assert_eq!(hdr.req_id, 42);
         assert_eq!(SearchReq::decode(&payload).unwrap(), req);
+        // A request without the option tail decodes with defaults.
+        let old = &payload[..18 + req.query.len()];
+        let d = SearchReq::decode(old).unwrap();
+        assert_eq!((d.flags, d.list_id, d.exclude.len()), (SEARCH_PINYIN, 0, 0));
 
         let resp = SearchResp {
             total_hits: 321,
             sync_state: SyncState::InSync,
             elapsed_us: 640,
+            list_id: 9,
             items: vec![SearchHit {
                 flags: 0,
                 volume: b'F',

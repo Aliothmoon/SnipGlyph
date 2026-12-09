@@ -4,15 +4,21 @@
 //! - Out-of-lock periodic WAL flush + background compaction + idempotent PRESHUTDOWN flush.
 
 use crate::mft::{self, NtfsVolumeInfo};
-use crate::protocol::{SearchHit, SearchReq, SearchResp, SortField, StatusResp, SyncState, VolumeStatus};
-use crate::query::{parse_query, search_volume, sort_hits};
+use crate::protocol::{
+    SEARCH_HIDE_HIDDEN, SEARCH_HIDE_SYSTEM, SEARCH_PINYIN, SearchHit, SearchReq, SearchResp, SortField, StatusResp,
+    SyncState, VolumeStatus,
+};
+use crate::query::{
+    DeepItem, ParsedQuery, Predicate, QueryAtom, SearchOptions, VolRef, collect_matches, entry_hit, entry_names,
+    parse_query_with, search_volume, sort_deep, sort_hits,
+};
 use crate::snapshot::{
     DeltaOverlay, EntrySource, MergedSource, SnapshotView, WalRecord, read_current_generation,
     snap_path, wal_path, write_current_generation, write_snapshot, write_wal_records,
 };
 use crate::usn::{self, UsnAction, UsnError};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -27,8 +33,10 @@ const COMPACT_DELTA_THRESHOLD: usize = 50_000;
 const COMPACT_DELTA_RATIO: usize = 50; // 2%
 const COMPACT_WAL_BYTES_THRESHOLD: u64 = 32 * 1024 * 1024; // 32 MiB
 const WAL_FLUSH_INTERVAL: Duration = Duration::from_secs(300);
-/// Deepest result window a client can page to (UI infinite scroll stops at 5000 rows).
+/// Deepest page served from a Top-K window; pages past it come from a full sorted list.
 const MAX_TOP_K: usize = 5_000;
+/// A full result list is dropped after this long without a page request.
+const DEEP_LIST_TTL: Duration = Duration::from_secs(120);
 /// Follow-up pages of the same query are served from the cached Top-K window for this long,
 /// which also keeps pagination stable while the index changes underneath.
 const PAGE_CACHE_TTL: Duration = Duration::from_secs(60);
@@ -39,6 +47,36 @@ const USN_BATCH_WINDOW: Duration = Duration::from_millis(300);
 /// was drained, so waiting for the batch window cannot make the index fall behind.
 const USN_DRAINED_EVENTS: usize = 256;
 
+/// Materializes `limit` rows of a full list starting at `offset`.
+fn deep_page(list: &DeepList, offset: usize, limit: usize) -> Vec<SearchHit> {
+    let start = offset.min(list.items.len());
+    let end = (start + limit).min(list.items.len());
+    let guards: Vec<_> = list.vols.iter().map(|lv| lv.overlay.read().unwrap()).collect();
+    list.items[start..end]
+        .iter()
+        .map(|it| entry_hit(&list.vols[it.vol()].snap, &guards[it.vol()], it.id(), &list.q))
+        .collect()
+}
+
+/// `dupe:` — keeps only hits whose file name occurs more than once among all hits.
+fn restrict_to_duplicate_names(per: &mut [(Arc<LiveVolume>, ParsedQuery)], cancel: &AtomicBool) {
+    let mut counts: HashMap<u64, u32> = HashMap::new();
+    for (lv, vq) in per.iter() {
+        let ov = lv.overlay.read().unwrap();
+        let hashes: Vec<u64> = collect_matches(&lv.snap, &ov, vq, cancel)
+            .into_par_iter()
+            .map(|id| xxhash_rust::xxh3::xxh3_64(entry_names(&lv.snap, &ov, id).0.as_bytes()))
+            .collect();
+        for h in hashes {
+            *counts.entry(h).or_default() += 1;
+        }
+    }
+    let dupes: Arc<HashSet<u64>> = Arc::new(counts.into_iter().filter(|&(_, c)| c > 1).map(|(h, _)| h).collect());
+    for (_, vq) in per.iter_mut() {
+        vq.groups.push(vec![QueryAtom { negated: false, pred: Predicate::NameHashIn(dupes.clone()) }]);
+    }
+}
+
 fn sync_state_rank(st: SyncState) -> u8 {
     match st {
         SyncState::Building => 0,
@@ -48,16 +86,65 @@ fn sync_state_rank(st: SyncState) -> u8 {
     }
 }
 
-/// Top-K window of the most recent query, so paging does not rescan every volume per page.
-struct PageCache {
+/// Requesting client. Cached pages are only served to requests with the same key, since
+/// clients with different access see different rows.
+#[derive(Clone, Debug, Default)]
+pub struct Client {
+    pub key: u64,
+}
+
+/// Everything about a request that decides its rows, apart from the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QueryKey {
     query: String,
     sort_field: SortField,
     sort_asc: bool,
     volume_mask: u32,
+    flags: u32,
+    exclude: Vec<String>,
+    client: u64,
+}
+
+impl QueryKey {
+    fn new(req: &SearchReq, client: &Client) -> Self {
+        Self {
+            query: req.query.clone(),
+            sort_field: req.sort_field,
+            sort_asc: req.sort_asc,
+            volume_mask: req.volume_mask,
+            flags: req.flags,
+            exclude: req.exclude.clone(),
+            client: client.key,
+        }
+    }
+}
+
+/// Top-K window of the most recent query, so paging does not rescan every volume per page.
+struct PageCache {
+    key: QueryKey,
     at: Instant,
     total_hits: u32,
     sync_state: SyncState,
     hits: Vec<SearchHit>,
+}
+
+/// Every hit of a query in sorted order, for paging past the Top-K window.
+struct DeepList {
+    id: u16,
+    key: QueryKey,
+    /// Last page request; the list expires `DEEP_LIST_TTL` after it.
+    at: Instant,
+    sync_state: SyncState,
+    /// Volumes the items index into (kept alive across compactions while the list lives).
+    vols: Vec<Arc<LiveVolume>>,
+    /// Query of the first volume, for relevance scores.
+    q: ParsedQuery,
+    items: Vec<DeepItem>,
+}
+
+/// Parsed query plus the per-volume variant (options, client filter, `dupe:` names).
+struct Prepared {
+    vols: Vec<(Arc<LiveVolume>, ParsedQuery)>,
 }
 
 /// Handle on a volume's USN tailer thread. With `BytesToWaitFor > 0`, FSCTL_READ_USN_JOURNAL
@@ -119,6 +206,8 @@ pub struct IndexEngine {
     /// their peaks.
     build_lock: Mutex<()>,
     page_cache: Mutex<Option<PageCache>>,
+    deep_list: Mutex<Option<DeepList>>,
+    next_list_id: AtomicU32,
     tailers: Mutex<HashMap<u8, Arc<TailerCtl>>>,
 }
 
@@ -135,6 +224,8 @@ impl IndexEngine {
             boot_ready_ms: AtomicU32::new(0),
             build_lock: Mutex::new(()),
             page_cache: Mutex::new(None),
+            deep_list: Mutex::new(None),
+            next_list_id: AtomicU32::new(0),
             tailers: Mutex::new(HashMap::new()),
         })
     }
@@ -359,11 +450,16 @@ impl IndexEngine {
                             let mut ov = lv.overlay.write().unwrap();
                             for ev in events {
                                 match ev.action {
-                                    UsnAction::Upsert { parent_frn, name, flags } => {
-                                        let is_dir = (flags & crate::snapshot::FLAG_IS_DIR) != 0;
-                                        if !is_dir {
-                                            need_size_refresh.push(ev.frn);
-                                        }
+                                    UsnAction::Upsert { parent_frn, name, flags, attrs, created } => {
+                                        // Refresh every upsert: files for their size, folders for
+                                        // their creation time and security id.
+                                        need_size_refresh.push(ev.frn);
+                                        let ext = crate::snapshot::ExtMeta {
+                                            ctime: if created { ev.mtime } else { 0 },
+                                            atime: 0,
+                                            attrs,
+                                            sec_id: 0,
+                                        };
                                         ov.apply_record(
                                             &lv.snap,
                                             WalRecord::Upsert {
@@ -372,6 +468,7 @@ impl IndexEngine {
                                                 size: 0,
                                                 mtime: ev.mtime,
                                                 flags,
+                                                ext,
                                                 name,
                                             },
                                             true,
@@ -402,16 +499,16 @@ impl IndexEngine {
                         if !need_size_refresh.is_empty() {
                             need_size_refresh.sort_unstable();
                             need_size_refresh.dedup();
-                            let updates: Vec<(u64, u64, u32, u8)> = need_size_refresh
+                            let updates: Vec<(u64, u64, u32, u8, crate::snapshot::ExtMeta)> = need_size_refresh
                                 .into_iter()
                                 .filter_map(|frn| {
                                     usn::query_file_meta_by_id(vol_handle.raw(), frn)
-                                        .map(|(sz, mt, fl)| (frn, sz, mt, fl))
+                                        .map(|(sz, mt, fl, ext)| (frn, sz, mt, fl, ext))
                                 })
                                 .collect();
                             if !updates.is_empty() {
                                 let mut ov = lv.overlay.write().unwrap();
-                                for (frn, size, mtime, flags) in updates {
+                                for (frn, size, mtime, flags, ext) in updates {
                                     ov.apply_record(
                                         &lv.snap,
                                         WalRecord::MetaUpdate {
@@ -419,6 +516,7 @@ impl IndexEngine {
                                             size,
                                             mtime,
                                             flags,
+                                            ext,
                                         },
                                         true,
                                     );
@@ -592,30 +690,35 @@ impl IndexEngine {
         });
     }
 
-    pub fn search(&self, req: &SearchReq, cancel: &AtomicBool) -> SearchResp {
+    pub fn search(&self, req: &SearchReq, client: &Client, cancel: &AtomicBool) -> SearchResp {
         let t0 = Instant::now();
+        let key = QueryKey::new(req, client);
         let offset = req.offset as usize;
         let limit = req.limit as usize;
-        let want = offset.saturating_add(limit).min(MAX_TOP_K);
+        if let Some(resp) = self.page_from_deep(&key, req.list_id, offset, limit, t0) {
+            return resp;
+        }
+        let want = offset.saturating_add(limit);
+        if want > MAX_TOP_K {
+            return self.search_deep(req, key, client, cancel, t0);
+        }
         if offset > 0 {
-            if let Some(resp) = self.page_from_cache(req, want, t0) {
+            if let Some(resp) = self.page_from_cache(&key, offset, limit, t0) {
                 return resp;
             }
         }
         // The first page only ranks what it shows; a request for a later page ranks the whole
         // window once and caches it, so the remaining pages are slices instead of full rescans.
         let target_k = if offset > 0 { MAX_TOP_K } else { want.max(1) };
-        let (total_hits, overall_state, mut all_hits) = self.search_top_k(req, target_k, cancel);
+        let prep = self.prepare(req, client, cancel);
+        let (total_hits, overall_state, mut all_hits) = self.search_top_k(&prep, req, target_k, cancel);
         all_hits.truncate(target_k);
         let start = offset.min(all_hits.len());
         let end = (start + limit).min(all_hits.len());
         let items = all_hits[start..end].to_vec();
         if !cancel.load(Ordering::Relaxed) {
             *self.page_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PageCache {
-                query: req.query.clone(),
-                sort_field: req.sort_field,
-                sort_asc: req.sort_asc,
-                volume_mask: req.volume_mask,
+                key,
                 at: Instant::now(),
                 total_hits,
                 sync_state: overall_state,
@@ -626,65 +729,153 @@ impl IndexEngine {
             total_hits,
             sync_state: overall_state,
             elapsed_us: t0.elapsed().as_micros() as u32,
+            list_id: 0,
             items,
         }
     }
 
-    fn page_from_cache(&self, req: &SearchReq, want: usize, t0: Instant) -> Option<SearchResp> {
+    fn page_from_cache(&self, key: &QueryKey, offset: usize, limit: usize, t0: Instant) -> Option<SearchResp> {
         let cache = self.page_cache.lock().unwrap_or_else(|e| e.into_inner());
         let c = cache.as_ref()?;
-        if c.query != req.query
-            || c.sort_field != req.sort_field
-            || c.sort_asc != req.sort_asc
-            || c.volume_mask != req.volume_mask
-            || c.at.elapsed() > PAGE_CACHE_TTL
-        {
+        if c.key != *key || c.at.elapsed() > PAGE_CACHE_TTL {
             return None;
         }
         // The cached window must cover the requested page (or already hold every hit).
+        let want = (offset + limit).min(MAX_TOP_K);
         if c.hits.len() < want && c.hits.len() < c.total_hits as usize {
             return None;
         }
-        let start = (req.offset as usize).min(c.hits.len());
-        let end = (start + req.limit as usize).min(c.hits.len());
+        let start = offset.min(c.hits.len());
+        let end = (start + limit).min(c.hits.len());
         Some(SearchResp {
             total_hits: c.total_hits,
             sync_state: c.sync_state,
             elapsed_us: t0.elapsed().as_micros() as u32,
+            list_id: 0,
             items: c.hits[start..end].to_vec(),
         })
     }
 
-    /// Globally sorted Top-K hits across volumes plus the total hit count and overall state.
-    fn search_top_k(
-        &self,
-        req: &SearchReq,
-        target_k: usize,
-        cancel: &AtomicBool,
-    ) -> (u32, SyncState, Vec<SearchHit>) {
-        let parsed = parse_query(&req.query);
+    /// Page of the full list the client is paging through, if it is still cached.
+    fn page_from_deep(&self, key: &QueryKey, list_id: u32, offset: usize, limit: usize, t0: Instant) -> Option<SearchResp> {
+        let mut guard = self.deep_list.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|l| l.at.elapsed() > DEEP_LIST_TTL) {
+            *guard = None; // release the list and the snapshots it pins
+        }
+        let list = guard.as_mut()?;
+        if list_id == 0 || list.id as u32 != list_id || list.key != *key {
+            return None;
+        }
+        list.at = Instant::now();
+        Some(SearchResp {
+            total_hits: list.items.len() as u32,
+            sync_state: list.sync_state,
+            elapsed_us: t0.elapsed().as_micros() as u32,
+            list_id: list.id,
+            items: deep_page(list, offset, limit),
+        })
+    }
+
+    /// Collects and sorts every hit, caches the list and returns the requested page of it.
+    fn search_deep(&self, req: &SearchReq, key: QueryKey, client: &Client, cancel: &AtomicBool, t0: Instant) -> SearchResp {
+        let prep = self.prepare(req, client, cancel);
+        let vols: Vec<Arc<LiveVolume>> = prep.vols.iter().map(|(lv, _)| lv.clone()).collect();
+        let q = prep.vols.first().map(|v| v.1.clone()).unwrap_or_else(|| parse_query_with("", false));
+        let mut state = SyncState::InSync;
+        let mut items: Vec<DeepItem> = Vec::new();
+        {
+            let guards: Vec<_> = vols.iter().map(|lv| lv.overlay.read().unwrap()).collect();
+            for (slot, ((lv, vq), ov)) in prep.vols.iter().zip(&guards).enumerate() {
+                let st = *lv.sync_state.lock().unwrap();
+                if sync_state_rank(st) < sync_state_rank(state) {
+                    state = st;
+                }
+                let ids = collect_matches(&lv.snap, ov, vq, cancel);
+                items.extend(ids.into_iter().map(|id| DeepItem::new(slot as u8, id)));
+            }
+            if !cancel.load(Ordering::Relaxed) {
+                let refs: Vec<VolRef> =
+                    vols.iter().zip(&guards).map(|(lv, ov)| VolRef { base: &lv.snap, overlay: ov }).collect();
+                sort_deep(&mut items, &refs, &q, req.sort_field, req.sort_asc);
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return SearchResp { total_hits: 0, sync_state: state, elapsed_us: 0, list_id: 0, items: Vec::new() };
+        }
+        let id = loop {
+            let n = (self.next_list_id.fetch_add(1, Ordering::Relaxed) + 1) as u16;
+            if n != 0 {
+                break n;
+            }
+        };
+        let list = DeepList { id, key, at: Instant::now(), sync_state: state, vols, q, items };
+        let page = deep_page(&list, req.offset as usize, req.limit as usize);
+        let total_hits = list.items.len() as u32;
+        *self.deep_list.lock().unwrap_or_else(|e| e.into_inner()) = Some(list);
+        SearchResp {
+            total_hits,
+            sync_state: state,
+            elapsed_us: t0.elapsed().as_micros() as u32,
+            list_id: id,
+            items: page,
+        }
+    }
+
+    /// Resolves the target volumes and builds each one's query: the parsed request plus the
+    /// option filters, the client's visibility filter and the `dupe:` name set.
+    fn prepare(&self, req: &SearchReq, client: &Client, cancel: &AtomicBool) -> Prepared {
+        let parsed = parse_query_with(&req.query, req.flags & SEARCH_PINYIN != 0);
         let effective_mask = match (req.volume_mask, parsed.volume_filter) {
             (0, None) => 0,
             (m, None) => m,
             (0, Some(v)) => v,
             (m, Some(v)) => m & v,
         };
-
         let mut vols: Vec<Arc<LiveVolume>> = self.volumes.read().unwrap().values().cloned().collect();
         vols.sort_by_key(|v| v.letter);
         if req.sort_field == SortField::Path && !req.sort_asc {
             vols.reverse();
         }
-        let active_vols: Vec<Arc<LiveVolume>> = vols
+        let opts = SearchOptions {
+            hide_hidden: req.flags & SEARCH_HIDE_HIDDEN != 0,
+            hide_system: req.flags & SEARCH_HIDE_SYSTEM != 0,
+            exclude: req.exclude.clone(),
+        };
+        let mut per: Vec<(Arc<LiveVolume>, ParsedQuery)> = vols
             .into_iter()
             .filter(|lv| {
                 let bit = 1u32 << (lv.letter.to_ascii_uppercase().saturating_sub(b'A'));
                 effective_mask == 0 || (effective_mask & bit) != 0
             })
-            .collect();
-        let per_vol: Vec<(SyncState, u32, Vec<SearchHit>)> = active_vols
-            .into_par_iter()
             .map(|lv| {
+                let extra = self.client_groups(&lv, client);
+                let vq = parsed.for_volume(lv.letter, &opts, &extra);
+                (lv, vq)
+            })
+            .collect();
+        if parsed.dupe {
+            restrict_to_duplicate_names(&mut per, cancel);
+        }
+        Prepared { vols: per }
+    }
+
+    /// Per-client filter groups for a volume (none yet).
+    fn client_groups(&self, _lv: &LiveVolume, _client: &Client) -> Vec<Vec<QueryAtom>> {
+        Vec::new()
+    }
+
+    /// Globally sorted Top-K hits across volumes plus the total hit count and overall state.
+    fn search_top_k(
+        &self,
+        prep: &Prepared,
+        req: &SearchReq,
+        target_k: usize,
+        cancel: &AtomicBool,
+    ) -> (u32, SyncState, Vec<SearchHit>) {
+        let per_vol: Vec<(SyncState, u32, Vec<SearchHit>)> = prep
+            .vols
+            .par_iter()
+            .map(|(lv, vq)| {
                 let st = *lv.sync_state.lock().unwrap();
                 if cancel.load(Ordering::Relaxed) {
                     return (st, 0, Vec::new());
@@ -694,7 +885,7 @@ impl IndexEngine {
                 let cnt = search_volume(
                     &lv.snap,
                     &ov,
-                    &parsed,
+                    vq,
                     req.sort_field,
                     req.sort_asc,
                     target_k,

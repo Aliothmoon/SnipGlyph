@@ -318,7 +318,7 @@ fn handle_client_stream<S>(
             MSG_SEARCH_REQ => match SearchReq::decode(&payload) {
                 Ok(req) => {
                     let tok = cancels.register(client_pid, hdr.req_id);
-                    let resp = engine.search(&req, &tok);
+                    let resp = engine.search(&req, &crate::engine::Client::default(), &tok);
                     cancels.unregister(client_pid, hdr.req_id);
                     if write_frame(&mut stream, MSG_SEARCH_RESP, 0, hdr.req_id, &resp.encode())
                         .is_err()
@@ -414,6 +414,9 @@ pub fn client_query(
         volume_mask,
         sort_field,
         sort_asc,
+        flags: crate::protocol::SEARCH_PINYIN,
+        list_id: 0,
+        exclude: Vec::new(),
     };
     write_frame(&mut f, MSG_SEARCH_REQ, 0, 3, &req.encode())?;
     let (hdr, body) = read_frame(&mut f, MAX_RESP_BYTES)?;
@@ -446,6 +449,9 @@ pub fn client_search(query: &str, limit: u32) -> io::Result<SearchResp> {
         volume_mask: 0,
         sort_field: SortField::Relevance,
         sort_asc: false,
+        flags: crate::protocol::SEARCH_PINYIN,
+        list_id: 0,
+        exclude: Vec::new(),
     };
     write_frame(&mut f, MSG_SEARCH_REQ, 0, 3, &req.encode())?;
     let (hdr, body) = read_frame(&mut f, MAX_RESP_BYTES)?;

@@ -4,7 +4,7 @@
 //! - `OpenFileById` + `GetFileInformationByHandleEx` size/mtime refresh.
 
 use crate::mft::filetime_to_unix_secs;
-use crate::snapshot::{FLAG_HIDDEN, FLAG_IS_DIR, FLAG_SIZE_KNOWN, FLAG_SYSTEM};
+use crate::snapshot::{ExtMeta, FLAG_HIDDEN, FLAG_IS_DIR, FLAG_SIZE_KNOWN, FLAG_SYSTEM};
 use std::io;
 
 pub const MIN_USN_MAX_SIZE: u64 = 128 * 1024 * 1024; // 128 MiB
@@ -36,6 +36,10 @@ pub enum UsnAction {
         parent_frn: u64,
         name: String,
         flags: u8,
+        /// Win32 attributes from the journal record.
+        attrs: u32,
+        /// The record created the file (its timestamp is the creation time).
+        created: bool,
     },
     Delete,
     MetaDirty,
@@ -272,7 +276,7 @@ pub fn read_usn_batch(
         FSCTL_READ_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_REASON_BASIC_INFO_CHANGE,
         USN_REASON_CLOSE, USN_REASON_DATA_EXTEND, USN_REASON_DATA_OVERWRITE,
         USN_REASON_DATA_TRUNCATION, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,
-        USN_REASON_HARD_LINK_CHANGE, USN_REASON_RENAME_NEW_NAME,
+        USN_REASON_HARD_LINK_CHANGE, USN_REASON_RENAME_NEW_NAME, USN_REASON_SECURITY_CHANGE,
     };
 
     let reason_mask = USN_REASON_FILE_CREATE
@@ -282,6 +286,7 @@ pub fn read_usn_batch(
         | USN_REASON_DATA_EXTEND
         | USN_REASON_DATA_TRUNCATION
         | USN_REASON_BASIC_INFO_CHANGE
+        | USN_REASON_SECURITY_CHANGE
         | USN_REASON_HARD_LINK_CHANGE
         | USN_REASON_CLOSE;
 
@@ -396,6 +401,8 @@ pub fn read_usn_batch(
                         parent_frn: pfrn_clean,
                         name,
                         flags,
+                        attrs,
+                        created: (reason & USN_REASON_FILE_CREATE) != 0,
                     },
                 });
             }
@@ -403,7 +410,8 @@ pub fn read_usn_batch(
             & (USN_REASON_DATA_OVERWRITE
                 | USN_REASON_DATA_EXTEND
                 | USN_REASON_DATA_TRUNCATION
-                | USN_REASON_BASIC_INFO_CHANGE))
+                | USN_REASON_BASIC_INFO_CHANGE
+                | USN_REASON_SECURITY_CHANGE))
             != 0
         {
             events.push(UsnEvent {
@@ -429,9 +437,10 @@ pub fn read_usn_batch(
     Ok((start_usn, Vec::new()))
 }
 
-/// Out-of-lock size/mtime refresh via `OpenFileById` + `GetFileInformationByHandleEx`.
+/// Out-of-lock metadata refresh via `OpenFileById` + `GetFileInformationByHandleEx`
+/// (directories also get their NTFS security id from the MFT record).
 #[cfg(windows)]
-pub fn query_file_meta_by_id(vol_handle: VolHandle, frn: u64) -> Option<(u64, u32, u8)> {
+pub fn query_file_meta_by_id(vol_handle: VolHandle, frn: u64) -> Option<(u64, u32, u8, ExtMeta)> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0,
@@ -498,10 +507,55 @@ pub fn query_file_meta_by_id(vol_handle: VolHandle, frn: u64) -> Option<(u64, u3
         stdi.EndOfFile.max(0) as u64
     };
     let mtime = filetime_to_unix_secs(basic.LastWriteTime as u64);
-    Some((size, mtime, flags))
+    let ext = ExtMeta {
+        ctime: filetime_to_unix_secs(basic.CreationTime as u64),
+        atime: filetime_to_unix_secs(basic.LastAccessTime as u64),
+        attrs: basic.FileAttributes,
+        sec_id: if (flags & FLAG_IS_DIR) != 0 { query_security_id(vol_handle, frn).unwrap_or(0) } else { 0 },
+    };
+    Some((size, mtime, flags, ext))
 }
 
 #[cfg(not(windows))]
-pub fn query_file_meta_by_id(_vol_handle: VolHandle, _frn: u64) -> Option<(u64, u32, u8)> {
+pub fn query_file_meta_by_id(_vol_handle: VolHandle, _frn: u64) -> Option<(u64, u32, u8, ExtMeta)> {
+    None
+}
+
+/// NTFS security id of one file from its MFT record (`FSCTL_GET_NTFS_FILE_RECORD`).
+#[cfg(windows)]
+pub fn query_security_id(vol_handle: VolHandle, frn: u64) -> Option<u32> {
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::FSCTL_GET_NTFS_FILE_RECORD;
+
+    const INDEX_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+    let input = (frn & INDEX_MASK) as i64;
+    let mut out = vec![0u8; 12 + 8192];
+    let mut ret: u32 = 0;
+    let ok = unsafe {
+        DeviceIoControl(
+            vol_handle,
+            FSCTL_GET_NTFS_FILE_RECORD,
+            &input as *const i64 as *const _,
+            8,
+            out.as_mut_ptr() as *mut _,
+            out.len() as u32,
+            &mut ret,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 || (ret as usize) < 12 {
+        return None;
+    }
+    // The FSCTL returns the nearest lower in-use record when the requested one is free.
+    let got = u64::from_le_bytes(out[0..8].try_into().ok()?);
+    if (got & INDEX_MASK) != (frn & INDEX_MASK) {
+        return None;
+    }
+    let len = (u32::from_le_bytes(out[8..12].try_into().ok()?) as usize).min(ret as usize - 12);
+    crate::mft::std_info_from_record(&out[12..12 + len]).map(|si| si.sec_id)
+}
+
+#[cfg(not(windows))]
+pub fn query_security_id(_vol_handle: VolHandle, _frn: u64) -> Option<u32> {
     None
 }

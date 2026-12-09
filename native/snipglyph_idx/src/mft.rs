@@ -6,7 +6,7 @@
 //! - Extracts authoritative `$STANDARD_INFORMATION` mtime, unnamed `$DATA` real size,
 //!   and ALL Win32/POSIX `$FILE_NAME` hardlink names (filtering DOS 8.3 duplicates).
 
-use crate::snapshot::{EntryBatch, FLAG_HIDDEN, FLAG_IS_DIR, FLAG_SIZE_KNOWN, FLAG_SYSTEM};
+use crate::snapshot::{EntryBatch, ExtMeta, FLAG_HIDDEN, FLAG_IS_DIR, FLAG_SIZE_KNOWN, FLAG_SYSTEM};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::io;
@@ -270,6 +270,10 @@ struct ParsedRecord {
     base_record_idx: u64, // 0 if this IS a base record; non-zero if extension record
     size: u64,
     mtime: u32,
+    ctime: u32,
+    atime: u32,
+    attrs: u32,
+    sec_id: u32,
     names_start: u32,
     names_len: u16,
     size_known: bool,
@@ -362,6 +366,10 @@ fn parse_mft_record_into(
     }
 
     let mut mtime: u32 = 0;
+    let mut ctime: u32 = 0;
+    let mut atime: u32 = 0;
+    let mut attrs: u32 = 0;
+    let mut sec_id: u32 = 0;
     let mut hidden = false;
     let mut system = false;
     let mut size: Option<u64> = None;
@@ -386,12 +394,14 @@ fn parse_mft_record_into(
                 let val_off = u16::from_le_bytes([rec[off + 20], rec[off + 21]]) as usize;
                 let v = off + val_off;
                 if val_len >= 36 && v + 36 <= off + attr_len {
-                    // +8..+16: LastDataChangeTime (authoritative mtime)
-                    let ft_mod = u64::from_le_bytes(rec[v + 8..v + 16].try_into().ok()?);
-                    mtime = filetime_to_unix_secs(ft_mod);
-                    let dos_attrs = u32::from_le_bytes(rec[v + 32..v + 36].try_into().ok()?);
-                    hidden = (dos_attrs & FILE_ATTR_HIDDEN) != 0;
-                    system = (dos_attrs & FILE_ATTR_SYSTEM) != 0;
+                    let si = si_fields(&rec[v..off + attr_len], val_len)?;
+                    ctime = si.ctime;
+                    mtime = si.mtime;
+                    atime = si.atime;
+                    attrs = si.attrs;
+                    sec_id = si.sec_id;
+                    hidden = (attrs & FILE_ATTR_HIDDEN) != 0;
+                    system = (attrs & FILE_ATTR_SYSTEM) != 0;
                 }
             }
             ATTR_FILE_NAME if non_resident == 0 && off + 24 <= limit => {
@@ -457,6 +467,10 @@ fn parse_mft_record_into(
         base_record_idx,
         size: size.unwrap_or(0),
         mtime,
+        ctime,
+        atime,
+        attrs: if is_dir { attrs | FILE_ATTR_DIRECTORY } else { attrs },
+        sec_id,
         names_start: u32::try_from(names_start).ok()?,
         names_len,
         size_known: size.is_some(),
@@ -464,6 +478,59 @@ fn parse_mft_record_into(
         hidden,
         system,
     })
+}
+
+/// Times, attributes and security id decoded from a `$STANDARD_INFORMATION` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdInfo {
+    pub ctime: u32,
+    pub mtime: u32,
+    pub atime: u32,
+    pub attrs: u32,
+    pub sec_id: u32,
+}
+
+/// Decodes a resident `$STANDARD_INFORMATION` value (`val_len` bytes at the start of `v`).
+/// NTFS 1.x values are 48 bytes and carry no security id.
+fn si_fields(v: &[u8], val_len: usize) -> Option<StdInfo> {
+    let u64_at = |o: usize| v.get(o..o + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
+    let u32_at = |o: usize| v.get(o..o + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+    Some(StdInfo {
+        ctime: filetime_to_unix_secs(u64_at(0)?),
+        mtime: filetime_to_unix_secs(u64_at(8)?),
+        atime: filetime_to_unix_secs(u64_at(24)?),
+        attrs: u32_at(32)?,
+        sec_id: if val_len >= 56 { u32_at(52).unwrap_or(0) } else { 0 },
+    })
+}
+
+/// Reads the `$STANDARD_INFORMATION` of one MFT record (as returned by
+/// `FSCTL_GET_NTFS_FILE_RECORD`). Only the record header and the first attribute are used,
+/// which sit in the first sector, so update-sequence fixups do not matter.
+pub fn std_info_from_record(rec: &[u8]) -> Option<StdInfo> {
+    if rec.len() < 48 || rec[0..4] != NTFS_FILE_MAGIC {
+        return None;
+    }
+    let first_attr = u16::from_le_bytes([rec[20], rec[21]]) as usize;
+    let used = (u32::from_le_bytes(rec[24..28].try_into().ok()?) as usize).min(rec.len());
+    let mut off = first_attr;
+    while off + 24 <= used {
+        let attr_type = u32::from_le_bytes(rec[off..off + 4].try_into().ok()?);
+        let attr_len = u32::from_le_bytes(rec[off + 4..off + 8].try_into().ok()?) as usize;
+        if attr_type == ATTR_END || attr_len < 16 || off + attr_len > used {
+            return None;
+        }
+        if attr_type == ATTR_STANDARD_INFO && rec[off + 8] == 0 {
+            let val_len = u32::from_le_bytes(rec[off + 16..off + 20].try_into().ok()?) as usize;
+            let v = off + u16::from_le_bytes([rec[off + 20], rec[off + 21]]) as usize;
+            if val_len < 36 || v + val_len > off + attr_len {
+                return None;
+            }
+            return si_fields(&rec[v..off + attr_len], val_len);
+        }
+        off += attr_len;
+    }
+    None
 }
 
 #[inline]
@@ -595,7 +662,8 @@ fn assemble_entries(chunks: Vec<ParsedChunk>) -> io::Result<EntryBatch> {
                     continue;
                 }
                 let parent_frn = if parent_idx_48 == ROOT_FRN_INDEX { 0 } else { nm.parent_frn };
-                batch.push(r.frn, parent_frn, sz, r.mtime, flags, arena, nm.off, nm.len);
+                let ext = ExtMeta { ctime: r.ctime, atime: r.atime, attrs: r.attrs, sec_id: r.sec_id };
+                batch.push(r.frn, parent_frn, sz, r.mtime, flags, ext, arena, nm.off, nm.len);
             }
         }
     }
@@ -843,6 +911,7 @@ mod tests {
             is_dir,
             hidden: false,
             system: false,
+            ctime: 0, atime: 0, attrs: 0, sec_id: 0,
         });
     }
 

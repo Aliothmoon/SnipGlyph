@@ -1,12 +1,17 @@
 //! Everything-compatible Query DSL parser and multi-threaded AVX2 memmem search engine.
 
+use crate::pinyin::PinyinMatcher;
 use crate::protocol::{SearchHit, SortField};
-use crate::snapshot::{DeltaOverlay, FLAG_IS_DIR, SnapshotView, fold_name};
+use crate::snapshot::{
+    ATTR_UNDER_HIDDEN, ATTR_UNDER_SYSTEM, DeltaOverlay, ExtMeta, FLAG_IS_DIR, NO_LINK, OverlayEntry, SnapshotView,
+    fold_name,
+};
 use memchr::memmem;
 use rayon::prelude::*;
 use regex::Regex;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +23,8 @@ pub struct ParsedQuery {
     /// Matches Everything's default precedence: `|` binds tighter than space.
     pub groups: Vec<Vec<QueryAtom>>,
     pub volume_filter: Option<u32>,
+    /// `dupe:` — keep only results whose file name occurs more than once among the results.
+    pub dupe: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -44,8 +51,79 @@ pub enum Predicate {
     SizeRange(Option<u64>, Option<u64>),
     /// Modified timestamp range in Unix seconds (inclusive).
     MtimeRange(Option<u32>, Option<u32>),
-    /// Linear-time regex (regex-lite).
+    /// Creation timestamp range in Unix seconds (inclusive).
+    CtimeRange(Option<u32>, Option<u32>),
+    /// Last-access timestamp range in Unix seconds (inclusive).
+    AtimeRange(Option<u32>, Option<u32>),
+    /// Linear-time regex.
     Regex(Regex, bool),
+    /// Every attribute bit in the mask is set (`attrib:RH`).
+    Attrib(u32),
+    /// Any attribute bit in the mask is set (internal: hidden/system exclusion).
+    AttrAny(u32),
+    /// Number of path components, the volume root counting as depth 0 (`depth:2`).
+    Depth(Option<u32>, Option<u32>),
+    /// File name length in characters (`len:>40`).
+    Len(Option<u32>, Option<u32>),
+    /// Whole-word substring (`ww:log`).
+    WholeWord { needle: String, match_path: bool },
+    /// Entry lives on one of the drives in the mask (bit 0 = A:).
+    Drive(u32),
+    /// Full path equals or lies below a folded folder path (internal: excluded folders).
+    UnderPath { exact: String, prefix: String },
+    /// xxh3 hash of the folded name is in the set (internal: `dupe:` second pass).
+    NameHashIn(Arc<HashSet<u64>>),
+    /// Caller may list the entry's parent folder (internal: per-client ACL filter).
+    Visible(VisFn),
+    /// Case-insensitive name substring that also matches CJK names by full or initial pinyin.
+    Pinyin { needle: String, m: PyMatch },
+}
+
+/// Shared pinyin matcher of one query term.
+#[derive(Clone)]
+pub struct PyMatch(pub Arc<PinyinMatcher>);
+
+impl std::fmt::Debug for PyMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PyMatch")
+    }
+}
+
+/// Per-client visibility check (see `Predicate::Visible`).
+#[derive(Clone)]
+pub struct VisFn(pub Arc<dyn Fn(&Cx, Ext) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for VisFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VisFn")
+    }
+}
+
+/// Read-only state entry predicates may consult beyond the hot columns.
+pub struct Cx<'a> {
+    pub base: &'a SnapshotView,
+    pub overlay: &'a DeltaOverlay,
+}
+
+impl<'a> Cx<'a> {
+    pub fn new(base: &'a SnapshotView, overlay: &'a DeltaOverlay) -> Self {
+        Self { base, overlay }
+    }
+
+    #[inline]
+    pub fn ext(&self, x: Ext) -> ExtMeta {
+        match x {
+            Ext::Base(i) => self.overlay.ext_override(i).unwrap_or_else(|| self.base.ext_meta(i)),
+            Ext::Overlay(e) => e.ext,
+        }
+    }
+}
+
+/// Identity of the entry being evaluated.
+#[derive(Clone, Copy)]
+pub enum Ext<'a> {
+    Base(u32),
+    Overlay(&'a OverlayEntry),
 }
 
 impl Predicate {
@@ -55,120 +133,331 @@ impl Predicate {
             Predicate::Substr { match_path, .. }
             | Predicate::CaseSubstr { match_path, .. }
             | Predicate::Wildcard { match_path, .. } => !*match_path,
-            Predicate::Ext(_) => true,
+            Predicate::Ext(_) | Predicate::Len(..) | Predicate::NameHashIn(_) | Predicate::Pinyin { .. } => true,
             Predicate::Regex(_, match_path) => !*match_path,
+            Predicate::WholeWord { match_path, .. } => !*match_path,
             _ => false,
         }
     }
 }
 
-/// Tokenize Everything query respecting `"..."` quotes and splitting space (AND) + `|` (OR).
-pub fn parse_query(raw: &str) -> ParsedQuery {
-    let tokens = tokenize_spaces(raw);
-    let mut groups: Vec<Vec<QueryAtom>> = Vec::new();
-    let mut volume_filter: Option<u32> = None;
-    let mut atom_count = 0usize;
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Word(String),
+    Or,
+    Not,
+    Open,
+    Close,
+    Sep,
+}
 
-    for tok in tokens {
-        if atom_count >= MAX_QUERY_TERMS {
-            break;
+/// Splits a query into words and operators: space (AND), `|` (OR), leading `!` (NOT) and
+/// Everything's `< >` grouping. `<`/`>` right after `function:` are comparisons (`size:>1mb`).
+fn lex(raw: &str) -> Vec<Tok> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote = false;
+    fn flush(cur: &mut String, out: &mut Vec<Tok>) {
+        if !cur.is_empty() {
+            out.push(Tok::Word(std::mem::take(cur)));
         }
-        // Check pure drive selector like `c:` or `f:`
-        let tb = tok.as_bytes();
-        if tb.len() == 2 && tb[0].is_ascii_alphabetic() && tb[1] == b':' {
-            let bit = 1u32 << (tb[0].to_ascii_uppercase() - b'A');
-            volume_filter = Some(volume_filter.unwrap_or(0) | bit);
+    }
+    for ch in raw.chars() {
+        if ch == '"' {
+            in_quote = !in_quote;
+            cur.push(ch);
             continue;
         }
-        let or_parts = split_pipes(&tok);
-        let mut group = Vec::with_capacity(or_parts.len());
-        let mut group_vol_mask: u32 = 0;
-        let mut all_branches_have_drive = true;
-        for part in or_parts {
-            if atom_count >= MAX_QUERY_TERMS {
+        if in_quote {
+            cur.push(ch);
+            continue;
+        }
+        match ch {
+            c if c.is_whitespace() => {
+                flush(&mut cur, &mut out);
+                out.push(Tok::Sep);
+            }
+            '|' => {
+                flush(&mut cur, &mut out);
+                out.push(Tok::Or);
+            }
+            '!' if cur.is_empty() => out.push(Tok::Not),
+            '<' | '>' if cur.ends_with(':') => cur.push(ch),
+            '<' => {
+                flush(&mut cur, &mut out);
+                out.push(Tok::Open);
+            }
+            '>' => {
+                flush(&mut cur, &mut out);
+                out.push(Tok::Close);
+            }
+            _ => cur.push(ch),
+        }
+    }
+    flush(&mut cur, &mut out);
+
+    // A `!` that negates nothing is a literal; spaces around `|` and inside `< >` are not ANDs.
+    let mut toks: Vec<Tok> = Vec::with_capacity(out.len());
+    for i in 0..out.len() {
+        let t = out[i].clone();
+        if t == Tok::Not && matches!(out.get(i + 1), None | Some(Tok::Sep) | Some(Tok::Or) | Some(Tok::Close)) {
+            toks.push(Tok::Word("!".into()));
+            continue;
+        }
+        if t == Tok::Sep {
+            let prev = toks.last();
+            let next = out.get(i + 1);
+            if prev.is_none()
+                || matches!(prev, Some(Tok::Sep | Tok::Or | Tok::Open | Tok::Not))
+                || matches!(next, None | Some(Tok::Or | Tok::Close | Tok::Sep))
+            {
+                continue;
+            }
+        }
+        toks.push(t);
+    }
+    toks
+}
+
+#[derive(Debug, Clone)]
+enum Node {
+    Atom(QueryAtom),
+    /// Matches everything (empty or unparseable term).
+    All,
+    And(Vec<Node>),
+    Or(Vec<Node>),
+    Not(Box<Node>),
+}
+
+struct Parser {
+    toks: Vec<Tok>,
+    pos: usize,
+    dupe: bool,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+
+    fn parse_and(&mut self) -> Node {
+        let mut items = Vec::new();
+        loop {
+            match self.peek() {
+                None | Some(Tok::Close) => break,
+                Some(Tok::Sep) => self.pos += 1,
+                _ => items.push(self.parse_or()),
+            }
+        }
+        if items.len() == 1 { items.pop().unwrap() } else { Node::And(items) }
+    }
+
+    fn parse_or(&mut self) -> Node {
+        let mut alts = vec![self.parse_unary()];
+        while self.peek() == Some(&Tok::Or) {
+            self.pos += 1;
+            if matches!(self.peek(), None | Some(Tok::Sep) | Some(Tok::Close)) {
                 break;
             }
-            if let Some(atom) = parse_atom(&part) {
-                let mut branch_drive: Option<u32> = None;
-                if !atom.negated {
-                    if let Predicate::Substr { needle, match_path: true } = &atom.pred {
-                        let nb = needle.as_bytes();
-                        if nb.len() >= 3 && nb[0].is_ascii_alphabetic() && nb[1] == b':' && nb[2] == b'\\' {
-                            branch_drive = Some(1u32 << (nb[0].to_ascii_uppercase() - b'A'));
+            alts.push(self.parse_unary());
+        }
+        if alts.len() == 1 { alts.pop().unwrap() } else { Node::Or(alts) }
+    }
+
+    fn parse_unary(&mut self) -> Node {
+        let Some(t) = self.toks.get(self.pos).cloned() else {
+            return Node::All;
+        };
+        self.pos += 1;
+        match t {
+            Tok::Not => Node::Not(Box::new(self.parse_unary())),
+            Tok::Open => {
+                let inner = self.parse_and();
+                if self.peek() == Some(&Tok::Close) {
+                    self.pos += 1;
+                }
+                inner
+            }
+            Tok::Word(w) => self.word(&w),
+            Tok::Or | Tok::Close | Tok::Sep => Node::All,
+        }
+    }
+
+    fn word(&mut self, w: &str) -> Node {
+        let b = w.as_bytes();
+        if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            let bit = 1u32 << (b[0].to_ascii_uppercase() - b'A');
+            return Node::Atom(QueryAtom { negated: false, pred: Predicate::Drive(bit) });
+        }
+        if w.eq_ignore_ascii_case("dupe:") {
+            self.dupe = true;
+            return Node::All;
+        }
+        match parse_atom(w) {
+            Some(a) => Node::Atom(a),
+            None => Node::All,
+        }
+    }
+}
+
+/// Conjunctive normal form: AND of OR-groups. `[]` is true, a group `[]` is false.
+fn to_cnf(n: Node, neg: bool, budget: &mut usize) -> Vec<Vec<QueryAtom>> {
+    match (n, neg) {
+        (Node::All, false) => Vec::new(),
+        (Node::All, true) => vec![Vec::new()],
+        (Node::Atom(mut a), neg) => {
+            if *budget == 0 {
+                return Vec::new();
+            }
+            *budget -= 1;
+            a.negated ^= neg;
+            vec![vec![a]]
+        }
+        (Node::Not(x), neg) => to_cnf(*x, !neg, budget),
+        (Node::And(xs), false) | (Node::Or(xs), true) => {
+            xs.into_iter().flat_map(|x| to_cnf(x, neg, budget)).collect()
+        }
+        (Node::Or(xs), false) | (Node::And(xs), true) => {
+            let mut acc: Option<Vec<Vec<QueryAtom>>> = None;
+            for x in xs {
+                let c = to_cnf(x, neg, budget);
+                acc = Some(match acc {
+                    None => c,
+                    Some(a) => {
+                        if a.is_empty() || c.is_empty() {
+                            Vec::new()
+                        } else {
+                            let mut out = Vec::with_capacity(a.len() * c.len());
+                            for ga in &a {
+                                for gc in &c {
+                                    if out.len() >= MAX_QUERY_TERMS {
+                                        break;
+                                    }
+                                    let mut g = ga.clone();
+                                    g.extend(gc.iter().cloned());
+                                    out.push(g);
+                                }
+                            }
+                            out
                         }
                     }
-                }
-                if let Some(bit) = branch_drive {
-                    group_vol_mask |= bit;
-                } else {
-                    all_branches_have_drive = false;
-                }
-                group.push(atom);
-                atom_count += 1;
-            }
-        }
-        if !group.is_empty() {
-            if all_branches_have_drive && group_vol_mask != 0 {
-                volume_filter = Some(match volume_filter {
-                    Some(prev) => prev & group_vol_mask,
-                    None => group_vol_mask,
                 });
             }
-            groups.push(group);
+            acc.unwrap_or_default()
         }
-    }
-    ParsedQuery {
-        groups,
-        volume_filter,
     }
 }
 
-fn tokenize_spaces(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_quote = false;
-    for ch in s.chars() {
-        match ch {
-            '"' => {
-                in_quote = !in_quote;
-                cur.push(ch);
-            }
-            c if c.is_whitespace() && !in_quote => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            _ => cur.push(ch),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
+/// Parse an Everything-style query: space = AND, `|` = OR (binds tighter than space),
+/// `!` = NOT, `< >` = grouping, `x:` = drive filter, plus search functions.
+#[cfg(test)]
+pub fn parse_query(raw: &str) -> ParsedQuery {
+    parse_query_with(raw, false)
 }
 
-fn split_pipes(tok: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_quote = false;
-    for ch in tok.chars() {
-        match ch {
-            '"' => {
-                in_quote = !in_quote;
-                cur.push(ch);
-            }
-            '|' if !in_quote => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            _ => cur.push(ch),
+/// Parses `raw`; with `pinyin`, plain name terms of ASCII letters/digits also match CJK
+/// names by pinyin (`wjj` finds `文件夹`).
+pub fn parse_query_with(raw: &str, pinyin: bool) -> ParsedQuery {
+    let mut p = Parser { toks: lex(raw), pos: 0, dupe: false };
+    let mut items = Vec::new();
+    while p.pos < p.toks.len() {
+        items.push(p.parse_and());
+        if p.peek() == Some(&Tok::Close) {
+            p.pos += 1; // stray `>`
         }
     }
-    if !cur.is_empty() {
-        out.push(cur);
+    let root = if items.len() == 1 { items.pop().unwrap() } else { Node::And(items) };
+    let mut budget = MAX_QUERY_TERMS;
+    let cnf = to_cnf(root, false, &mut budget);
+
+    let mut groups = Vec::with_capacity(cnf.len());
+    let mut volume_filter: Option<u32> = None;
+    let mut narrow = |m: u32| volume_filter = Some(volume_filter.map_or(m, |prev| prev & m));
+    for g in cnf {
+        let mut drive_mask = 0u32;
+        let mut only_drives = !g.is_empty();
+        let mut all_branches_have_drive = !g.is_empty();
+        for a in &g {
+            match &a.pred {
+                Predicate::Drive(m) if !a.negated => drive_mask |= m,
+                Predicate::Substr { needle, match_path: true } if !a.negated => {
+                    only_drives = false;
+                    let nb = needle.as_bytes();
+                    if nb.len() >= 3 && nb[0].is_ascii_alphabetic() && nb[1] == b':' && nb[2] == b'\\' {
+                        drive_mask |= 1u32 << (nb[0].to_ascii_uppercase() - b'A');
+                    } else {
+                        all_branches_have_drive = false;
+                    }
+                }
+                _ => {
+                    only_drives = false;
+                    all_branches_have_drive = false;
+                }
+            }
+        }
+        if only_drives {
+            narrow(drive_mask); // a pure drive group is fully expressed by the volume filter
+            continue;
+        }
+        if all_branches_have_drive && drive_mask != 0 {
+            narrow(drive_mask);
+        }
+        groups.push(g);
     }
-    out
+    if pinyin {
+        for a in groups.iter_mut().flatten() {
+            if let Predicate::Substr { needle, match_path: false } = &a.pred {
+                let nb = needle.as_bytes();
+                if nb.len() >= 2
+                    && nb.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    && nb.iter().any(|b| b.is_ascii_lowercase())
+                {
+                    if let Some(m) = PinyinMatcher::new(needle) {
+                        a.pred = Predicate::Pinyin { needle: needle.clone(), m: PyMatch(Arc::new(m)) };
+                    }
+                }
+            }
+        }
+    }
+    ParsedQuery { groups, volume_filter, dupe: p.dupe }
+}
+
+/// Client-side result filters layered onto a parsed query per volume.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SearchOptions {
+    pub hide_hidden: bool,
+    pub hide_system: bool,
+    /// Excluded folders as folded full paths (`c:\windows\winsxs`).
+    pub exclude: Vec<String>,
+}
+
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+
+impl ParsedQuery {
+    /// Copy of the query restricted by `opts` on the volume `letter`.
+    pub fn for_volume(&self, letter: u8, opts: &SearchOptions, extra: &[Vec<QueryAtom>]) -> ParsedQuery {
+        let mut q = self.clone();
+        let not = |pred| vec![QueryAtom { negated: true, pred }];
+        if opts.hide_hidden {
+            q.groups.push(not(Predicate::AttrAny(FILE_ATTRIBUTE_HIDDEN | ATTR_UNDER_HIDDEN)));
+        }
+        if opts.hide_system {
+            q.groups.push(not(Predicate::AttrAny(FILE_ATTRIBUTE_SYSTEM | ATTR_UNDER_SYSTEM)));
+        }
+        let drive = letter.to_ascii_lowercase();
+        for p in &opts.exclude {
+            let p = fold_name(p.trim_end_matches('\\'));
+            let pb = p.as_bytes();
+            if pb.len() < 2 || pb[0] != drive || pb[1] != b':' {
+                continue;
+            }
+            let prefix = format!("{p}\\");
+            q.groups.push(not(Predicate::UnderPath { exact: p, prefix }));
+        }
+        q.groups.extend(extra.iter().cloned());
+        q
+    }
 }
 
 fn strip_quotes(s: &str) -> String {
@@ -189,8 +478,53 @@ fn parse_atom(raw: &str) -> Option<QueryAtom> {
     }
 
     let lower = s.to_ascii_lowercase();
-    if lower == "file:" {
+    if lower == "file:" || lower == "files:" {
         return Some(QueryAtom { negated, pred: Predicate::FileOnly });
+    }
+    if let Some(exts) = macro_exts(&lower) {
+        let exts = exts.split(';').map(|e| format!(".{e}")).collect();
+        return Some(QueryAtom { negated, pred: Predicate::Ext(exts) });
+    }
+    for (prefix, kind) in [
+        ("dc:", 'c'),
+        ("datecreated:", 'c'),
+        ("da:", 'a'),
+        ("dateaccessed:", 'a'),
+        ("datemodified:", 'm'),
+    ] {
+        if let Some(val) = strip_prefix_ci(s, prefix) {
+            let (lo, hi) = parse_date_range(&strip_quotes(val))?;
+            let pred = match kind {
+                'c' => Predicate::CtimeRange(lo, hi),
+                'a' => Predicate::AtimeRange(lo, hi),
+                _ => Predicate::MtimeRange(lo, hi),
+            };
+            return Some(QueryAtom { negated, pred });
+        }
+    }
+    for prefix in ["attrib:", "attributes:"] {
+        if let Some(val) = strip_prefix_ci(s, prefix) {
+            return Some(QueryAtom { negated, pred: Predicate::Attrib(parse_attrib_letters(&strip_quotes(val))?) });
+        }
+    }
+    if let Some(val) = strip_prefix_ci(s, "depth:") {
+        let (lo, hi) = parse_num_range(&strip_quotes(val))?;
+        return Some(QueryAtom { negated, pred: Predicate::Depth(lo, hi) });
+    }
+    if let Some(val) = strip_prefix_ci(s, "len:") {
+        let (lo, hi) = parse_num_range(&strip_quotes(val))?;
+        return Some(QueryAtom { negated, pred: Predicate::Len(lo, hi) });
+    }
+    for prefix in ["ww:", "wholeword:"] {
+        if let Some(val) = strip_prefix_ci(s, prefix) {
+            let v = strip_quotes(val);
+            if v.is_empty() {
+                return None;
+            }
+            let match_path = v.contains('\\') || v.contains('/');
+            let needle = fold_name(&v).replace('/', "\\");
+            return Some(QueryAtom { negated, pred: Predicate::WholeWord { needle, match_path } });
+        }
     }
     if lower == "folder:" || lower == "dir:" {
         return Some(QueryAtom { negated, pred: Predicate::FolderOnly });
@@ -278,6 +612,97 @@ fn parse_atom(raw: &str) -> Option<QueryAtom> {
         Predicate::Substr { needle: folded, match_path }
     };
     Some(QueryAtom { negated, pred })
+}
+
+/// Everything's built-in extension macros.
+fn macro_exts(lower: &str) -> Option<&'static str> {
+    Some(match lower {
+        "audio:" => "aac;ac3;aif;aifc;aiff;amr;ape;au;cda;dts;fla;flac;it;m1a;m2a;m3u;m4a;mid;midi;mka;mod;mp2;mp3;mpa;ogg;opus;ra;rmi;snd;spc;umx;voc;wav;wma;xm",
+        "video:" => "3g2;3gp;3gp2;3gpp;amv;asf;avi;bdmv;bik;divx;drc;dsa;dsm;dss;dsv;evo;f4v;flc;fli;flic;flv;hdmov;ifo;ivf;m1v;m2p;m2t;m2ts;m2v;m4b;m4p;m4v;mkv;mov;mp2v;mp4;mp4v;mpe;mpeg;mpg;mpls;mpv2;mpv4;mts;ogm;ogv;pss;pva;qt;ram;ratdvd;rm;rmm;rmvb;roq;rpm;smil;smk;swf;tp;tpr;ts;vob;vp6;webm;wm;wmp;wmv",
+        "pic:" | "image:" => "ani;avif;bmp;gif;heic;ico;jfif;jpe;jpeg;jpg;pcx;png;psd;svg;tga;tif;tiff;webp;wmf",
+        "doc:" => "c;chm;cpp;csv;cxx;doc;docm;docx;dot;dotm;dotx;epub;h;hpp;htm;html;hxx;ini;java;lua;md;mht;mhtml;odp;ods;odt;pdf;potm;potx;ppam;pps;ppsm;ppsx;ppt;pptm;pptx;rtf;sldm;sldx;thmx;txt;vsd;wpd;wps;wri;xlam;xls;xlsb;xlsm;xlsx;xltm;xltx;xml",
+        "zip:" => "7z;ace;arj;br;bz2;cab;gz;gzip;jar;lz;lzh;lzma;rar;tar;tbz2;tgz;txz;xz;z;zip;zst",
+        "exe:" => "bat;cmd;com;exe;msi;msix;msp;ps1;scr",
+        _ => return None,
+    })
+}
+
+/// `attrib:` letters (Everything / `attrib.exe` notation) to a `FILE_ATTRIBUTE_*` mask.
+fn parse_attrib_letters(v: &str) -> Option<u32> {
+    let mut mask = 0u32;
+    for c in v.chars() {
+        mask |= match c.to_ascii_uppercase() {
+            'R' => 0x1,
+            'H' => 0x2,
+            'S' => 0x4,
+            'D' => 0x10,
+            'A' => 0x20,
+            'N' => 0x80,
+            'T' => 0x100,
+            'P' => 0x200,
+            'L' => 0x400,
+            'C' => 0x800,
+            'O' => 0x1000,
+            'I' => 0x2000,
+            'E' => 0x4000,
+            'V' => 0x8000,
+            'X' => 0x20000,
+            'U' => 0x100000,
+            'M' => 0x400000,
+            _ => return None,
+        };
+    }
+    (mask != 0).then_some(mask)
+}
+
+/// `5`, `>5`, `>=5`, `<5`, `<=5`, `2..8`.
+fn parse_num_range(raw: &str) -> Option<(Option<u32>, Option<u32>)> {
+    let s = raw.trim();
+    let num = |t: &str| t.trim().parse::<u32>().ok();
+    if let Some((a, b)) = s.split_once("..") {
+        let lo = if a.is_empty() { None } else { Some(num(a)?) };
+        let hi = if b.is_empty() { None } else { Some(num(b)?) };
+        return Some((lo, hi));
+    }
+    if let Some(r) = s.strip_prefix(">=") {
+        return Some((Some(num(r)?), None));
+    }
+    if let Some(r) = s.strip_prefix('>') {
+        return Some((Some(num(r)?.saturating_add(1)), None));
+    }
+    if let Some(r) = s.strip_prefix("<=") {
+        return Some((None, Some(num(r)?)));
+    }
+    if let Some(r) = s.strip_prefix('<') {
+        return Some((None, Some(num(r)?.checked_sub(1)?)));
+    }
+    let v = num(s)?;
+    Some((Some(v), Some(v)))
+}
+
+#[inline]
+fn in_range<T: PartialOrd + Copy>(v: T, lo: Option<T>, hi: Option<T>) -> bool {
+    lo.is_none_or(|l| v >= l) && hi.is_none_or(|h| v <= h)
+}
+
+/// Substring match whose ends sit on word boundaries.
+fn whole_word_find(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    for (pos, _) in hay.match_indices(needle) {
+        let before = hay[..pos].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let after = hay[pos + needle.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        if before && after {
+            return true;
+        }
+    }
+    false
+}
+
+/// Depth of an entry whose parent folder is `dir_folded` (`c:\` -> 1, `c:\a` -> 2).
+fn depth_of(dir_folded: &str) -> u32 {
+    dir_folded.trim_end_matches('\\').matches('\\').count() as u32 + 1
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -382,6 +807,18 @@ fn parse_date_range(raw: &str) -> Option<(Option<u32>, Option<u32>)> {
         "thismonth" | "30d" | "lastmonth" => Some((Some(now.saturating_sub(30 * 86400)), None)),
         "thisyear" | "365d" => Some((Some(now.saturating_sub(365 * 86400)), None)),
         _ => {
+            if let Some(r) = s.strip_prefix(">=") {
+                return Some((Some(parse_ymd_unix(r, false)?), None));
+            }
+            if let Some(r) = s.strip_prefix('>') {
+                return Some((Some(parse_ymd_unix(r, true)?.saturating_add(1)), None));
+            }
+            if let Some(r) = s.strip_prefix("<=") {
+                return Some((None, Some(parse_ymd_unix(r, true)?)));
+            }
+            if let Some(r) = s.strip_prefix('<') {
+                return Some((None, Some(parse_ymd_unix(r, false)?.saturating_sub(1))));
+            }
             if let Some(num) = s.strip_suffix('d').and_then(|v| v.parse::<u32>().ok()) {
                 return Some((Some(now.saturating_sub(num.saturating_mul(86400))), None));
             }
@@ -494,12 +931,21 @@ fn eval_name_pred(pred: &Predicate, folded_name: &str, orig_name: &str) -> bool 
             }
         },
         Predicate::Regex(re, false) => re.is_match(orig_name),
+        Predicate::Len(lo, hi) => in_range(folded_name.chars().count() as u32, *lo, *hi),
+        Predicate::WholeWord { needle, match_path: false } => whole_word_find(folded_name, needle),
+        Predicate::NameHashIn(set) => set.contains(&xxhash_rust::xxh3::xxh3_64(folded_name.as_bytes())),
+        Predicate::Pinyin { needle, m } => {
+            memmem::find(folded_name.as_bytes(), needle.as_bytes()).is_some() || m.0.is_match(folded_name)
+        }
         _ => true,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_entry_pred(
     pred: &Predicate,
+    cx: &Cx,
+    x: Ext,
     folded_name: &str,
     orig_name: &str,
     dir_path_folded: Option<&str>,
@@ -511,14 +957,34 @@ fn eval_entry_pred(
     match pred {
         Predicate::FileOnly => (flags & FLAG_IS_DIR) == 0,
         Predicate::FolderOnly => (flags & FLAG_IS_DIR) != 0,
-        Predicate::SizeRange(lo, hi) => {
-            if (flags & FLAG_IS_DIR) != 0 {
-                return false;
-            }
-            lo.map_or(true, |v| size >= v) && hi.map_or(true, |v| size <= v)
+        // Folders carry their recursive content size.
+        Predicate::SizeRange(lo, hi) => in_range(size, *lo, *hi),
+        Predicate::MtimeRange(lo, hi) => in_range(mtime, *lo, *hi),
+        // 0 = not known yet (journal records carry no creation/access time).
+        Predicate::CtimeRange(lo, hi) => {
+            let v = cx.ext(x).ctime;
+            v != 0 && in_range(v, *lo, *hi)
         }
-        Predicate::MtimeRange(lo, hi) => {
-            lo.map_or(true, |v| mtime >= v) && hi.map_or(true, |v| mtime <= v)
+        Predicate::AtimeRange(lo, hi) => {
+            let v = cx.ext(x).atime;
+            v != 0 && in_range(v, *lo, *hi)
+        }
+        Predicate::Attrib(mask) => (cx.ext(x).attrs & mask) == *mask,
+        Predicate::AttrAny(mask) => (cx.ext(x).attrs & mask) != 0,
+        Predicate::Drive(mask) => {
+            let letter = cx.base.header.volume_letter.to_ascii_uppercase();
+            letter.is_ascii_uppercase() && (mask >> (letter - b'A')) & 1 != 0
+        }
+        Predicate::Visible(f) => (f.0)(cx, x),
+        Predicate::Depth(lo, hi) => dir_path_folded.is_some_and(|d| in_range(depth_of(d), *lo, *hi)),
+        Predicate::UnderPath { exact, prefix } => {
+            let Some(d) = dir_path_folded else { return false };
+            let full = join_path(d, folded_name);
+            full == *exact || full.starts_with(prefix.as_str())
+        }
+        Predicate::WholeWord { needle, match_path: true } => {
+            let Some(d) = dir_path_folded else { return false };
+            whole_word_find(&join_path(d, folded_name), needle)
         }
         Predicate::ParentDir(target) => {
             dir_path_folded.map_or(false, |d| d.trim_end_matches('\\') == target.as_str())
@@ -556,30 +1022,60 @@ fn join_path(dir: &str, name: &str) -> String {
 }
 
 fn pick_primary_needle(q: &ParsedQuery) -> Option<&str> {
-    let mut best: Option<&str> = None;
+    pick_primary(q).map(|p| p.0)
+}
+
+/// Longest positive single-term name substring, and whether that term also matches by pinyin.
+fn pick_primary(q: &ParsedQuery) -> Option<(&str, bool)> {
+    let mut best: Option<(&str, bool)> = None;
     for grp in &q.groups {
         if grp.len() == 1 && !grp[0].negated {
-            if let Predicate::Substr { needle, match_path: false } = &grp[0].pred {
-                if best.map_or(true, |b| needle.len() > b.len()) {
-                    best = Some(needle.as_str());
-                }
+            let cand = match &grp[0].pred {
+                Predicate::Substr { needle, match_path: false } => (needle.as_str(), false),
+                Predicate::Pinyin { needle, .. } => (needle.as_str(), true),
+                _ => continue,
+            };
+            if best.map_or(true, |b| cand.0.len() > b.0.len()) {
+                best = Some(cand);
             }
         }
     }
     best
 }
 
+/// Name ids passing every name-only group, using the primary needle as a SIMD prefilter.
+/// A pinyin primary also scans the CJK names the literal prefilter cannot see.
+fn candidate_nids(base: &SnapshotView, q: &ParsedQuery, name_groups: &[&Vec<QueryAtom>], cancel: &AtomicBool) -> Vec<u32> {
+    let pass = |nid: u32| {
+        let fname = base.folded_name_str(nid);
+        let oname = base.orig_name_str(nid);
+        name_groups.iter().all(|g| g.iter().any(|a| eval_name_pred(&a.pred, fname, oname) ^ a.negated))
+    };
+    match pick_primary(q) {
+        Some((needle, pinyin)) => {
+            let mut nids = find_nids_simd(base, needle.as_bytes(), name_groups, cancel);
+            if pinyin && !cancel.load(Ordering::Relaxed) {
+                let finder = memmem::Finder::new(needle.as_bytes());
+                let extra: Vec<u32> = base
+                    .cjk_name_ids()
+                    .par_iter()
+                    .copied()
+                    .filter(|&nid| finder.find(base.folded_name_str(nid).as_bytes()).is_none() && pass(nid))
+                    .collect();
+                nids.extend(extra);
+            }
+            nids
+        }
+        None if name_groups.is_empty() => base.name_sorted_ids().to_vec(),
+        None => (0..base.name_meta().len() as u32)
+            .into_par_iter()
+            .filter(|&nid| !cancel.load(Ordering::Relaxed) && pass(nid))
+            .collect(),
+    }
+}
+
 fn needs_path_eval(q: &ParsedQuery) -> bool {
-    q.groups.iter().flatten().any(|a| {
-        matches!(
-            a.pred,
-            Predicate::ParentDir(_)
-                | Predicate::Substr { match_path: true, .. }
-                | Predicate::CaseSubstr { match_path: true, .. }
-                | Predicate::Wildcard { match_path: true, .. }
-                | Predicate::Regex(_, true)
-        )
-    })
+    q.groups.iter().flatten().any(|a| predicate_needs_path(&a.pred))
 }
 
 fn score_name(folded_name: &str, primary_needle: Option<&str>, is_dir: bool) -> u32 {
@@ -764,6 +1260,9 @@ fn predicate_needs_path(pred: &Predicate) -> bool {
             | Predicate::Wildcard { match_path: true, .. }
             | Predicate::Regex(_, true)
             | Predicate::ParentDir(_)
+            | Predicate::Depth(..)
+            | Predicate::UnderPath { .. }
+            | Predicate::WholeWord { match_path: true, .. }
     )
 }
 
@@ -882,6 +1381,7 @@ pub fn search_volume(
     cancel: &AtomicBool,
     out_hits: &mut Vec<SearchHit>,
 ) -> u32 {
+    let cx = &Cx::new(base, overlay);
     if cancel.load(Ordering::Relaxed) || target_k == 0 {
         return 0;
     }
@@ -899,6 +1399,9 @@ pub fn search_volume(
     let primary = pick_primary_needle(q);
     let need_path = needs_path_eval(q);
     let vol = base.header.volume_letter;
+    // Without a name term nothing ranks names, so relevance means newest first (as in the
+    // fast numeric path) even when a path filter forces the general scan.
+    let rel_by_mtime = name_groups.is_empty();
 
     // Ultra-fast parallel flat-array Top-K scan when there is no name/path filter
     // (covers empty query, `folder:`, `file:`, `size:>10mb`, `dm:today` across 10M+ entries in ~5-15ms!).
@@ -945,26 +1448,7 @@ pub fn search_volume(
         );
     }
 
-    let mut matched_nids: Vec<u32> = if let Some(needle) = primary {
-        find_nids_simd(base, needle.as_bytes(), &name_groups, cancel)
-    } else if name_groups.is_empty() {
-        base.name_sorted_ids().to_vec()
-    } else {
-        let metas = base.name_meta();
-        (0..metas.len() as u32)
-            .into_par_iter()
-            .filter(|&nid| {
-                if cancel.load(Ordering::Relaxed) {
-                    return false;
-                }
-                let fname = base.folded_name_str(nid);
-                let oname = base.orig_name_str(nid);
-                name_groups.iter().all(|g| {
-                    g.iter().any(|a| eval_name_pred(&a.pred, fname, oname) ^ a.negated)
-                })
-            })
-            .collect()
-    };
+    let mut matched_nids: Vec<u32> = candidate_nids(base, q, &name_groups, cancel);
 
     if cancel.load(Ordering::Relaxed) {
         return 0;
@@ -1061,7 +1545,7 @@ pub fn search_volume(
                                         let pass_cheap = cheap_groups.is_empty()
                                             || cheap_groups.iter().all(|g| {
                                                 g.iter().any(|a| {
-                                                    eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                                                    eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated
                                                 })
                                             });
                                         if pass_cheap {
@@ -1072,6 +1556,8 @@ pub fn search_volume(
                                                     g.iter().any(|a| {
                                                         eval_entry_pred(
                                                             &a.pred,
+                                                            cx,
+                                                            Ext::Base(eidx),
                                                             fname,
                                                             oname,
                                                             Some(&cd.folded),
@@ -1090,7 +1576,7 @@ pub fn search_volume(
                                                     ltotal = ltotal.saturating_add(1);
                                                 }
                                                 let sc = if sort_field == SortField::Relevance {
-                                                    if (fl & FLAG_IS_DIR) != 0 { base_sc.saturating_add(15) } else { base_sc }
+                                                    if rel_by_mtime { mt } else if (fl & FLAG_IS_DIR) != 0 { base_sc.saturating_add(15) } else { base_sc }
                                                 } else {
                                                     0
                                                 };
@@ -1165,7 +1651,7 @@ pub fn search_volume(
                             let pass_cheap = cheap_groups.is_empty()
                                 || cheap_groups.iter().all(|g| {
                                     g.iter().any(|a| {
-                                        eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                                        eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated
                                     })
                                 });
                             if pass_cheap {
@@ -1176,6 +1662,8 @@ pub fn search_volume(
                                         g.iter().any(|a| {
                                             eval_entry_pred(
                                                 &a.pred,
+                                                cx,
+                                                Ext::Base(eidx),
                                                 fname,
                                                 oname,
                                                 Some(&cd.folded),
@@ -1192,7 +1680,7 @@ pub fn search_volume(
                                 if pass_path {
                                     total_hits = total_hits.saturating_add(1);
                                     let sc = if sort_field == SortField::Relevance {
-                                        if (fl & FLAG_IS_DIR) != 0 { base_sc.saturating_add(15) } else { base_sc }
+                                        if rel_by_mtime { mt } else if (fl & FLAG_IS_DIR) != 0 { base_sc.saturating_add(15) } else { base_sc }
                                     } else {
                                         0
                                     };
@@ -1238,7 +1726,7 @@ pub fn search_volume(
                 let pass_cheap = cheap_groups.is_empty()
                     || cheap_groups.iter().all(|g| {
                         g.iter().any(|a| {
-                            eval_entry_pred(&a.pred, &oe.folded, &oe.name, None, None, oe.size, oe.mtime, oe.flags) ^ a.negated
+                            eval_entry_pred(&a.pred, cx, Ext::Overlay(oe), &oe.folded, &oe.name, None, None, oe.size, oe.mtime, oe.flags) ^ a.negated
                         })
                     });
                 if !pass_cheap {
@@ -1252,6 +1740,8 @@ pub fn search_volume(
                         g.iter().any(|a| {
                             eval_entry_pred(
                                 &a.pred,
+                                cx,
+                                Ext::Overlay(oe),
                                 &oe.folded,
                                 &oe.name,
                                 Some(&df),
@@ -1268,7 +1758,7 @@ pub fn search_volume(
                 if pass_path {
                     total_hits = total_hits.saturating_add(1);
                     let sc = if sort_field == SortField::Relevance {
-                        score_name(&oe.folded, primary, (oe.flags & FLAG_IS_DIR) != 0)
+                        if rel_by_mtime { oe.mtime } else { score_name(&oe.folded, primary, (oe.flags & FLAG_IS_DIR) != 0) }
                     } else {
                         0
                     };
@@ -1340,7 +1830,7 @@ pub fn search_volume(
                         let pass_cheap = cheap_groups.is_empty()
                             || cheap_groups.iter().all(|g| {
                                 g.iter().any(|a| {
-                                    eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                                    eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated
                                 })
                             });
                         if pass_cheap {
@@ -1351,6 +1841,8 @@ pub fn search_volume(
                                     g.iter().any(|a| {
                                         eval_entry_pred(
                                             &a.pred,
+                                            cx,
+                                            Ext::Base(eidx),
                                             fname,
                                             oname,
                                             Some(&cd.folded),
@@ -1431,7 +1923,7 @@ pub fn search_volume(
                                     let pass_cheap = cheap_groups.is_empty()
                                         || cheap_groups.iter().all(|g| {
                                             g.iter().any(|a| {
-                                                eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                                                eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated
                                             })
                                         });
                                     if pass_cheap {
@@ -1441,6 +1933,8 @@ pub fn search_volume(
                                                     g.iter().any(|a| {
                                                         eval_entry_pred(
                                                             &a.pred,
+                                                            cx,
+                                                            Ext::Base(eidx),
                                                             fname,
                                                             oname,
                                                             Some(&cd.folded),
@@ -1529,6 +2023,7 @@ fn search_volume_fast_numeric(
     cancel: &AtomicBool,
     out_hits: &mut Vec<SearchHit>,
 ) -> u32 {
+    let cx = &Cx::new(base, overlay);
     let n = base.entry_count();
     let sizes = base.size();
     let mtimes = base.mtime();
@@ -1536,6 +2031,8 @@ fn search_volume_fast_numeric(
     let name_ids = base.name_id();
     let vol = base.header.volume_letter;
     let has_meta_updates = !overlay.base_meta_updates.is_empty();
+    // Mixed groups (`<foo|size:>1mb>`) also test name terms.
+    let need_names = entry_groups.iter().any(|g| g.iter().any(|a| a.pred.is_name_only()));
     let effective_field = if sort_field == SortField::Relevance {
         SortField::Mtime
     } else {
@@ -1573,9 +2070,14 @@ fn search_volume_fast_numeric(
                     };
 
                     if !entry_groups.is_empty() {
+                        let (fname, oname) = if need_names {
+                            (base.folded_name_str(name_ids[i]), base.orig_name_str(name_ids[i]))
+                        } else {
+                            ("", "")
+                        };
                         let pass = entry_groups.iter().all(|g| {
                             g.iter().any(|a| {
-                                eval_entry_pred(&a.pred, "", "", None, None, sz, mt, fl) ^ a.negated
+                                eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated
                             })
                         });
                         if !pass {
@@ -1630,7 +2132,7 @@ fn search_volume_fast_numeric(
         } else {
             entry_groups.iter().all(|g| {
                 g.iter().any(|a| {
-                    eval_entry_pred(&a.pred, &oe.folded, &oe.name, None, None, oe.size, oe.mtime, oe.flags) ^ a.negated
+                    eval_entry_pred(&a.pred, cx, Ext::Overlay(oe), &oe.folded, &oe.name, None, None, oe.size, oe.mtime, oe.flags) ^ a.negated
                 })
             })
         };
@@ -1698,6 +2200,7 @@ fn search_volume_name_order_borrowed(
     cancel: &AtomicBool,
     out_hits: &mut Vec<SearchHit>,
 ) -> u32 {
+    let cx = &Cx::new(base, overlay);
     let ids = base.name_sorted_ids();
     let metas = base.name_meta();
     let next_entry = base.name_next_entry();
@@ -1744,7 +2247,7 @@ fn search_volume_name_order_borrowed(
                 let pass_cheap = cheap_groups.is_empty()
                     || cheap_groups.iter().all(|g| {
                         g.iter().any(|a| {
-                            eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                            eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated
                         })
                     });
                 if pass_cheap {
@@ -1755,6 +2258,8 @@ fn search_volume_name_order_borrowed(
                             g.iter().any(|a| {
                                 eval_entry_pred(
                                     &a.pred,
+                                    cx,
+                                    Ext::Base(eidx),
                                     fname,
                                     oname,
                                     Some(&cd.folded),
@@ -1806,9 +2311,11 @@ fn search_volume_name_order_borrowed(
                                                     } else {
                                                         (sizes[i], mtimes[i], flags_col[i])
                                                     };
+                                                    let nid = base.name_id()[i];
+                                                    let (fname, oname) = (base.folded_name_str(nid), base.orig_name_str(nid));
                                                     let ok = cheap_groups.iter().all(|g| {
                                                         g.iter().any(|a| {
-                                                            eval_entry_pred(&a.pred, "", "", None, None, csz, cmt, cfl)
+                                                            eval_entry_pred(&a.pred, cx, Ext::Base(idx), fname, oname, None, None, csz, cmt, cfl)
                                                                 ^ a.negated
                                                         })
                                                     });
@@ -1874,6 +2381,7 @@ fn search_volume_path_linear(
     cancel: &AtomicBool,
     out_hits: &mut Vec<SearchHit>,
 ) -> u32 {
+    let cx = &Cx::new(base, overlay);
     let n = base.entry_count();
     let sizes = base.size();
     let mtimes = base.mtime();
@@ -1932,7 +2440,7 @@ fn search_volume_path_linear(
                     if !cheap_groups.is_empty() {
                         let pass = cheap_groups.iter().all(|g| {
                             g.iter().any(|a| {
-                                eval_entry_pred(&a.pred, fname, oname, None, None, sz, mt, fl) ^ a.negated
+                                eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated
                             })
                         });
                         if !pass {
@@ -1949,6 +2457,8 @@ fn search_volume_path_linear(
                             g.iter().any(|a| {
                                 eval_entry_pred(
                                     &a.pred,
+                                    cx,
+                                    Ext::Base(eidx),
                                     fname,
                                     oname,
                                     Some(&cd.folded),
@@ -2033,6 +2543,7 @@ fn collect_overlay_for_string_sort(
     total_hits: &mut u32,
     out_hits: &mut Vec<SearchHit>,
 ) {
+    let cx = &Cx::new(base, overlay);
     let vol = base.header.volume_letter;
     let mut ov_hits: Vec<SearchHit> = Vec::new();
     for oe in &overlay.added {
@@ -2056,6 +2567,8 @@ fn collect_overlay_for_string_sort(
                 g.iter().any(|a| {
                     eval_entry_pred(
                         &a.pred,
+                        cx,
+                        Ext::Overlay(oe),
                         &oe.folded,
                         &oe.name,
                         dir_folded.as_deref(),
@@ -2213,6 +2726,319 @@ fn gallop_nid(metas: &[crate::snapshot::NameMeta], mut cur: u32, hit_off: u32) -
     cur
 }
 
+/// Entry of one volume: a base snapshot row or an overlay row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryId {
+    Base(u32),
+    Overlay(u32),
+}
+
+/// Live (size, mtime, flags) of an entry.
+fn entry_meta(base: &SnapshotView, overlay: &DeltaOverlay, id: EntryId) -> (u64, u32, u8) {
+    match id {
+        EntryId::Base(i) => overlay.meta_override(i).unwrap_or_else(|| {
+            let i = i as usize;
+            (base.size()[i], base.mtime()[i], base.flags()[i])
+        }),
+        EntryId::Overlay(i) => {
+            let e = &overlay.added[i as usize];
+            (e.size, e.mtime, e.flags)
+        }
+    }
+}
+
+/// Folded and original name of an entry.
+pub fn entry_names<'a>(base: &'a SnapshotView, overlay: &'a DeltaOverlay, id: EntryId) -> (&'a str, &'a str) {
+    match id {
+        EntryId::Base(i) => {
+            let nid = base.name_id()[i as usize];
+            (base.folded_name_str(nid), base.orig_name_str(nid))
+        }
+        EntryId::Overlay(i) => {
+            let e = &overlay.added[i as usize];
+            (e.folded.as_str(), e.name.as_str())
+        }
+    }
+}
+
+/// Whether an overlay entry passes the name, cheap and path groups.
+fn overlay_entry_matches(
+    cx: &Cx,
+    oe: &OverlayEntry,
+    name_groups: &[&Vec<QueryAtom>],
+    cheap_groups: &[&Vec<QueryAtom>],
+    path_groups: &[&Vec<QueryAtom>],
+) -> bool {
+    if oe.deleted {
+        return false;
+    }
+    let all = |groups: &[&Vec<QueryAtom>], dir: Option<(&str, &str)>| {
+        groups.iter().all(|g| {
+            g.iter().any(|a| {
+                eval_entry_pred(
+                    &a.pred,
+                    cx,
+                    Ext::Overlay(oe),
+                    &oe.folded,
+                    &oe.name,
+                    dir.map(|d| d.0),
+                    dir.map(|d| d.1),
+                    oe.size,
+                    oe.mtime,
+                    oe.flags,
+                ) ^ a.negated
+            })
+        })
+    };
+    if !name_groups.iter().all(|g| g.iter().any(|a| eval_name_pred(&a.pred, &oe.folded, &oe.name) ^ a.negated)) {
+        return false;
+    }
+    if !all(cheap_groups, None) {
+        return false;
+    }
+    if path_groups.is_empty() {
+        return true;
+    }
+    let Some(d) = cx.overlay.reconstruct_overlay_dir_path(cx.base, oe.parent_frn) else {
+        return false;
+    };
+    all(path_groups, Some((&fold_name(&d), &d)))
+}
+
+/// Every live entry of the volume matching `q`, unordered (full-list paging and `dupe:`).
+pub fn collect_matches(base: &SnapshotView, overlay: &DeltaOverlay, q: &ParsedQuery, cancel: &AtomicBool) -> Vec<EntryId> {
+    const CHUNK: usize = 65_536;
+    let cx = &Cx::new(base, overlay);
+    let name_groups: Vec<&Vec<QueryAtom>> =
+        q.groups.iter().filter(|g| g.iter().all(|a| a.pred.is_name_only())).collect();
+    let entry_groups: Vec<&Vec<QueryAtom>> =
+        q.groups.iter().filter(|g| g.iter().any(|a| !a.pred.is_name_only())).collect();
+    let cheap_groups: Vec<&Vec<QueryAtom>> = entry_groups.iter().copied().filter(|g| !group_needs_path(g)).collect();
+    let path_groups: Vec<&Vec<QueryAtom>> = entry_groups.iter().copied().filter(|g| group_needs_path(g)).collect();
+
+    let base_ok = |eidx: u32, fname: &str, oname: &str, cache: &mut HashMap<u32, Option<CachedDir>>| -> bool {
+        if overlay.is_tombstoned(eidx) {
+            return false;
+        }
+        let (sz, mt, fl) = entry_meta(base, overlay, EntryId::Base(eidx));
+        let ok = cheap_groups.iter().all(|g| {
+            g.iter().any(|a| eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated)
+        });
+        if !ok || path_groups.is_empty() {
+            return ok;
+        }
+        let Some(cd) = dir_path_cached(base, overlay, eidx, cache) else {
+            return false;
+        };
+        path_groups.iter().all(|g| {
+            g.iter().any(|a| {
+                eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, Some(&cd.folded), Some(&cd.orig), sz, mt, fl)
+                    ^ a.negated
+            })
+        })
+    };
+
+    let mut out: Vec<EntryId> = if name_groups.is_empty() {
+        let n = base.entry_count();
+        let need_names = !entry_groups.is_empty();
+        (0..n.div_ceil(CHUNK))
+            .into_par_iter()
+            .flat_map_iter(|ci| {
+                let mut cache = HashMap::new();
+                let mut v = Vec::new();
+                for i in ci * CHUNK..((ci + 1) * CHUNK).min(n) {
+                    if (i & 4095) == 0 && cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let (fname, oname) = if need_names {
+                        let nid = base.name_id()[i];
+                        (base.folded_name_str(nid), base.orig_name_str(nid))
+                    } else {
+                        ("", "")
+                    };
+                    if base_ok(i as u32, fname, oname, &mut cache) {
+                        v.push(EntryId::Base(i as u32));
+                    }
+                }
+                v
+            })
+            .collect()
+    } else {
+        let nids = candidate_nids(base, q, &name_groups, cancel);
+        let metas = base.name_meta();
+        let next = base.name_next_entry();
+        nids.par_chunks(4096)
+            .flat_map_iter(|chunk| {
+                let mut cache = HashMap::new();
+                let mut v = Vec::new();
+                for &nid in chunk {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let (fname, oname) = (base.folded_name_str(nid), base.orig_name_str(nid));
+                    let mut e = metas[nid as usize].first_entry;
+                    while e != NO_LINK {
+                        if base_ok(e, fname, oname, &mut cache) {
+                            v.push(EntryId::Base(e));
+                        }
+                        e = next[e as usize];
+                    }
+                }
+                v
+            })
+            .collect()
+    };
+    for (i, oe) in overlay.added.iter().enumerate() {
+        if overlay_entry_matches(cx, oe, &name_groups, &cheap_groups, &path_groups) {
+            out.push(EntryId::Overlay(i as u32));
+        }
+    }
+    out
+}
+
+/// Result row for an entry. Rows of a cached list stay addressable after the entry is
+/// deleted (last known name; empty folder when its chain is gone) so pages keep their size.
+pub fn entry_hit(base: &SnapshotView, overlay: &DeltaOverlay, id: EntryId, q: &ParsedQuery) -> SearchHit {
+    let (size, mtime, flags) = entry_meta(base, overlay, id);
+    let (folded, orig) = entry_names(base, overlay, id);
+    let dir_path = match id {
+        EntryId::Base(i) => base.reconstruct_dir_path_with_overlay(overlay, i),
+        EntryId::Overlay(i) => overlay.reconstruct_overlay_dir_path(base, overlay.added[i as usize].parent_frn),
+    };
+    SearchHit {
+        flags,
+        volume: base.header.volume_letter,
+        size,
+        mtime,
+        score: relevance_score(q, folded, (flags & FLAG_IS_DIR) != 0, mtime),
+        name: orig.to_string(),
+        dir_path: dir_path.unwrap_or_default(),
+    }
+}
+
+/// One volume's state as seen by a full-list sort.
+pub struct VolRef<'a> {
+    pub base: &'a SnapshotView,
+    pub overlay: &'a DeltaOverlay,
+}
+
+/// Item of a full sorted result list: volume slot, overlay bit and entry index in one u64
+/// (8 bytes per hit keeps multi-million-hit lists small).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DeepItem(u64);
+
+impl DeepItem {
+    pub fn new(vol: u8, id: EntryId) -> Self {
+        let v = (vol as u64) << 40;
+        match id {
+            EntryId::Base(i) => Self(v | i as u64),
+            EntryId::Overlay(i) => Self(v | 1 << 32 | i as u64),
+        }
+    }
+
+    pub fn vol(self) -> usize {
+        (self.0 >> 40) as usize
+    }
+
+    pub fn id(self) -> EntryId {
+        let i = self.0 as u32;
+        if (self.0 >> 32) & 1 != 0 { EntryId::Overlay(i) } else { EntryId::Base(i) }
+    }
+}
+
+/// Relevance score an entry gets in the Top-K paths (mtime when no name term ranks it).
+pub fn relevance_score(q: &ParsedQuery, folded_name: &str, is_dir: bool, mtime: u32) -> u32 {
+    if relevance_is_mtime(q) {
+        mtime
+    } else {
+        score_name(folded_name, pick_primary_needle(q), is_dir)
+    }
+}
+
+/// Relevance falls back to newest-first when no name term ranks entries.
+fn relevance_is_mtime(q: &ParsedQuery) -> bool {
+    q.groups.iter().all(|g| g.iter().any(|a| !a.pred.is_name_only()))
+}
+
+/// Sorts a full result list in the order `sort_hits` gives, ties broken by volume and entry.
+pub fn sort_deep(items: &mut Vec<DeepItem>, vols: &[VolRef], q: &ParsedQuery, field: SortField, asc: bool) {
+    struct Key<'a> {
+        num: u64,
+        dir: u32,
+        name: &'a str,
+        item: DeepItem,
+    }
+    // Path order ranks every distinct folder once, then sorts entries by (folder, name).
+    let mut dir_rank: HashMap<(usize, u64), u32> = HashMap::new();
+    if field == SortField::Path {
+        let mut dirs: HashMap<(usize, u64), String> = HashMap::new();
+        for it in items.iter() {
+            let v = &vols[it.vol()];
+            let key = parent_key(v, it.id());
+            dirs.entry((it.vol(), key)).or_insert_with(|| {
+                let d = match it.id() {
+                    EntryId::Base(i) => v.base.reconstruct_dir_path_with_overlay(v.overlay, i),
+                    EntryId::Overlay(i) => {
+                        v.overlay.reconstruct_overlay_dir_path(v.base, v.overlay.added[i as usize].parent_frn)
+                    }
+                };
+                fold_name(&d.unwrap_or_default())
+            });
+        }
+        let mut sorted: Vec<((usize, u64), String)> = dirs.into_iter().collect();
+        sorted.par_sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        // Equal paths (a folder reachable as both a base and an overlay parent) share a rank.
+        let mut rank = 0u32;
+        for i in 0..sorted.len() {
+            if i > 0 && sorted[i].1 != sorted[i - 1].1 {
+                rank += 1;
+            }
+            dir_rank.insert(sorted[i].0, rank);
+        }
+    }
+    let by_mtime = field == SortField::Relevance && relevance_is_mtime(q);
+    let primary = pick_primary_needle(q);
+    let mut keys: Vec<Key> = items
+        .par_iter()
+        .map(|it| {
+            let v = &vols[it.vol()];
+            let (fname, oname) = entry_names(v.base, v.overlay, it.id());
+            let (size, mtime, flags) = entry_meta(v.base, v.overlay, it.id());
+            let num = match field {
+                SortField::Size => size,
+                SortField::Mtime => mtime as u64,
+                SortField::Relevance if by_mtime => (u32::MAX - mtime) as u64,
+                SortField::Relevance => {
+                    let sc = score_name(fname, primary, (flags & FLAG_IS_DIR) != 0);
+                    ((u32::MAX - sc) as u64) << 32 | oname.len() as u64
+                }
+                _ => 0,
+            };
+            let dir = if field == SortField::Path { dir_rank[&(it.vol(), parent_key(v, it.id()))] } else { 0 };
+            Key { num, dir, name: fname, item: *it }
+        })
+        .collect();
+    let use_name = matches!(field, SortField::Name | SortField::Path) || (field == SortField::Relevance && !by_mtime);
+    keys.par_sort_unstable_by(|a, b| {
+        let ord = a
+            .num
+            .cmp(&b.num)
+            .then(a.dir.cmp(&b.dir))
+            .then_with(|| if use_name { a.name.cmp(b.name) } else { std::cmp::Ordering::Equal })
+            .then(a.item.cmp(&b.item));
+        if field == SortField::Relevance || asc { ord } else { ord.reverse() }
+    });
+    *items = keys.into_iter().map(|k| k.item).collect();
+}
+
+/// Identity of an entry's parent folder within its volume.
+fn parent_key(v: &VolRef, id: EntryId) -> u64 {
+    match id {
+        EntryId::Base(i) => v.base.parent_idx()[i as usize] as u64,
+        EntryId::Overlay(i) => 1u64 << 63 | v.overlay.added[i as usize].parent_frn,
+    }
+}
+
 pub fn sort_hits(hits: &mut [SearchHit], field: SortField, asc: bool) {
     hits.sort_unstable_by(|a, b| {
         let ord = match field {
@@ -2259,6 +3085,7 @@ mod tests {
                 size: i * 3,
                 mtime: (i * 7 % 5_000) as u32,
                 flags: if i % 11 == 0 { FLAG_IS_DIR } else { 0 },
+                ext: Default::default(),
             });
         }
         write_snapshot(&sp, b'F', 1, 1, 100, entries.as_slice()).unwrap();
@@ -2268,11 +3095,11 @@ mod tests {
             ov.apply_record(&view, WalRecord::Delete { frn: 100 + i }, false);
         }
         for i in (3..60_000u64).step_by(29) {
-            ov.apply_record(&view, WalRecord::MetaUpdate { frn: 100 + i, size: 1, mtime: 9, flags: 0 }, false);
+            ov.apply_record(&view, WalRecord::MetaUpdate { frn: 100 + i, size: 1, mtime: 9, flags: 0, ext: Default::default() }, false);
         }
         ov.apply_record(
             &view,
-            WalRecord::Upsert { frn: 900_000, parent_frn: 100, size: 1, mtime: 1, flags: 0, name: "a".into() },
+            WalRecord::Upsert { frn: 900_000, parent_frn: 100, size: 1, mtime: 1, flags: 0, name: "a".into(), ext: Default::default() },
             false,
         );
         let cancel = AtomicBool::new(false);
@@ -2323,11 +3150,11 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let sp = dir.join("vol_F.1.snap");
         let entries = vec![
-            RawEntry { frn: 10, parent_frn: 0, name: "Work".into(), size: 0, mtime: 1000, flags: FLAG_IS_DIR },
-            RawEntry { frn: 20, parent_frn: 10, name: "report.pdf".into(), size: 25 * 1024 * 1024, mtime: 2000, flags: 0 },
-            RawEntry { frn: 30, parent_frn: 10, name: "notes.txt".into(), size: 1024, mtime: 1500, flags: 0 },
-            RawEntry { frn: 40, parent_frn: 10, name: "Archive".into(), size: 0, mtime: 1200, flags: FLAG_IS_DIR },
-            RawEntry { frn: 50, parent_frn: 40, name: "中文报告.pdf".into(), size: 4096, mtime: 2500, flags: 0 },
+            RawEntry { frn: 10, parent_frn: 0, name: "Work".into(), size: 0, mtime: 1000, flags: FLAG_IS_DIR, ext: Default::default() },
+            RawEntry { frn: 20, parent_frn: 10, name: "report.pdf".into(), size: 25 * 1024 * 1024, mtime: 2000, flags: 0, ext: Default::default() },
+            RawEntry { frn: 30, parent_frn: 10, name: "notes.txt".into(), size: 1024, mtime: 1500, flags: 0, ext: Default::default() },
+            RawEntry { frn: 40, parent_frn: 10, name: "Archive".into(), size: 0, mtime: 1200, flags: FLAG_IS_DIR, ext: Default::default() },
+            RawEntry { frn: 50, parent_frn: 40, name: "中文报告.pdf".into(), size: 4096, mtime: 2500, flags: 0, ext: Default::default() },
         ];
         write_snapshot(&sp, b'F', 1, 1, 100, entries.as_slice()).unwrap();
         let view = SnapshotView::open(sp, 1).unwrap();
@@ -2362,6 +3189,7 @@ mod tests {
                 mtime: 3000,
                 flags: FLAG_IS_DIR,
                 name: "ArchiveRenamed".into(),
+                ext: Default::default(),
             },
             false,
         );
@@ -2382,6 +3210,159 @@ mod tests {
         assert_eq!(n2, 1);
         assert_eq!(hits[0].name, "Work");
 
+        drop(view);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn syntax_fixture(tag: &str) -> (std::path::PathBuf, SnapshotView) {
+        use crate::snapshot::{FLAG_HIDDEN, FLAG_SYSTEM};
+        let dir = std::env::temp_dir().join(format!("sg_q_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sp = dir.join("vol_F.1.snap");
+        let x = |attrs: u32, ctime: u32| ExtMeta { ctime, atime: 0, attrs, sec_id: 0 };
+        let e = |frn: u64, parent_frn: u64, name: &str, size: u64, flags: u8, ext: ExtMeta| RawEntry {
+            frn,
+            parent_frn,
+            name: name.into(),
+            size,
+            mtime: 1_000 + frn as u32,
+            flags,
+            ext,
+        };
+        let entries = vec![
+            e(10, 0, "Work", 0, FLAG_IS_DIR, x(0x10, 0)),
+            e(20, 10, "report.pdf", 25 << 20, 0, x(0x20, 1_577_836_800)), // 2020-01-01
+            e(30, 10, "notes.txt", 1024, 0, x(0x20, 1_704_067_200)),      // 2024-01-01
+            e(40, 10, "Archive", 0, FLAG_IS_DIR, x(0x10, 0)),
+            e(50, 40, "中文报告.pdf", 4096, 0, x(0x20, 0)),
+            e(55, 40, "文件夹", 0, FLAG_IS_DIR, x(0x10, 0)),
+            e(60, 0, "Hidden", 0, FLAG_IS_DIR | FLAG_HIDDEN, x(0x12, 0)),
+            e(61, 60, "secret.txt", 10, 0, x(0x20, 0)),
+            e(62, 60, "notes.txt", 20, 0, x(0x20, 0)),
+            e(70, 10, "my log.txt", 30, 0, x(0x20, 0)),
+            e(71, 10, "catalog.txt", 40, 0, x(0x20, 0)),
+            e(80, 0, "sys.dat", 50, FLAG_SYSTEM, x(0x24, 0)),
+        ];
+        write_snapshot(&sp, b'F', 1, 1, 100, entries.as_slice()).unwrap();
+        (dir.clone(), SnapshotView::open(sp, 1).unwrap())
+    }
+
+    /// Sorted names of every hit, checking that the Top-K scan and `collect_matches` agree.
+    fn hit_names(view: &SnapshotView, ov: &DeltaOverlay, q: &ParsedQuery, field: SortField) -> Vec<String> {
+        let cancel = AtomicBool::new(false);
+        let mut hits = Vec::new();
+        let n = search_volume(view, ov, q, field, true, 1000, &cancel, &mut hits);
+        assert_eq!(n as usize, hits.len());
+        let mut a: Vec<String> = hits.into_iter().map(|h| h.name).collect();
+        a.sort();
+        let mut b: Vec<String> = collect_matches(view, ov, q, &cancel)
+            .into_iter()
+            .map(|id| entry_names(view, ov, id).1.to_string())
+            .collect();
+        b.sort();
+        assert_eq!(a, b, "collect_matches disagrees for {q:?}");
+        a
+    }
+
+    #[test]
+    fn extended_syntax_options_and_pinyin() {
+        let (dir, view) = syntax_fixture("syntax");
+        let ov = DeltaOverlay::new(view.entry_count(), 100);
+        let run = |query: &str, field: SortField| hit_names(&view, &ov, &parse_query(query), field);
+        let check = |query: &str, want: &[&str]| {
+            for field in [SortField::Relevance, SortField::Name, SortField::Path, SortField::Size, SortField::Mtime] {
+                assert_eq!(run(query, field), want, "{query} sorted by {field:?}");
+            }
+        };
+        check("<report|notes> ext:txt", &["notes.txt", "notes.txt"]);
+        check("<report | notes> ext:pdf", &["report.pdf"]);
+        check("!<ext:txt|ext:pdf> file:", &["sys.dat"]);
+        check("dc:<2022 file:", &["report.pdf"]);
+        check("dc:2024", &["notes.txt"]);
+        check("attrib:h", &["Hidden"]);
+        check("attrib:ds", &[]);
+        check("depth:1", &["Hidden", "Work", "sys.dat"]);
+        check("depth:3 file:", &["中文报告.pdf"]);
+        check("len:<=7 file:", &["sys.dat"]);
+        check("ww:log", &["my log.txt"]);
+        check("log", &["catalog.txt", "my log.txt"]);
+        check("folder: size:>20mb", &["Work"]);
+        // Name terms inside mixed groups are tested against the real name on every path.
+        check("<notes|size:>20mb>", &["Work", "notes.txt", "notes.txt", "report.pdf"]);
+        assert_eq!(run("doc:", SortField::Size).len(), 7);
+        assert!(parse_query("dupe: notes").dupe);
+
+        // Options: hidden/system attributes (with descendants) and excluded folders.
+        let base = parse_query("");
+        let with = |o: SearchOptions| hit_names(&view, &ov, &base.for_volume(b'F', &o, &[]), SortField::Name);
+        let all = with(SearchOptions::default());
+        assert_eq!(all.len(), 12);
+        let no_hidden = with(SearchOptions { hide_hidden: true, ..Default::default() });
+        assert!(!no_hidden.iter().any(|n| n == "Hidden" || n == "secret.txt"));
+        assert_eq!(no_hidden.len(), 9);
+        let no_system = with(SearchOptions { hide_system: true, ..Default::default() });
+        assert!(!no_system.iter().any(|n| n == "sys.dat"));
+        assert_eq!(no_system.len(), 11);
+        let excl = with(SearchOptions { exclude: vec![r"F:\Work\Archive\".into(), r"F:\Work\Arch".into()], ..Default::default() });
+        assert_eq!(excl.len(), 9, "{excl:?}");
+        assert!(excl.iter().any(|n| n == "Work"));
+        let other_drive = with(SearchOptions { exclude: vec![r"C:\Work".into()], ..Default::default() });
+        assert_eq!(other_drive.len(), 12);
+        assert_eq!(with(SearchOptions { exclude: vec![r"f:\".into()], ..Default::default() }).len(), 0);
+
+        // Pinyin: full, initials and mixed spellings of CJK names; plain parse stays literal.
+        let py = |query: &str| hit_names(&view, &ov, &parse_query_with(query, true), SortField::Relevance);
+        assert_eq!(py("wjj"), ["文件夹"]);
+        assert_eq!(py("wenjianjia"), ["文件夹"]);
+        assert_eq!(py("zwbg"), ["中文报告.pdf"]);
+        assert_eq!(py("baogao pdf"), ["中文报告.pdf"]);
+        assert_eq!(py("notes"), ["notes.txt", "notes.txt"]);
+        assert!(run("wjj", SortField::Relevance).is_empty());
+
+        drop(view);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deep_list_sorts_like_top_k() {
+        let (dir, view) = syntax_fixture("deep");
+        let mut ov = DeltaOverlay::new(view.entry_count(), 100);
+        ov.apply_record(
+            &view,
+            WalRecord::Upsert { frn: 90, parent_frn: 40, size: 0, mtime: 5, flags: 0, name: "zeta notes.md".into(), ext: Default::default() },
+            false,
+        );
+        ov.apply_record(&view, WalRecord::MetaUpdate { frn: 90, size: 77, mtime: 5, flags: 0, ext: Default::default() }, false);
+        let cancel = AtomicBool::new(false);
+        let refs = [VolRef { base: &view, overlay: &ov }];
+        for query in ["", "notes", "file:", "<txt|pdf> !log"] {
+            let q = parse_query(query);
+            for field in [SortField::Relevance, SortField::Name, SortField::Path, SortField::Size, SortField::Mtime] {
+                for asc in [true, false] {
+                    let mut items: Vec<DeepItem> =
+                        collect_matches(&view, &ov, &q, &cancel).into_iter().map(|id| DeepItem::new(0, id)).collect();
+                    sort_deep(&mut items, &refs, &q, field, asc);
+                    let deep: Vec<SearchHit> = items.iter().map(|it| entry_hit(&view, &ov, it.id(), &q)).collect();
+                    let mut top = Vec::new();
+                    search_volume(&view, &ov, &q, field, asc, 1000, &cancel, &mut top);
+                    sort_hits(&mut top, field, asc);
+                    assert_eq!(deep.len(), top.len(), "{query:?} {field:?}");
+                    // Same order up to rows the Top-K comparator considers equal.
+                    let mut resorted = deep.clone();
+                    sort_hits(&mut resorted, field, asc);
+                    let key = |h: &SearchHit| match field {
+                        SortField::Relevance => format!("{:010}|{:04}", u32::MAX - h.score, h.name.len()),
+                        SortField::Name => h.name.to_lowercase(),
+                        SortField::Path => format!("{}|{}", h.dir_path.to_lowercase(), h.name.to_lowercase()),
+                        SortField::Size => format!("{:020}", h.size),
+                        SortField::Mtime => format!("{:010}", h.mtime),
+                    };
+                    let a: Vec<String> = deep.iter().map(key).collect();
+                    let b: Vec<String> = top.iter().map(key).collect();
+                    assert_eq!(a, b, "{query:?} {field:?} asc={asc}");
+                }
+            }
+        }
         drop(view);
         let _ = fs::remove_dir_all(&dir);
     }
