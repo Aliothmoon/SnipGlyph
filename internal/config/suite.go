@@ -69,6 +69,7 @@ type PinSettings struct {
 	HideSourceOnWinPin   bool              `json:"hide_source_on_win_pin"`
 	AutoShrinkOversized  bool              `json:"auto_shrink_oversized"`
 	OCRSelectMode        string            `json:"ocr_select_mode,omitempty"` // "always" (default) or "off"
+	ZoomAnchor           string            `json:"zoom_anchor,omitempty"`     // "cursor" (default), "center", or "topleft"
 	MouseBindings        []PinMouseBinding `json:"mouse_bindings"`
 }
 

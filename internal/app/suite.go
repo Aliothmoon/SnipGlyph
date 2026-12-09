@@ -81,6 +81,7 @@ func (a *App) initSuite() {
 		UnpinnedShowsTaskbar:   a.cfg.Suite.Pin.UnpinnedShowsTaskbar,
 		AutoShrinkOversized:    a.cfg.Suite.Pin.AutoShrinkOversized,
 		AutoOCRSelect:          a.cfg.Suite.Pin.OCRSelectMode != "off",
+		ZoomAnchor:             a.cfg.Suite.Pin.ZoomAnchor,
 		DisableWheelToolResize: a.cfg.Suite.Capture.DisableWheelToolResize,
 		Shortcuts:              a.cfg.Suite.BuildKeyTable(),
 		Gestures:               a.cfg.Suite.BuildPinGestureTable(),
@@ -341,6 +342,7 @@ func (a *App) applySuiteConfig() {
 			a.cfg.Suite.Pin.RestoreOrder == "created",
 			a.cfg.Suite.Pin.UnpinnedShowsTaskbar,
 		)
+		a.pinMgr.SetZoomAnchor(a.cfg.Suite.Pin.ZoomAnchor)
 	}
 	if a.viewerMgr != nil {
 		a.viewerMgr.UpdateConfig(viewerSettingsFromConfig(a.cfg.Suite.Viewer), a.cfg.Suite.BuildKeyTable())

@@ -44,6 +44,7 @@ type ManagerOptions struct {
 	UnpinnedShowsTaskbar   bool
 	AutoShrinkOversized    bool
 	AutoOCRSelect          bool
+	ZoomAnchor             string // "cursor" (default), "center", "topleft"
 	DisableWheelToolResize bool
 	Shortcuts              *bind.KeyTable
 	Gestures               *bind.GestureTable
@@ -116,6 +117,74 @@ func (m *Manager) UpdateRuntimeConfig(shortcuts *bind.KeyTable, gestures *bind.G
 	m.opts.RestoreByCreated = restoreByCreated
 	m.opts.UnpinnedShowsTaskbar = unpinnedTaskbar
 	m.mu.Unlock()
+}
+
+// SetZoomAnchor updates the wheel zoom anchor mode ("cursor", "center", or "topleft") live.
+func (m *Manager) SetZoomAnchor(mode string) {
+	m.mu.Lock()
+	m.opts.ZoomAnchor = mode
+	m.mu.Unlock()
+}
+
+// SelectedCount returns the number of currently multi-selected open pins.
+func (m *Manager) SelectedCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.selectedIDs)
+}
+
+// AlignSelected aligns or distributes all currently multi-selected open pins.
+func (m *Manager) AlignSelected(mode AlignMode) {
+	m.mu.Lock()
+	var targets []*PinWindow
+	for id := range m.selectedIDs {
+		if p, ok := m.pins[id]; ok && p.win != nil && !p.win.Closed() && !p.rec.Locked {
+			targets = append(targets, p)
+		}
+	}
+	m.mu.Unlock()
+	if len(targets) < 2 {
+		return
+	}
+	rects := make([]image.Rectangle, len(targets))
+	for i, p := range targets {
+		rects[i] = p.win.BoundsPx()
+	}
+	origins := AlignPinRects(rects, mode)
+	for i, p := range targets {
+		b := rects[i]
+		p.inProgResize = true
+		p.win.SetBoundsPx(origins[i].X, origins[i].Y, b.Dx(), b.Dy())
+		p.inProgResize = false
+		p.rec.X, p.rec.Y = origins[i].X, origins[i].Y
+		p.repositionCompanionBars()
+		p.persistPin("align")
+	}
+}
+
+// ScaleSelected applies a uniform zoom step (or 100% reset) to all multi-selected pins.
+func (m *Manager) ScaleSelected(delta float64, reset bool) {
+	m.mu.Lock()
+	var targets []*PinWindow
+	for id := range m.selectedIDs {
+		if p, ok := m.pins[id]; ok && p.win != nil && !p.win.Closed() && !p.rec.Locked {
+			targets = append(targets, p)
+		}
+	}
+	m.mu.Unlock()
+	for _, p := range targets {
+		if reset {
+			p.setZoom(1.0)
+			p.showHUD(i18n.Tr("缩放: 100%"))
+		} else {
+			b := p.win.BoundsPx()
+			sc := float32(p.win.DPI()) / 96.0
+			if sc <= 0 {
+				sc = 1
+			}
+			p.adjustZoomAround(delta, float32(b.Dx())*0.5/sc, float32(b.Dy())*0.5/sc)
+		}
+	}
 }
 
 func (m *Manager) ActiveGroupID() int64 {

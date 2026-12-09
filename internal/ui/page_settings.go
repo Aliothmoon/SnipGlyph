@@ -133,6 +133,8 @@ type settingsPage struct {
 	lsEntrySeg    *widget.SegmentedControl
 	pinOrderModes []string
 	pinOrderSeg   *widget.SegmentedControl
+	pinZoomModes  []string
+	pinZoomSeg    *widget.SegmentedControl
 	ignoreProcEd  *text.Editor
 	hwTestBt      widget.Button
 	hwTestMsg     string
@@ -426,6 +428,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.lsEntrySeg = newSeg(nil)
 	p.pinOrderModes = []string{"closed", "created"}
 	p.pinOrderSeg = newSeg(nil)
+	p.pinZoomModes = []string{"cursor", "center", "topleft"}
+	p.pinZoomSeg = newSeg(nil)
 	p.ignoreProcEd = newEd(text.Config{Placeholder: "keepass.exe, 1password.exe"})
 	p.prtscTog = widget.NewToggle(false)
 	p.prtscTog.OnChange = func(on bool) {
@@ -798,6 +802,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.saveFmtDD.Selected = max(0, slices.Index(p.saveFmtModes, strings.ToLower(cfg.Suite.Save.DefaultFormat)))
 	pickSeg(p.lsEntrySeg, p.lsEntryModes, cfg.Suite.LongShot.EntryBehavior)
 	pickSeg(p.pinOrderSeg, p.pinOrderModes, cfg.Suite.Pin.RestoreOrder)
+	pickSeg(p.pinZoomSeg, p.pinZoomModes, cfg.Suite.Pin.ZoomAnchor)
 	p.ignoreProcEd.SetText(strings.Join(cfg.Suite.ProcessIgnoreList, ", "))
 	p.aiProvDD.Selected = max(0, slices.Index(p.aiProvModes, cfg.Suite.AI.Provider))
 	p.aiBaseURL.SetText(cfg.Suite.AI.BaseURL)
@@ -866,6 +871,7 @@ func (p *settingsPage) reloadLabels() {
 	p.fbDropDD.Items = []string{i18n.Tr("贴到屏幕"), i18n.Tr("标注编辑"), i18n.Tr("图片工作台"), i18n.Tr("图片压缩")}
 	p.lsEntrySeg.Items = []string{i18n.Tr("纵向滚动"), i18n.Tr("横向滚动"), i18n.Tr("手动拼接")}
 	p.pinOrderSeg.Items = []string{i18n.Tr("按最近关闭"), i18n.Tr("按创建时间")}
+	p.pinZoomSeg.Items = []string{i18n.Tr("鼠标指针"), i18n.Tr("窗口中心"), i18n.Tr("左上角")}
 	p.hwTestBt.Text = i18n.Tr("立即检测")
 	p.aiProvDD.Items = []string{i18n.Tr("OpenAI 兼容接口"), i18n.Tr("百度翻译"), i18n.Tr("有道智云")}
 	p.mcpCopyBt.Text = i18n.Tr("复制 MCP 配置")
@@ -970,6 +976,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 		cfg.Suite.Pin.OCRSelectMode = "off"
 	}
 	cfg.Suite.Pin.RestoreOrder = pickMode(p.pinOrderModes, p.pinOrderSeg.Selected)
+	cfg.Suite.Pin.ZoomAnchor = pickMode(p.pinZoomModes, p.pinZoomSeg.Selected)
 	cfg.Suite.LongShot.AutoTrim = p.lsTrimTog.Checked
 	cfg.Suite.LongShot.EntryBehavior = pickMode(p.lsEntryModes, p.lsEntrySeg.Selected)
 	cfg.Suite.Save.DefaultFormat = pickMode(p.saveFmtModes, p.saveFmtDD.Selected)
@@ -1443,6 +1450,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(settingRow{icon: icons.ZoomOut, title: i18n.Tr("超大贴图自动缩放适配屏幕"), desc: i18n.Tr("图片超出当前屏幕 85% 时自动按比例缩小展示"), tog: p.autoShrinkTog})
 		add(settingRow{icon: icons.OCR, title: i18n.Tr("贴图原图直接划选文字"), desc: i18n.Tr("后台静默识别贴图文字，直接拖选复制或划词快标；按住 Alt 拖动平移贴图"), tog: p.pinOCRSelTog})
 		add(settingRow{icon: icons.History, title: i18n.Tr("贴图恢复顺序"), desc: orderDesc, seg: p.pinOrderSeg})
+		add(settingRow{icon: icons.ZoomOut, title: i18n.Tr("贴图滚轮缩放锚点"), desc: i18n.Tr("滚动滚轮缩放贴图时保持固定的参考基准点"), seg: p.pinZoomSeg})
 		add(settingRow{icon: icons.Menu, title: i18n.Tr("添加到文件资源管理器右键菜单"), desc: i18n.Tr("右键图片或文件即可安全贴到屏幕"), tog: p.expMenuTog})
 
 		header(i18n.Tr("桌面与手势"))

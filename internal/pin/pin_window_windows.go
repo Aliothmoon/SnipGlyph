@@ -167,6 +167,17 @@ type PinWindow struct {
 	xformRedo    []xformUndoEntry
 	hudText      string
 	hudUntil     time.Time
+
+	// Focused window state & right-click long-drag 2-stage crop
+	focused          bool
+	rightDragPending bool
+	rightDragStartX  float32
+	rightDragStartY  float32
+	cropDragActive   bool
+	cropConfirm      bool
+	cropBoxDIP       gfx.Rect
+	cropOkRect       gfx.Rect
+	cropCancelRect   gfx.Rect
 }
 
 func pinScalePx(dip, dpi int) int {
@@ -1177,6 +1188,15 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 		}
 		return
 
+	case host.EventFocus, host.EventActivate:
+		p.focused = true
+		p.win.Invalidate()
+		return
+	case host.EventBlur, host.EventDeactivate:
+		p.focused = false
+		p.win.Invalidate()
+		return
+
 	case host.EventMouseDown:
 		if ev.Button == host.ButtonMiddle {
 			if p.gestureMatch("destroy", "middle", ev.Mods, false, true, false) {
@@ -1208,6 +1228,11 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			return
 		}
 		if ev.Button == host.ButtonRight {
+			if p.cropConfirm {
+				p.cropConfirm = false
+				p.win.Invalidate()
+				return
+			}
 			if p.gestureMatch("copy", "right", ev.Mods, true, false, false) {
 				p.copyPinContent(false, false, i18n.Tr("已复制"))
 				return
@@ -1220,9 +1245,28 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				go p.mgr.opts.OnOCR(p.ExportImage(true))
 				return
 			}
+			// Short right-click (<6 DIP) opens context menu on MouseUp; dragging >=6 DIP starts 2-stage crop.
+			if !ev.Mods.Ctrl && !ev.Mods.Alt && !ev.Mods.Shift && p.rec.Kind == KindImage && !p.annotating && !p.rec.Locked && p.baseImg != nil {
+				p.rightDragPending = true
+				p.rightDragStartX, p.rightDragStartY = ev.X, ev.Y
+				p.cropDragActive = false
+				p.win.SetCapture()
+			}
 			return
 		}
 		if ev.Button == host.ButtonLeft {
+			if p.cropConfirm {
+				if p.cropOkRect.Contains(ev.X, ev.Y) {
+					p.applyTwoStageCrop()
+					return
+				}
+				if p.cropCancelRect.Contains(ev.X, ev.Y) || !p.cropBoxDIP.Contains(ev.X, ev.Y) {
+					p.cropConfirm = false
+					p.win.Invalidate()
+					return
+				}
+				return
+			}
 			if p.gestureMatch("multi_select", "left", ev.Mods, true, false, false) {
 				// Short Ctrl+Click toggles multi-select; dragging >= 6 DIP launches native OLE drag-out.
 				p.ctrlDragPending = true
@@ -1303,6 +1347,25 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 		wasHov := p.hovered
 		p.hovered = true
 		if p.annotating && p.handlePinAnnotMouseMove(ev.X, ev.Y, ev.Mods.Shift) {
+			return
+		}
+		if p.rightDragPending {
+			dx, dy := ev.X-p.rightDragStartX, ev.Y-p.rightDragStartY
+			if !p.cropDragActive && math.Hypot(float64(dx), float64(dy)) >= 6 {
+				p.cropDragActive = true
+			}
+			if p.cropDragActive {
+				b := p.win.BoundsPx()
+				sc := float32(p.win.DPI()) / 96.0
+				if sc <= 0 { sc = 1 }
+				wDIP, hDIP := float32(b.Dx())/sc, float32(b.Dy())/sc
+				x0 := max(float32(0), min(wDIP, min(p.rightDragStartX, ev.X)))
+				y0 := max(float32(0), min(hDIP, min(p.rightDragStartY, ev.Y)))
+				x1 := max(float32(0), min(wDIP, max(p.rightDragStartX, ev.X)))
+				y1 := max(float32(0), min(hDIP, max(p.rightDragStartY, ev.Y)))
+				p.cropBoxDIP = gfx.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+				p.win.Invalidate()
+			}
 			return
 		}
 		if p.ctrlDragPending {
@@ -1429,6 +1492,18 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			}
 		}
 		if ev.Button == host.ButtonRight {
+			if p.rightDragPending {
+				p.rightDragPending = false
+				p.win.ReleaseCapture()
+				if p.cropDragActive {
+					p.cropDragActive = false
+					if p.cropBoxDIP.W >= 12 && p.cropBoxDIP.H >= 12 {
+						p.cropConfirm = true
+					}
+					p.win.Invalidate()
+					return
+				}
+			}
 			if !p.gestureMatch("context_menu", "right", ev.Mods, false, false, false) {
 				return
 			}
@@ -2167,6 +2242,17 @@ func (p *PinWindow) gestureMatch(id, trigger string, mods host.Modifiers, fCtrl,
 
 func (p *PinWindow) handleKeyDown(ev host.Event) {
 	vk := ev.VK
+	if p.cropConfirm {
+		switch vk {
+		case 0x0D: // Enter confirms crop
+			p.applyTwoStageCrop()
+			return
+		case 0x1B: // Esc cancels crop
+			p.cropConfirm = false
+			p.win.Invalidate()
+			return
+		}
+	}
 	if p.annotating && p.handlePinAnnotKeyDown(ev) {
 		return
 	}
@@ -2517,8 +2603,22 @@ func (p *PinWindow) adjustZoomAround(delta float64, xDIP, yDIP float32) {
 	}
 	oldB := p.win.BoundsPx()
 	sc := float32(p.win.DPI()) / 96.0
-	relX := float64(xDIP*sc) / float64(max(1, oldB.Dx()))
-	relY := float64(yDIP*sc) / float64(max(1, oldB.Dy()))
+	anchor := ""
+	if p.mgr != nil {
+		p.mgr.mu.Lock()
+		anchor = p.mgr.opts.ZoomAnchor
+		p.mgr.mu.Unlock()
+	}
+	var relX, relY float64
+	switch anchor {
+	case "center":
+		relX, relY = 0.5, 0.5
+	case "topleft":
+		relX, relY = 0.0, 0.0
+	default: // "cursor"
+		relX = float64(xDIP*sc) / float64(max(1, oldB.Dx()))
+		relY = float64(yDIP*sc) / float64(max(1, oldB.Dy()))
+	}
 
 	z := max(0.15, min(8.0, p.rec.Zoom+delta))
 	p.rec.Zoom = z
@@ -2542,6 +2642,62 @@ func (p *PinWindow) adjustZoomAround(delta float64, xDIP, yDIP float32) {
 	p.showHUD(i18n.Trf("缩放: %d%%", int(math.Round(z*100))))
 	p.syncAnnotRecord()
 	p.persistPin("zoom")
+}
+
+func (p *PinWindow) applyTwoStageCrop() {
+	p.cropConfirm = false
+	if p.baseImg == nil || p.cropBoxDIP.W < 8 || p.cropBoxDIP.H < 8 {
+		p.win.Invalidate()
+		return
+	}
+	bx0, by0 := p.mapPinToBaseCoords(p.cropBoxDIP.X, p.cropBoxDIP.Y)
+	bx1, by1 := p.mapPinToBaseCoords(p.cropBoxDIP.X+p.cropBoxDIP.W, p.cropBoxDIP.Y+p.cropBoxDIP.H)
+	b := p.baseImg.Bounds()
+	x0 := max(b.Min.X, min(b.Max.X-1, int(math.Round(float64(bx0)))))
+	y0 := max(b.Min.Y, min(b.Max.Y-1, int(math.Round(float64(by0)))))
+	x1 := max(x0+4, min(b.Max.X, int(math.Round(float64(bx1)))))
+	y1 := max(y0+4, min(b.Max.Y, int(math.Round(float64(by1)))))
+	cw, ch := x1-x0, y1-y0
+	if cw < 4 || ch < 4 {
+		p.win.Invalidate()
+		return
+	}
+	cropped := image.NewNRGBA(image.Rect(0, 0, cw, ch))
+	for y := 0; y < ch; y++ {
+		srcOff := (y0+y-b.Min.Y)*p.baseImg.Stride + (x0-b.Min.X)*4
+		dstOff := y * cropped.Stride
+		copy(cropped.Pix[dstOff:dstOff+cw*4], p.baseImg.Pix[srcOff:srcOff+cw*4])
+	}
+	p.baseImg = cropped
+	if p.doc != nil {
+		p.doc.SaveUndo()
+		p.doc.TranslateAll(float32(-x0), float32(-y0))
+	}
+	p.roiMode = false
+	p.roiRect = image.Rectangle{}
+	p.rec.Width, p.rec.Height = cw, ch
+	p.ocrReady = false
+	p.ocrWords = nil
+	p.clearOCRSelection()
+	p.bmpDirty = true
+	if p.win != nil && !p.win.Closed() {
+		sc := float32(p.win.DPI()) / 96.0
+		wb := p.win.BoundsPx()
+		nx := wb.Min.X + int(math.Round(float64(p.cropBoxDIP.X*sc)))
+		ny := wb.Min.Y + int(math.Round(float64(p.cropBoxDIP.Y*sc)))
+		nw, nh := p.targetWindowPx()
+		p.inProgResize = true
+		p.win.SetBoundsPx(nx, ny, nw, nh)
+		p.inProgResize = false
+		p.rec.X, p.rec.Y = nx, ny
+	}
+	if p.ocrSelectOn {
+		p.triggerBackgroundOCR()
+	}
+	p.showHUD(i18n.Trf("已裁剪 %dx%d", cw, ch))
+	p.syncAnnotRecord()
+	p.persistPin("crop")
+	p.win.Invalidate()
 }
 
 func (p *PinWindow) setZoom(z float64) {
@@ -2851,6 +3007,26 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 		addCheck(p.roiMode, i18n.Tr("缩略图视口模式"), "R", icons.Crop, func() { p.SetThumbnailMode(!p.roiMode) })
 	}
 	add(i18n.Tr("隐藏此贴图"), "B", icons.EyeOff, func() { p.SetHidden(true) })
+	if p.mgr != nil && p.mgr.SelectedCount() >= 2 && p.mgr.selectedIDs[p.rec.ID] {
+		n := p.mgr.SelectedCount()
+		alignSub := []widget.MenuItem{
+			{Text: i18n.Tr("左对齐"), OnClick: func() { p.mgr.AlignSelected(AlignLeft) }},
+			{Text: i18n.Tr("水平居中对齐"), OnClick: func() { p.mgr.AlignSelected(AlignCenterX) }},
+			{Text: i18n.Tr("右对齐"), OnClick: func() { p.mgr.AlignSelected(AlignRight) }},
+			{Separator: true},
+			{Text: i18n.Tr("顶对齐"), OnClick: func() { p.mgr.AlignSelected(AlignTop) }},
+			{Text: i18n.Tr("垂直居中对齐"), OnClick: func() { p.mgr.AlignSelected(AlignCenterY) }},
+			{Text: i18n.Tr("底对齐"), OnClick: func() { p.mgr.AlignSelected(AlignBottom) }},
+			{Separator: true},
+			{Text: i18n.Tr("水平均匀分布"), Disabled: n < 3, OnClick: func() { p.mgr.AlignSelected(DistributeH) }},
+			{Text: i18n.Tr("垂直均匀分布"), Disabled: n < 3, OnClick: func() { p.mgr.AlignSelected(DistributeV) }},
+			{Separator: true},
+			{Text: i18n.Tr("等比放大 (+10%)"), OnClick: func() { p.mgr.ScaleSelected(0.10, false) }},
+			{Text: i18n.Tr("等比缩小 (-10%)"), OnClick: func() { p.mgr.ScaleSelected(-0.10, false) }},
+			{Text: i18n.Tr("统一重置 100%"), OnClick: func() { p.mgr.ScaleSelected(0, true) }},
+		}
+		items = append(items, widget.MenuItem{Text: i18n.Trf("对齐与分布 (%d 张)", n), Icon: icons.PanelLeft, Submenu: alignSub})
+	}
 	add(i18n.Tr("切换贴图分组..."), "Ctrl+`", icons.PanelLeft, func() { p.mgr.ShowGroupSwitcherHUD() })
 	sep()
 	add(i18n.Tr("关闭贴图 (可恢复)"), "Esc", icons.Close, func() { p.CloseToHistory() })
@@ -3077,27 +3253,60 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		rx0, ry0 := min(p.roiStartX, p.roiCurX), min(p.roiStartY, p.roiCurY)
 		rw, rh := float32(math.Abs(float64(p.roiCurX-p.roiStartX))), float32(math.Abs(float64(p.roiCurY-p.roiStartY)))
 		mr := gfx.Rect{X: rx0, Y: ry0, W: rw, H: rh}
-		c.FillRect(mr, gfx.Hex(0x0485F7, 0.18))
-		c.StrokeRect(mr, gfx.Hex(0x0485F7, 0.95), 1.5)
+		c.FillRect(mr, pal.Accent.WithAlpha(0.18))
+		c.StrokeRect(mr, pal.Accent.WithAlpha(0.95), 1.5)
+	}
+	if p.cropDragActive || p.cropConfirm {
+		cr := p.cropBoxDIP
+		dim := gfx.RGBA(0, 0, 0, 0.48)
+		if cr.Y > 0 {
+			c.FillRect(gfx.Rect{X: 0, Y: 0, W: w, H: cr.Y}, dim)
+		}
+		if bot := cr.Y + cr.H; bot < h {
+			c.FillRect(gfx.Rect{X: 0, Y: bot, W: w, H: h - bot}, dim)
+		}
+		if cr.X > 0 {
+			c.FillRect(gfx.Rect{X: 0, Y: cr.Y, W: cr.X, H: cr.H}, dim)
+		}
+		if rt := cr.X + cr.W; rt < w {
+			c.FillRect(gfx.Rect{X: rt, Y: cr.Y, W: w - rt, H: cr.H}, dim)
+		}
+		c.StrokeRect(cr, pal.Accent, 1.5)
+		if p.cropConfirm {
+			pillW, pillH := float32(126), float32(26)
+			px := max(float32(4), min(w-pillW-4, cr.X+cr.W-pillW))
+			py := cr.Y + cr.H + 6
+			if py+pillH > h-4 {
+				py = max(float32(4), cr.Y+cr.H-pillH-6)
+			}
+			okR := gfx.Rect{X: px, Y: py, W: 70, H: pillH}
+			canR := gfx.Rect{X: px + 74, Y: py, W: 52, H: pillH}
+			p.cropOkRect, p.cropCancelRect = okR, canR
+			c.FillRoundedRect(okR, 6, pal.Accent)
+			c.DrawText(i18n.Tr("确认裁剪"), okR, gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.OnAccent)
+			c.FillRoundedRect(canR, 6, pal.Flyout)
+			c.StrokeRoundedRect(canR, 6, pal.StrokeStrong, 1)
+			c.DrawText(i18n.Tr("取消"), canR, gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink)
+		}
 	}
 
-	// State & Default Highlight Border:
-	// - ClickThrough: Green 2 DIP
-	// - Locked: Amber/Orange 2 DIP
-	// - Default Highlight / Annotating / Multi-selected: Brand Accent Blue (#0485F7) 2 DIP + inner contrast rim
-	// - Highlight Cancelled: subtle 1 DIP neutral hairline (brightens slightly on hover)
+	// 3-State Semantic Border Discipline:
+	// - ClickThrough: Semantic Emerald 2 DIP
+	// - Locked: Independent Semantic Amber-Coral 2 DIP
+	// - Focused / Active Highlight / Annotating / Multi-selected: Theme Accent 2 DIP + subtle inner contrast rim
+	// - Normal resting: Calm neutral hairline (brightens neutrally on hover without accent flood)
 	switch {
 	case p.clickThrough:
 		c.StrokeRect(c.Bounds(), gfx.RGBA(23, 201, 100, 0.90), 2)
 	case p.rec.Locked:
 		c.StrokeRect(c.Bounds(), gfx.RGBA(249, 115, 22, 0.92), 2)
-	case p.highlighted || p.annotating || p.mgr.selectedIDs[p.rec.ID]:
-		c.StrokeRect(c.Bounds().Inset(1.5, 1.5), gfx.RGBA(255, 255, 255, 0.40), 1)
-		c.StrokeRect(c.Bounds(), gfx.Hex(0x0485F7, 0.98), 2)
+	case p.focused || p.highlighted || p.annotating || p.mgr.selectedIDs[p.rec.ID]:
+		c.StrokeRect(c.Bounds().Inset(1.5, 1.5), gfx.RGBA(255, 255, 255, 0.36), 1)
+		c.StrokeRect(c.Bounds(), pal.Accent.WithAlpha(0.96), 2)
 	case p.hovered:
-		c.StrokeRect(c.Bounds(), pal.Accent.MulAlpha(0.55), 1.2)
+		c.StrokeRect(c.Bounds(), pal.StrokeStrong.WithAlpha(0.82), 1.2)
 	default:
-		c.StrokeRect(c.Bounds(), gfx.RGBA(128, 128, 128, 0.28), 1)
+		c.StrokeRect(c.Bounds(), pal.StrokeStrong.WithAlpha(0.45), 1)
 	}
 
 	// Optional title pill (clamped to small pin widths!)
