@@ -601,7 +601,7 @@ func (ws *Workspace) OpenInBBox(img *image.NRGBA, name string) {
 	ws.OpenPage(PageBBox)
 }
 
-// OpenInCompress opens the Workspace on the Batch Compression page preloaded with optional paths.
+// OpenInCompress opens the Workspace on the Image Compression page preloaded with optional paths.
 func (ws *Workspace) OpenInCompress(paths []string) {
 	if ws.disposed {
 		return

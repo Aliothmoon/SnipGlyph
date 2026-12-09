@@ -176,7 +176,7 @@ func (v *Window) drawGridView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme, now t
 
 		lbls := []string{
 			fmt.Sprintf(i18n.Tr("对比 (%d)"), min(4, selCount)),
-			i18n.Tr("批量压缩"),
+			i18n.Tr("图片压缩"),
 			i18n.Tr("移动至…"),
 			i18n.Tr("删除"),
 			i18n.Tr("取消选择"),

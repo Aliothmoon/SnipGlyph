@@ -347,7 +347,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 
 	// Footer buttons
 	btnClassic := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("经典另存为...")}
-	btnBatch := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("批量压缩…")}
+	btnBatch := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("图片压缩…")}
 	btnCancel := widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("取消")}
 	btnSave := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Save, Text: i18n.Tr("保存")}
 
