@@ -1200,6 +1200,7 @@ impl DeltaOverlay {
 
     /// Append pending WAL records atomically with per-record xxh3 integrity check.
     /// Does not drop records from `pending_wal` until `write_all` + `sync_data` succeed.
+    #[cfg(test)]
     pub fn flush_wal(&mut self, wal_path: &Path) -> io::Result<()> {
         if self.pending_wal.is_empty() {
             return Ok(());
