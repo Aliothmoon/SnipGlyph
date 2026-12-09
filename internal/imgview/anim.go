@@ -220,6 +220,19 @@ func (p *AnimPlayer) Upload(surf *gfx.Surface) *com.ID2D1Bitmap1 {
 	return p.gpuBmp
 }
 
+// ReleaseGPU eagerly releases the persistent GPU bitmap while preserving CPU
+// animation playback state so the next Upload restores it seamlessly.
+func (p *AnimPlayer) ReleaseGPU() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	com.Release(&p.gpuBmp)
+	p.gpuEpoch = 0
+	p.gpuDirty = true
+	p.mu.Unlock()
+}
+
 func (p *AnimPlayer) Playing() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

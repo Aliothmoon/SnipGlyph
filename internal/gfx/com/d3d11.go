@@ -87,3 +87,21 @@ func (d *ID3D11Device) QueryDXGIDevice() (*IDXGIDevice, error) {
 	}
 	return out, nil
 }
+
+// ClearState unbinds all pipeline state and clears pending references on the immediate context.
+func (c *ID3D11DeviceContext) ClearState() {
+	if c == nil {
+		return
+	}
+	// IUnknown(3) + ID3D11DeviceChild(4) + 103 = slot 110
+	Call(unsafe.Pointer(c), 110)
+}
+
+// Flush submits queued commands and forces deferred destruction of released GPU resources.
+func (c *ID3D11DeviceContext) Flush() {
+	if c == nil {
+		return
+	}
+	// IUnknown(3) + ID3D11DeviceChild(4) + 104 = slot 111
+	Call(unsafe.Pointer(c), 111)
+}

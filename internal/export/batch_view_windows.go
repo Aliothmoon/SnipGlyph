@@ -279,6 +279,15 @@ func (v *BatchView) syncSnapshot() (BatchStats, []BatchItem) {
 	return v.cachedStats, v.cachedItems
 }
 
+// ReleaseGPUBitmaps releases only device-dependent GPU bitmaps held by the
+// inline comparison drawer while preserving the active batch queue and state.
+func (v *BatchView) ReleaseGPUBitmaps() {
+	if v == nil || v.splitView == nil {
+		return
+	}
+	v.splitView.ReleaseGPU()
+}
+
 // Release frees GPU resources and cleans up session rollback backups.
 func (v *BatchView) Release() {
 	v.drawerMu.Lock()

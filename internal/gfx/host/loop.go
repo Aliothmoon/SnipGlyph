@@ -141,12 +141,19 @@ type appRuntime struct {
 	nextSubID int
 
 	msgHooks map[uint32]func(hwnd, wp, lp uintptr) uintptr
+
+	idleDelay time.Duration
+	idleTimer *time.Timer
+	idleGen   uint64
 }
+
+const defaultIdleGPUDelay = 3 * time.Minute
 
 var rt = &appRuntime{
 	windows:   make(map[uintptr]*Window),
 	themeSubs: make(map[int]func()),
 	msgHooks:  make(map[uint32]func(hwnd, wp, lp uintptr) uintptr),
+	idleDelay: defaultIdleGPUDelay,
 }
 
 var (
@@ -238,7 +245,7 @@ func Init() error {
 	if err := registerClasses(); err != nil {
 		return err
 	}
-	dev, err := gfx.NewDevice(false)
+	dev, err := gfx.NewDeviceLazy(false)
 	if err != nil {
 		return fmt.Errorf("init gpu device: %w", err)
 	}
@@ -296,6 +303,11 @@ func Shutdown() {
 	dev := rt.dev
 	hwnd := rt.msgHwnd
 	cancel := rt.cancel
+	if rt.idleTimer != nil {
+		rt.idleTimer.Stop()
+		rt.idleTimer = nil
+	}
+	rt.idleGen++
 	rt.clock = nil
 	rt.dev = nil
 	rt.msgHwnd = 0
@@ -554,14 +566,116 @@ func handleFrameTick() {
 	}
 }
 
+// OnGPUSuspend registers a UI-thread cleanup hook invoked right before the GPU
+// device is suspended for tray idle or reset on DXGI device loss.
+func OnGPUSuspend(fn func()) func() {
+	if rt.dev == nil {
+		return func() {}
+	}
+	return rt.dev.OnGPUSuspend(fn)
+}
+
+// SetIdleGPUDelay configures how long all windows must remain hidden before the
+// GPU device is suspended. Passing <= 0 disables automatic idle suspension.
+func SetIdleGPUDelay(d time.Duration) {
+	rt.mu.Lock()
+	rt.idleDelay = d
+	if d <= 0 && rt.idleTimer != nil {
+		rt.idleTimer.Stop()
+		rt.idleTimer = nil
+		rt.idleGen++
+	}
+	rt.mu.Unlock()
+}
+
+func hasAnyVisibleWindow() bool {
+	for _, w := range rt.windows {
+		if w != nil && !w.closed && (w.visible || w.fade.active) {
+			return true
+		}
+	}
+	return false
+}
+
+func cancelIdleGPUSuspend() {
+	rt.mu.Lock()
+	rt.idleGen++
+	if rt.idleTimer != nil {
+		rt.idleTimer.Stop()
+		rt.idleTimer = nil
+	}
+	rt.mu.Unlock()
+}
+
+func scheduleIdleGPUSuspend() {
+	if rt.dev == nil || !rt.dev.GPUActive() || hasAnyVisibleWindow() {
+		return
+	}
+	rt.mu.Lock()
+	delay := rt.idleDelay
+	inited := rt.inited
+	if delay <= 0 || !inited {
+		rt.mu.Unlock()
+		return
+	}
+	if rt.idleTimer != nil {
+		rt.idleTimer.Stop()
+		rt.idleTimer = nil
+	}
+	rt.idleGen++
+	gen := rt.idleGen
+	rt.idleTimer = time.AfterFunc(delay, func() {
+		Post(func() {
+			rt.mu.Lock()
+			match := rt.inited && rt.idleGen == gen
+			if match {
+				rt.idleTimer = nil
+			}
+			rt.mu.Unlock()
+			if match {
+				SuspendGPUIfIdle()
+			}
+		})
+	})
+	rt.mu.Unlock()
+}
+
+// SuspendGPUIfIdle detaches every hidden window's GPU surface and suspends the
+// shared D3D11/DXGI/DComp/D2D device if no window is currently visible or fading.
+// Must be called on the UI thread.
+func SuspendGPUIfIdle() bool {
+	if rt.dev == nil || !rt.dev.GPUActive() || hasAnyVisibleWindow() {
+		return false
+	}
+	cancelIdleGPUSuspend()
+	for _, w := range rt.windows {
+		if w != nil && !w.closed && w.surf != nil {
+			w.surf.Detach()
+			w.dirty = true
+		}
+	}
+	rt.dev.SuspendGPU()
+	slog.Info("idle GPU device suspended")
+	return true
+}
+
 func recoverDeviceLost() {
 	slog.Warn("dxgi/d2d device lost, recreating GPU resources")
+	for _, w := range rt.windows {
+		if w != nil && !w.closed && w.surf != nil {
+			w.surf.Detach()
+		}
+	}
 	if err := rt.dev.Reset(); err != nil {
 		slog.Error("gpu device reset failed", "err", err)
 		return
 	}
 	for _, w := range rt.windows {
 		if w.closed || w.surf == nil {
+			continue
+		}
+		if !w.visible && !w.fade.active {
+			w.dirty = true
 			continue
 		}
 		if err := w.surf.Recreate(w.widthPx, w.heightPx, w.dpi); err != nil {

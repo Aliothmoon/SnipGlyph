@@ -249,6 +249,11 @@ func newFormulaPage(ws *Workspace) *formulaPage {
 	return p
 }
 
+func (p *formulaPage) releaseGPUBitmaps() {
+	com.Release(&p.previewBmp)
+	p.previewEpoch = 0
+}
+
 func (p *formulaPage) close() {
 	p.latexEd.Close()
 	com.Release(&p.previewBmp)

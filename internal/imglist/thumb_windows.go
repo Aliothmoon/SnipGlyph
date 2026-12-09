@@ -353,6 +353,23 @@ func (tc *ThumbCache) evictLocked() {
 	}
 }
 
+// ReleaseGPUBitmaps eagerly releases all D2D1 thumbnail bitmaps (and queued stale
+// bitmaps) while keeping CPU-decoded BGRA thumbnails warm for instant re-upload.
+func (tc *ThumbCache) ReleaseGPUBitmaps() {
+	if tc == nil {
+		return
+	}
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	tc.drainStaleBmpsLocked()
+	for _, it := range tc.items {
+		if it != nil {
+			com.Release(&it.bmp)
+			it.epoch = 0
+		}
+	}
+}
+
 // Close releases all cached GPU thumbnail bitmaps (call on UI thread on window destroy).
 func (tc *ThumbCache) Close() {
 	if tc == nil {

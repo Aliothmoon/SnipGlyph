@@ -3,6 +3,7 @@
 package gfx
 
 import (
+	"fmt"
 	"math"
 	"unsafe"
 
@@ -492,6 +493,9 @@ func (s *Surface) prepPremulUpload(w, h, stride int, nrgba []byte) []byte {
 // BGRA GPU bitmap on this surface's Direct2D device context using AVX2 SIMD
 // and a reusable per-surface upload buffer (zero heap allocations after warmup).
 func (s *Surface) NewBitmapFromNRGBA(w, h int, nrgba []byte) (*com.ID2D1Bitmap1, error) {
+	if s == nil || s.dc == nil {
+		return nil, fmt.Errorf("surface not attached")
+	}
 	if w <= 0 || h <= 0 || len(nrgba) < w*h*4 {
 		return nil, nil
 	}
@@ -507,6 +511,9 @@ func (s *Surface) NewBitmapFromPremulBGRA(w, h int, bgra []byte) (*com.ID2D1Bitm
 
 // NewBitmapFromPremulBGRAWithStride uploads premultiplied BGRA8888 pixels with arbitrary row stride.
 func (s *Surface) NewBitmapFromPremulBGRAWithStride(w, h, stride int, bgra []byte) (*com.ID2D1Bitmap1, error) {
+	if s == nil || s.dc == nil {
+		return nil, fmt.Errorf("surface not attached")
+	}
 	if w <= 0 || h <= 0 {
 		return nil, nil
 	}
@@ -535,6 +542,9 @@ func (s *Surface) NewBitmapFromPremulBGRAWithStride(w, h, stride int, bgra []byt
 
 // UpdateBitmapFromPremulBGRA updates *bmp in-place via CopyFromMemory when dimensions match.
 func (s *Surface) UpdateBitmapFromPremulBGRA(bmp **com.ID2D1Bitmap1, w, h, stride int, bgra []byte) error {
+	if s == nil || s.dc == nil {
+		return fmt.Errorf("surface not attached")
+	}
 	if bmp == nil || w <= 0 || h <= 0 {
 		return nil
 	}
@@ -589,6 +599,9 @@ func (s *Surface) UpdateBitmapSubrectFromPremulBGRA(bmp *com.ID2D1Bitmap1, x, y,
 // UpdateBitmapFromNRGBA updates *bmp in-place via ID2D1Bitmap1::CopyFromMemory
 // when dimensions match, recreating the D3D11 texture only on first upload or resize.
 func (s *Surface) UpdateBitmapFromNRGBA(bmp **com.ID2D1Bitmap1, w, h, stride int, nrgba []byte) error {
+	if s == nil || s.dc == nil {
+		return fmt.Errorf("surface not attached")
+	}
 	if bmp == nil || w <= 0 || h <= 0 {
 		return nil
 	}

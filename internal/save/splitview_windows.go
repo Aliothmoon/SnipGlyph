@@ -66,6 +66,17 @@ func NewSplitCompareView() *SplitCompareView {
 	}
 }
 
+// ReleaseGPU eagerly frees all device-dependent D2D1 bitmaps and brushes while
+// retaining the CPU-decoded before/after images so reopening restores seamlessly.
+func (v *SplitCompareView) ReleaseGPU() {
+	if v == nil {
+		return
+	}
+	v.beforeSurf.ReleaseGPU()
+	v.afterSurf.ReleaseGPU()
+	v.checker.Close()
+}
+
 // Close releases all D2D1 bitmaps owned by before/after surfaces.
 func (v *SplitCompareView) Close() {
 	v.beforeSurf.Close()

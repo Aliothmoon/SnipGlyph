@@ -117,8 +117,9 @@ type clipPage struct {
 	// Full selected item detail for right preview pane
 	detailID        int64
 	detailItem      *cliphist.Item
-	detailBmp       *com.ID2D1Bitmap1
-	detailEpoch     uint64
+	detailBmp           *com.ID2D1Bitmap1
+	detailEpoch         uint64
+	detailNeedsRedecode bool
 	detailW         int
 	detailH         int
 	detailOrigW     int
@@ -274,6 +275,17 @@ func (p *clipPage) reloadLabels() {
 	p.cancelEdBt.Text = tr.SettingsCancel
 	p.promptCancelBt.Tooltip = tr.SettingsCancel
 	_ = p.loadTabs(p.tabID())
+}
+
+func (p *clipPage) releaseGPUBitmaps() {
+	p.stopDetailAnim()
+	p.dropThumbs()
+	hadStaticDetail := p.detailBmp != nil && len(p.detailFrames) == 0
+	com.Release(&p.detailBmp)
+	p.detailEpoch = 0
+	if hadStaticDetail {
+		p.detailNeedsRedecode = true
+	}
 }
 
 func (p *clipPage) close() {
@@ -567,6 +579,7 @@ func (p *clipPage) loadSelectedDetail() {
 	p.copyBt.Text = i18n.Current().PopupCopy
 	p.copyBt.Icon = icons.Copy
 	com.Release(&p.detailBmp)
+	p.detailNeedsRedecode = false
 	p.detailW, p.detailH = 0, 0
 	p.detailOrigW, p.detailOrigH = 0, 0
 	p.detailImgR = gfx.Rect{}
@@ -674,13 +687,26 @@ func (p *clipPage) applyDecodedDetailFrames(id int64, frames []*image.NRGBA, del
 		if p.closed || p.ws == nil || p.ws.disposed || p.detailID != id || p.ws.win == nil || p.ws.win.Surface() == nil {
 			return
 		}
+		if !p.ws.win.Surface().Attached() {
+			if len(frames) == 1 {
+				p.detailNeedsRedecode = true
+			}
+			return
+		}
 		p.stopDetailAnim()
 		com.Release(&p.detailBmp)
 		first := frames[0]
 		dw, dh := first.Bounds().Dx(), first.Bounds().Dy()
-		bmp, _ := p.ws.win.Surface().NewBitmapFromNRGBA(dw, dh, first.Pix)
+		bmp, err := p.ws.win.Surface().NewBitmapFromNRGBA(dw, dh, first.Pix)
+		if err != nil || bmp == nil {
+			if len(frames) == 1 {
+				p.detailNeedsRedecode = true
+			}
+			return
+		}
 		p.detailBmp = bmp
 		p.detailEpoch = host.Device().Epoch()
+		p.detailNeedsRedecode = false
 		p.detailW, p.detailH = dw, dh
 		p.detailOrigW, p.detailOrigH = origW, origH
 		if len(frames) > 1 {
@@ -2299,6 +2325,10 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 					p.stopDetailAnim()
 				}
 
+				if p.detailNeedsRedecode && p.detailBmp == nil && len(p.detailFrames) == 0 && p.detailItem != nil && p.detailID == sel.ID {
+					p.detailNeedsRedecode = false
+					p.decodeDetailImageAsync(sel.ID, *p.detailItem)
+				}
 				area := gfx.Rect{X: p.prevCard.X + 14, Y: p.prevCard.Y + 40, W: p.prevCard.W - 28, H: max(40, p.prevCard.H-100)}
 				if p.detailBmp != nil && p.detailEpoch == host.Device().Epoch() {
 					sc := min(area.W/float32(max(p.detailW, 1)), area.H/float32(max(p.detailH, 1)), 1)
@@ -2591,12 +2621,16 @@ func (p *clipPage) ensureThumb(it cliphist.Summary) *com.ID2D1Bitmap1 {
 			p.thumbMu.Lock()
 			delete(p.thumbLoading, id)
 			p.thumbMu.Unlock()
-			if p.ws.disposed || p.ws.win == nil || p.ws.win.Surface() == nil {
+			if p.ws.disposed || p.ws.win == nil || p.ws.win.Surface() == nil || !p.ws.win.Surface().Attached() {
 				return
 			}
 			var bmp *com.ID2D1Bitmap1
 			if nrgba != nil {
-				bmp, _ = p.ws.win.Surface().NewBitmapFromNRGBA(wPx, hPx, nrgba.Pix)
+				var err error
+				bmp, err = p.ws.win.Surface().NewBitmapFromNRGBA(wPx, hPx, nrgba.Pix)
+				if err != nil {
+					return
+				}
 			}
 			p.storeThumb(id, bmp, wPx, hPx)
 			p.ws.invalidate()

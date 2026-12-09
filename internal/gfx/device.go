@@ -5,6 +5,7 @@ package gfx
 import (
 	"fmt"
 	"math"
+	"sync"
 	"sync/atomic"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -89,44 +90,50 @@ type Device struct {
 	oldLayouts  map[layoutCacheKey]cachedTextLayout
 	roundedGeos map[roundedGeoKey]*com.ID2D1RoundedRectangleGeometry
 	preferWARP  bool
+
+	suspendMu   sync.Mutex
+	suspendSubs map[int]func()
+	nextSubID   int
 }
 
-// NewDevice initializes the shared GPU/DirectWrite pipeline.
+// NewDevice initializes both the CPU-side DirectWrite/D2D factory layer and
+// the shared Direct3D/DXGI/DirectComposition/Direct2D GPU pipeline eagerly.
 func NewDevice(preferWARP bool) (*Device, error) {
-	d := &Device{
-		formats:    make(map[TextStyle]*com.IDWriteTextFormat),
-		ellipsis:   make(map[TextStyle]*com.IDWriteInlineObject),
-		curLayouts:  make(map[layoutCacheKey]cachedTextLayout, 256),
-		oldLayouts:  make(map[layoutCacheKey]cachedTextLayout),
-		roundedGeos: make(map[roundedGeoKey]*com.ID2D1RoundedRectangleGeometry, 64),
-		preferWARP: preferWARP,
+	d, err := NewDeviceLazy(preferWARP)
+	if err != nil {
+		return nil, err
 	}
-	if err := d.init(); err != nil {
+	if err := d.EnsureGPU(); err != nil {
 		d.Close()
 		return nil, err
 	}
 	return d, nil
 }
 
-func (d *Device) init() error {
+// NewDeviceLazy initializes only the lightweight CPU-side DirectWrite/D2D1Factory
+// layer (~1 MB, zero GPU driver threads) and defers D3D11/DXGI/DComp/D2DDevice
+// creation until the first window renders via EnsureGPU.
+func NewDeviceLazy(preferWARP bool) (*Device, error) {
+	d := &Device{
+		formats:     make(map[TextStyle]*com.IDWriteTextFormat),
+		ellipsis:    make(map[TextStyle]*com.IDWriteInlineObject),
+		curLayouts:  make(map[layoutCacheKey]cachedTextLayout, 256),
+		oldLayouts:  make(map[layoutCacheKey]cachedTextLayout),
+		roundedGeos: make(map[roundedGeoKey]*com.ID2D1RoundedRectangleGeometry, 64),
+		suspendSubs: make(map[int]func()),
+		preferWARP:  preferWARP,
+	}
+	if err := d.initCPU(); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *Device) initCPU() error {
 	var err error
-	if d.D3D, d.D3DCtx, d.IsWARP, err = com.CreateD3D11Device(d.preferWARP); err != nil {
-		return fmt.Errorf("d3d11: %w", err)
-	}
-	if d.DXGI, err = d.D3D.QueryDXGIDevice(); err != nil {
-		return fmt.Errorf("dxgi device: %w", err)
-	}
-	if d.Factory2, err = com.CreateDXGIFactory2(); err != nil {
-		return fmt.Errorf("dxgi factory: %w", err)
-	}
-	if d.DComp, err = com.DCompositionCreateDevice(d.DXGI); err != nil {
-		return fmt.Errorf("dcomp: %w", err)
-	}
 	if d.D2DFactory, err = com.D2D1CreateFactory1(com.D2D1_FACTORY_TYPE_SINGLE_THREADED); err != nil {
 		return fmt.Errorf("d2d factory: %w", err)
-	}
-	if d.D2DDev, err = d.D2DFactory.CreateDevice(d.DXGI); err != nil {
-		return fmt.Errorf("d2d device: %w", err)
 	}
 	if d.DWrite, err = com.DWriteCreateFactory(com.DWRITE_FACTORY_TYPE_SHARED); err != nil {
 		return fmt.Errorf("dwrite: %w", err)
@@ -168,25 +175,126 @@ func (d *Device) init() error {
 	dashProps := props
 	dashProps.DashStyle = com.D2D1_DASH_STYLE_CUSTOM
 	d.DashedStroke, _ = d.D2DFactory.CreateStrokeStyle(&dashProps, []float32{4, 3})
+	return nil
+}
+
+// GPUActive reports whether the Direct3D/DXGI/DirectComposition/Direct2D GPU
+// device layer is currently live.
+func (d *Device) GPUActive() bool {
+	return d != nil && d.D3D != nil && d.D2DDev != nil && d.DComp != nil && d.Factory2 != nil && d.DXGI != nil
+}
+
+// EnsureGPU initializes the Direct3D 11, DXGI, DirectComposition, and Direct2D
+// GPU device layer if currently suspended or lazily deferred.
+func (d *Device) EnsureGPU() error {
+	if d == nil {
+		return fmt.Errorf("device is nil")
+	}
+	if d.GPUActive() {
+		return nil
+	}
+	if d.D2DFactory == nil {
+		if err := d.initCPU(); err != nil {
+			return err
+		}
+	}
+	var err error
+	if d.D3D, d.D3DCtx, d.IsWARP, err = com.CreateD3D11Device(d.preferWARP); err != nil {
+		d.releaseGPU()
+		return fmt.Errorf("d3d11: %w", err)
+	}
+	if d.DXGI, err = d.D3D.QueryDXGIDevice(); err != nil {
+		d.releaseGPU()
+		return fmt.Errorf("dxgi device: %w", err)
+	}
+	if d.Factory2, err = com.CreateDXGIFactory2(); err != nil {
+		d.releaseGPU()
+		return fmt.Errorf("dxgi factory: %w", err)
+	}
+	if d.DComp, err = com.DCompositionCreateDevice(d.DXGI); err != nil {
+		d.releaseGPU()
+		return fmt.Errorf("dcomp: %w", err)
+	}
+	if d.D2DDev, err = d.D2DFactory.CreateDevice(d.DXGI); err != nil {
+		d.releaseGPU()
+		return fmt.Errorf("d2d device: %w", err)
+	}
 	d.epoch.Add(1)
 	return nil
 }
 
+// OnGPUSuspend registers a callback invoked on the UI thread immediately BEFORE
+// the GPU device is suspended, reset, or closed so external caches can eagerly
+// release every ID2D1Bitmap1 / ID2D1Brush / ID2D1Effect holding a COM reference
+// to the underlying ID3D11Device. Returns an idempotent unsubscribe function.
+func (d *Device) OnGPUSuspend(fn func()) func() {
+	if d == nil || fn == nil {
+		return func() {}
+	}
+	d.suspendMu.Lock()
+	if d.suspendSubs == nil {
+		d.suspendSubs = make(map[int]func())
+	}
+	d.nextSubID++
+	id := d.nextSubID
+	d.suspendSubs[id] = fn
+	d.suspendMu.Unlock()
+	return func() {
+		d.suspendMu.Lock()
+		delete(d.suspendSubs, id)
+		d.suspendMu.Unlock()
+	}
+}
+
+func (d *Device) fireSuspendHooks() {
+	if d == nil {
+		return
+	}
+	d.suspendMu.Lock()
+	if len(d.suspendSubs) == 0 {
+		d.suspendMu.Unlock()
+		return
+	}
+	cbs := make([]func(), 0, len(d.suspendSubs))
+	for _, fn := range d.suspendSubs {
+		cbs = append(cbs, fn)
+	}
+	d.suspendMu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+}
+
+// SuspendGPU releases all external GPU caches and tears down the D2D/DComp/DXGI/D3D11
+// device layer while keeping CPU-side DirectWrite and D2DFactory caches intact.
+// Next render automatically restores the GPU layer via EnsureGPU.
+func (d *Device) SuspendGPU() {
+	if d == nil || (!d.GPUActive() && d.D3D == nil && d.D2DDev == nil && d.DComp == nil && d.Factory2 == nil && d.DXGI == nil && d.D3DCtx == nil) {
+		return
+	}
+	d.fireSuspendHooks()
+	d.releaseGPU()
+	d.epoch.Add(1)
+}
+
 // Epoch returns a monotonically increasing generation counter incremented after
-// every GPU device reset so callers can drop stale device-dependent bitmaps.
+// every GPU device creation, suspension, or reset so callers can drop stale
+// device-dependent bitmaps.
 func (d *Device) Epoch() uint64 { return d.epoch.Load() }
 
-// Trim asks DXGI to release idle GPU memory allocations (safe no-op if device is nil).
+// Trim asks DXGI to release idle GPU memory allocations (safe no-op if suspended).
 func (d *Device) Trim() {
 	if d != nil && d.DXGI != nil {
 		d.DXGI.Trim()
 	}
 }
 
-// Reset tears down and recreates all GPU objects after a DXGI device-lost event.
+// Reset tears down and recreates all GPU objects after a DXGI device-lost event
+// while preserving device-independent DirectWrite/D2DFactory caches.
 func (d *Device) Reset() error {
-	d.releaseAll()
-	return d.init()
+	d.fireSuspendHooks()
+	d.releaseGPU()
+	return d.EnsureGPU()
 }
 
 // TextFormat returns a cached IDWriteTextFormat matching style.
@@ -358,7 +466,25 @@ func (d *Device) storeCachedLayout(key layoutCacheKey, ent cachedTextLayout) {
 	d.curLayouts[key] = ent
 }
 
+func (d *Device) releaseGPU() {
+	// Release D2D/DComp/DXGI objects first, then flush the D3D11 immediate
+	// context so deferred driver destructions finish before ID3D11Device drops to 0.
+	com.Release(&d.D2DDev)
+	com.Release(&d.DComp)
+	com.Release(&d.Factory2)
+	com.Release(&d.DXGI)
+	if d.D3DCtx != nil {
+		d.D3DCtx.ClearState()
+		d.D3DCtx.Flush()
+	}
+	com.Release(&d.D3DCtx)
+	com.Release(&d.D3D)
+	d.IsWARP = false
+}
+
 func (d *Device) releaseAll() {
+	d.fireSuspendHooks()
+	d.releaseGPU()
 	for k, v := range d.roundedGeos {
 		com.Release(&v)
 		delete(d.roundedGeos, k)
@@ -384,13 +510,10 @@ func (d *Device) releaseAll() {
 	com.Release(&d.Tabular)
 	com.Release(&d.TextParams)
 	com.Release(&d.DWrite)
-	com.Release(&d.D2DDev)
 	com.Release(&d.D2DFactory)
-	com.Release(&d.DComp)
-	com.Release(&d.Factory2)
-	com.Release(&d.DXGI)
-	com.Release(&d.D3DCtx)
-	com.Release(&d.D3D)
+	d.suspendMu.Lock()
+	clear(d.suspendSubs)
+	d.suspendMu.Unlock()
 }
 
 func (d *Device) Close() { d.releaseAll() }

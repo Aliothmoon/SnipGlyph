@@ -134,6 +134,7 @@ type Workspace struct {
 	opts     WorkspaceOptions
 	win      *host.Window
 	unsub    func()
+	unsubGPU func()
 	disposed bool
 
 	// Unified shell chrome
@@ -311,6 +312,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		ws.opts.OnOpenBBox = ws.OpenInBBox
 	}
 
+	ws.unsubGPU = host.OnGPUSuspend(ws.releaseGPUResources)
 	ws.unsub = theme.Subscribe(func(t *theme.Theme) {
 		Post(func() {
 			if !ws.disposed && ws.win != nil {
@@ -759,11 +761,39 @@ func (ws *Workspace) ReloadLabels() {
 	ws.invalidate()
 }
 
+func (ws *Workspace) releaseGPUResources() {
+	if ws == nil || ws.disposed {
+		return
+	}
+	if ws.clipP != nil {
+		ws.clipP.releaseGPUBitmaps()
+	}
+	if ws.trayP != nil {
+		ws.trayP.releaseGPUBitmaps()
+	}
+	if ws.formulaP != nil {
+		ws.formulaP.releaseGPUBitmaps()
+	}
+	if ws.bboxP != nil {
+		ws.bboxP.releaseGPUBitmaps()
+	}
+	if ws.stitchP != nil {
+		ws.stitchP.releaseGPUBitmaps()
+	}
+	if ws.compressP != nil {
+		ws.compressP.releaseGPUBitmaps()
+	}
+}
+
 func (ws *Workspace) Dispose() {
 	if ws.disposed {
 		return
 	}
 	ws.disposed = true
+	if ws.unsubGPU != nil {
+		ws.unsubGPU()
+		ws.unsubGPU = nil
+	}
 	if ws.unsub != nil {
 		ws.unsub()
 	}

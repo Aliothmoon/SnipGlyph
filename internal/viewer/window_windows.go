@@ -63,6 +63,7 @@ type infoDrawerCache struct {
 type Window struct {
 	mgr      *Manager
 	win      *host.Window
+	unsubGPU func()
 	settings Settings
 	keys     *bind.KeyTable
 	cb       Callbacks
@@ -352,6 +353,7 @@ func newViewerWindow(mgr *Manager, settings Settings, keys *bind.KeyTable, cb Ca
 		return nil, err
 	}
 	v.win = win
+	v.unsubGPU = host.OnGPUSuspend(v.releaseGPUBitmaps)
 	v.tb.OnMinimize = func() { win.Minimize() }
 	v.tb.OnMaximize = func() { win.ToggleMaximize() }
 	v.tb.OnClose = func() { win.Close() }
@@ -3611,11 +3613,32 @@ func (v *Window) onDestroy() {
 	}
 }
 
+func (v *Window) releaseGPUBitmaps() {
+	if v == nil || v.closed {
+		return
+	}
+	com.Release(&v.histBmp)
+	v.histBmpEpoch = 0
+	if v.thumbs != nil {
+		v.thumbs.ReleaseGPUBitmaps()
+	}
+	for i := range v.compareSlots {
+		v.compareSlots[i].surf.ReleaseGPU()
+	}
+	v.compareDiffSurf.ReleaseGPU()
+	v.imgSurf.ReleaseGPU()
+	v.checker.Close()
+}
+
 func (v *Window) cleanup() {
 	if v.closed {
 		return
 	}
 	v.closed = true
+	if v.unsubGPU != nil {
+		v.unsubGPU()
+		v.unsubGPU = nil
+	}
 	if v.loadCancel != nil {
 		v.loadCancel()
 		v.loadCancel = nil

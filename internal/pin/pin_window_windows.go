@@ -65,7 +65,9 @@ type PinWindow struct {
 	compBuf  *image.NRGBA
 	doc      *annotate.Document
 	bmp      *com.ID2D1Bitmap1
+	bmpEpoch uint64
 	bmpDirty bool
+	unsubGPU func()
 	cachedW  int
 	cachedH  int
 
@@ -278,8 +280,13 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		OnEvent:  p.handleEvent,
 		OnRender: p.render,
 		OnDestroy: func() {
+			if p.unsubGPU != nil {
+				p.unsubGPU()
+				p.unsubGPU = nil
+			}
 			p.stopDynamicTimer()
 			com.Release(&p.bmp)
+			p.bmpEpoch = 0
 			if p.htmlSess != nil {
 				_ = p.htmlSess.Close()
 				p.htmlSess = nil
@@ -295,6 +302,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 	if err != nil {
 		return nil, err
 	}
+	p.unsubGPU = host.OnGPUSuspend(p.releaseGPUBitmaps)
 
 	p.inProgResize = true
 	w, h = p.targetWindowPx()
@@ -2765,11 +2773,31 @@ func (p *PinWindow) showContextMenu(xDIP, yDIP float32) {
 
 // ---------- GPU Rendering ----------
 
+func (p *PinWindow) releaseGPUBitmaps() {
+	if p == nil {
+		return
+	}
+	com.Release(&p.bmp)
+	p.bmpEpoch = 0
+	p.bmpDirty = true
+	p.htmlDirty = true
+}
+
 func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 	th := theme.Current()
 	pal := th.Palette
 	w, h := c.Width(), c.Height()
 	keepAnim := false
+	curEp := uint64(0)
+	if c.Device() != nil {
+		curEp = c.Device().Epoch()
+	}
+	if p.bmp != nil && p.bmpEpoch != curEp {
+		com.Release(&p.bmp)
+		p.bmpEpoch = 0
+		p.bmpDirty = true
+		p.htmlDirty = true
+	}
 
 	switch p.rec.Kind {
 	case KindWindow:
@@ -2868,9 +2896,12 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 				if ras, err := p.htmlSess.RenderBGRA(uint32(max(1, p.win.WidthPx())), uint32(bodyHPx), 0); err == nil && len(ras.Pix) > 0 {
 					com.Release(&p.bmp)
 					nrgba := unpremultiplyBGRA(ras.Pix, ras.Width, ras.Height)
-					p.bmp, _ = p.win.Surface().NewBitmapFromNRGBA(ras.Width, ras.Height, nrgba.Pix)
-					p.cachedW, p.cachedH = ras.Width, ras.Height
-					p.htmlDirty = false
+					if bmp, bErr := p.win.Surface().NewBitmapFromNRGBA(ras.Width, ras.Height, nrgba.Pix); bErr == nil {
+						p.bmp = bmp
+						p.bmpEpoch = curEp
+						p.cachedW, p.cachedH = ras.Width, ras.Height
+						p.htmlDirty = false
+					}
 				}
 			}
 			if p.bmp != nil {
@@ -2910,8 +2941,10 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 			}
 			if p.bmpDirty || p.bmp == nil {
 				frm := p.frames[p.frameIdx]
-				_ = p.win.Surface().UpdateBitmapFromNRGBA(&p.bmp, frm.Bounds().Dx(), frm.Bounds().Dy(), frm.Stride, frm.Pix)
-				p.bmpDirty = false
+				if err := p.win.Surface().UpdateBitmapFromNRGBA(&p.bmp, frm.Bounds().Dx(), frm.Bounds().Dy(), frm.Stride, frm.Pix); err == nil {
+					p.bmpEpoch = curEp
+					p.bmpDirty = false
+				}
 			}
 			if p.bmp != nil {
 				c.DrawBitmap(p.bmp, c.Bounds(), 1.0, false)
@@ -2921,9 +2954,13 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 	default: // KindImage, KindFormula
 		if p.bmpDirty || p.bmp == nil {
 			if im := p.renderImageForGPU(now); im != nil {
-				_ = p.win.Surface().UpdateBitmapFromNRGBA(&p.bmp, im.Bounds().Dx(), im.Bounds().Dy(), im.Stride, im.Pix)
+				if err := p.win.Surface().UpdateBitmapFromNRGBA(&p.bmp, im.Bounds().Dx(), im.Bounds().Dy(), im.Stride, im.Pix); err == nil {
+					p.bmpEpoch = curEp
+					p.bmpDirty = false
+				}
+			} else {
+				p.bmpDirty = false
 			}
-			p.bmpDirty = false
 		}
 		if p.rec.AlphaMode == AlphaCheckerboard {
 			drawCheckerboard(c, c.Bounds())

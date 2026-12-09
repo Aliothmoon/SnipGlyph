@@ -402,14 +402,7 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 		w.widthPx, w.heightPx = cw, ch
 	}
 
-	surf, err := gfx.NewSurface(rt.dev, hwnd, w.widthPx, w.heightPx, w.dpi)
-	if err != nil {
-		delete(rt.windows, hwnd)
-		winapi.DestroyWindow.
-			Call(hwnd)
-		return nil, fmt.Errorf("create gpu surface: %w", err)
-	}
-	w.surf = surf
+	w.surf = gfx.NewSurfaceLazy(rt.dev, hwnd, w.widthPx, w.heightPx, w.dpi)
 	if cfg.ClickThrough {
 		w.SetClickThrough(true)
 	}
@@ -477,6 +470,7 @@ func (w *Window) CaptureGPU() (*image.RGBA, error) {
 	if w.closed || w.surf == nil {
 		return nil, fmt.Errorf("window closed")
 	}
+	cancelIdleGPUSuspend()
 	if err := w.surf.Resize(w.widthPx, w.heightPx, w.dpi); err != nil {
 		return nil, err
 	}
@@ -495,6 +489,7 @@ func (w *Window) RenderNow() {
 	if w.closed || w.surf == nil {
 		return
 	}
+	cancelIdleGPUSuspend()
 	keep, lost := w.renderFrame(time.Now())
 	if lost {
 		recoverDeviceLost()
@@ -785,6 +780,7 @@ func (w *Window) Show(activate bool) {
 	if w == nil || w.closed {
 		return
 	}
+	cancelIdleGPUSuspend()
 	w.cancelFadeToSolid()
 	wasVisible := w.visible
 	wasMin := w.Minimized()
@@ -826,6 +822,7 @@ func (w *Window) Hide() {
 	w.animating = false
 	winapi.ShowWindow.
 		Call(w.hwnd, swHide)
+	scheduleIdleGPUSuspend()
 }
 
 func (w *Window) Activate() {
@@ -898,6 +895,7 @@ func (w *Window) Close() {
 		w.surf.Close()
 		w.surf = nil
 	}
+	scheduleIdleGPUSuspend()
 }
 
 func (w *Window) toDIP(px int32) float32 {

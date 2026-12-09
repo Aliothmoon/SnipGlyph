@@ -89,6 +89,7 @@ type FileSearchWindow struct {
 	win        *host.Window
 	ed         *text.Editor
 	unsubTheme func()
+	unsubGPU   func()
 	icons      *launcherIconCache
 	unregIcons func()
 
@@ -217,6 +218,16 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 	w.icons, w.unregIcons = acquireSharedIconCache(func() {
 		if !w.disposed && w.win != nil && w.win.Visible() {
 			w.win.Invalidate()
+		}
+	})
+	w.unsubGPU = host.OnGPUSuspend(func() {
+		if w.disposed {
+			return
+		}
+		w.previewImg.Close()
+		w.previewKey = ""
+		if w.win != nil && w.win.ActuallyVisible() {
+			w.refreshPreview()
 		}
 	})
 	w.unsubTheme = theme.Subscribe(func(th *theme.Theme) {
@@ -482,6 +493,10 @@ func (w *FileSearchWindow) Dispose() {
 	if w.cancelSearch != nil {
 		w.cancelSearch()
 		w.cancelSearch = nil
+	}
+	if w.unsubGPU != nil {
+		w.unsubGPU()
+		w.unsubGPU = nil
 	}
 	if w.unsubTheme != nil {
 		w.unsubTheme()

@@ -33,6 +33,12 @@ func (p *compressPage) AddPaths(paths []string) int {
 	return p.view.AddPaths(paths)
 }
 
+func (p *compressPage) releaseGPUBitmaps() {
+	if p.view != nil {
+		p.view.ReleaseGPUBitmaps()
+	}
+}
+
 func (p *compressPage) close() {
 	if p.view != nil {
 		p.view.Release()

@@ -30,9 +30,20 @@ type Surface struct {
 	uploadScratch []byte
 }
 
-// NewSurface creates and attaches a DirectComposition + premultiplied-alpha
+// NewSurface creates and eagerly attaches a DirectComposition + premultiplied-alpha
 // DXGI swap chain to hwnd.
 func NewSurface(dev *Device, hwnd uintptr, widthPx, heightPx, dpi int) (*Surface, error) {
+	s := NewSurfaceLazy(dev, hwnd, widthPx, heightPx, dpi)
+	if err := s.EnsureAttached(s.widthPx, s.heightPx, s.dpi); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// NewSurfaceLazy creates a Surface bound to hwnd without allocating any swap
+// chain or GPU device context until EnsureAttached / Resize / Capture runs.
+func NewSurfaceLazy(dev *Device, hwnd uintptr, widthPx, heightPx, dpi int) *Surface {
 	if widthPx < 1 {
 		widthPx = 1
 	}
@@ -42,22 +53,45 @@ func NewSurface(dev *Device, hwnd uintptr, widthPx, heightPx, dpi int) (*Surface
 	if dpi <= 0 {
 		dpi = 96
 	}
-	s := &Surface{
+	return &Surface{
 		dev:      dev,
 		hwnd:     hwnd,
 		widthPx:  widthPx,
 		heightPx: heightPx,
 		dpi:      dpi,
-		epoch:    dev.Epoch(),
 	}
-	if err := s.attach(); err != nil {
-		s.Close()
-		return nil, err
+}
+
+// Attached reports whether this surface has a live GPU swap chain and D2D
+// device context matching the current device epoch.
+func (s *Surface) Attached() bool {
+	return s != nil && s.dev != nil && s.dev.GPUActive() &&
+		s.dc != nil && s.swapChain != nil && s.backBuf != nil &&
+		s.epoch == s.dev.Epoch()
+}
+
+// EnsureAttached lazily creates the GPU device (if suspended) and attaches the
+// swap chain and Direct2D context for this surface.
+func (s *Surface) EnsureAttached(widthPx, heightPx, dpi int) error {
+	if s == nil || s.dev == nil {
+		return fmt.Errorf("surface device unavailable")
 	}
-	return s, nil
+	if s.Attached() {
+		return nil
+	}
+	if err := s.dev.EnsureGPU(); err != nil {
+		return err
+	}
+	return s.Recreate(widthPx, heightPx, dpi)
 }
 
 func (s *Surface) attach() error {
+	if s.dev == nil {
+		return fmt.Errorf("device is nil")
+	}
+	if err := s.dev.EnsureGPU(); err != nil {
+		return err
+	}
 	var err error
 	if s.dc, err = s.dev.D2DDev.CreateDeviceContext(com.D2D1_DEVICE_CONTEXT_OPTIONS_NONE); err != nil {
 		return fmt.Errorf("create d2d context: %w", err)
@@ -145,8 +179,8 @@ func (s *Surface) Resize(widthPx, heightPx, dpi int) error {
 	if dpi <= 0 {
 		dpi = s.dpi
 	}
-	if s.dev.Epoch() != s.epoch {
-		return s.Recreate(widthPx, heightPx, dpi)
+	if !s.Attached() {
+		return s.EnsureAttached(widthPx, heightPx, dpi)
 	}
 	if widthPx == s.widthPx && heightPx == s.heightPx && dpi == s.dpi && s.backBuf != nil {
 		return nil
@@ -189,8 +223,12 @@ func (s *Surface) Recreate(widthPx, heightPx, dpi int) error {
 	s.widthPx = widthPx
 	s.heightPx = heightPx
 	s.dpi = dpi
+	if err := s.attach(); err != nil {
+		s.Close()
+		return err
+	}
 	s.epoch = s.dev.Epoch()
-	return s.attach()
+	return nil
 }
 
 func (s *Surface) WidthPx() int      { return s.widthPx }
@@ -262,7 +300,15 @@ func (s *Surface) EndFrame() (deviceLost bool, err error) {
 // reads back the exact RGBA pixels via ID2D1Bitmap1::Map (works even when the
 // Windows desktop is locked or headless).
 func (s *Surface) Capture(backdrop Color, draw func(c *Canvas)) (*image.RGBA, error) {
-	if s.dc == nil || s.widthPx < 1 || s.heightPx < 1 {
+	if s == nil || s.widthPx < 1 || s.heightPx < 1 {
+		return nil, fmt.Errorf("surface not ready")
+	}
+	if !s.Attached() {
+		if err := s.EnsureAttached(s.widthPx, s.heightPx, s.dpi); err != nil {
+			return nil, err
+		}
+	}
+	if s.dc == nil {
 		return nil, fmt.Errorf("surface not ready")
 	}
 	size := com.D2D1_SIZE_U{Width: uint32(s.widthPx), Height: uint32(s.heightPx)}
@@ -340,14 +386,37 @@ func (s *Surface) Capture(backdrop Color, draw func(c *Canvas)) (*image.RGBA, er
 	return img, nil
 }
 
+// Detach releases all GPU resources and scratch upload buffers owned by this
+// surface so the shared GPU device can be suspended while the window is hidden.
+func (s *Surface) Detach() {
+	if s == nil {
+		return
+	}
+	s.Close()
+	s.epoch = 0
+	s.uploadScratch = nil
+}
+
 func (s *Surface) Close() {
+	if s == nil {
+		return
+	}
 	if s.dc != nil {
 		s.dc.SetTarget(nil)
 	}
 	com.Release(&s.backBuf)
 	com.Release(&s.brush)
+	if s.visual != nil {
+		s.visual.SetContent(nil)
+	}
+	if s.target != nil {
+		s.target.SetRoot(nil)
+	}
 	com.Release(&s.visual)
 	com.Release(&s.target)
+	if s.dev != nil && s.dev.DComp != nil {
+		s.dev.DComp.Commit()
+	}
 	com.Release(&s.swapChain)
 	com.Release(&s.dc)
 }

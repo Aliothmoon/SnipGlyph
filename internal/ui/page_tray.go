@@ -188,6 +188,16 @@ func (p *trayPage) hideLivePreview() {
 	p.live.Hide()
 }
 
+func (p *trayPage) releaseGPUBitmaps() {
+	com.Release(&p.snapBmp)
+	p.snapEpoch = 0
+	for id, bmp := range p.iconCache {
+		com.Release(&bmp)
+		delete(p.iconCache, id)
+	}
+	p.iconEpoch = 0
+}
+
 func (p *trayPage) close() {
 	p.live.Close()
 	com.Release(&p.snapBmp)

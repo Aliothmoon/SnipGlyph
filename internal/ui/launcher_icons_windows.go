@@ -19,6 +19,7 @@ import (
 
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/imgcodec"
 	"SnipGlyph/internal/winapi"
 )
@@ -123,8 +124,9 @@ type launcherIconCache struct {
 }
 
 var (
-	sharedIconsOnce sync.Once
-	sharedIcons     *launcherIconCache
+	sharedIconsOnce        sync.Once
+	sharedIconsGPUHookOnce sync.Once
+	sharedIcons            *launcherIconCache
 )
 
 // acquireSharedIconCache returns the process-wide shared icon cache and registers
@@ -133,6 +135,11 @@ func acquireSharedIconCache(onReady func()) (*launcherIconCache, func()) {
 	sharedIconsOnce.Do(func() {
 		sharedIcons = newLauncherIconCacheInternal()
 	})
+	if host.Device() != nil {
+		sharedIconsGPUHookOnce.Do(func() {
+			host.OnGPUSuspend(sharedIcons.ReleaseGPUBitmaps)
+		})
+	}
 	id := sharedIcons.addListener(onReady)
 	return sharedIcons, func() {
 		sharedIcons.removeListener(id)
@@ -279,6 +286,30 @@ func (c *launcherIconCache) worker() {
 		if img != nil {
 			c.notifyReady()
 		}
+	}
+}
+
+// ReleaseGPUBitmaps eagerly releases every device-dependent ID2D1Bitmap1 held by
+// the icon cache so the shared GPU device can be suspended cleanly while hidden.
+func (c *launcherIconCache) ReleaseGPUBitmaps() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	var stale []*com.ID2D1Bitmap1
+	for k, ent := range c.entries {
+		if ent.bmp != nil {
+			stale = append(stale, ent.bmp)
+			ent.bmp = nil
+			if ent.img == nil && !ent.loading {
+				delete(c.entries, k)
+			}
+		}
+	}
+	c.epoch = 0
+	c.mu.Unlock()
+	for _, b := range stale {
+		b.Release()
 	}
 }
 

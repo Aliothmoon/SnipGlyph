@@ -398,6 +398,23 @@ func (v *WorkbenchView) RenderFinal() (*image.NRGBA, error) {
 	return img, nil
 }
 
+// ReleaseGPUBitmaps drops all device-dependent D2D1 bitmaps while keeping the
+// CPU stitch document and annotations intact for seamless lazy re-upload.
+func (v *WorkbenchView) ReleaseGPUBitmaps() {
+	if v == nil {
+		return
+	}
+	com.Release(&v.previewBmp)
+	com.Release(&v.dragPreviewBmp)
+	for id, bmp := range v.itemBmps {
+		com.Release(&bmp)
+		delete(v.itemBmps, id)
+	}
+	v.itemBmpImgs = nil
+	v.itemBmpEpoch = 0
+	v.annotDirty = true
+}
+
 // Release releases GPU bitmap resources and flushes any pending recovery save.
 func (v *WorkbenchView) Release() {
 	v.commitTextEdit()

@@ -306,6 +306,12 @@ func newBBoxPage(ws *Workspace) *bboxPage {
 	return p
 }
 
+func (p *bboxPage) releaseGPUBitmaps() {
+	com.Release(&p.bmp)
+	p.bmpEpoch = 0
+	p.bmpDirty = true
+}
+
 func (p *bboxPage) close() {
 	p.xyEd.Close()
 	p.xywhEd.Close()

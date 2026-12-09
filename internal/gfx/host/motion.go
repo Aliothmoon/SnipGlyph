@@ -76,6 +76,7 @@ func (w *Window) FadeShowCustom(activate, reducedMotion bool, fullDur time.Durat
 	if w == nil || w.closed {
 		return false
 	}
+	cancelIdleGPUSuspend()
 	if w.Minimized() {
 		// Un-minimize via SW_RESTORE so Windows restores exact pre-minimize bounds
 		// with its native taskbar fly-up animation instead of staying iconic at (-32000,-32000).
@@ -339,6 +340,7 @@ func (w *Window) finishFade(goal fadeGoal, onDone func()) {
 			Call(w.hwnd, swHide)
 		w.endLayered()
 		w.restoreTransitionsAfterFade()
+		scheduleIdleGPUSuspend()
 	case fadeClose:
 		w.fade.curAlpha = 0
 		w.Close()

@@ -73,6 +73,7 @@ type Launcher struct {
 	ed   *text.Editor
 
 	unsubTheme func()
+	unsubGPU   func()
 	icons      *launcherIconCache
 	unregIcons func()
 
@@ -193,6 +194,16 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 	l.icons, l.unregIcons = acquireSharedIconCache(func() {
 		if !l.disposed && l.win != nil && l.win.Visible() {
 			l.win.Invalidate()
+		}
+	})
+	l.unsubGPU = host.OnGPUSuspend(func() {
+		if l.disposed {
+			return
+		}
+		l.previewImg.Close()
+		l.previewKey = ""
+		if l.win != nil && l.win.ActuallyVisible() {
+			l.refreshPreview()
 		}
 	})
 	l.unsubTheme = theme.Subscribe(func(th *theme.Theme) {
@@ -406,6 +417,10 @@ func (l *Launcher) Dispose() {
 	}
 	l.disposed = true
 	l.stopBlurWatch()
+	if l.unsubGPU != nil {
+		l.unsubGPU()
+		l.unsubGPU = nil
+	}
 	if l.unsubTheme != nil {
 		l.unsubTheme()
 		l.unsubTheme = nil

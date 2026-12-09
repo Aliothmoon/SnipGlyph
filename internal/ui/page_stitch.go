@@ -35,6 +35,12 @@ func newStitchPage(ws *Workspace) *stitchPage {
 	return p
 }
 
+func (p *stitchPage) releaseGPUBitmaps() {
+	if p.view != nil {
+		p.view.ReleaseGPUBitmaps()
+	}
+}
+
 func (p *stitchPage) close() {
 	if p.view != nil {
 		p.view.Release()

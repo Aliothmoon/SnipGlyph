@@ -872,6 +872,19 @@ func (s *ImageSurface) releaseGPUResources() {
 }
 
 // Close releases all GPU textures, D2D1 Effects, animation streams, and cached SVG trees.
+// ReleaseGPU eagerly drops all device-dependent D2D1 bitmaps, tiles, and effects
+// while keeping CPU-decoded pixels, MIP buffers, SVG docs, and AnimPlayer intact.
+func (s *ImageSurface) ReleaseGPU() {
+	if s == nil {
+		return
+	}
+	s.releaseGPUResources()
+	s.epoch = 0
+	if s.anim != nil {
+		s.anim.ReleaseGPU()
+	}
+}
+
 func (s *ImageSurface) Close() {
 	if s == nil {
 		return
