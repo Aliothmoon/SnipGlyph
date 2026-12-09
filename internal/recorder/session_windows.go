@@ -1597,6 +1597,7 @@ func openRegionMask(render func(c *gfx.Canvas, now time.Time) bool, onEvent func
 		OwnedHidden:        true,
 		TopMost:            true,
 		NoActivate:         true,
+		NoMouseActivate:    true, // dragging the region must leave the setup bar on top and focused
 		ClickThrough:       onEvent == nil,
 		DisableTransitions: true,
 		Backdrop:           host.BackdropTransparent,

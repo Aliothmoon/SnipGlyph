@@ -158,6 +158,12 @@ func TestSetupBarStartsOnEnterAndCancelsOnEsc(t *testing.T) {
 				t.Errorf("clicking the mic switch did not toggle it")
 			}
 
+			// Clicking the mask must not activate or raise it over the bar.
+			const wmMouseActivate, htClient, maNoActivate = 0x0021, 1, 3
+			if r := win.SendMessage(win.HWND(s.maskWin.HWND()), wmMouseActivate, uintptr(s.win.HWND()), htClient|win.WM_LBUTTONDOWN<<16); r != maNoActivate {
+				t.Errorf("mask answers WM_MOUSEACTIVATE with %d, want MA_NOACTIVATE", r)
+			}
+
 			// Drag the right edge of the frame 100 px further right on the mask.
 			sc := float32(s.maskWin.DPI()) / 96.0
 			dip := func(px, origin int) float32 { return float32(px-origin) / sc }

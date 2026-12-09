@@ -143,6 +143,7 @@ type WindowConfig struct {
 	DisableTransitions bool // set DWMWA_TRANSITIONS_FORCEDISABLED (for snappy popup menus)
 	TopMost            bool
 	NoActivate         bool
+	NoMouseActivate    bool // clicks neither activate nor raise the window (WM_MOUSEACTIVATE → MA_NOACTIVATE)
 	ClickThrough       bool // WS_EX_LAYERED | WS_EX_TRANSPARENT mouse/wheel passthrough overlay
 	PopupStyle         bool // WS_POPUP without WS_CAPTION (for floating flyouts/menus/toasts)
 	Backdrop           BackdropMode
@@ -1092,6 +1093,12 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		w.tracking = false
 		w.emit(Event{Kind: EventMouseLeave})
 		return 0
+
+	case wmMouseActivate:
+		if w.cfg.NoMouseActivate {
+			const maNoActivate = 3
+			return maNoActivate
+		}
 
 	case wmLButtonDown:
 		w.emit(Event{Kind: EventMouseDown, Button: ButtonLeft, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})

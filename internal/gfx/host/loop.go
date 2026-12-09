@@ -57,6 +57,7 @@ const (
 	wmEraseBkgnd                  = 0x0014
 	wmSettingChange               = 0x001A
 	wmSetCursor                   = 0x0020
+	wmMouseActivate               = 0x0021
 	wmGetMinMaxInfo               = 0x0024
 	wmNCCalcSize                  = 0x0083
 	wmNCHitTest                   = 0x0084
