@@ -12,6 +12,7 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/launcher"
 	"SnipGlyph/internal/ocr"
+	"SnipGlyph/internal/recorder"
 )
 
 func TestFormatOCRErrorBothLanguages(t *testing.T) {
@@ -127,5 +128,17 @@ func TestLauncherFindsMainPanelCommand(t *testing.T) {
 		if !found {
 			t.Errorf("query %q does not offer the main panel command", q)
 		}
+	}
+}
+
+func TestRecorderSetupChoicesBecomeDefaults(t *testing.T) {
+	a := &App{cfg: config.Default()}
+	chosen := a.recorderConfig()
+	chosen.FPS, chosen.DelaySec = 60, 5
+	chosen.Quality, chosen.Mode = recorder.QualityOriginal, recorder.ModeQuickMP4
+	chosen.RecordSystemAudio, chosen.RecordMic, chosen.RecordInputEvents = false, false, false
+	a.rememberRecorderConfig(chosen)
+	if got := a.recorderConfig(); got != chosen {
+		t.Fatalf("next recording defaults = %+v, want %+v", got, chosen)
 	}
 }

@@ -136,31 +136,7 @@ func (s *LiveSession) openHUD() error {
 	th := theme.Current()
 
 	// 0. Fullscreen click-through dimmed mask + live recording frame (WDA-excluded from capture).
-	vs := capture.VirtualScreen()
-	s.maskOrigin = image.Pt(vs.Left, vs.Top)
-	if maskWin, maskErr := host.NewWindow(host.WindowConfig{
-		Title:              "SnipGlyph Recorder Mask",
-		BoundsPx:           image.Rect(vs.Left, vs.Top, vs.Right, vs.Bottom),
-		WidthDIP:           max(320, vs.Dx()),
-		HeightDIP:          max(240, vs.Dy()),
-		Frameless:          true,
-		PopupStyle:         true,
-		ToolWindow:         true,
-		OwnedHidden:        true,
-		TopMost:            true,
-		NoActivate:         true,
-		ClickThrough:       true,
-		DisableTransitions: true,
-		Backdrop:           host.BackdropTransparent,
-		Dark:               true,
-		Round:              host.RoundNone,
-		OnRender:           s.renderMaskOverlay,
-	}); maskErr == nil && maskWin != nil {
-		s.maskWin = maskWin
-		s.maskWin.SetBoundsPx(vs.Left, vs.Top, vs.Dx(), vs.Dy())
-		longshot.SetWindowExcludedFromCapture(uintptr(s.maskWin.HWND()), true)
-	}
-	rw := s.rect.Right - s.rect.Left
+	s.maskWin, s.maskOrigin = openRegionMask(s.renderMaskOverlay)
 	barW, barH := 356, 42
 	var err error
 	s.hudWin, err = host.NewWindow(host.WindowConfig{
@@ -185,23 +161,8 @@ func (s *LiveSession) openHUD() error {
 		}
 		return err
 	}
-	wa, dpi := host.WorkAreaForRect(image.Rect(s.rect.Left, s.rect.Top, s.rect.Right, s.rect.Bottom))
-	if dpi <= 0 {
-		dpi = s.hudWin.DPI()
-	}
-	wPx := int(float32(barW)*float32(dpi)/96.0 + 0.5)
-	hPx := int(float32(barH)*float32(dpi)/96.0 + 0.5)
-	gapPx := int(10*float32(dpi)/96.0 + 0.5)
-
-	barX := max(wa.Min.X+8, min(s.rect.Left+(rw-wPx)/2, wa.Max.X-wPx-8))
-	barY := s.rect.Bottom + gapPx
-	if barY+hPx > wa.Max.Y-8 {
-		barY = s.rect.Top - hPx - gapPx
-		if barY < wa.Min.Y+8 {
-			barY = wa.Max.Y - hPx - 16
-		}
-	}
-	s.hudWin.SetBoundsPx(barX, barY, wPx, hPx)
+	b := boundsNearRegion(s.rect, barW, barH, s.hudWin.DPI())
+	s.hudWin.SetBoundsPx(b.Min.X, b.Min.Y, b.Dx(), b.Dy())
 	if s.cfg.ToolbarOverlap != ToolbarOverlapAlwaysShow {
 		longshot.SetWindowExcludedFromCapture(uintptr(s.hudWin.HWND()), true)
 	}
@@ -1585,16 +1546,83 @@ func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 	if s.maskWin == nil {
 		return false
 	}
+	s.mu.Lock()
+	rem := s.countdownRem
+	paused := s.paused
+	s.mu.Unlock()
+
+	accent := gfx.RGBA(239, 68, 68, 1) // Recording Red
+	badgeTxt := i18n.Trf("录屏中  %d×%d", s.rect.Dx(), s.rect.Dy())
+	if rem > 0 {
+		accent = regionAccentBlue
+		badgeTxt = i18n.Trf("准备录屏 (%ds)  %d×%d", rem, s.rect.Dx(), s.rect.Dy())
+	} else if paused {
+		accent = gfx.RGBA(245, 158, 11, 1) // Paused Amber
+		badgeTxt = i18n.Trf("录屏已暂停  %d×%d", s.rect.Dx(), s.rect.Dy())
+	}
+	hole := drawRegionMask(c, s.maskWin.DPI(), s.rect, s.maskOrigin, accent, badgeTxt)
+	hx, hy, hw, hh := hole.X, hole.Y, hole.W, hole.H
+	th := theme.Current()
+
+	// Centered visual countdown card during 3..2..1 countdown (WDA-excluded so never recorded!).
+	if rem > 0 && hw >= 100 && hh >= 80 {
+		cdW, cdH := float32(88), float32(88)
+		cdR := gfx.Rect{X: hx + (hw-cdW)*0.5, Y: hy + (hh-cdH)*0.5, W: cdW, H: cdH}
+		c.FillRoundedRect(cdR, 18, gfx.RGBA(15, 18, 24, 0.82))
+		c.StrokeRoundedRect(cdR, 18, accent.WithAlpha(0.8), 2)
+		c.DrawText(fmt.Sprintf("%d", rem), cdR,
+			gfx.TextStyle{Family: th.FontMono, Size: 42, Weight: 700, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true},
+			gfx.RGBA(255, 255, 255, 1))
+	}
+	return false
+}
+
+// regionAccentBlue frames the region before recording starts (setup and countdown).
+var regionAccentBlue = gfx.RGBA(4, 133, 247, 1)
+
+// openRegionMask opens the fullscreen click-through mask that dims everything but the
+// recorded region; it is excluded from capture so it never shows up in the video.
+func openRegionMask(render func(c *gfx.Canvas, now time.Time) bool) (*host.Window, image.Point) {
+	vs := capture.VirtualScreen()
+	origin := image.Pt(vs.Left, vs.Top)
+	w, err := host.NewWindow(host.WindowConfig{
+		Title:              "SnipGlyph Recorder Mask",
+		BoundsPx:           image.Rect(vs.Left, vs.Top, vs.Right, vs.Bottom),
+		WidthDIP:           max(320, vs.Dx()),
+		HeightDIP:          max(240, vs.Dy()),
+		Frameless:          true,
+		PopupStyle:         true,
+		ToolWindow:         true,
+		OwnedHidden:        true,
+		TopMost:            true,
+		NoActivate:         true,
+		ClickThrough:       true,
+		DisableTransitions: true,
+		Backdrop:           host.BackdropTransparent,
+		Dark:               true,
+		Round:              host.RoundNone,
+		OnRender:           render,
+	})
+	if err != nil || w == nil {
+		return nil, origin
+	}
+	w.SetBoundsPx(vs.Left, vs.Top, vs.Dx(), vs.Dy())
+	longshot.SetWindowExcludedFromCapture(uintptr(w.HWND()), true)
+	return w, origin
+}
+
+// drawRegionMask dims the screen around rect, frames it in accent with a size badge
+// above it, and returns the region in mask DIPs.
+func drawRegionMask(c *gfx.Canvas, dpi int, rect capture.Rect, origin image.Point, accent gfx.Color, badge string) gfx.Rect {
 	w, h := c.Width(), c.Height()
-	scale := float32(s.maskWin.DPI()) / 96.0
+	scale := float32(dpi) / 96.0
 	if scale <= 0 {
 		scale = 1
 	}
-
-	hx := float32(s.rect.Left-s.maskOrigin.X) / scale
-	hy := float32(s.rect.Top-s.maskOrigin.Y) / scale
-	hw := float32(s.rect.Right-s.rect.Left) / scale
-	hh := float32(s.rect.Bottom-s.rect.Top) / scale
+	hx := float32(rect.Left-origin.X) / scale
+	hy := float32(rect.Top-origin.Y) / scale
+	hw := float32(rect.Right-rect.Left) / scale
+	hh := float32(rect.Bottom-rect.Top) / scale
 
 	// 4 outer dimmed shadow quadrants around the recorded region.
 	dim := gfx.RGBA(0, 0, 0, 0.44)
@@ -1611,22 +1639,7 @@ func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 		c.FillRect(gfx.Rect{X: rt, Y: max(0, hy), W: w - rt, H: min(hh, h-max(0, hy))}, dim)
 	}
 
-	s.mu.Lock()
-	rem := s.countdownRem
-	paused := s.paused
-	s.mu.Unlock()
-
-	accent := gfx.RGBA(239, 68, 68, 1) // Recording Red
-	badgeTxt := i18n.Trf("录屏中  %d×%d", s.rect.Dx(), s.rect.Dy())
-	if rem > 0 {
-		accent = gfx.RGBA(4, 133, 247, 1) // Countdown Brand Blue
-		badgeTxt = i18n.Trf("准备录屏 (%ds)  %d×%d", rem, s.rect.Dx(), s.rect.Dy())
-	} else if paused {
-		accent = gfx.RGBA(245, 158, 11, 1) // Paused Amber
-		badgeTxt = i18n.Trf("录屏已暂停  %d×%d", s.rect.Dx(), s.rect.Dy())
-	}
-
-	// Outer halo + crisp 2 DIP border + 4 bold L-corner brackets strictly OUTSIDE s.rect.
+	// Outer halo + crisp 2 DIP border + 4 bold L-corner brackets strictly OUTSIDE rect.
 	hole := gfx.Rect{X: hx, Y: hy, W: hw, H: hh}
 	c.StrokeRect(hole.Inset(-2.5, -2.5), accent.WithAlpha(0.28), 3.0)
 	c.StrokeRect(hole.Inset(-1.0, -1.0), accent, 2.0)
@@ -1656,20 +1669,34 @@ func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 		c.FillRoundedRect(pillR, 6, gfx.RGBA(18, 20, 26, 0.86))
 		c.StrokeRoundedRect(pillR, 6, accent.WithAlpha(0.65), 1)
 		c.FillCircle(pillR.X+11, pillR.Y+pillH*0.5, 3.8, accent)
-		c.DrawText(badgeTxt, gfx.Rect{X: pillR.X + 20, Y: pillR.Y, W: pillR.W - 26, H: pillH},
+		c.DrawText(badge, gfx.Rect{X: pillR.X + 20, Y: pillR.Y, W: pillR.W - 26, H: pillH},
 			gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 600, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true},
 			gfx.RGBA(248, 250, 252, 1))
 	}
+	return hole
+}
 
-	// Centered visual countdown card during 3..2..1 countdown (WDA-excluded so never recorded!).
-	if rem > 0 && hw >= 100 && hh >= 80 {
-		cdW, cdH := float32(88), float32(88)
-		cdR := gfx.Rect{X: hx + (hw-cdW)*0.5, Y: hy + (hh-cdH)*0.5, W: cdW, H: cdH}
-		c.FillRoundedRect(cdR, 18, gfx.RGBA(15, 18, 24, 0.82))
-		c.StrokeRoundedRect(cdR, 18, accent.WithAlpha(0.8), 2)
-		c.DrawText(fmt.Sprintf("%d", rem), cdR,
-			gfx.TextStyle{Family: th.FontMono, Size: 42, Weight: 700, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true},
-			gfx.RGBA(255, 255, 255, 1))
+// boundsNearRegion places a wDIP x hDIP window centered under rect, above it when
+// there is no room below, inside rect's work area.
+func boundsNearRegion(rect capture.Rect, wDIP, hDIP, fallbackDPI int) image.Rectangle {
+	wa, dpi := host.WorkAreaForRect(image.Rect(rect.Left, rect.Top, rect.Right, rect.Bottom))
+	if dpi <= 0 {
+		dpi = fallbackDPI
 	}
-	return false
+	if dpi <= 0 {
+		dpi = 96
+	}
+	wPx := int(float32(wDIP)*float32(dpi)/96.0 + 0.5)
+	hPx := int(float32(hDIP)*float32(dpi)/96.0 + 0.5)
+	gapPx := int(10*float32(dpi)/96.0 + 0.5)
+
+	x := max(wa.Min.X+8, min(rect.Left+(rect.Right-rect.Left-wPx)/2, wa.Max.X-wPx-8))
+	y := rect.Bottom + gapPx
+	if y+hPx > wa.Max.Y-8 {
+		y = rect.Top - hPx - gapPx
+		if y < wa.Min.Y+8 {
+			y = wa.Max.Y - hPx - 16
+		}
+	}
+	return image.Rect(x, y, x+wPx, y+hPx)
 }

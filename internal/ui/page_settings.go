@@ -105,8 +105,6 @@ type settingsPage struct {
 	pinTaskTog    *widget.Toggle
 	autoShrinkTog *widget.Toggle
 	lsTrimTog     *widget.Toggle
-	recSysAudTog  *widget.Toggle
-	recMicTog     *widget.Toggle
 	fbTog         *widget.Toggle
 	gmTog         *widget.Toggle
 	mixNumTog     *widget.Toggle
@@ -115,10 +113,6 @@ type settingsPage struct {
 	expMenuTog    *widget.Toggle
 	saveFmtModes  []string
 	saveFmtDD     *widget.Dropdown
-	recFpsVals    []int
-	recFpsDD      *widget.Dropdown
-	recQualModes  []string
-	recQualDD     *widget.Dropdown
 	lsEntryModes  []string
 	lsEntryDD     *widget.Dropdown
 	pinOrderModes []string
@@ -453,10 +447,6 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.autoShrinkTog.OnChange = func(bool) { markDirty() }
 	p.lsTrimTog = widget.NewToggle(true)
 	p.lsTrimTog.OnChange = func(bool) { markDirty() }
-	p.recSysAudTog = widget.NewToggle(true)
-	p.recSysAudTog.OnChange = func(bool) { markDirty() }
-	p.recMicTog = widget.NewToggle(true)
-	p.recMicTog.OnChange = func(bool) { markDirty() }
 	p.fbTog = widget.NewToggle(false)
 	p.fbTog.OnChange = func(bool) { markDirty() }
 	p.gmTog = widget.NewToggle(true)
@@ -468,12 +458,6 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.saveFmtModes = []string{"png", "jpg", "webp", "bmp", "tiff"}
 	p.saveFmtDD = widget.NewDropdown([]string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}, 0)
 	p.saveFmtDD.OnChange = func(int) { markDirty() }
-	p.recFpsVals = []int{16, 24, 30, 60}
-	p.recFpsDD = widget.NewDropdown([]string{"16 FPS", "24 FPS", "30 FPS", "60 FPS"}, 1)
-	p.recFpsDD.OnChange = func(int) { markDirty() }
-	p.recQualModes = []string{"light", "standard", "original"}
-	p.recQualDD = widget.NewDropdown([]string{i18n.Tr("轻量"), i18n.Tr("标准"), i18n.Tr("原画")}, 1)
-	p.recQualDD.OnChange = func(int) { markDirty() }
 	p.lsEntryModes = []string{"vertical", "horizontal", "manual"}
 	p.lsEntryDD = widget.NewDropdown([]string{i18n.Tr("纵向滚动"), i18n.Tr("横向滚动"), i18n.Tr("手动拼接")}, 0)
 	p.lsEntryDD.OnChange = func(int) { markDirty() }
@@ -743,8 +727,6 @@ func (p *settingsPage) reloadFromConfig() {
 	p.pinTaskTog.SetChecked(cfg.Suite.Pin.UnpinnedShowsTaskbar, instant)
 	p.autoShrinkTog.SetChecked(cfg.Suite.Pin.AutoShrinkOversized, instant)
 	p.lsTrimTog.SetChecked(cfg.Suite.LongShot.AutoTrim, instant)
-	p.recSysAudTog.SetChecked(cfg.Suite.Recorder.RecordSystemAudio, instant)
-	p.recMicTog.SetChecked(cfg.Suite.Recorder.RecordMic, instant)
 	p.fbTog.SetChecked(cfg.Suite.FloatBall.Enabled, instant)
 	p.gmTog.SetChecked(cfg.Suite.GlobalMouse.Enabled, instant)
 	p.mixNumTog.SetChecked(cfg.Suite.MixNumpad, instant)
@@ -752,12 +734,6 @@ func (p *settingsPage) reloadFromConfig() {
 	p.prtscTog.SetChecked(cfg.Suite.PrtScTakeover, instant)
 	p.expMenuTog.SetChecked(cfg.Suite.ExplorerContextMenu, instant)
 	p.saveFmtDD.Selected = max(0, slices.Index(p.saveFmtModes, strings.ToLower(cfg.Suite.Save.DefaultFormat)))
-	fpsIdx := slices.Index(p.recFpsVals, cfg.Suite.Recorder.FPS)
-	if fpsIdx < 0 {
-		fpsIdx = 1
-	}
-	p.recFpsDD.Selected = fpsIdx
-	p.recQualDD.Selected = max(0, slices.Index(p.recQualModes, cfg.Suite.Recorder.Quality))
 	p.lsEntryDD.Selected = max(0, slices.Index(p.lsEntryModes, cfg.Suite.LongShot.EntryBehavior))
 	p.pinOrderDD.Selected = max(0, slices.Index(p.pinOrderModes, cfg.Suite.Pin.RestoreOrder))
 	p.ignoreProcEd.SetText(strings.Join(cfg.Suite.ProcessIgnoreList, ", "))
@@ -925,10 +901,6 @@ func (p *settingsPage) collect() (config.Config, error) {
 	cfg.Suite.LongShot.AutoTrim = p.lsTrimTog.Checked
 	cfg.Suite.LongShot.EntryBehavior = p.lsEntryModes[max(0, min(p.lsEntryDD.Selected, len(p.lsEntryModes)-1))]
 	cfg.Suite.Save.DefaultFormat = p.saveFmtModes[max(0, min(p.saveFmtDD.Selected, len(p.saveFmtModes)-1))]
-	cfg.Suite.Recorder.FPS = p.recFpsVals[max(0, min(p.recFpsDD.Selected, len(p.recFpsVals)-1))]
-	cfg.Suite.Recorder.Quality = p.recQualModes[max(0, min(p.recQualDD.Selected, len(p.recQualModes)-1))]
-	cfg.Suite.Recorder.RecordSystemAudio = p.recSysAudTog.Checked
-	cfg.Suite.Recorder.RecordMic = p.recMicTog.Checked
 	cfg.Suite.FloatBall.Enabled = p.fbTog.Checked
 	cfg.Suite.FloatBall.PermanentlyClosed = !p.fbTog.Checked
 	cfg.Suite.GlobalMouse.Enabled = p.gmTog.Checked
@@ -1063,7 +1035,7 @@ func (p *settingsPage) runTestBaidu() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.themeDD, p.backdropDD, p.accentDD, p.animDD, p.targetDD, p.proxyDD, p.saveFmtDD, p.recFpsDD, p.recQualDD, p.lsEntryDD, p.pinOrderDD, p.aiProvDD, p.viewerZoomDD, p.viewerWheelDD, p.viewerCacheDD}
+	return []*widget.Dropdown{p.langDD, p.themeDD, p.backdropDD, p.accentDD, p.animDD, p.targetDD, p.proxyDD, p.saveFmtDD, p.lsEntryDD, p.pinOrderDD, p.aiProvDD, p.viewerZoomDD, p.viewerWheelDD, p.viewerCacheDD}
 }
 
 func (p *settingsPage) allViewerToggles() []*widget.Toggle {
@@ -1074,7 +1046,7 @@ func (p *settingsPage) allSuiteToggles() []*widget.Toggle {
 	return []*widget.Toggle{
 		p.uiaTog, p.incCurTog, p.clampAnnTog, p.remToolTog, p.noWheelSzTog,
 		p.pinRestTog, p.pinTaskTog, p.autoShrinkTog, p.lsTrimTog,
-		p.recSysAudTog, p.recMicTog, p.fbTog, p.gmTog, p.mixNumTog,
+		p.fbTog, p.gmTog, p.mixNumTog,
 		p.gamePauseTog, p.prtscTog, p.expMenuTog,
 	}
 }
@@ -1259,7 +1231,7 @@ func (p *settingsPage) layoutControls() {
 			tg.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 15, W: 44, H: 22}
 			y += 56
 		}
-		dds := []*widget.Dropdown{p.saveFmtDD, p.recFpsDD, p.recQualDD, p.lsEntryDD, p.pinOrderDD}
+		dds := []*widget.Dropdown{p.saveFmtDD, p.lsEntryDD, p.pinOrderDD}
 		for _, dd := range dds {
 			dd.Bounds = gfx.Rect{X: x + w - 180 - 16, Y: y + 11, W: 180, H: 32}
 			y += 58
@@ -1710,8 +1682,6 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			{i18n.Tr("取消置顶的贴图显示在任务栏"), i18n.Tr("便于通过任务栏或 Alt+Tab 切换贴图窗口"), p.pinTaskTog},
 			{i18n.Tr("超大贴图自动缩放适配屏幕"), i18n.Tr("图片超出当前屏幕 85% 时自动按比例缩小展示"), p.autoShrinkTog},
 			{i18n.Tr("长截图往回滚动时自动裁剪"), i18n.Tr("向上回滚时自动去除多余拼接部分"), p.lsTrimTog},
-			{i18n.Tr("录屏采集系统声音"), i18n.Tr("录制电脑当前播放的声音"), p.recSysAudTog},
-			{i18n.Tr("录屏采集麦克风"), i18n.Tr("同时录制默认麦克风语音输入"), p.recMicTog},
 			{i18n.Tr("显示桌面悬浮球"), i18n.Tr("停靠在屏幕边缘，可快速截图或拖入文件贴图"), p.fbTog},
 			{i18n.Tr("启用全局鼠标手势"), i18n.Tr("按住 Win 键拖拽鼠标即可快捷贴图、复制或识字"), p.gmTog},
 			{i18n.Tr("小键盘按键与主键盘通用"), i18n.Tr("数字小键盘 0-9 和 +/- 等效主键盘快捷键"), p.mixNumTog},
@@ -1731,8 +1701,6 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			dd          *widget.Dropdown
 		}{
 			{i18n.Tr("默认保存图像格式"), i18n.Tr("用于快速保存与另存为默认格式"), p.saveFmtDD},
-			{i18n.Tr("录屏帧率"), i18n.Tr("高帧率更流畅，文件体积相应增大"), p.recFpsDD},
-			{i18n.Tr("录屏画质"), i18n.Tr("控制 MP4 导出码率与清晰度"), p.recQualDD},
 			{i18n.Tr("长截图入口方向"), i18n.Tr("进入长截图时的默认滚动拼接模式"), p.lsEntryDD},
 			{i18n.Tr("贴图恢复顺序"), i18n.Tr("按 Ctrl+3 恢复已关闭贴图时的弹出顺序"), p.pinOrderDD},
 		}

@@ -51,6 +51,7 @@ type suiteState struct {
 
 	recMu         sync.Mutex
 	activeRec     *recorder.LiveSession
+	recSetup      *recorder.Setup // UI thread
 	shotMode      capture.CaptureMode
 	lastAnnotTool annotate.ToolKind
 }
@@ -835,23 +836,76 @@ func (a *App) recorderConfig() recorder.Config {
 	return rc
 }
 
+// startRecorder opens the recording setup panel for r; recording starts from there
+// with the chosen settings, which become the next defaults.
 func (a *App) startRecorder(r capture.Rect) {
 	rc := a.recorderConfig()
 	ui.Do(func() {
-		sess, err := recorder.StartRecording(r, rc, recorder.Callbacks{
-			OnPinDynamic: func(gifPath string) {
-				if a.pinMgr != nil {
-					ui.Do(func() { _ = a.pinMgr.PinDynamicFile(gifPath) })
-				}
-			},
-			OnToast: func(msg string) { toast.Show(msg, image.Rectangle{}) },
-		})
-		if err == nil {
-			a.recMu.Lock()
-			a.activeRec = sess
-			a.recMu.Unlock()
+		if a.recSetup != nil {
+			a.recSetup.Close()
 		}
+		a.recSetup, _ = recorder.OpenSetup(r, rc, recorder.SetupCallbacks{
+			OnStart: func(chosen recorder.Config) {
+				a.recSetup = nil
+				a.rememberRecorderConfig(chosen)
+				a.beginRecording(r, chosen)
+			},
+		})
 	})
+}
+
+// recordNow starts recording r with the saved settings, skipping the setup panel.
+func (a *App) recordNow(r capture.Rect) {
+	rc := a.recorderConfig()
+	ui.Do(func() { a.beginRecording(r, rc) })
+}
+
+// beginRecording starts recording r with rc. UI thread.
+func (a *App) beginRecording(r capture.Rect, rc recorder.Config) {
+	sess, err := recorder.StartRecording(r, rc, recorder.Callbacks{
+		OnPinDynamic: func(gifPath string) {
+			if a.pinMgr != nil {
+				ui.Do(func() { _ = a.pinMgr.PinDynamicFile(gifPath) })
+			}
+		},
+		OnToast: func(msg string) { toast.Show(msg, image.Rectangle{}) },
+	})
+	if err != nil {
+		slog.Error("start recording", "err", err)
+		toast.Show(i18n.Tr("录屏启动失败: ")+err.Error(), image.Rectangle{})
+		return
+	}
+	a.recMu.Lock()
+	a.activeRec = sess
+	a.recMu.Unlock()
+}
+
+// rememberRecorderConfig saves the settings chosen in the setup panel as the defaults.
+func (a *App) rememberRecorderConfig(rc recorder.Config) {
+	rs := &a.cfg.Suite.Recorder
+	rs.FPS = rc.FPS
+	rs.DelaySec = rc.DelaySec
+	rs.RecordSystemAudio = rc.RecordSystemAudio
+	rs.RecordMic = rc.RecordMic
+	rs.RecordInputEvents = rc.RecordInputEvents
+	rs.Mode = "normal"
+	if rc.Mode == recorder.ModeQuickMP4 {
+		rs.Mode = "quick_mp4"
+	}
+	switch rc.Quality {
+	case recorder.QualityLight:
+		rs.Quality = "light"
+	case recorder.QualityOriginal:
+		rs.Quality = "original"
+	default:
+		rs.Quality = "standard"
+	}
+	if a.opts.ConfigPath == "" {
+		return
+	}
+	if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+		slog.Warn("save recorder settings", "err", err)
+	}
 }
 
 func (a *App) openOCRForImage(img *image.NRGBA) {
@@ -1366,7 +1420,7 @@ func (h *appScriptHost) GifScreenShot(r script.Rect) {
 	if cr.Dx() <= 0 || cr.Dy() <= 0 {
 		cr = capture.MonitorUnderCursorRect()
 	}
-	go h.app.startRecorder(cr)
+	go h.app.recordNow(cr)
 }
 
 func (h *appScriptHost) GifShotPause() {
