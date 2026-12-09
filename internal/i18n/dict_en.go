@@ -1534,6 +1534,7 @@ var enDict = map[string]string{
 	"↵ 打开 · Ctrl+Enter 定位 · Tab 动作 · Ctrl+P 预览": "Enter Open · Ctrl+Enter Reveal · Tab Actions · Ctrl+P Preview",
 	"已复制路径":       "Path copied",
 	"按文件名":        "By Name",
+	"按路径":         "By Path",
 	"按大小":         "By Size",
 	"按修改时间":       "By Modified",
 	"按相关性":        "By Relevance",

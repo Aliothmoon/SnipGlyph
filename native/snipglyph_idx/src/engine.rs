@@ -4,7 +4,7 @@
 //! - Periodic WAL flush + background compaction + SERVICE_CONTROL_PRESHUTDOWN fast tail flush.
 
 use crate::mft::{self, NtfsVolumeInfo};
-use crate::protocol::{SearchHit, SearchReq, SearchResp, StatusResp, SyncState, VolumeStatus};
+use crate::protocol::{SearchHit, SearchReq, SearchResp, SortField, StatusResp, SyncState, VolumeStatus};
 use crate::query::{parse_query, search_volume, sort_hits};
 use crate::snapshot::{
     DeltaOverlay, SnapshotView, WalRecord, read_current_generation, snap_path, wal_path,
@@ -413,9 +413,13 @@ impl IndexEngine {
             (m, Some(v)) => m & v,
         };
 
-        let vols: Vec<Arc<LiveVolume>> = self.volumes.read().unwrap().values().cloned().collect();
-        let max_collect = ((req.offset as usize) + (req.limit as usize) * 4).clamp(500, 10_000);
-        let mut all_hits: Vec<SearchHit> = Vec::with_capacity(max_collect.min(2048));
+        let mut vols: Vec<Arc<LiveVolume>> = self.volumes.read().unwrap().values().cloned().collect();
+        vols.sort_by_key(|v| v.letter);
+        if req.sort_field == SortField::Path && !req.sort_asc {
+            vols.reverse();
+        }
+        let target_k = ((req.offset as usize).saturating_add(req.limit as usize)).clamp(1, 5_000);
+        let mut all_hits: Vec<SearchHit> = Vec::with_capacity(target_k.min(1024));
         let mut total_hits: u32 = 0;
         let mut overall_state = SyncState::InSync;
 
@@ -436,7 +440,9 @@ impl IndexEngine {
                 &lv.snap,
                 &ov,
                 &parsed,
-                max_collect,
+                req.sort_field,
+                req.sort_asc,
+                target_k,
                 cancel,
                 &mut all_hits,
             ));

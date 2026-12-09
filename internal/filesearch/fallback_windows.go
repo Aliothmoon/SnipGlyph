@@ -201,14 +201,6 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 	if limit <= 0 {
 		limit = 50
 	}
-	maxCollect := int(req.Offset) + limit*4
-	if maxCollect < 200 {
-		maxCollect = 200
-	}
-	if maxCollect > 4000 {
-		maxCollect = 4000
-	}
-
 	var primary string
 	for _, g := range terms {
 		if len(g) == 1 && !g[0].neg && g[0].kind == fbSubstr && !g[0].matchPath {
@@ -218,7 +210,7 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 		}
 	}
 
-	hits := make([]SearchHit, 0, min(maxCollect, 128))
+	hits := make([]SearchHit, 0, min(len(entries), 256))
 	var total uint32
 	for i := range entries {
 		e := &entries[i]
@@ -226,17 +218,15 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 			continue
 		}
 		total++
-		if len(hits) < maxCollect {
-			hits = append(hits, SearchHit{
-				Flags:   e.flags,
-				Volume:  e.volume,
-				Size:    e.size,
-				Mtime:   e.mtime,
-				Score:   scoreFallback(e.nameLower, primary, e.flags&FlagIsDir != 0),
-				Name:    e.name,
-				DirPath: e.dirPath,
-			})
-		}
+		hits = append(hits, SearchHit{
+			Flags:   e.flags,
+			Volume:  e.volume,
+			Size:    e.size,
+			Mtime:   e.mtime,
+			Score:   scoreFallback(e.nameLower, primary, e.flags&FlagIsDir != 0),
+			Name:    e.name,
+			DirPath: e.dirPath,
+		})
 	}
 
 	sort.Slice(hits, func(i, j int) bool {

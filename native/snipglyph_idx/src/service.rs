@@ -157,7 +157,16 @@ mod win_svc {
                 )
             };
         } else {
+            // Stop any running older instance before updating config & starting the new binary.
             unsafe {
+                let mut st: SERVICE_STATUS = std::mem::zeroed();
+                let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
+                for _ in 0..40 {
+                    if QueryServiceStatus(svc, &mut st) != 0 && st.dwCurrentState == SERVICE_STOPPED {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
                 ChangeServiceConfigW(
                     svc,
                     SERVICE_WIN32_OWN_PROCESS,

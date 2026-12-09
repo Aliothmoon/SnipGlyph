@@ -107,12 +107,14 @@ type FileSearchWindow struct {
 	listRect    gfx.Rect
 	colHdrRect  gfx.Rect
 	colNameR    gfx.Rect
+	colPathR    gfx.Rect
 	colSizeR    gfx.Rect
 	colMtimeR   gfx.Rect
 	filterRects []gfx.Rect
 	sortRect    gfx.Rect
 	installR    gfx.Rect
 	hoverFilter int
+	hoverCol    int // 1=Name, 2=Path, 3=Size, 4=Mtime
 	hoverSort   bool
 	hoverInst   bool
 
@@ -458,27 +460,14 @@ func (w *FileSearchWindow) runSearch() {
 	w.searchSeq++
 	seq := w.searchSeq
 
-	if q == "" {
-		w.loading = false
-		w.items = nil
-		w.totalHits = 0
-		w.elapsedUs = 0
-		w.selected = 0
-		w.hovered = -1
-		w.preview = nil
-		w.previewKey = ""
-		w.clearPreviewBitmap()
-		w.scroller.SetBounds(0, w.listRect.H)
-		if w.win != nil {
-			w.win.Invalidate()
-		}
-		return
-	}
-
 	w.loading = true
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	w.cancelSearch = cancel
 	sf, sa := w.sortField, w.sortAsc
+	// On an empty browse query with Relevance selected, default to newest modified first (like Everything).
+	if q == "" && sf == filesearch.SortRelevance {
+		sf, sa = filesearch.SortMtime, false
+	}
 
 	go func() {
 		defer cancel()
@@ -615,12 +604,15 @@ func (w *FileSearchWindow) cycleSort() {
 	case filesearch.SortRelevance:
 		w.sortField, w.sortAsc = filesearch.SortName, true
 	case filesearch.SortName:
+		w.sortField, w.sortAsc = filesearch.SortPath, true
+	case filesearch.SortPath:
 		w.sortField, w.sortAsc = filesearch.SortSize, false
 	case filesearch.SortSize:
 		w.sortField, w.sortAsc = filesearch.SortMtime, false
 	default:
 		w.sortField, w.sortAsc = filesearch.SortRelevance, true
 	}
+	w.scroller.SetImmediate(0)
 	w.runSearch()
 }
 
@@ -629,8 +621,9 @@ func (w *FileSearchWindow) toggleColumnSort(field filesearch.SortField) {
 		w.sortAsc = !w.sortAsc
 	} else {
 		w.sortField = field
-		w.sortAsc = (field == filesearch.SortName)
+		w.sortAsc = (field == filesearch.SortName || field == filesearch.SortPath)
 	}
+	w.scroller.SetImmediate(0)
 	w.runSearch()
 }
 
@@ -847,9 +840,10 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 
 	case host.EventMouseLeave:
 		_, d := w.scroller.HandlePointer(2, false, ev.X, ev.Y, w.listRect, now, th.ReducedMotion, nil)
-		if d || w.hovered != -1 || w.hoverFilter != -1 || w.hoverSort || w.hoverInst {
+		if d || w.hovered != -1 || w.hoverFilter != -1 || w.hoverCol != 0 || w.hoverSort || w.hoverInst {
 			w.hovered = -1
 			w.hoverFilter = -1
+			w.hoverCol = 0
 			w.hoverSort = false
 			w.hoverInst = false
 			dirty = true
@@ -891,6 +885,10 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 			}
 			if w.colNameR.Contains(ev.X, ev.Y) {
 				w.toggleColumnSort(filesearch.SortName)
+				return
+			}
+			if w.colPathR.Contains(ev.X, ev.Y) {
+				w.toggleColumnSort(filesearch.SortPath)
 				return
 			}
 			if w.colSizeR.Contains(ev.X, ev.Y) {
@@ -1005,14 +1003,26 @@ func (w *FileSearchWindow) updateHover(x, y float32) {
 			break
 		}
 	}
+	newCol := 0
+	switch {
+	case w.colNameR.Contains(x, y):
+		newCol = 1
+	case w.colPathR.Contains(x, y):
+		newCol = 2
+	case w.colSizeR.Contains(x, y):
+		newCol = 3
+	case w.colMtimeR.Contains(x, y):
+		newCol = 4
+	}
 	newSort := !w.sortRect.Empty() && w.sortRect.Contains(x, y)
 	newInst := !w.installR.Empty() && w.installR.Contains(x, y)
-	if newRow != w.hovered || newFlt != w.hoverFilter || newSort != w.hoverSort || newInst != w.hoverInst {
+	if newRow != w.hovered || newFlt != w.hoverFilter || newCol != w.hoverCol || newSort != w.hoverSort || newInst != w.hoverInst {
 		w.hovered = newRow
 		w.hoverFilter = newFlt
+		w.hoverCol = newCol
 		w.hoverSort = newSort
 		w.hoverInst = newInst
-		if newRow >= 0 || newFlt >= 0 || newSort || newInst || w.colNameR.Contains(x, y) || w.colSizeR.Contains(x, y) || w.colMtimeR.Contains(x, y) {
+		if newRow >= 0 || newFlt >= 0 || newCol > 0 || newSort || newInst {
 			w.win.SetCursor(host.CursorHand)
 		} else if w.ed.Bounds().Contains(x, y) {
 			w.win.SetCursor(host.CursorIBeam)
@@ -1158,6 +1168,8 @@ func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, widt
 	switch w.sortField {
 	case filesearch.SortName:
 		sortLbl = i18n.Tr("按文件名")
+	case filesearch.SortPath:
+		sortLbl = i18n.Tr("按路径")
 	case filesearch.SortSize:
 		sortLbl = i18n.Tr("按大小")
 	case filesearch.SortMtime:
@@ -1202,24 +1214,40 @@ func (w *FileSearchWindow) columnLayout(r gfx.Rect) (nameR, pathR, sizeR, mtimeR
 func (w *FileSearchWindow) drawColumnHeader(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 	pal := th.Palette
 	nameR, pathR, sizeR, mtimeR := w.columnLayout(r)
-	w.colNameR, w.colSizeR, w.colMtimeR = nameR, sizeR, mtimeR
+	w.colNameR, w.colPathR, w.colSizeR, w.colMtimeR = nameR, pathR, sizeR, mtimeR
 
-	arrow := func(f filesearch.SortField) string {
-		if w.sortField != f {
-			return ""
-		}
-		if w.sortAsc {
-			return " ↑"
-		}
-		return " ↓"
+	activeField := w.sortField
+	activeAsc := w.sortAsc
+	if w.effectiveQuery() == "" && activeField == filesearch.SortRelevance {
+		activeField, activeAsc = filesearch.SortMtime, false
 	}
 
-	stL := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 600, VAlign: gfx.VAlignCenter}
-	stR := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 600, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter}
-	c.DrawText(i18n.Tr("名称")+arrow(filesearch.SortName), nameR, stL, pal.Ink3)
-	c.DrawText(i18n.Tr("路径"), pathR, stL, pal.Ink3)
-	c.DrawText(i18n.Tr("大小")+arrow(filesearch.SortSize), sizeR, stR, pal.Ink3)
-	c.DrawText(i18n.Tr("修改时间")+arrow(filesearch.SortMtime), mtimeR, stR, pal.Ink3)
+	drawCol := func(colID int, field filesearch.SortField, label string, rect gfx.Rect, align gfx.TextAlign) {
+		isActive := activeField == field
+		if w.hoverCol == colID {
+			c.FillRoundedRect(rect.Inset(-3, 2), 4, pal.Hover)
+		}
+		txt := label
+		col := pal.Ink3
+		if isActive {
+			if activeAsc {
+				txt += " ↑"
+			} else {
+				txt += " ↓"
+			}
+			col = pal.Accent
+		} else if w.hoverCol == colID {
+			col = pal.Ink
+		}
+		c.DrawText(txt, rect, gfx.TextStyle{
+			Family: th.FontSans, Size: 11.5, Weight: 600, Align: align, VAlign: gfx.VAlignCenter,
+		}, col)
+	}
+
+	drawCol(1, filesearch.SortName, i18n.Tr("名称"), nameR, gfx.AlignLeading)
+	drawCol(2, filesearch.SortPath, i18n.Tr("路径"), pathR, gfx.AlignLeading)
+	drawCol(3, filesearch.SortSize, i18n.Tr("大小"), sizeR, gfx.AlignTrailing)
+	drawCol(4, filesearch.SortMtime, i18n.Tr("修改时间"), mtimeR, gfx.AlignTrailing)
 }
 
 func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gfx.Rect, scrollOff float32) {
