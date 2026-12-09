@@ -20,6 +20,7 @@ import (
 	"SnipGlyph/internal/cliphist"
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/filesearch"
+	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/input"
 	"SnipGlyph/internal/launcher"
@@ -69,6 +70,10 @@ func (a *App) applyLauncherConfig() {
 }
 
 func (a *App) closeLauncher() {
+	if a.fileSearchUI != nil {
+		a.fileSearchUI.Dispose()
+		a.fileSearchUI = nil
+	}
 	if a.launcherUI != nil {
 		a.launcherUI.Dispose()
 		a.launcherUI = nil
@@ -130,6 +135,73 @@ func (a *App) openLauncherRegister() {
 	}
 	l := a.ensureLauncherUI()
 	l.ShowRegisterShortcut(nil)
+}
+
+func (a *App) ensureFileSearchUI() *ui.FileSearchWindow {
+	if a.fileSearchUI != nil {
+		return a.fileSearchUI
+	}
+	a.fileSearchUI = ui.NewFileSearchWindow(ui.FileSearchWindowOptions{
+		Engine:         a.launcherEng,
+		OnActionResult: a.handleLauncherResult,
+		OnOpenShortcutReg: func(draft *launcher.ShortcutDraft) {
+			l := a.ensureLauncherUI()
+			l.ShowRegisterShortcut(draft)
+		},
+		OnViewImage: func(path string) {
+			a.openViewerFiles([]string{path}, viewer.OpenOptions{})
+		},
+		OnPinImage: func(path string) {
+			go a.pinLocalImageFile(path)
+		},
+		OnInstallService: func() {
+			go func() {
+				if err := a.installIndexService(); err != nil {
+					toast.Show(i18n.Tr("全盘索引服务安装请求失败：")+err.Error(), cursorAnchor())
+				} else {
+					toast.Show(i18n.Tr("正在启动全盘索引服务安装…"), cursorAnchor())
+				}
+			}()
+		},
+		CanInstallService: func() bool {
+			return a.fileSearch != nil && a.fileSearch.ServiceExePath() != ""
+		},
+	})
+	return a.fileSearchUI
+}
+
+// openFileSearchWindow opens the dedicated secondary File Search GPU window. UI thread.
+func (a *App) openFileSearchWindow(initialQuery string) {
+	if a.launcherEng == nil {
+		return
+	}
+	w := a.ensureFileSearchUI()
+	w.Open(initialQuery)
+}
+
+// openTranslateWithText opens SnipGlyph's instant Translate popup pre-filled with text and starts translating.
+func (a *App) openTranslateWithText(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	anchor := cursorAnchor()
+	ui.Post(func() {
+		tr := i18n.Current()
+		s, err := a.newSession("SnipGlyph · "+InputTranslate.String(), anchor, history.Input)
+		if err != nil {
+			slog.Error("open launcher translate popup", "err", err)
+			toast.Show(fmt.Sprintf(tr.OpenWindowFailed, err.Error()), anchor)
+			return
+		}
+		s.popup.SetSource(text)
+		if len(a.engines) == 0 {
+			s.popup.SetTranslationError(tr.NoTranslateEngine)
+			return
+		}
+		a.remember(s.rec, text, "", "")
+		a.translate(s, text, a.defaultEngine)
+	})
 }
 
 func configShortcutsToLauncher(src []config.LauncherShortcut) []launcher.CustomShortcut {
@@ -204,6 +276,15 @@ func (a *App) handleLauncherResult(res launcher.ActionResult) {
 	if res.Err != nil {
 		slog.Warn("launcher action failed", "err", res.Err)
 		toast.Show(res.Err.Error(), cursorAnchor())
+		return
+	}
+	if res.OpenFileSearch != "" || res.OpenFileSearchEmpty {
+		q := res.OpenFileSearch
+		ui.Post(func() { a.openFileSearchWindow(q) })
+		return
+	}
+	if res.TranslateText != "" {
+		a.openTranslateWithText(res.TranslateText)
 		return
 	}
 	if res.PasteText != "" {
@@ -316,6 +397,12 @@ func (a *App) launcherClipHooks() launcher.ClipboardHooks {
 
 func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 	return []launcher.SnipGlyphCmd{
+		{
+			ID: "file_search", Title: i18n.Tr("本地文件搜索"),
+			Subtitle: "打开独立宽屏全盘文件搜索与局部预览二级窗口",
+			Aliases:  []string{"files", "everything", "wenjian", "wj", "sousuo", "ss", "local", "search"},
+			Run:      func() { ui.Post(func() { a.openFileSearchWindow("") }) },
+		},
 		{
 			ID: "interactive_capture", Title: i18n.Tr("交互截图"),
 			Subtitle: "框选区域截图、标注、贴图或取色",

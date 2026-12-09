@@ -129,6 +129,14 @@ func (e *Engine) FilesEngine() *filesearch.Engine {
 	return e.files.Engine()
 }
 
+// SearchFiles executes a direct file search for the dedicated secondary File Search window.
+func (e *Engine) SearchFiles(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, limit uint32) ([]Item, filesearch.SearchResult, error) {
+	if e.files == nil {
+		return nil, filesearch.SearchResult{}, nil
+	}
+	return e.files.Search(ctx, query, sortField, sortAsc, limit)
+}
+
 func (e *Engine) UpdateWebEngines(engines []WebEngine) {
 	if e.system != nil {
 		e.system.SetWebEngines(engines)
@@ -257,10 +265,42 @@ func (e *Engine) QuerySync(raw string) QueryResponse {
 		}
 	}
 
+	// Privacy-first: ModeFiles opens the dedicated secondary File Search window
+	// instead of exposing private disk files inline in the compact launcher bar.
+	if mode == ModeFiles {
+		q := inner
+		title := "打开「本地文件搜索」二级窗口"
+		if q != "" {
+			title = "在「本地文件搜索」窗口中查找：" + truncateSuggestion(q, 42)
+		}
+		openItem := Item{
+			Key:        "action:open_filesearch",
+			ProviderID: "files",
+			Title:      title,
+			Subtitle:   "回车打开独立宽屏文件搜索与局部预览窗口（保护主搜索框隐私）",
+			Badge:      "文件搜索",
+			IconKind:   IconFile,
+			Score:      1500,
+			Primary: func() ActionResult {
+				return ActionResult{Hide: true, OpenFileSearch: q, OpenFileSearchEmpty: q == ""}
+			},
+		}
+		return QueryResponse{
+			Seq:      seq,
+			RawQuery: raw,
+			Mode:     mode,
+			Items:    []Item{openItem},
+		}
+	}
+
 	ctx := context.Background()
 	var items []Item
 	for _, p := range e.syncProviders {
 		items = append(items, p.Query(ctx, inner, mode)...)
+	}
+
+	if mode == ModeAll {
+		items = append(items, e.buildSmartSuggestions(inner, items)...)
 	}
 
 	e.applyRanking(raw, items)
@@ -268,20 +308,13 @@ func (e *Engine) QuerySync(raw string) QueryResponse {
 		items = items[:40]
 	}
 
-	// If no local match in ModeAll, add fallback web search item at bottom.
-	if mode == ModeAll && len(items) == 0 && e.system != nil {
-		items = append(items, e.system.FallbackWebItem(inner))
-	}
-
-	wantFiles := e.files != nil && e.files.Engine() != nil &&
-		(mode == ModeFiles || (mode == ModeAll && len([]rune(inner)) >= 2 && !hasExclusiveSmartHit(items)))
-
+	// Never auto-run background disk search inside the compact ModeAll launcher bar (privacy first!).
 	return QueryResponse{
 		Seq:          seq,
 		RawQuery:     raw,
 		Mode:         mode,
 		Items:        items,
-		FilesLoading: wantFiles,
+		FilesLoading: false,
 	}
 }
 
@@ -520,6 +553,112 @@ func (e *Engine) applyRanking(raw string, items []Item) {
 	})
 }
 
+func truncateSuggestion(s string, maxRunes int) string {
+	oneLine := strings.Join(strings.Fields(s), " ")
+	rs := []rune(oneLine)
+	if len(rs) <= maxRunes {
+		return oneLine
+	}
+	return string(rs[:maxRunes]) + "…"
+}
+
+// buildSmartSuggestions recommends SnipGlyph Translate, Secondary File Search,
+// and Web Search when the user types/pastes a long string, multi-word phrase,
+// filename-like text, or text with no direct local app match.
+func (e *Engine) buildSmartSuggestions(raw string, existing []Item) []Item {
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		return nil
+	}
+	// Do not clutter explicit URL or math calculator results unless long multi-word text.
+	if isURLTarget(q) {
+		return nil
+	}
+
+	runes := []rune(q)
+	runeLen := len(runes)
+	hasSpace := strings.ContainsAny(q, " \t\n\r")
+	hasPunct := strings.ContainsAny(q, ",.!?;:，。！？；：()（）\"'“”")
+	looksLikeFile := !hasSpace && strings.ContainsAny(q, ".\\/_-") && runeLen >= 3
+	isLongText := runeLen >= 8 || hasSpace || hasPunct
+
+	topExisting := 0
+	for _, it := range existing {
+		if it.Score > topExisting {
+			topExisting = it.Score
+		}
+	}
+	hasStrongLocal := topExisting >= 900
+	preview := truncateSuggestion(q, 38)
+
+	var out []Item
+
+	// 1. Recommend Translation for long text, phrases, sentences, or unmatched words (>= 2 runes).
+	if isLongText || (!hasStrongLocal && runeLen >= 2) {
+		trScore := 260
+		if !hasStrongLocal {
+			if isLongText && !looksLikeFile {
+				trScore = 940
+			} else if len(existing) == 0 {
+				trScore = 760
+			} else {
+				trScore = 420
+			}
+		}
+		textFull := q
+		out = append(out, Item{
+			Key:        "suggest:translate",
+			ProviderID: "suggest",
+			Title:      "翻译：" + preview,
+			Subtitle:   "打开 SnipGlyph 翻译窗口并立即翻译全文",
+			Badge:      "翻译",
+			IconKind:   IconTranslate,
+			Score:      trScore,
+			CopyText:   textFull,
+			Primary: func() ActionResult {
+				return ActionResult{Hide: true, TranslateText: textFull}
+			},
+		})
+	}
+
+	// 2. Recommend Secondary File Search window (privacy-safe: opens dedicated 2-pane window with preview).
+	if runeLen >= 2 {
+		fsScore := 230
+		if !hasStrongLocal {
+			if looksLikeFile {
+				fsScore = 960
+			} else if isLongText {
+				fsScore = 880
+			} else if len(existing) == 0 {
+				fsScore = 720
+			} else {
+				fsScore = 380
+			}
+		}
+		fileQ := q
+		out = append(out, Item{
+			Key:        "suggest:filesearch",
+			ProviderID: "suggest",
+			Title:      "文件搜索：" + preview,
+			Subtitle:   "打开二级「本地文件搜索」窗口检索全盘文件与局部预览",
+			Badge:      "文件搜索",
+			IconKind:   IconFile,
+			Score:      fsScore,
+			Primary: func() ActionResult {
+				return ActionResult{Hide: true, OpenFileSearch: fileQ}
+			},
+		})
+	}
+
+	// 3. Fallback Web Search cleanly underneath when no strong local hit or long text.
+	if (len(existing) == 0 || isLongText) && e.system != nil {
+		web := e.system.FallbackWebItem(q)
+		web.Score = 180
+		out = append(out, web)
+	}
+
+	return out
+}
 func hasExclusiveSmartHit(items []Item) bool {
 	if len(items) == 0 {
 		return false
@@ -534,12 +673,12 @@ func (e *Engine) emptyStateItems() []Item {
 		Item{
 			Key:        "hint:files",
 			ProviderID: "hint",
-			Title:      "全盘文件秒搜  (输入 f 关键字 或直接输入文件名)",
-			Subtitle:   "支持 Everything 语法：ext:pdf · size:>10mb · dm:today · \\目录",
-			Badge:      "文件",
+			Title:      "本地文件搜索  (打开二级搜索与预览窗口)",
+			Subtitle:   "支持 Everything 语法与实时局部预览：ext:pdf · size:>10mb · dm:today · \\目录",
+			Badge:      "文件搜索",
 			IconKind:   IconFile,
 			Score:      950,
-			Primary:    func() ActionResult { return ActionResult{SetQuery: "f "} },
+			Primary:    func() ActionResult { return ActionResult{Hide: true, OpenFileSearchEmpty: true} },
 		},
 		Item{
 			Key:        "hint:clip",

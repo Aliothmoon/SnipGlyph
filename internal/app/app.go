@@ -168,12 +168,12 @@ func (a Action) hotkey(h config.Hotkeys) string {
 }
 
 type Options struct {
-	Portable            bool
-	StartInBackground   bool
-	ConfigPath          string
-	ConfigDir           string
-	DataDir             string
-	LogDir              string
+	Portable              bool
+	StartInBackground     bool
+	ConfigPath            string
+	ConfigDir             string
+	DataDir               string
+	LogDir                string
 	StartupScriptInline   string
 	StartupScriptFile     string
 	StartupPinFiles       []string
@@ -226,6 +226,7 @@ type App struct {
 	fileSearch   *filesearch.Engine
 	launcherEng  *launcher.Engine
 	launcherUI   *ui.Launcher
+	fileSearchUI *ui.FileSearchWindow
 	launcherPrev win.HWND
 
 	clipboard
@@ -439,6 +440,7 @@ func (a *App) menu() []ui.MenuItem {
 	items := []ui.MenuItem{
 		{Text: tr.TrayOpenMain, Primary: true, OnClick: func() { a.openWorkspacePage(ui.PageClipboard) }},
 		item(QuickLauncher),
+		{Text: i18n.Tr("本地文件搜索"), OnClick: func() { ui.Do(func() { a.openFileSearchWindow("") }) }},
 		{},
 		item(InteractiveCapture),
 		item(PinClipboard),

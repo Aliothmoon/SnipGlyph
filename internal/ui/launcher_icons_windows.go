@@ -3,6 +3,9 @@
 package ui
 
 import (
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -376,33 +379,43 @@ func launcherHIconToNRGBA(hicon uintptr) *image.NRGBA {
 // loadPreviewThumbnailNRGBA decodes a local image file safely off the UI thread
 // and downscales it to fit within launcherMaxThumbDim x launcherMaxThumbDim.
 func loadPreviewThumbnailNRGBA(path string) *image.NRGBA {
+	img, _, _ := loadPreviewThumbnailWithDims(path, launcherMaxThumbDim)
+	return img
+}
+
+// loadPreviewThumbnailWithDims decodes a local image (PNG/JPEG/GIF/BMP/WebP/TIFF)
+// off-thread and returns the downscaled thumbnail along with original pixel dimensions.
+func loadPreviewThumbnailWithDims(path string, maxDim int) (*image.NRGBA, int, int) {
+	if maxDim <= 0 {
+		maxDim = launcherMaxThumbDim
+	}
 	st, err := os.Stat(path)
 	if err != nil || st.IsDir() || st.Size() == 0 || st.Size() > launcherMaxThumbBytes {
-		return nil
+		return nil, 0, 0
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, 0, 0
 	}
 	defer f.Close()
 
 	src, _, err := image.Decode(f)
 	if err != nil || src == nil {
-		return nil
+		return nil, 0, 0
 	}
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
 	if sw <= 0 || sh <= 0 {
-		return nil
+		return nil, 0, 0
 	}
 	dw, dh := sw, sh
-	if dw > launcherMaxThumbDim || dh > launcherMaxThumbDim {
+	if dw > maxDim || dh > maxDim {
 		if dw >= dh {
-			dh = max(1, sh*launcherMaxThumbDim/sw)
-			dw = launcherMaxThumbDim
+			dh = max(1, sh*maxDim/sw)
+			dw = maxDim
 		} else {
-			dw = max(1, sw*launcherMaxThumbDim/sh)
-			dh = launcherMaxThumbDim
+			dw = max(1, sw*maxDim/sh)
+			dh = maxDim
 		}
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
@@ -418,5 +431,5 @@ func loadPreviewThumbnailNRGBA(path string) *image.NRGBA {
 			dst.Pix[off+3] = uint8(a >> 8)
 		}
 	}
-	return dst
+	return dst, sw, sh
 }

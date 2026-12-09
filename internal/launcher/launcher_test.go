@@ -228,3 +228,57 @@ func TestCustomShortcutsKeywordAndParameterizedQuery(t *testing.T) {
 		t.Fatalf("expected built-in register shortcut command on 'reg'")
 	}
 }
+
+func TestPrivacyAndLongTextSuggestions(t *testing.T) {
+	eng := NewEngine(EngineOptions{
+		FrecencyDB: filepath.Join(t.TempDir(), "launcher.db"),
+		SnipCmds: []SnipGlyphCmd{
+			{ID: "ocr", Title: "截图 OCR", Subtitle: "区域截图识别文字", Aliases: []string{"ocr"}},
+		},
+	})
+	defer eng.Close()
+
+	// 1. Privacy: ModeAll must never auto-query local files in background
+	respShort := eng.QuerySync("ocr")
+	if respShort.FilesLoading {
+		t.Fatalf("expected FilesLoading=false in ModeAll for privacy")
+	}
+
+	// 2. ModeFiles (`f report`) must pivot to dedicated secondary window instead of listing inline
+	respFile := eng.QuerySync("f report.pdf")
+	if respFile.FilesLoading {
+		t.Fatalf("expected FilesLoading=false for inline launcher bar")
+	}
+	if len(respFile.Items) == 0 || respFile.Items[0].Primary == nil {
+		t.Fatalf("expected secondary file search launch row, got %+v", respFile.Items)
+	}
+	ar := respFile.Items[0].Primary()
+	if ar.OpenFileSearch != "report.pdf" || !ar.Hide {
+		t.Fatalf("expected OpenFileSearch='report.pdf', got %+v", ar)
+	}
+
+	// 3. Long text input recommends Translate and File Search prominently
+	longTxt := "how to diagnose memory leak in golang direct2d renderer"
+	respLong := eng.QuerySync(longTxt)
+	foundTr, foundFS := false, false
+	for _, it := range respLong.Items {
+		if it.Key == "suggest:translate" {
+			foundTr = true
+			if it.Primary().TranslateText != longTxt {
+				t.Fatalf("translate suggestion lost full text: %q", it.Primary().TranslateText)
+			}
+		}
+		if it.Key == "suggest:filesearch" {
+			foundFS = true
+			if it.Primary().OpenFileSearch != longTxt {
+				t.Fatalf("filesearch suggestion lost full text: %q", it.Primary().OpenFileSearch)
+			}
+		}
+	}
+	if !foundTr || !foundFS {
+		t.Fatalf("expected both translate (%v) and filesearch (%v) suggestions for long text; got %+v", foundTr, foundFS, respLong.Items)
+	}
+	if respLong.Items[0].Key != "suggest:translate" {
+		t.Fatalf("expected translate suggestion ranked #1 for English sentence, got %q", respLong.Items[0].Key)
+	}
+}

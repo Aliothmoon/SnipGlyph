@@ -883,7 +883,9 @@ func (l *Launcher) setModePrefix(mode launcher.Mode) {
 	case launcher.ModeAll:
 		q = inner
 	case launcher.ModeFiles:
-		q = "f " + inner
+		// Privacy-first: clicking the Files tab opens the dedicated secondary File Search window directly.
+		l.applyActionResult(launcher.ActionResult{Hide: true, OpenFileSearch: inner, OpenFileSearchEmpty: inner == ""})
+		return
 	case launcher.ModeClipboard:
 		q = "cb " + inner
 	case launcher.ModeWindows:
@@ -2067,6 +2069,8 @@ func gridIconColors(k launcher.IconKind, pal theme.Palette) (bg, fg gfx.Color) {
 		return gfx.Hex(0x0284C7, 1), white
 	case launcher.IconSystem:
 		return gfx.Hex(0x4B5563, 1), white
+	case launcher.IconTranslate:
+		return gfx.Hex(0x0D9488, 1), white
 	default:
 		return gfx.Hex(0x2563EB, 1), white
 	}
@@ -2348,6 +2352,8 @@ func mapLauncherVectorIcon(k launcher.IconKind, pal theme.Palette) (icons.ID, gf
 		return icons.Settings, pal.Ink2
 	case launcher.IconSnip:
 		return icons.Camera, pal.Accent
+	case launcher.IconTranslate:
+		return icons.Translate, pal.Accent
 	default:
 		return icons.Sparkles, pal.Accent
 	}

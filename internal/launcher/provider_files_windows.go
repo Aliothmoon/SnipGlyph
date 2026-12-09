@@ -156,20 +156,39 @@ func (p *FilesProvider) hitToItem(h filesearch.SearchHit) Item {
 
 // BuildFilePreview loads lightweight on-demand preview metadata/content when user presses Ctrl+P.
 func BuildFilePreview(fullPath string, isDir bool, size uint64, mtime uint32) *Preview {
-	meta := [][2]string{
-		{"路径", filepath.Dir(fullPath)},
-		{"类型", "文件"},
-	}
+	ext := strings.ToUpper(strings.TrimPrefix(filepath.Ext(fullPath), "."))
+	typeLabel := "文件"
 	if isDir {
-		meta[1][1] = "文件夹"
-	} else {
+		typeLabel = "文件夹"
+	} else if ext != "" {
+		typeLabel = ext + " 文件"
+	}
+	meta := [][2]string{
+		{"类型", typeLabel},
+		{"路径", filepath.Dir(fullPath)},
+	}
+	if !isDir {
 		meta = append(meta, [2]string{"大小", formatFileSize(size)})
 	}
 	if mtime > 0 {
 		meta = append(meta, [2]string{"修改时间", time.Unix(int64(mtime), 0).Format("2006-01-02 15:04:05")})
 	}
 
-	if !isDir && isPreviewableImage(fullPath) {
+	if isDir {
+		body, childCount := readDirSnippet(fullPath, 18)
+		if childCount >= 0 {
+			meta = append(meta, [2]string{"包含项目", fmt.Sprintf("%d 项", childCount)})
+		}
+		return &Preview{
+			Kind:     PreviewText,
+			Title:    filepath.Base(fullPath),
+			Subtitle: filepath.Dir(fullPath),
+			Body:     body,
+			Meta:     meta,
+		}
+	}
+
+	if isPreviewableImage(fullPath) {
 		return &Preview{
 			Kind:      PreviewImage,
 			Title:     filepath.Base(fullPath),
@@ -178,10 +197,14 @@ func BuildFilePreview(fullPath string, isDir bool, size uint64, mtime uint32) *P
 			Meta:      meta,
 		}
 	}
-	if !isDir && isPreviewableText(fullPath) && size <= 4*1024*1024 {
+	if (isPreviewableText(fullPath) && size <= 8*1024*1024) || (size > 0 && size <= 256*1024 && !isKnownBinaryExt(fullPath)) {
 		if body, ok := readTextSnippet(fullPath, 16*1024); ok {
+			kind := PreviewCode
+			if strings.EqualFold(filepath.Ext(fullPath), ".txt") || strings.EqualFold(filepath.Ext(fullPath), ".md") {
+				kind = PreviewText
+			}
 			return &Preview{
-				Kind:     PreviewCode,
+				Kind:     kind,
 				Title:    filepath.Base(fullPath),
 				Subtitle: formatFileSize(size),
 				Body:     body,
@@ -197,6 +220,51 @@ func BuildFilePreview(fullPath string, isDir bool, size uint64, mtime uint32) *P
 	}
 }
 
+func readDirSnippet(dir string, maxEntries int) (string, int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "(无法读取目录内容)", -1
+	}
+	if len(entries) == 0 {
+		return "(空文件夹)", 0
+	}
+	var b strings.Builder
+	limit := min(len(entries), maxEntries)
+	for i := range limit {
+		de := entries[i]
+		if de.IsDir() {
+			b.WriteString("[目录] ")
+			b.WriteString(de.Name())
+		} else {
+			b.WriteString("[文件] ")
+			b.WriteString(de.Name())
+			if info, err := de.Info(); err == nil {
+				b.WriteString("  (")
+				b.WriteString(formatFileSize(uint64(max(0, info.Size()))))
+				b.WriteByte(')')
+			}
+		}
+		if i < limit-1 {
+			b.WriteByte('\n')
+		}
+	}
+	if len(entries) > limit {
+		fmt.Fprintf(&b, "\n… 还有 %d 项", len(entries)-limit)
+	}
+	return b.String(), len(entries)
+}
+
+func isKnownBinaryExt(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".exe", ".dll", ".sys", ".msi", ".zip", ".7z", ".rar", ".gz", ".tar", ".xz",
+		".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+		".mp4", ".mkv", ".avi", ".mov", ".webm", ".mp3", ".flac", ".wav", ".ogg",
+		".db", ".sqlite", ".bin", ".dat", ".iso", ".lnk", ".ttf", ".otf", ".woff", ".woff2":
+		return true
+	}
+	return false
+}
+
 func readTextSnippet(path string, maxBytes int) (string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -209,6 +277,11 @@ func readTextSnippet(path string, maxBytes int) (string, bool) {
 		return "(空文件)", true
 	}
 	buf = buf[:n]
+	for _, b := range buf {
+		if b == 0 {
+			return "", false // binary file
+		}
+	}
 	if !utf8.Valid(buf) {
 		// Trim possible split UTF-8 rune at buffer tail
 		for len(buf) > 0 && !utf8.Valid(buf) && len(buf) > n-4 {
