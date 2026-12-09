@@ -32,15 +32,30 @@ const (
 	IconSnip
 )
 
+// ShortcutDraft pre-fills the inline custom shortcut registration form.
+type ShortcutDraft struct {
+	ID       string
+	Name     string
+	Keywords string
+	Target   string
+	Args     string
+	WorkDir  string
+	IconPath string
+}
+
 // ActionResult instructs the launcher UI what to do after executing an item action.
 type ActionResult struct {
-	Hide      bool   // Close/hide the floating launcher window
-	CopyText  string // Copy text to system clipboard
-	CopyFile  string // Copy file path as CF_HDROP to system clipboard
-	PasteText string // Hide launcher, copy text, and send Ctrl+V to previous window
-	SetQuery  string // Replace the launcher input box text (e.g., enter sub-mode)
-	Toast     string // Optional brief feedback banner/toast
-	Err       error
+	Hide             bool           // Close/hide the floating launcher window
+	CopyText         string         // Copy text to system clipboard
+	CopyFile         string         // Copy file path as CF_HDROP to system clipboard
+	PasteText        string         // Hide launcher, copy text, and send Ctrl+V to previous window
+	SetQuery         string         // Replace the launcher input box text (e.g., enter sub-mode)
+	OpenShortcutReg  *ShortcutDraft // Open inline custom shortcut registration overlay
+	EditShortcutID   string         // Open inline form to edit an existing custom shortcut
+	DeleteShortcutID string         // Delete an existing custom shortcut by ID
+	RefreshQuery     bool           // Re-run current query in-place (e.g., after pin/remove recent)
+	Toast            string         // Optional brief feedback banner/toast
+	Err              error
 }
 
 // Action is one entry in the Tab secondary-action popup menu.
@@ -91,6 +106,12 @@ type Item struct {
 	FileSize  uint64
 	FileMtime uint32
 	IsDir     bool
+	Pinned    bool
+
+	// Launch metadata recorded into Recent History for restart-safe replay
+	LaunchTarget  string
+	LaunchArgs    string
+	LaunchWorkDir string
 
 	CopyText     string
 	CopyFilePath string

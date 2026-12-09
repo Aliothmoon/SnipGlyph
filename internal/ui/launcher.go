@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,31 +25,43 @@ import (
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/launcher"
+	"SnipGlyph/internal/save"
 )
 
 const (
-	launcherWidthCompactDIP = 680
+	launcherWidthCompactDIP = 684
 	launcherWidthPreviewDIP = 960
 	launcherPreviewPaneDIP  = 292
 	launcherSearchBarH      = 56
-	launcherModeStripH      = 32
+	launcherModeStripH      = 36
 	launcherRowH            = 52
 	launcherMaxVisibleRows  = 8
 	launcherFooterH         = 30
 	launcherListPadY        = 6
+
+	// Recent icon grid geometry (uTools-inspired 8-column tile grid)
+	launcherGridCols         = 8
+	launcherGridHeaderH      = 30
+	launcherGridTileH        = 88
+	launcherGridPadX         = 14
+	launcherGridMaxExpRows   = 4
+	launcherRegFormHeightDIP = 342
 )
 
 // LauncherOptions connects the pure-Go Direct2D launcher window to the app engine.
 type LauncherOptions struct {
 	Engine            *launcher.Engine
 	OnActionResult    func(res launcher.ActionResult)
+	OnSaveShortcut    func(sc launcher.CustomShortcut) error
+	OnDeleteShortcut  func(id string) error
 	OnInstallService  func()
 	CanInstallService func() bool
 	OnWillShow        func()
 }
 
 // Launcher is a zero-WebView2, GPU-composited Windows 11 Mica/Acrylic command
-// bar & Everything-style file search panel. All public methods run on the UI thread.
+// bar, uTools-class recent/shortcut hub & Everything-style file search panel.
+// All public methods run on the UI thread.
 type Launcher struct {
 	opts LauncherOptions
 	win  *host.Window
@@ -58,19 +71,45 @@ type Launcher struct {
 	icons      *launcherIconCache
 
 	// Query & result state
-	resp      launcher.QueryResponse
-	selected  int
-	hovered   int
-	scroller  motion.SmoothScroller
-	listRect  gfx.Rect
-	modeRects [4]gfx.Rect
-	sortRect  gfx.Rect
-	prevBtnR  gfx.Rect
-	installR  gfx.Rect
-	hoverMode int
-	hoverSort bool
-	hoverPrev bool
-	hoverInst bool
+	resp       launcher.QueryResponse
+	selected   int // list selection index when !inRecentGrid
+	hovered    int
+	scroller   motion.SmoothScroller
+	listRect   gfx.Rect
+	modeRects  [4]gfx.Rect
+	sortRect   gfx.Rect
+	addScRect  gfx.Rect
+	prevBtnR   gfx.Rect
+	installR   gfx.Rect
+	hoverMode  int
+	hoverSort  bool
+	hoverAddSc bool
+	hoverPrev  bool
+	hoverInst  bool
+
+	// Recent icon grid state (active when query is empty in ModeAll)
+	inRecentGrid   bool
+	recentSelected int
+	recentHovered  int
+	recentExpanded bool
+	recentGridRect gfx.Rect
+	recentExpRect  gfx.Rect
+	hoverRecentExp bool
+	recentScroller motion.SmoothScroller
+
+	// Inline custom shortcut registration / edit overlay
+	regOpen     bool
+	regEditID   string
+	regIconPath string
+	regErr      string
+	regNameEd   *text.Editor
+	regKwEd     *text.Editor
+	regTargetEd *text.Editor
+	regArgsEd   *text.Editor
+	regBrowseBt widget.Button
+	regSaveBt   widget.Button
+	regCancelBt widget.Button
+	regDeleteBt widget.Button
 
 	// Index status cache (refreshed on show)
 	idxStatus        filesearch.StatusResp
@@ -97,9 +136,10 @@ type Launcher struct {
 // NewLauncher constructs the launcher controller (window is created lazily on first Show).
 func NewLauncher(opts LauncherOptions) *Launcher {
 	l := &Launcher{
-		opts:      opts,
-		hovered:   -1,
-		hoverMode: -1,
+		opts:          opts,
+		hovered:       -1,
+		recentHovered: -1,
+		hoverMode:     -1,
 	}
 	l.ed = text.New(text.Config{
 		Borderless:  true,
@@ -114,6 +154,8 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 			l.handleEscape()
 		},
 	})
+	l.initRegFormWidgets()
+
 	l.icons = newLauncherIconCache(func() {
 		Post(func() {
 			if l.win != nil && l.win.Visible() {
@@ -130,6 +172,102 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 		})
 	})
 	return l
+}
+
+func (l *Launcher) initRegFormWidgets() {
+	clearErr := func(string) {
+		if l.regErr != "" {
+			l.regErr = ""
+		}
+	}
+	l.regNameEd = text.New(text.Config{
+		Placeholder: i18n.Tr("名称"),
+		FontSize:    13,
+		OnChange:    clearErr,
+		OnSubmit:    func(string) { l.submitRegForm() },
+		OnEscape:    func() { l.closeRegForm() },
+	})
+	l.regKwEd = text.New(text.Config{
+		Placeholder: i18n.Tr("触发关键字（空格或逗号分隔，支持拼音）"),
+		FontSize:    13,
+		OnChange:    clearErr,
+		OnSubmit:    func(string) { l.submitRegForm() },
+		OnEscape:    func() { l.closeRegForm() },
+	})
+	l.regTargetEd = text.New(text.Config{
+		Placeholder: i18n.Tr("目标路径或网址（支持拖入文件，含 {query} 可带参搜索）"),
+		FontSize:    13,
+		OnChange:    clearErr,
+		OnSubmit:    func(string) { l.submitRegForm() },
+		OnEscape:    func() { l.closeRegForm() },
+	})
+	l.regArgsEd = text.New(text.Config{
+		Placeholder: i18n.Tr("启动参数（可选，支持 {query}）"),
+		FontSize:    13,
+		OnChange:    clearErr,
+		OnSubmit:    func(string) { l.submitRegForm() },
+		OnEscape:    func() { l.closeRegForm() },
+	})
+
+	l.regBrowseBt = widget.Button{
+		Kind: widget.ButtonStandard,
+		Text: i18n.Tr("浏览…"),
+		OnClick: func() {
+			l.suppressHide = true
+			p, ok, _ := save.ShowOpenFileDialog("", i18n.Tr("选择目标程序或文件"), i18n.Tr("所有文件 (*.*)"), "*.*")
+			l.suppressHide = false
+			if l.win != nil && l.win.Visible() {
+				l.win.Activate()
+			}
+			if ok && p != "" {
+				l.regTargetEd.SetText(p)
+				l.regIconPath = p
+				if strings.TrimSpace(l.regNameEd.Text()) == "" {
+					base := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+					if base != "" {
+						l.regNameEd.SetText(base)
+					}
+				}
+				l.regErr = ""
+				if l.win != nil {
+					l.win.Invalidate()
+				}
+			}
+		},
+	}
+	l.regSaveBt = widget.Button{
+		Kind:    widget.ButtonPrimary,
+		Text:    i18n.Tr("保存注册"),
+		OnClick: func() { l.submitRegForm() },
+	}
+	l.regCancelBt = widget.Button{
+		Kind:    widget.ButtonStandard,
+		Text:    i18n.Tr("取消"),
+		OnClick: func() { l.closeRegForm() },
+	}
+	l.regDeleteBt = widget.Button{
+		Kind: widget.ButtonDanger,
+		Text: i18n.Tr("删除"),
+		OnClick: func() {
+			if l.regEditID == "" || l.opts.OnDeleteShortcut == nil {
+				return
+			}
+			id := l.regEditID
+			if err := l.opts.OnDeleteShortcut(id); err != nil {
+				l.regErr = err.Error()
+				if l.win != nil {
+					l.win.Invalidate()
+				}
+				return
+			}
+			l.closeRegForm()
+			l.runQuery(l.ed.Text())
+		},
+	}
+}
+
+func (l *Launcher) regEditors() []*text.Editor {
+	return []*text.Editor{l.regNameEd, l.regKwEd, l.regTargetEd, l.regArgsEd}
 }
 
 func (l *Launcher) ensureWindow() error {
@@ -151,6 +289,21 @@ func (l *Launcher) ensureWindow() error {
 		OpaqueBg:    th.Palette.WindowBg,
 		OnRender:    l.render,
 		OnEvent:     l.handleEvent,
+		OnDropFiles: func(paths []string) {
+			if len(paths) == 0 {
+				return
+			}
+			p := paths[0]
+			base := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+			if base == "" {
+				base = filepath.Base(p)
+			}
+			l.openRegForm(&launcher.ShortcutDraft{
+				Name:     base,
+				Target:   p,
+				IconPath: p,
+			})
+		},
 		OnCloseRequest: func() bool {
 			l.Hide()
 			return false
@@ -185,6 +338,15 @@ func (l *Launcher) Toggle() {
 	l.Show("")
 }
 
+// ShowRegisterShortcut displays the launcher directly in the inline custom shortcut registration form.
+func (l *Launcher) ShowRegisterShortcut(draft *launcher.ShortcutDraft) {
+	l.Show("")
+	if draft == nil {
+		draft = &launcher.ShortcutDraft{}
+	}
+	l.openRegForm(draft)
+}
+
 // Show displays the launcher centered near the top of the cursor monitor with optional initial query.
 func (l *Launcher) Show(initialQuery string) {
 	if l.disposed {
@@ -197,6 +359,9 @@ func (l *Launcher) Show(initialQuery string) {
 		return
 	}
 
+	l.regOpen = false
+	l.regErr = ""
+	l.recentExpanded = false
 	l.ed.SetPlaceholder(i18n.Tr("搜索应用、全盘文件 (f)、剪贴板 (cb)、窗口 (w)、计算与工具…"))
 	l.ed.SetText(initialQuery)
 	if initialQuery != "" {
@@ -204,7 +369,10 @@ func (l *Launcher) Show(initialQuery string) {
 	}
 	l.selected = 0
 	l.hovered = -1
+	l.recentSelected = 0
+	l.recentHovered = -1
 	l.scroller.SetImmediate(0)
+	l.recentScroller.SetImmediate(0)
 
 	// Refresh live index service status asynchronously
 	l.refreshIndexStatusAsync()
@@ -212,14 +380,14 @@ func (l *Launcher) Show(initialQuery string) {
 	// Run initial query synchronously so the first frame is populated immediately
 	l.runQuery(initialQuery)
 
-	// Anchor near upper 20% of the active cursor monitor
+	// Anchor near upper 18% of the active cursor monitor
 	work, dpi := host.WorkAreaForPoint(host.CursorPos())
 	if dpi <= 0 {
 		dpi = 96
 	}
 	l.anchorWork = work
 	l.anchorDPI = dpi
-	l.anchorTopPx = work.Min.Y + work.Dy()/5
+	l.anchorTopPx = work.Min.Y + work.Dy()/6
 
 	l.repositionAndSize()
 	l.ed.Focus(l.win, true, theme.Current().ReducedMotion)
@@ -234,7 +402,11 @@ func (l *Launcher) Hide() {
 		return
 	}
 	widget.DismissActiveMenu()
+	l.regOpen = false
 	l.ed.Focus(l.win, false, theme.Current().ReducedMotion)
+	for _, ed := range l.regEditors() {
+		ed.Focus(l.win, false, theme.Current().ReducedMotion)
+	}
 	l.win.Hide()
 	l.clearPreviewBitmap()
 }
@@ -257,10 +429,166 @@ func (l *Launcher) Dispose() {
 	if l.ed != nil {
 		l.ed.Close()
 	}
+	for _, ed := range l.regEditors() {
+		if ed != nil {
+			ed.Close()
+		}
+	}
 	if l.win != nil && !l.win.Closed() {
 		l.win.Close()
 		l.win = nil
 	}
+}
+
+func (l *Launcher) openRegForm(draft *launcher.ShortcutDraft) {
+	if draft == nil {
+		draft = &launcher.ShortcutDraft{}
+	}
+	l.regOpen = true
+	l.regEditID = draft.ID
+	l.regIconPath = draft.IconPath
+	l.regErr = ""
+	l.regNameEd.SetText(draft.Name)
+	l.regKwEd.SetText(draft.Keywords)
+	l.regTargetEd.SetText(draft.Target)
+	l.regArgsEd.SetText(draft.Args)
+
+	// Refresh localized labels on form controls
+	l.regNameEd.SetPlaceholder(i18n.Tr("名称"))
+	l.regKwEd.SetPlaceholder(i18n.Tr("触发关键字（空格或逗号分隔，支持拼音）"))
+	l.regTargetEd.SetPlaceholder(i18n.Tr("目标路径或网址（支持拖入文件，含 {query} 可带参搜索）"))
+	l.regArgsEd.SetPlaceholder(i18n.Tr("启动参数（可选，支持 {query}）"))
+	l.regBrowseBt.Text = i18n.Tr("浏览…")
+	l.regSaveBt.Text = i18n.Tr("保存注册")
+	l.regCancelBt.Text = i18n.Tr("取消")
+	l.regDeleteBt.Text = i18n.Tr("删除")
+
+	l.repositionAndSize()
+	if l.win != nil {
+		rm := theme.Current().ReducedMotion
+		l.ed.Focus(l.win, false, rm)
+		for _, ed := range l.regEditors() {
+			ed.Focus(l.win, false, rm)
+		}
+		// Focus Keywords directly if Name & Target were pre-filled (e.g. from drag-drop or Tab menu!)
+		if draft.Name != "" && draft.Target != "" && draft.Keywords == "" {
+			l.regKwEd.Focus(l.win, true, rm)
+		} else {
+			l.regNameEd.Focus(l.win, true, rm)
+		}
+		l.win.Invalidate()
+	}
+}
+
+func (l *Launcher) closeRegForm() {
+	if !l.regOpen {
+		return
+	}
+	l.regOpen = false
+	l.regErr = ""
+	if l.win != nil {
+		rm := theme.Current().ReducedMotion
+		for _, ed := range l.regEditors() {
+			ed.Focus(l.win, false, rm)
+		}
+		l.ed.Focus(l.win, true, rm)
+	}
+	l.repositionAndSize()
+	if l.win != nil {
+		l.win.Invalidate()
+	}
+}
+
+func (l *Launcher) submitRegForm() {
+	name := strings.TrimSpace(l.regNameEd.Text())
+	target := strings.TrimSpace(l.regTargetEd.Text())
+	if name == "" || target == "" {
+		l.regErr = i18n.Tr("请输入名称和目标路径/网址")
+		if l.win != nil {
+			l.win.Invalidate()
+		}
+		return
+	}
+	sc := launcher.CustomShortcut{
+		ID:       l.regEditID,
+		Name:     name,
+		Keywords: launcher.ParseKeywords(l.regKwEd.Text()),
+		Target:   target,
+		Args:     strings.TrimSpace(l.regArgsEd.Text()),
+		IconPath: l.regIconPath,
+	}
+	if l.opts.OnSaveShortcut != nil {
+		if err := l.opts.OnSaveShortcut(sc); err != nil {
+			l.regErr = err.Error()
+			if l.win != nil {
+				l.win.Invalidate()
+			}
+			return
+		}
+	}
+	l.closeRegForm()
+	l.runQuery(l.ed.Text())
+}
+
+// recentGridItems returns the active tile items for the uTools-style grid when
+// the input box is empty in ModeAll, plus whether they are real recents (vs first-run starter grid)
+// and the total count for "展开 (N)".
+func (l *Launcher) recentGridItems() (items []launcher.Item, total int, isRealRecent bool) {
+	if l.regOpen || l.resp.Mode != launcher.ModeAll || strings.TrimSpace(l.resp.RawQuery) != "" {
+		return nil, 0, false
+	}
+	if len(l.resp.RecentItems) > 0 {
+		return l.resp.RecentItems, l.resp.RecentTotal, true
+	}
+	// First run before any item has been launched: show non-hint items (registered shortcuts + SnipGlyph tools)
+	// in the same crisp icon grid so the empty state always looks great!
+	var starter []launcher.Item
+	for _, it := range l.resp.Items {
+		if it.ProviderID != "hint" {
+			starter = append(starter, it)
+		}
+	}
+	if len(starter) > 0 {
+		return starter, len(starter), false
+	}
+	return nil, 0, false
+}
+
+func (l *Launcher) visibleGridItems() []launcher.Item {
+	items, _, _ := l.recentGridItems()
+	if len(items) == 0 {
+		return nil
+	}
+	if !l.recentExpanded && len(items) > launcherGridCols {
+		return items[:launcherGridCols]
+	}
+	return items
+}
+
+func (l *Launcher) lowerListItems() []launcher.Item {
+	gridItems, _, isRealRecent := l.recentGridItems()
+	if len(gridItems) == 0 {
+		return l.resp.Items
+	}
+	if l.recentExpanded {
+		return nil // expanded grid fills the body cleanly
+	}
+	if !isRealRecent {
+		// Starter grid already shows non-hint items; list below shows only the compact mode hints
+		var hints []launcher.Item
+		for _, it := range l.resp.Items {
+			if it.ProviderID == "hint" {
+				hints = append(hints, it)
+			}
+		}
+		return hints
+	}
+	// When real recents are shown in top grid, show registered shortcuts + mode hints below (capped neatly)
+	out := l.resp.Items
+	if len(out) > 5 {
+		out = out[:5]
+	}
+	return out
 }
 
 func (l *Launcher) refreshIndexStatusAsync() {
@@ -290,25 +618,41 @@ func (l *Launcher) refreshIndexStatusAsync() {
 }
 
 func (l *Launcher) desiredWidthDIP() int {
-	if l.showPreview && len(l.resp.Items) > 0 {
+	if !l.regOpen && l.showPreview && len(l.resp.Items) > 0 {
 		return launcherWidthPreviewDIP
 	}
 	return launcherWidthCompactDIP
 }
 
 func (l *Launcher) desiredHeightDIP() int {
-	n := len(l.resp.Items)
-	listH := 0
-	if n == 0 {
-		listH = 72 // clean empty state row
-	} else {
-		rows := min(n, launcherMaxVisibleRows)
-		listH = rows*launcherRowH + launcherListPadY*2
+	if l.regOpen {
+		return launcherSearchBarH + launcherRegFormHeightDIP + launcherFooterH
 	}
-	if l.showPreview && listH < 280 {
-		listH = 280
+	gridItems := l.visibleGridItems()
+	listItems := l.lowerListItems()
+
+	bodyH := 0
+	if len(gridItems) > 0 {
+		rows := (len(gridItems) + launcherGridCols - 1) / launcherGridCols
+		if l.recentExpanded && rows > launcherGridMaxExpRows {
+			rows = launcherGridMaxExpRows
+		}
+		bodyH += launcherGridHeaderH + rows*launcherGridTileH + 8
 	}
-	return launcherSearchBarH + launcherModeStripH + listH + launcherFooterH
+	if len(listItems) > 0 {
+		rows := min(len(listItems), launcherMaxVisibleRows)
+		if len(gridItems) > 0 {
+			rows = min(rows, 5)
+		}
+		bodyH += rows*launcherRowH + launcherListPadY*2
+	} else if len(gridItems) == 0 {
+		bodyH = 72
+	}
+
+	if l.showPreview && bodyH < 280 {
+		bodyH = 280
+	}
+	return launcherSearchBarH + launcherModeStripH + bodyH + launcherFooterH
 }
 
 func (l *Launcher) repositionAndSize() {
@@ -349,10 +693,23 @@ func (l *Launcher) syncScrollerBounds() {
 	if l.win == nil {
 		return
 	}
-	h := l.win.HeightDIP()
-	viewH := max(0, h-launcherSearchBarH-launcherModeStripH-launcherFooterH-launcherListPadY*2)
-	contentH := float32(len(l.resp.Items) * launcherRowH)
-	l.scroller.SetBounds(contentH, viewH)
+	listItems := l.lowerListItems()
+	if !l.listRect.Empty() {
+		l.scroller.SetBounds(float32(len(listItems)*launcherRowH), l.listRect.H)
+	} else {
+		h := l.win.HeightDIP()
+		viewH := max(0, h-launcherSearchBarH-launcherModeStripH-launcherFooterH-launcherListPadY*2)
+		l.scroller.SetBounds(float32(len(listItems)*launcherRowH), viewH)
+	}
+
+	if l.recentExpanded {
+		gridItems := l.visibleGridItems()
+		rows := (len(gridItems) + launcherGridCols - 1) / launcherGridCols
+		visRows := min(rows, launcherGridMaxExpRows)
+		l.recentScroller.SetBounds(float32(rows*launcherGridTileH), float32(visRows*launcherGridTileH))
+	} else {
+		l.recentScroller.SetBounds(0, 0)
+	}
 }
 
 func (l *Launcher) runQuery(raw string) {
@@ -372,26 +729,39 @@ func (l *Launcher) runQuery(raw string) {
 
 func (l *Launcher) applyResponse(resp launcher.QueryResponse) {
 	prevKey := ""
-	if l.selected >= 0 && l.selected < len(l.resp.Items) {
-		prevKey = l.resp.Items[l.selected].Key
+	if cur, ok := l.activeSelectedItem(); ok {
+		prevKey = cur.Key
 	}
 	l.resp = resp
-	if len(resp.Items) == 0 {
+
+	gridItems := l.visibleGridItems()
+	listItems := l.lowerListItems()
+
+	if len(gridItems) > 0 {
+		l.inRecentGrid = true
+		if l.recentSelected >= len(gridItems) {
+			l.recentSelected = 0
+		}
 		l.selected = 0
 	} else {
-		// Preserve selection if same item still exists in updated async list
-		newSel := 0
-		if prevKey != "" {
-			for i, it := range resp.Items {
-				if it.Key == prevKey {
-					newSel = i
-					break
+		l.inRecentGrid = false
+		if len(listItems) == 0 {
+			l.selected = 0
+		} else {
+			newSel := 0
+			if prevKey != "" {
+				for i, it := range listItems {
+					if it.Key == prevKey {
+						newSel = i
+						break
+					}
 				}
 			}
+			l.selected = min(newSel, len(listItems)-1)
 		}
-		l.selected = min(newSel, len(resp.Items)-1)
 	}
 	l.hovered = -1
+	l.recentHovered = -1
 	l.repositionAndSize()
 	l.ensureSelectionVisible(false)
 	if l.showPreview {
@@ -402,24 +772,81 @@ func (l *Launcher) applyResponse(resp launcher.QueryResponse) {
 	}
 }
 
+func (l *Launcher) activeSelectedItem() (launcher.Item, bool) {
+	if l.inRecentGrid {
+		grid := l.visibleGridItems()
+		if l.recentSelected >= 0 && l.recentSelected < len(grid) {
+			return grid[l.recentSelected], true
+		}
+		return launcher.Item{}, false
+	}
+	list := l.lowerListItems()
+	if l.selected >= 0 && l.selected < len(list) {
+		return list[l.selected], true
+	}
+	return launcher.Item{}, false
+}
+
 func (l *Launcher) ensureSelectionVisible(animate bool) {
-	if l.selected < 0 || l.selected >= len(l.resp.Items) {
+	rm := theme.Current().ReducedMotion
+	if l.inRecentGrid {
+		if l.recentExpanded {
+			row := l.recentSelected / launcherGridCols
+			top := float32(row * launcherGridTileH)
+			l.recentScroller.EnsureVisible(top, top+launcherGridTileH, animate, time.Now(), rm)
+		}
+		return
+	}
+	list := l.lowerListItems()
+	if l.selected < 0 || l.selected >= len(list) {
 		return
 	}
 	top := float32(l.selected * launcherRowH)
-	bot := top + launcherRowH
-	l.scroller.EnsureVisible(top, bot, animate, time.Now(), theme.Current().ReducedMotion)
+	l.scroller.EnsureVisible(top, top+launcherRowH, animate, time.Now(), rm)
 }
 
-func (l *Launcher) moveSelection(delta int) {
-	n := len(l.resp.Items)
-	if n == 0 {
-		return
+func (l *Launcher) moveSelectionVertical(delta int) {
+	grid := l.visibleGridItems()
+	list := l.lowerListItems()
+
+	if l.inRecentGrid && len(grid) > 0 {
+		if delta > 0 {
+			next := l.recentSelected + launcherGridCols
+			if next < len(grid) {
+				l.recentSelected = next
+			} else if len(list) > 0 {
+				l.inRecentGrid = false
+				l.selected = 0
+			} else {
+				l.recentSelected = l.recentSelected % launcherGridCols
+			}
+		} else {
+			prev := l.recentSelected - launcherGridCols
+			if prev >= 0 {
+				l.recentSelected = prev
+			} else if len(list) > 0 {
+				l.inRecentGrid = false
+				l.selected = len(list) - 1
+			}
+		}
+	} else if len(list) > 0 {
+		if delta < 0 && l.selected == 0 && len(grid) > 0 {
+			l.inRecentGrid = true
+			l.recentSelected = min(len(grid)-1, ((len(grid)-1)/launcherGridCols)*launcherGridCols)
+		} else if delta > 0 && l.selected == len(list)-1 && len(grid) > 0 {
+			l.inRecentGrid = true
+			l.recentSelected = 0
+		} else {
+			l.selected = (l.selected + delta) % len(list)
+			if l.selected < 0 {
+				l.selected += len(list)
+			}
+		}
+	} else if len(grid) > 0 {
+		l.inRecentGrid = true
+		l.recentSelected = 0
 	}
-	l.selected = (l.selected + delta) % n
-	if l.selected < 0 {
-		l.selected += n
-	}
+
 	l.ensureSelectionVisible(true)
 	if l.showPreview {
 		l.refreshPreview()
@@ -429,7 +856,27 @@ func (l *Launcher) moveSelection(delta int) {
 	}
 }
 
+func (l *Launcher) moveGridHorizontal(delta int) bool {
+	grid := l.visibleGridItems()
+	if !l.inRecentGrid || len(grid) == 0 {
+		return false
+	}
+	l.recentSelected = (l.recentSelected + delta) % len(grid)
+	if l.recentSelected < 0 {
+		l.recentSelected += len(grid)
+	}
+	l.ensureSelectionVisible(true)
+	if l.showPreview {
+		l.refreshPreview()
+	}
+	if l.win != nil {
+		l.win.Invalidate()
+	}
+	return true
+}
+
 func (l *Launcher) setModePrefix(mode launcher.Mode) {
+	l.regOpen = false
 	_, inner := launcher.DetectMode(l.ed.Text())
 	var q string
 	switch mode {
@@ -491,13 +938,13 @@ func (l *Launcher) clearPreviewBitmap() {
 }
 
 func (l *Launcher) refreshPreview() {
-	if l.selected < 0 || l.selected >= len(l.resp.Items) {
+	it, ok := l.activeSelectedItem()
+	if !ok {
 		l.preview = nil
 		l.previewKey = ""
 		l.clearPreviewBitmap()
 		return
 	}
-	it := l.resp.Items[l.selected]
 	if it.Key == l.previewKey && l.preview != nil {
 		return
 	}
@@ -511,7 +958,6 @@ func (l *Launcher) refreshPreview() {
 		return
 	}
 
-	// Build file preview off-thread (reads head of text/code or metadata without blocking UI)
 	if it.ProviderID == "files" && it.CopyFilePath != "" {
 		itemCopy := it
 		go func() {
@@ -568,11 +1014,15 @@ func (l *Launcher) maybeLoadPreviewThumb(reqSeq uint64, p *launcher.Preview) {
 	}()
 }
 
-func (l *Launcher) executeItem(idx int, secondary bool) {
-	if idx < 0 || idx >= len(l.resp.Items) {
+func (l *Launcher) executeActiveItem(secondary bool) {
+	it, ok := l.activeSelectedItem()
+	if !ok {
 		return
 	}
-	it := l.resp.Items[idx]
+	l.executeGivenItem(it, secondary)
+}
+
+func (l *Launcher) executeGivenItem(it launcher.Item, secondary bool) {
 	fn := it.Primary
 	if secondary && it.Secondary != nil {
 		fn = it.Secondary
@@ -587,11 +1037,11 @@ func (l *Launcher) executeItem(idx int, secondary bool) {
 	l.applyActionResult(res)
 }
 
-func (l *Launcher) executeCopyItem(idx int, pathOnly bool) {
-	if idx < 0 || idx >= len(l.resp.Items) {
+func (l *Launcher) executeCopyActive(pathOnly bool) {
+	it, ok := l.activeSelectedItem()
+	if !ok {
 		return
 	}
-	it := l.resp.Items[idx]
 	var res launcher.ActionResult
 	if pathOnly {
 		txt := it.CopyFilePath
@@ -618,6 +1068,33 @@ func (l *Launcher) executeCopyItem(idx int, pathOnly bool) {
 }
 
 func (l *Launcher) applyActionResult(res launcher.ActionResult) {
+	if res.OpenShortcutReg != nil {
+		l.openRegForm(res.OpenShortcutReg)
+		return
+	}
+	if res.EditShortcutID != "" && l.opts.Engine != nil {
+		if sc, ok := l.opts.Engine.ShortcutByID(res.EditShortcutID); ok {
+			l.openRegForm(&launcher.ShortcutDraft{
+				ID:       sc.ID,
+				Name:     sc.Name,
+				Keywords: strings.Join(sc.Keywords, ", "),
+				Target:   sc.Target,
+				Args:     sc.Args,
+				WorkDir:  sc.WorkDir,
+				IconPath: sc.IconPath,
+			})
+			return
+		}
+	}
+	if res.DeleteShortcutID != "" && l.opts.OnDeleteShortcut != nil {
+		_ = l.opts.OnDeleteShortcut(res.DeleteShortcutID)
+		l.runQuery(l.ed.Text())
+		return
+	}
+	if res.RefreshQuery {
+		l.runQuery(l.ed.Text())
+		return
+	}
 	if res.SetQuery != "" {
 		l.ed.SetText(res.SetQuery)
 		if l.win != nil {
@@ -634,12 +1111,8 @@ func (l *Launcher) applyActionResult(res launcher.ActionResult) {
 	}
 }
 
-func (l *Launcher) openActionMenu(idx int, anchorScreenPx image.Point) {
-	if idx < 0 || idx >= len(l.resp.Items) || l.win == nil {
-		return
-	}
-	it := l.resp.Items[idx]
-	if len(it.Actions) == 0 {
+func (l *Launcher) openActionMenuForItem(it launcher.Item, anchorScreenPx image.Point) {
+	if l.win == nil || len(it.Actions) == 0 {
 		return
 	}
 	rawQuery := l.ed.Text()
@@ -655,7 +1128,7 @@ func (l *Launcher) openActionMenu(idx int, anchorScreenPx image.Point) {
 				if a.Run == nil {
 					return
 				}
-				if l.opts.Engine != nil {
+				if l.opts.Engine != nil && a.ID != "remove_recent" && a.ID != "toggle_pin_recent" && a.ID != "delete" && a.ID != "edit" && a.ID != "register_shortcut" {
 					l.opts.Engine.RecordSelection(rawQuery, it)
 				}
 				res := a.Run()
@@ -667,7 +1140,9 @@ func (l *Launcher) openActionMenu(idx int, anchorScreenPx image.Point) {
 		Post(func() {
 			if l.win != nil && l.win.Visible() {
 				l.win.Activate()
-				l.ed.Focus(l.win, true, theme.Current().ReducedMotion)
+				if !l.regOpen {
+					l.ed.Focus(l.win, true, theme.Current().ReducedMotion)
+				}
 				l.win.Invalidate()
 			}
 		})
@@ -679,8 +1154,21 @@ func (l *Launcher) handleEscape() {
 		widget.DismissActiveMenu()
 		return
 	}
+	if l.regOpen {
+		l.closeRegForm()
+		return
+	}
 	if l.showPreview {
 		l.togglePreview()
+		return
+	}
+	if l.recentExpanded {
+		l.recentExpanded = false
+		l.recentScroller.SetImmediate(0)
+		l.repositionAndSize()
+		if l.win != nil {
+			l.win.Invalidate()
+		}
 		return
 	}
 	if strings.TrimSpace(l.ed.Text()) != "" {
@@ -691,46 +1179,165 @@ func (l *Launcher) handleEscape() {
 	l.Hide()
 }
 
+func (l *Launcher) handleRegFormEvent(ev host.Event, th *theme.Theme) {
+	rm := th.ReducedMotion
+	eds := l.regEditors()
+
+	switch ev.Kind {
+	case host.EventKeyDown:
+		anyIME := false
+		for _, ed := range eds {
+			if ed.IMEComposing() {
+				anyIME = true
+				break
+			}
+		}
+		if !anyIME {
+			if ev.VK == win.VK_ESCAPE {
+				l.closeRegForm()
+				return
+			}
+			if ev.VK == win.VK_RETURN && ev.Mods.Ctrl {
+				l.submitRegForm()
+				return
+			}
+			if ev.VK == win.VK_TAB {
+				cur := 0
+				for i, ed := range eds {
+					if ed.Focused() {
+						cur = i
+						break
+					}
+				}
+				eds[cur].Focus(l.win, false, rm)
+				delta := 1
+				if ev.Mods.Shift {
+					delta = -1
+				}
+				next := (cur + delta + len(eds)) % len(eds)
+				eds[next].Focus(l.win, true, rm)
+				eds[next].SelectAll()
+				l.win.Invalidate()
+				return
+			}
+		}
+		for _, ed := range eds {
+			if ed.Focused() {
+				if _, dirty := ed.HandleEvent(l.win, ev, th); dirty {
+					l.win.Invalidate()
+				}
+				return
+			}
+		}
+		return
+
+	case host.EventChar, host.EventIMEStart, host.EventIMEUpdate, host.EventIMECommit, host.EventIMEEnd:
+		for _, ed := range eds {
+			if ed.Focused() {
+				if _, dirty := ed.HandleEvent(l.win, ev, th); dirty {
+					l.win.Invalidate()
+				}
+				return
+			}
+		}
+		return
+	}
+
+	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
+		for _, ed := range eds {
+			if !ed.Bounds().Contains(ev.X, ev.Y) {
+				ed.Focus(l.win, false, rm)
+			}
+		}
+	}
+
+	dirty := false
+	bts := []*widget.Button{&l.regBrowseBt, &l.regSaveBt, &l.regCancelBt}
+	if l.regEditID != "" {
+		bts = append(bts, &l.regDeleteBt)
+	}
+	for _, bt := range bts {
+		c, d := bt.HandleEvent(l.win, ev, th)
+		if d {
+			dirty = true
+		}
+		if c {
+			l.win.Invalidate()
+			return
+		}
+	}
+	for _, ed := range eds {
+		c, d := ed.HandleEvent(l.win, ev, th)
+		if d {
+			dirty = true
+		}
+		if c {
+			l.win.Invalidate()
+			return
+		}
+	}
+	if dirty {
+		l.win.Invalidate()
+	}
+}
+
 func (l *Launcher) handleEvent(ev host.Event) {
 	th := theme.Current()
 	now := time.Now()
 
-	switch ev.Kind {
-	case host.EventDeactivate:
+	if ev.Kind == host.EventDeactivate {
 		if !l.suppressHide && !widget.IsMenuOpen() {
 			l.Hide()
 		}
 		return
+	}
+	if ev.Kind == host.EventResize || ev.Kind == host.EventDPIChange {
+		l.syncScrollerBounds()
+		l.win.Invalidate()
+		return
+	}
 
+	if l.regOpen {
+		l.handleRegFormEvent(ev, th)
+		return
+	}
+
+	switch ev.Kind {
 	case host.EventKeyDown:
-		// Never hijack navigation/submit keys while IME is actively composing CJK input!
 		if !l.ed.IMEComposing() {
 			switch ev.VK {
 			case win.VK_ESCAPE:
 				l.handleEscape()
 				return
 			case win.VK_DOWN:
-				l.moveSelection(1)
+				l.moveSelectionVertical(1)
 				return
 			case win.VK_UP:
-				l.moveSelection(-1)
+				l.moveSelectionVertical(-1)
 				return
+			case win.VK_LEFT:
+				if l.ed.Len() == 0 && l.moveGridHorizontal(-1) {
+					return
+				}
+			case win.VK_RIGHT:
+				if l.ed.Len() == 0 && l.moveGridHorizontal(1) {
+					return
+				}
 			case win.VK_NEXT: // PageDown
-				l.moveSelection(launcherMaxVisibleRows - 1)
+				l.moveSelectionVertical(launcherMaxVisibleRows - 1)
 				return
 			case win.VK_PRIOR: // PageUp
-				l.moveSelection(-(launcherMaxVisibleRows - 1))
+				l.moveSelectionVertical(-(launcherMaxVisibleRows - 1))
 				return
 			case win.VK_RETURN:
-				l.executeItem(l.selected, ev.Mods.Ctrl)
+				l.executeActiveItem(ev.Mods.Ctrl)
 				return
 			case win.VK_TAB:
-				if l.selected >= 0 && l.selected < len(l.resp.Items) {
-					l.openActionMenu(l.selected, l.selectedRowMenuAnchorPx())
+				if it, ok := l.activeSelectedItem(); ok {
+					l.openActionMenuForItem(it, l.selectedMenuAnchorPx())
 				}
 				return
 			case win.VK_BACK:
-				// Backspace on a bare mode prefix ("f ", "cb ", "w ") clears straight back to ModeAll.
 				if l.ed.Text() == "f " || l.ed.Text() == "cb " || l.ed.Text() == "w " || l.ed.Text() == "v " {
 					l.ed.SetText("")
 					l.runQuery("")
@@ -738,21 +1345,28 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				}
 			}
 
-			// Ctrl+P toggles preview pane
 			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'P' {
 				l.togglePreview()
 				return
 			}
-			// Ctrl+C copies item when input box has no active text selection
-			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'C' && !l.ed.HasSelection() {
-				l.executeCopyItem(l.selected, ev.Mods.Shift)
+			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'N' {
+				l.openRegForm(&launcher.ShortcutDraft{})
 				return
 			}
-			// Alt+1..9 instant-launch top 9 results
+			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'C' && !l.ed.HasSelection() {
+				l.executeCopyActive(ev.Mods.Shift)
+				return
+			}
 			if ev.Mods.Alt && !ev.Mods.Ctrl && ev.VK >= '1' && ev.VK <= '9' {
 				idx := int(ev.VK - '1')
-				if idx < len(l.resp.Items) {
-					l.executeItem(idx, false)
+				if l.inRecentGrid {
+					if grid := l.visibleGridItems(); idx < len(grid) {
+						l.executeGivenItem(grid[idx], false)
+						return
+					}
+				} else if list := l.lowerListItems(); idx < len(list) {
+					l.executeGivenItem(list[idx], false)
+					return
 				}
 				return
 			}
@@ -770,6 +1384,11 @@ func (l *Launcher) handleEvent(ev host.Event) {
 		return
 
 	case host.EventMouseWheel:
+		if l.recentExpanded && l.recentGridRect.Contains(ev.X, ev.Y) {
+			l.recentScroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
+			l.win.Invalidate()
+			return
+		}
 		if l.listRect.Contains(ev.X, ev.Y) || !l.ed.Bounds().Contains(ev.X, ev.Y) {
 			l.scroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
 			l.win.Invalidate()
@@ -777,16 +1396,18 @@ func (l *Launcher) handleEvent(ev host.Event) {
 		return
 
 	case host.EventMouseMove:
-		if consumed, dirty := l.scroller.HandlePointer(1, false, ev.X, ev.Y, l.listRect, now, th.ReducedMotion, func(cap bool) {
-			if cap {
-				l.win.SetCapture()
-			} else {
-				l.win.ReleaseCapture()
-			}
-		}); consumed || dirty {
-			l.win.Invalidate()
-			if consumed {
-				return
+		if !l.listRect.Empty() {
+			if consumed, dirty := l.scroller.HandlePointer(1, false, ev.X, ev.Y, l.listRect, now, th.ReducedMotion, func(cap bool) {
+				if cap {
+					l.win.SetCapture()
+				} else {
+					l.win.ReleaseCapture()
+				}
+			}); consumed || dirty {
+				l.win.Invalidate()
+				if consumed {
+					return
+				}
 			}
 		}
 		l.updateHover(ev.X, ev.Y)
@@ -797,12 +1418,15 @@ func (l *Launcher) handleEvent(ev host.Event) {
 
 	case host.EventMouseLeave:
 		_, dirty := l.scroller.HandlePointer(2, false, ev.X, ev.Y, l.listRect, now, th.ReducedMotion, nil)
-		changed := dirty || l.hovered != -1 || l.hoverMode != -1 || l.hoverSort || l.hoverPrev || l.hoverInst
+		changed := dirty || l.hovered != -1 || l.recentHovered != -1 || l.hoverMode != -1 || l.hoverSort || l.hoverAddSc || l.hoverPrev || l.hoverInst || l.hoverRecentExp
 		l.hovered = -1
+		l.recentHovered = -1
 		l.hoverMode = -1
 		l.hoverSort = false
+		l.hoverAddSc = false
 		l.hoverPrev = false
 		l.hoverInst = false
+		l.hoverRecentExp = false
 		_, edDirty := l.ed.HandleEvent(l.win, ev, th)
 		if edDirty || changed {
 			l.win.Invalidate()
@@ -810,17 +1434,19 @@ func (l *Launcher) handleEvent(ev host.Event) {
 		return
 
 	case host.EventMouseDown:
-		if consumed, dirty := l.scroller.HandlePointer(3, ev.Button == host.ButtonLeft, ev.X, ev.Y, l.listRect, now, th.ReducedMotion, func(cap bool) {
-			if cap {
-				l.win.SetCapture()
-			} else {
-				l.win.ReleaseCapture()
+		if !l.listRect.Empty() {
+			if consumed, dirty := l.scroller.HandlePointer(3, ev.Button == host.ButtonLeft, ev.X, ev.Y, l.listRect, now, th.ReducedMotion, func(cap bool) {
+				if cap {
+					l.win.SetCapture()
+				} else {
+					l.win.ReleaseCapture()
+				}
+			}); consumed {
+				if dirty {
+					l.win.Invalidate()
+				}
+				return
 			}
-		}); consumed {
-			if dirty {
-				l.win.Invalidate()
-			}
-			return
 		}
 
 		if ev.Button == host.ButtonLeft {
@@ -838,6 +1464,17 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				l.cycleFileSort()
 				return
 			}
+			if !l.addScRect.Empty() && l.addScRect.Contains(ev.X, ev.Y) {
+				l.openRegForm(&launcher.ShortcutDraft{})
+				return
+			}
+			if !l.recentExpRect.Empty() && l.recentExpRect.Contains(ev.X, ev.Y) {
+				l.recentExpanded = !l.recentExpanded
+				l.recentScroller.SetImmediate(0)
+				l.repositionAndSize()
+				l.win.Invalidate()
+				return
+			}
 			if !l.installR.Empty() && l.installR.Contains(ev.X, ev.Y) {
 				if l.opts.OnInstallService != nil {
 					l.suppressHide = true
@@ -847,7 +1484,17 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				}
 				return
 			}
+			if gIdx := l.hitGridTile(ev.X, ev.Y); gIdx >= 0 {
+				l.inRecentGrid = true
+				l.recentSelected = gIdx
+				if grid := l.visibleGridItems(); gIdx < len(grid) {
+					// Single-click launches icon grid tiles immediately (just like uTools!).
+					l.executeGivenItem(grid[gIdx], ev.Mods.Ctrl)
+				}
+				return
+			}
 			if idx := l.hitRow(ev.X, ev.Y); idx >= 0 {
+				l.inRecentGrid = false
 				l.selected = idx
 				if l.showPreview {
 					l.refreshPreview()
@@ -856,10 +1503,22 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				return
 			}
 		} else if ev.Button == host.ButtonRight {
+			if gIdx := l.hitGridTile(ev.X, ev.Y); gIdx >= 0 {
+				l.inRecentGrid = true
+				l.recentSelected = gIdx
+				l.win.Invalidate()
+				if grid := l.visibleGridItems(); gIdx < len(grid) {
+					l.openActionMenuForItem(grid[gIdx], host.CursorPos())
+				}
+				return
+			}
 			if idx := l.hitRow(ev.X, ev.Y); idx >= 0 {
+				l.inRecentGrid = false
 				l.selected = idx
 				l.win.Invalidate()
-				l.openActionMenu(idx, host.CursorPos())
+				if list := l.lowerListItems(); idx < len(list) {
+					l.openActionMenuForItem(list[idx], host.CursorPos())
+				}
 				return
 			}
 		}
@@ -872,7 +1531,9 @@ func (l *Launcher) handleEvent(ev host.Event) {
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft {
 			if idx := l.hitRow(ev.X, ev.Y); idx >= 0 {
-				l.executeItem(idx, ev.Mods.Ctrl)
+				if list := l.lowerListItems(); idx < len(list) {
+					l.executeGivenItem(list[idx], ev.Mods.Ctrl)
+				}
 				return
 			}
 		}
@@ -898,18 +1559,25 @@ func (l *Launcher) handleEvent(ev host.Event) {
 			l.win.Invalidate()
 		}
 		return
-
-	case host.EventResize, host.EventDPIChange:
-		l.syncScrollerBounds()
-		l.win.Invalidate()
 	}
 }
 
-func (l *Launcher) selectedRowMenuAnchorPx() image.Point {
+func (l *Launcher) selectedMenuAnchorPx() image.Point {
 	bounds := l.win.BoundsPx()
 	scale := float32(l.win.DPI()) / 96.0
 	if scale <= 0 {
 		scale = 1
+	}
+	if l.inRecentGrid && !l.recentGridRect.Empty() {
+		col := l.recentSelected % launcherGridCols
+		row := l.recentSelected / launcherGridCols
+		tileW := l.recentGridRect.W / float32(launcherGridCols)
+		xDIP := l.recentGridRect.X + float32(col)*tileW + tileW*0.5
+		yDIP := l.recentGridRect.Y + float32(row)*launcherGridTileH - l.recentScroller.Offset() + launcherGridTileH*0.6
+		return image.Pt(
+			bounds.Min.X+int(math.Round(float64(xDIP*scale))),
+			bounds.Min.Y+int(math.Round(float64(yDIP*scale))),
+		)
 	}
 	rowY := l.listRect.Y + float32(l.selected*launcherRowH) - l.scroller.Offset() + launcherRowH*0.5
 	rowY = max(l.listRect.Y+16, min(rowY, l.listRect.Bottom()-16))
@@ -920,8 +1588,34 @@ func (l *Launcher) selectedRowMenuAnchorPx() image.Point {
 	)
 }
 
+func (l *Launcher) hitGridTile(x, y float32) int {
+	grid := l.visibleGridItems()
+	if len(grid) == 0 || !l.recentGridRect.Contains(x, y) {
+		return -1
+	}
+	tileW := l.recentGridRect.W / float32(launcherGridCols)
+	if tileW <= 1 {
+		return -1
+	}
+	col := int((x - l.recentGridRect.X) / tileW)
+	if col < 0 || col >= launcherGridCols {
+		return -1
+	}
+	relY := y - l.recentGridRect.Y + l.recentScroller.Offset()
+	if relY < 0 {
+		return -1
+	}
+	row := int(relY) / launcherGridTileH
+	idx := row*launcherGridCols + col
+	if idx < 0 || idx >= len(grid) {
+		return -1
+	}
+	return idx
+}
+
 func (l *Launcher) hitRow(x, y float32) int {
-	if !l.listRect.Contains(x, y) || len(l.resp.Items) == 0 {
+	list := l.lowerListItems()
+	if !l.listRect.Contains(x, y) || len(list) == 0 {
 		return -1
 	}
 	relY := y - l.listRect.Y + l.scroller.Offset()
@@ -929,13 +1623,14 @@ func (l *Launcher) hitRow(x, y float32) int {
 		return -1
 	}
 	idx := int(relY) / launcherRowH
-	if idx < 0 || idx >= len(l.resp.Items) {
+	if idx < 0 || idx >= len(list) {
 		return -1
 	}
 	return idx
 }
 
 func (l *Launcher) updateHover(x, y float32) {
+	newTile := l.hitGridTile(x, y)
 	newRow := l.hitRow(x, y)
 	newMode := -1
 	for i, mr := range l.modeRects {
@@ -945,16 +1640,23 @@ func (l *Launcher) updateHover(x, y float32) {
 		}
 	}
 	newSort := !l.sortRect.Empty() && l.sortRect.Contains(x, y)
+	newAddSc := !l.addScRect.Empty() && l.addScRect.Contains(x, y)
 	newPrev := l.prevBtnR.Contains(x, y)
 	newInst := !l.installR.Empty() && l.installR.Contains(x, y)
+	newExp := !l.recentExpRect.Empty() && l.recentExpRect.Contains(x, y)
 
-	if newRow != l.hovered || newMode != l.hoverMode || newSort != l.hoverSort || newPrev != l.hoverPrev || newInst != l.hoverInst {
+	if newTile != l.recentHovered || newRow != l.hovered || newMode != l.hoverMode ||
+		newSort != l.hoverSort || newAddSc != l.hoverAddSc || newPrev != l.hoverPrev ||
+		newInst != l.hoverInst || newExp != l.hoverRecentExp {
+		l.recentHovered = newTile
 		l.hovered = newRow
 		l.hoverMode = newMode
 		l.hoverSort = newSort
+		l.hoverAddSc = newAddSc
 		l.hoverPrev = newPrev
 		l.hoverInst = newInst
-		if newMode >= 0 || newSort || newPrev || newInst || newRow >= 0 {
+		l.hoverRecentExp = newExp
+		if newTile >= 0 || newRow >= 0 || newMode >= 0 || newSort || newAddSc || newPrev || newInst || newExp {
 			l.win.SetCursor(host.CursorHand)
 		} else if l.ed.Bounds().Contains(x, y) {
 			l.win.SetCursor(host.CursorIBeam)
@@ -975,11 +1677,26 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 	if !th.Transparent {
 		c.FillRect(gfx.Rect{W: w, H: h}, pal.WindowBg)
 	} else {
-		c.FillRect(gfx.Rect{W: w, H: h}, pal.WindowBg.WithAlpha(0.72))
+		c.FillRect(gfx.Rect{W: w, H: h}, pal.WindowBg.WithAlpha(0.76))
 	}
 	c.StrokeRoundedRect(gfx.Rect{X: 0.5, Y: 0.5, W: w - 1, H: h - 1}, theme.RadiusWindow, pal.StrokeStrong, 1)
 
-	// 1. Top Search Bar
+	// 1. Top Search Bar (or Registration Form Header)
+	if l.regOpen {
+		l.drawRegHeader(c, th, w)
+		c.Line(12, launcherSearchBarH, w-12, launcherSearchBarH, pal.Stroke, 1, false)
+		bodyR := gfx.Rect{X: 0, Y: launcherSearchBarH, W: w, H: max(0, h-launcherSearchBarH-launcherFooterH)}
+		if l.drawRegFormBody(c, th, bodyR, now) {
+			keepAnim = true
+		}
+		footerY := h - launcherFooterH
+		c.Line(0, footerY, w, footerY, pal.Stroke, 1, false)
+		c.DrawText(i18n.Tr("支持将文件 / 程序拖入启动器窗口直接注册为快捷启动项"), gfx.Rect{X: 14, Y: footerY, W: w - 28, H: launcherFooterH}, gfx.TextStyle{
+			Family: th.FontSans, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		}, pal.Ink3)
+		return keepAnim
+	}
+
 	l.prevBtnR = gfx.Rect{X: w - 42, Y: 12, W: 30, H: 32}
 	l.ed.SetBounds(gfx.Rect{X: 12, Y: 6, W: w - 60, H: launcherSearchBarH - 12})
 	if l.ed.Draw(c, th, now) {
@@ -1005,27 +1722,61 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 	// Hairline divider under search bar
 	c.Line(12, launcherSearchBarH, w-12, launcherSearchBarH, pal.Stroke, 1, false)
 
-	// 2. Mode & Sort Strip
+	// 2. Refined Fluent 2 Mode & Action Strip (crisp 6 DIP rounded tabs, zero ugly ovals!)
 	stripY := float32(launcherSearchBarH)
 	l.drawModeStrip(c, th, stripY, w)
 	c.Line(12, stripY+launcherModeStripH, w-12, stripY+launcherModeStripH, pal.Stroke, 1, false)
 
-	// 3. Main Body (Results List + optional Preview Pane)
+	// 3. Main Body (Recent Icon Grid + Result List + optional Preview Pane)
 	bodyTop := stripY + launcherModeStripH
 	bodyH := max(0, h-bodyTop-launcherFooterH)
-	listW := w
+	mainW := w
 	var previewRect gfx.Rect
 	if l.showPreview && w >= launcherWidthPreviewDIP-40 && len(l.resp.Items) > 0 {
-		listW = w - launcherPreviewPaneDIP
-		previewRect = gfx.Rect{X: listW, Y: bodyTop, W: launcherPreviewPaneDIP, H: bodyH}
+		mainW = w - launcherPreviewPaneDIP
+		previewRect = gfx.Rect{X: mainW, Y: bodyTop, W: launcherPreviewPaneDIP, H: bodyH}
 	}
-	l.listRect = gfx.Rect{X: 8, Y: bodyTop + launcherListPadY, W: listW - 16, H: max(0, bodyH-launcherListPadY*2)}
 
-	scrollOff, scrollAnim := l.scroller.Update(now)
-	if scrollAnim {
-		keepAnim = true
+	curY := bodyTop
+	l.recentGridRect = gfx.Rect{}
+	l.recentExpRect = gfx.Rect{}
+
+	gridItems, gridTotal, isRealRecent := l.recentGridItems()
+	if len(gridItems) > 0 {
+		visItems := l.visibleGridItems()
+		rows := (len(visItems) + launcherGridCols - 1) / launcherGridCols
+		if l.recentExpanded && rows > launcherGridMaxExpRows {
+			rows = launcherGridMaxExpRows
+		}
+		gridH := float32(rows * launcherGridTileH)
+		headerR := gfx.Rect{X: launcherGridPadX, Y: curY, W: mainW - launcherGridPadX*2, H: launcherGridHeaderH}
+		gridR := gfx.Rect{X: launcherGridPadX, Y: curY + launcherGridHeaderH, W: mainW - launcherGridPadX*2, H: gridH}
+		l.recentGridRect = gridR
+
+		gridOff, gridAnim := l.recentScroller.Update(now)
+		if gridAnim {
+			keepAnim = true
+		}
+		l.drawRecentGrid(c, th, headerR, gridR, visItems, gridTotal, isRealRecent, gridOff)
+		curY = gridR.Bottom() + 6
+		if len(l.lowerListItems()) > 0 {
+			c.Line(14, curY, mainW-14, curY, pal.Stroke, 1, false)
+			curY += 2
+		}
 	}
-	l.drawResultList(c, th, l.listRect, scrollOff)
+
+	listItems := l.lowerListItems()
+	if len(listItems) > 0 || len(gridItems) == 0 {
+		remH := max(0, bodyTop+bodyH-curY-launcherListPadY*2)
+		l.listRect = gfx.Rect{X: 8, Y: curY + launcherListPadY, W: mainW - 16, H: remH}
+		scrollOff, scrollAnim := l.scroller.Update(now)
+		if scrollAnim {
+			keepAnim = true
+		}
+		l.drawResultList(c, th, l.listRect, listItems, scrollOff)
+	} else {
+		l.listRect = gfx.Rect{}
+	}
 
 	if !previewRect.Empty() {
 		c.Line(previewRect.X, previewRect.Y+6, previewRect.X, previewRect.Bottom()-6, pal.Stroke, 1, false)
@@ -1042,42 +1793,92 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 
 func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 	pal := th.Palette
-	labels := [4]string{
-		i18n.Tr("全部"),
-		i18n.Tr("文件") + " (f)",
-		i18n.Tr("剪贴板") + " (cb)",
-		i18n.Tr("窗口") + " (w)",
+	tabs := [4]struct {
+		label string
+		key   string
+	}{
+		{i18n.Tr("全部"), ""},
+		{i18n.Tr("文件"), "f"},
+		{i18n.Tr("剪贴板"), "cb"},
+		{i18n.Tr("窗口"), "w"},
 	}
-	style := gfx.TextStyle{
+
+	lblStyle := gfx.TextStyle{
+		Family: th.FontSans,
+		Size:   12,
+		Weight: 500,
+		Align:  gfx.AlignLeading,
+		VAlign: gfx.VAlignCenter,
+	}
+	keyStyle := gfx.TextStyle{
+		Family: th.FontMono,
+		Size:   10,
+		Weight: 500,
+		Align:  gfx.AlignCenter,
+		VAlign: gfx.VAlignCenter,
+	}
+
+	x := float32(14)
+	for i, tab := range tabs {
+		tw, _ := c.Device().MeasureText(tab.label, lblStyle, 100, 26)
+		kw := float32(0)
+		if tab.key != "" {
+			mw, _ := c.Device().MeasureText(tab.key, keyStyle, 40, 16)
+			kw = mw + 9
+		}
+		padX := float32(10)
+		pw := padX + tw + padX
+		if kw > 0 {
+			pw += 5 + kw
+		}
+		r := gfx.Rect{X: x, Y: y + 5, W: pw, H: 26}
+		l.modeRects[i] = r
+
+		active := l.resp.Mode == launcher.Mode(i)
+		if active {
+			// Crisp Fluent 2 rounded segmented tab + bottom accent indicator bar (NOT an oval!)
+			c.FillRoundedRect(r, theme.RadiusSubCard, pal.SelectedBg)
+			c.StrokeRoundedRect(r, theme.RadiusSubCard, pal.Stroke, 1)
+			barW := max(14, r.W*0.42)
+			barR := gfx.Rect{X: r.X + (r.W-barW)*0.5, Y: r.Bottom() - 2.5, W: barW, H: 2.5}
+			c.FillRoundedRect(barR, 1.25, pal.Accent)
+		} else if l.hoverMode == i {
+			c.FillRoundedRect(r, theme.RadiusSubCard, pal.Hover)
+		}
+
+		fg := pal.Ink2
+		st := lblStyle
+		if active {
+			fg = pal.Ink
+			st.Weight = 600
+		}
+		c.DrawText(tab.label, gfx.Rect{X: r.X + padX, Y: r.Y, W: tw + 2, H: r.H - 1}, st, fg)
+
+		if kw > 0 {
+			kr := gfx.Rect{X: r.X + padX + tw + 5, Y: r.Y + (r.H-16)*0.5, W: kw, H: 16}
+			kBg := pal.Control
+			kFg := pal.Ink3
+			if active {
+				kBg = pal.Accent.WithAlpha(0.16)
+				kFg = pal.Accent
+			}
+			c.FillRoundedRect(kr, 4, kBg)
+			c.DrawText(tab.key, kr, keyStyle, kFg)
+		}
+
+		x += pw + 6
+	}
+
+	// Right side: Sort cycle button in ModeFiles, or "+ 快捷项" button in ModeAll
+	l.sortRect = gfx.Rect{}
+	l.addScRect = gfx.Rect{}
+	btnStyle := gfx.TextStyle{
 		Family: th.FontSans,
 		Size:   11.5,
 		Weight: 500,
 		Align:  gfx.AlignCenter,
 		VAlign: gfx.VAlignCenter,
 	}
-	x := float32(14)
-	for i, lbl := range labels {
-		tw, _ := c.Device().MeasureText(lbl, style, 160, 22)
-		pw := tw + 18
-		r := gfx.Rect{X: x, Y: y + 5, W: pw, H: 22}
-		l.modeRects[i] = r
-
-		active := l.resp.Mode == launcher.Mode(i)
-		if active {
-			c.FillRoundedRect(r, theme.RadiusPill, pal.Accent.WithAlpha(0.16))
-			c.StrokeRoundedRect(r, theme.RadiusPill, pal.Accent.WithAlpha(0.45), 1)
-			c.DrawText(lbl, r, style, pal.Accent)
-		} else {
-			if l.hoverMode == i {
-				c.FillRoundedRect(r, theme.RadiusPill, pal.Hover)
-			}
-			c.DrawText(lbl, r, style, pal.Ink2)
-		}
-		x += pw + 6
-	}
-
-	// Right-side sort pill when in File Search mode
-	l.sortRect = gfx.Rect{}
 	if l.resp.Mode == launcher.ModeFiles && l.opts.Engine != nil {
 		sf, asc := l.opts.Engine.FileSort()
 		var sortLbl string
@@ -1098,9 +1899,9 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 				sortLbl += " ↓"
 			}
 		}
-		tw, _ := c.Device().MeasureText(sortLbl, style, 160, 22)
+		tw, _ := c.Device().MeasureText(sortLbl, btnStyle, 140, 24)
 		pw := tw + 18
-		r := gfx.Rect{X: w - pw - 14, Y: y + 5, W: pw, H: 22}
+		r := gfx.Rect{X: w - pw - 14, Y: y + 6, W: pw, H: 24}
 		l.sortRect = r
 		bg := pal.Control
 		if l.hoverSort {
@@ -1108,13 +1909,266 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 		}
 		c.FillRoundedRect(r, theme.RadiusControl, bg)
 		c.StrokeRoundedRect(r, theme.RadiusControl, pal.Stroke, 1)
-		c.DrawText(sortLbl, r, style, pal.Ink2)
+		c.DrawText(sortLbl, r, btnStyle, pal.Ink2)
+	} else {
+		addLbl := i18n.Tr("+ 快捷项")
+		tw, _ := c.Device().MeasureText(addLbl, btnStyle, 120, 24)
+		pw := tw + 16
+		r := gfx.Rect{X: w - pw - 14, Y: y + 6, W: pw, H: 24}
+		l.addScRect = r
+		bg := pal.Control
+		fg := pal.Ink2
+		if l.hoverAddSc {
+			bg = pal.Accent.WithAlpha(0.15)
+			fg = pal.Accent
+		}
+		c.FillRoundedRect(r, theme.RadiusControl, bg)
+		c.StrokeRoundedRect(r, theme.RadiusControl, pal.Stroke, 1)
+		c.DrawText(addLbl, r, btnStyle, fg)
 	}
 }
 
-func (l *Launcher) drawResultList(c *gfx.Canvas, th *theme.Theme, rect gfx.Rect, scrollOff float32) {
+func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR gfx.Rect, items []launcher.Item, total int, isRealRecent bool, scrollOff float32) {
 	pal := th.Palette
-	items := l.resp.Items
+
+	// Header row: bold "最近使用" on left + clickable "展开 (N)" / "收起" on right
+	hdrTitle := i18n.Tr("最近使用")
+	if !isRealRecent {
+		hdrTitle = i18n.Tr("快速开始")
+	}
+	c.DrawText(hdrTitle, gfx.Rect{X: headerR.X + 4, Y: headerR.Y, W: 180, H: headerR.H}, gfx.TextStyle{
+		Family: th.FontSans,
+		Size:   12.5,
+		Weight: 600,
+		VAlign: gfx.VAlignCenter,
+	}, pal.Ink)
+
+	if total > launcherGridCols || l.recentExpanded {
+		expLbl := i18n.Trf("展开 (%d)", total)
+		if l.recentExpanded {
+			expLbl = i18n.Tr("收起")
+		}
+		es := gfx.TextStyle{
+			Family:  th.FontSans,
+			Size:    11.5,
+			Weight:  500,
+			Align:   gfx.AlignCenter,
+			VAlign:  gfx.VAlignCenter,
+			Tabular: true,
+		}
+		ew, _ := c.Device().MeasureText(expLbl, es, 120, 22)
+		er := gfx.Rect{X: headerR.Right() - (ew + 14), Y: headerR.Y + 4, W: ew + 14, H: 22}
+		l.recentExpRect = er
+		fg := pal.Ink2
+		if l.hoverRecentExp {
+			c.FillRoundedRect(er, theme.RadiusControl, pal.Hover)
+			fg = pal.Accent
+		}
+		c.DrawText(expLbl, er, es, fg)
+	}
+
+	// 8-column uTools-style icon tiles
+	c.PushClip(gridR)
+	tileW := gridR.W / float32(launcherGridCols)
+	for i, it := range items {
+		col := i % launcherGridCols
+		row := i / launcherGridCols
+		ty := gridR.Y + float32(row*launcherGridTileH) - scrollOff
+		if ty+launcherGridTileH < gridR.Y || ty > gridR.Bottom() {
+			continue
+		}
+		tileR := gfx.Rect{
+			X: gridR.X + float32(col)*tileW + 2,
+			Y: ty + 2,
+			W: tileW - 4,
+			H: launcherGridTileH - 4,
+		}
+
+		selected := l.inRecentGrid && i == l.recentSelected
+		hovered := i == l.recentHovered
+		if selected {
+			c.FillRoundedRect(tileR, theme.RadiusCard, pal.SelectedBg)
+			c.StrokeRoundedRect(tileR, theme.RadiusCard, pal.StrokeStrong, 1)
+		} else if hovered {
+			c.FillRoundedRect(tileR, theme.RadiusCard, pal.Hover)
+		}
+
+		// Centered 38x38 icon
+		iconR := gfx.Rect{
+			X: tileR.X + (tileR.W-38)*0.5,
+			Y: tileR.Y + 8,
+			W: 38,
+			H: 38,
+		}
+		l.drawGridTileIcon(c, th, iconR, it)
+
+		// Subtle pin indicator dot in top-right corner when pinned
+		if it.Pinned {
+			c.FillCircle(tileR.Right()-8, tileR.Y+9, 2.5, pal.Accent)
+		}
+
+		// Centered 2-line wrapped label below icon
+		lblR := gfx.Rect{
+			X: tileR.X + 4,
+			Y: iconR.Bottom() + 5,
+			W: tileR.W - 8,
+			H: tileR.Bottom() - iconR.Bottom() - 8,
+		}
+		c.DrawText(it.Title, lblR, gfx.TextStyle{
+			Family:      th.FontSans,
+			Size:        11.2,
+			Weight:      400,
+			Align:       gfx.AlignCenter,
+			VAlign:      gfx.VAlignNear,
+			Wrap:        true,
+			Ellipsis:    true,
+			LineSpacing: 14.5,
+		}, pal.Ink)
+	}
+	c.PopClip()
+
+	if l.recentExpanded {
+		if thumb, ok := l.recentScroller.ThumbRect(gridR); ok {
+			op, _ := l.recentScroller.BarState()
+			c.FillRoundedRect(thumb, thumb.W*0.5, pal.ScrollThumb.MulAlpha(op))
+		}
+	}
+}
+
+func (l *Launcher) drawGridTileIcon(c *gfx.Canvas, th *theme.Theme, box gfx.Rect, it launcher.Item) {
+	if it.IconPath != "" && l.win != nil && l.icons != nil {
+		if bmp := l.icons.Bitmap(l.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
+			c.DrawBitmap(bmp, box.Inset(2, 2), 1, false)
+			return
+		}
+	}
+
+	// Vibrant rounded tile icon when no shell bitmap is available (mirrors uTools crisp rounded-square icons)
+	bg, fg := gridIconColors(it.IconKind, th.Palette)
+	c.FillRoundedRect(box, 10, bg)
+	id, _ := mapLauncherVectorIcon(it.IconKind, th.Palette)
+	icons.Draw(c, id, box.Inset(9, 9), fg)
+}
+
+func gridIconColors(k launcher.IconKind, pal theme.Palette) (bg, fg gfx.Color) {
+	white := gfx.RGB(255, 255, 255)
+	switch k {
+	case launcher.IconSnip:
+		return pal.Accent, white
+	case launcher.IconFolder:
+		return gfx.Hex(0xE0A020, 1), white
+	case launcher.IconFile:
+		return gfx.Hex(0x2F74D0, 1), white
+	case launcher.IconWeb:
+		return gfx.Hex(0x0E9F6E, 1), white
+	case launcher.IconClipboard:
+		return gfx.Hex(0x7C3AED, 1), white
+	case launcher.IconWindow:
+		return gfx.Hex(0x0284C7, 1), white
+	case launcher.IconSystem:
+		return gfx.Hex(0x4B5563, 1), white
+	default:
+		return gfx.Hex(0x2563EB, 1), white
+	}
+}
+
+func (l *Launcher) drawRegHeader(c *gfx.Canvas, th *theme.Theme, w float32) {
+	pal := th.Palette
+	title := i18n.Tr("注册快捷启动项")
+	if l.regEditID != "" {
+		title = i18n.Tr("编辑快捷启动项")
+	}
+	icons.Draw(c, icons.Sparkles, gfx.Rect{X: 18, Y: 18, W: 20, H: 20}, pal.Accent)
+	c.DrawText(title, gfx.Rect{X: 46, Y: 0, W: w - 80, H: launcherSearchBarH}, gfx.TextStyle{
+		Family: th.FontSans,
+		Size:   15.5,
+		Weight: 600,
+		VAlign: gfx.VAlignCenter,
+	}, pal.Ink)
+}
+
+func (l *Launcher) drawRegFormBody(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, now time.Time) bool {
+	pal := th.Palette
+	keep := false
+
+	padX := float32(20)
+	fw := r.W - padX*2
+	y := r.Y + 14
+
+	drawFieldLabel := func(lbl string) {
+		c.DrawText(lbl, gfx.Rect{X: padX, Y: y, W: fw, H: 18}, gfx.TextStyle{
+			Family: th.FontSans, Size: 12, Weight: 500, VAlign: gfx.VAlignCenter,
+		}, pal.Ink2)
+		y += 22
+	}
+
+	// 1. Name
+	drawFieldLabel(i18n.Tr("名称"))
+	l.regNameEd.SetBounds(gfx.Rect{X: padX, Y: y, W: fw, H: 34})
+	if l.regNameEd.Draw(c, th, now) {
+		keep = true
+	}
+	y += 44
+
+	// 2. Keywords
+	drawFieldLabel(i18n.Tr("触发关键字（空格或逗号分隔，支持拼音）"))
+	l.regKwEd.SetBounds(gfx.Rect{X: padX, Y: y, W: fw, H: 34})
+	if l.regKwEd.Draw(c, th, now) {
+		keep = true
+	}
+	y += 44
+
+	// 3. Target + Browse button
+	drawFieldLabel(i18n.Tr("目标路径或网址（支持拖入文件，含 {query} 可带参搜索）"))
+	browseW := float32(82)
+	l.regTargetEd.SetBounds(gfx.Rect{X: padX, Y: y, W: fw - browseW - 8, H: 34})
+	l.regBrowseBt.Bounds = gfx.Rect{X: padX + fw - browseW, Y: y, W: browseW, H: 34}
+	if l.regTargetEd.Draw(c, th, now) {
+		keep = true
+	}
+	if l.regBrowseBt.Draw(c, th, now) {
+		keep = true
+	}
+	y += 44
+
+	// 4. Optional args
+	drawFieldLabel(i18n.Tr("启动参数（可选，支持 {query}）"))
+	l.regArgsEd.SetBounds(gfx.Rect{X: padX, Y: y, W: fw, H: 34})
+	if l.regArgsEd.Draw(c, th, now) {
+		keep = true
+	}
+	y += 44
+
+	// Validation error message (if any)
+	if l.regErr != "" {
+		c.DrawText(l.regErr, gfx.Rect{X: padX, Y: y, W: fw, H: 20}, gfx.TextStyle{
+			Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		}, pal.Danger)
+	}
+
+	// Action buttons row
+	btnY := r.Bottom() - 46
+	l.regSaveBt.Bounds = gfx.Rect{X: padX + fw - 112, Y: btnY, W: 112, H: 32}
+	l.regCancelBt.Bounds = gfx.Rect{X: l.regSaveBt.Bounds.X - 88, Y: btnY, W: 80, H: 32}
+	if l.regEditID != "" {
+		l.regDeleteBt.Bounds = gfx.Rect{X: padX, Y: btnY, W: 80, H: 32}
+		if l.regDeleteBt.Draw(c, th, now) {
+			keep = true
+		}
+	} else {
+		l.regDeleteBt.Bounds = gfx.Rect{}
+	}
+	if l.regCancelBt.Draw(c, th, now) {
+		keep = true
+	}
+	if l.regSaveBt.Draw(c, th, now) {
+		keep = true
+	}
+	return keep
+}
+
+func (l *Launcher) drawResultList(c *gfx.Canvas, th *theme.Theme, rect gfx.Rect, items []launcher.Item, scrollOff float32) {
+	pal := th.Palette
 
 	if len(items) == 0 {
 		msg := i18n.Tr("未找到匹配结果")
@@ -1150,12 +2204,11 @@ func (l *Launcher) drawResultList(c *gfx.Canvas, th *theme.Theme, rect gfx.Rect,
 
 func (l *Launcher) drawRow(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, idx int, it launcher.Item) {
 	pal := th.Palette
-	selected := idx == l.selected
+	selected := !l.inRecentGrid && idx == l.selected
 	hovered := idx == l.hovered
 
 	if selected {
 		c.FillRoundedRect(r, theme.RadiusSubCard, pal.SelectedBg)
-		// Fluent 2 left accent pill bar
 		ind := gfx.Rect{X: r.X + 2, Y: r.Y + 12, W: theme.IndicatorThick, H: r.H - 24}
 		c.FillRoundedRect(ind, 2, pal.Accent)
 	} else if hovered {
@@ -1187,11 +2240,10 @@ func (l *Launcher) drawRow(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, idx int, 
 		}
 		rightEdge -= metaW + 10
 	} else {
-		// Hotkey hint (↵ on selected, Alt+N on top 9)
 		hint := ""
 		if selected {
 			hint = "↵"
-		} else if idx < 9 {
+		} else if !l.inRecentGrid && idx < 9 {
 			hint = fmt.Sprintf("Alt+%d", idx+1)
 		}
 		if hint != "" {
@@ -1206,14 +2258,15 @@ func (l *Launcher) drawRow(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, idx int, 
 		if it.Badge != "" {
 			bs := gfx.TextStyle{Family: th.FontSans, Size: 10.5, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
 			bw, _ := c.Device().MeasureText(it.Badge, bs, 96, 20)
-			br := gfx.Rect{X: rightEdge - (bw + 14), Y: r.Y + (r.H-20)*0.5, W: bw + 14, H: 20}
+			br := gfx.Rect{X: rightEdge - (bw + 12), Y: r.Y + (r.H-20)*0.5, W: bw + 12, H: 20}
 			bg := pal.Control
 			fg := pal.Ink2
 			if selected {
 				bg = pal.Accent.WithAlpha(0.15)
 				fg = pal.Accent
 			}
-			c.FillRoundedRect(br, theme.RadiusPill, bg)
+			// Crisp 5 DIP rounded badge chip (no oval distortion!)
+			c.FillRoundedRect(br, theme.RadiusControl, bg)
 			c.DrawText(it.Badge, br, bs, fg)
 			rightEdge = br.X - 10
 		}
@@ -1311,7 +2364,6 @@ func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 		return
 	}
 
-	// Title + Subtitle
 	y := pad.Y
 	c.DrawText(p.Title, gfx.Rect{X: pad.X, Y: y, W: pad.W, H: 22}, gfx.TextStyle{
 		Family: th.FontSans, Size: 13.5, Weight: 600, Ellipsis: true,
@@ -1336,7 +2388,6 @@ func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 		y = swatchR.Bottom() + 12
 
 	case launcher.PreviewImage:
-		// Lazily upload decoded thumbnail to GPU on UI thread
 		if l.previewImgBmp == nil && l.previewImgCPU != nil && l.win != nil {
 			if bmp, err := l.win.Surface().NewBitmapFromNRGBA(l.previewImgCPU.Bounds().Dx(), l.previewImgCPU.Bounds().Dy(), l.previewImgCPU.Pix); err == nil {
 				l.previewImgBmp = bmp
@@ -1365,7 +2416,6 @@ func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 		y = imgBox.Bottom() + 10
 	}
 
-	// Body text / code preview
 	if p.Body != "" {
 		metaH := float32(len(p.Meta) * 20)
 		availH := max(60, pad.Bottom()-y-metaH-6)
@@ -1387,7 +2437,6 @@ func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 		y = bodyBox.Bottom() + 8
 	}
 
-	// Key-value metadata table
 	for _, kv := range p.Meta {
 		if y+18 > pad.Bottom() {
 			break
@@ -1406,7 +2455,6 @@ func (l *Launcher) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 	pal := th.Palette
 	l.installR = gfx.Rect{}
 
-	// Determine index status pill
 	usingFallback := l.idxUsingFallback || l.resp.UsingFallback
 	syncState := l.idxStatus.SyncState
 	if l.resp.FileTotalHits > 0 || l.resp.Mode == launcher.ModeFiles {
@@ -1446,7 +2494,6 @@ func (l *Launcher) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 	c.DrawText(leftTxt, gfx.Rect{X: x, Y: r.Y, W: lw + 4, H: r.H}, fs, pal.Ink3)
 	x += lw + 12
 
-	// One-click UAC install button when running in portable fallback and binary exists
 	if usingFallback && l.opts.CanInstallService != nil && l.opts.CanInstallService() {
 		btnLbl := i18n.Tr("安装全盘索引 (UAC)")
 		bs := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
@@ -1457,11 +2504,11 @@ func (l *Launcher) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 		if l.hoverInst {
 			bg = pal.Accent.WithAlpha(0.24)
 		}
-		c.FillRoundedRect(br, theme.RadiusPill, bg)
+		// Crisp 5 DIP rounded chip (never oval!)
+		c.FillRoundedRect(br, theme.RadiusControl, bg)
 		c.DrawText(btnLbl, br, bs, pal.Accent)
 	}
 
-	// Right-side keyboard shortcut hints
 	hint := i18n.Tr("↵ 执行 · Tab 动作 · Ctrl+P 预览")
 	if l.resp.Mode == launcher.ModeFiles {
 		hint = i18n.Tr("↵ 打开 · Ctrl+Enter 定位 · Tab 动作 · Ctrl+P 预览")
@@ -1494,7 +2541,6 @@ func drawHighlightedTitle(c *gfx.Canvas, title string, matchIdx []int, r gfx.Rec
 		return
 	}
 
-	// Render contiguous matched/unmatched segments cleanly clipped to r
 	c.PushClip(r)
 	segStyle := style
 	segStyle.Ellipsis = false

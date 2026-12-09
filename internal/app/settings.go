@@ -121,10 +121,10 @@ func (a *App) ensureWorkspace() error {
 			return ""
 		},
 		OnTestHWAccel:     recorder.TestHardwareAccel,
-		OnPrtScTakeover:         hook.SetPrtScTakeover,
-		OnExplorerMenu:          func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },
-		OnOpenViewer:            a.openViewerMemory,
-		OnOpenViewerFiles:       func(paths []string) { a.openViewerFiles(paths, viewer.OpenOptions{}) },
+		OnPrtScTakeover:   hook.SetPrtScTakeover,
+		OnExplorerMenu:    func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },
+		OnOpenViewer:      a.openViewerMemory,
+		OnOpenViewerFiles: func(paths []string) { a.openViewerFiles(paths, viewer.OpenOptions{}) },
 		OnRegisterViewerAssoc: func() error {
 			if err := hook.RegisterImageViewerAssociations(a.opts.Exe, nil); err != nil {
 				return err
@@ -138,9 +138,9 @@ func (a *App) ensureWorkspace() error {
 			owned, total := hook.QueryDefaultAssociationCount(nil)
 			return reg, owned, total
 		},
-		OnToast: func(msg string) { toast.Show(msg, image.Rectangle{}) },
-		TrayMin:           a.trayMin,
-		OnPinLiveWindow:   a.pinLiveTrayWindow,
+		OnToast:         func(msg string) { toast.Show(msg, image.Rectangle{}) },
+		TrayMin:         a.trayMin,
+		OnPinLiveWindow: a.pinLiveTrayWindow,
 		OnToggleTrayLivePreview: func(on bool) {
 			a.cfg.Suite.TrayMin.LivePreview = on
 			if a.trayMin != nil {
@@ -157,6 +157,7 @@ func (a *App) ensureWorkspace() error {
 		OnInstallIndexService:   a.installIndexService,
 		OnUninstallIndexService: a.uninstallIndexService,
 		OnOpenLauncher:          func() { ui.Do(a.toggleLauncher) },
+		OnOpenLauncherRegister:  func() { ui.Do(a.openLauncherRegister) },
 	})
 	if err != nil {
 		return err
@@ -384,7 +385,6 @@ func testBaidu(ctx context.Context, b config.Baidu) (string, error) {
 }
 
 // openHistoryWindow switches the unified workspace to the History page. UI thread.
-
 
 // openEntry reopens a saved result in a popup. Edits and new translations
 // there update the same entry. UI thread.

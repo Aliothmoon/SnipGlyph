@@ -15,12 +15,12 @@ const FileName = "config.json"
 
 type Config struct {
 	// Language sets the UI language: "auto" (follow Windows), "zh-CN", or "en".
-	Language   string     `json:"language"`
-	Appearance Appearance `json:"appearance"`
-	OCR        OCR        `json:"ocr"`
-	Hotkeys    Hotkeys    `json:"hotkeys"`
-	Translate  Translate  `json:"translate"`
-	History    History      `json:"history"`
+	Language   string         `json:"language"`
+	Appearance Appearance     `json:"appearance"`
+	OCR        OCR            `json:"ocr"`
+	Hotkeys    Hotkeys        `json:"hotkeys"`
+	Translate  Translate      `json:"translate"`
+	History    History        `json:"history"`
 	Clipboard  Clipboard      `json:"clipboard"`
 	Launcher   LauncherConfig `json:"launcher"`
 	Suite      SuiteConfig    `json:"suite"`
@@ -52,11 +52,23 @@ type Clipboard struct {
 	Limit int `json:"limit"`
 }
 
+// LauncherShortcut defines a user-registered custom quick-launch entry with trigger keywords.
+type LauncherShortcut struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Keywords []string `json:"keywords"`
+	Target   string   `json:"target"`
+	Args     string   `json:"args,omitempty"`
+	WorkDir  string   `json:"work_dir,omitempty"`
+	IconPath string   `json:"icon_path,omitempty"`
+}
+
 // LauncherConfig controls the built-in native quick launcher and Everything-style file search.
 type LauncherConfig struct {
-	Enabled         bool     `json:"enabled"`
-	UseIndexService bool     `json:"use_index_service"`
-	FallbackFolders []string `json:"fallback_folders,omitempty"`
+	Enabled         bool               `json:"enabled"`
+	UseIndexService bool               `json:"use_index_service"`
+	FallbackFolders []string           `json:"fallback_folders,omitempty"`
+	Shortcuts       []LauncherShortcut `json:"shortcuts,omitempty"`
 }
 
 type History struct {
@@ -90,15 +102,15 @@ func (b Baidu) Configured() bool { return b.AppID != "" && b.Key != "" }
 // Hotkeys holds one hotkey string per action, in the format accepted by
 // hotkey.Parse. An empty string disables the action's hotkey.
 type Hotkeys struct {
-	ScreenshotOCR       string `json:"screenshot_ocr"`
-	SilentOCR           string `json:"silent_ocr"`
-	ScreenshotTranslate string `json:"screenshot_translate"`
-	SelectionTranslate  string `json:"selection_translate"`
-	InputTranslate      string `json:"input_translate"`
-	ClipboardHistory    string `json:"clipboard_history"`
-	InteractiveCapture  string `json:"interactive_capture"`
-	CustomCapture       string `json:"custom_capture"`
-	CaptureAndCopy      string `json:"capture_and_copy"`
+	ScreenshotOCR         string `json:"screenshot_ocr"`
+	SilentOCR             string `json:"silent_ocr"`
+	ScreenshotTranslate   string `json:"screenshot_translate"`
+	SelectionTranslate    string `json:"selection_translate"`
+	InputTranslate        string `json:"input_translate"`
+	ClipboardHistory      string `json:"clipboard_history"`
+	InteractiveCapture    string `json:"interactive_capture"`
+	CustomCapture         string `json:"custom_capture"`
+	CaptureAndCopy        string `json:"capture_and_copy"`
 	PinClipboard          string `json:"pin_clipboard"`
 	RestoreClosedPin      string `json:"restore_closed_pin"`
 	SwitchPinGroup        string `json:"switch_pin_group"`
@@ -117,15 +129,15 @@ func Default() Config {
 			Animations: "auto",
 		},
 		Hotkeys: Hotkeys{
-			ScreenshotOCR:       "Win+Alt+Shift+C",
-			SilentOCR:           "Win+Alt+C",
-			ScreenshotTranslate: "Win+Alt+S",
-			SelectionTranslate:  "Win+Alt+X",
-			InputTranslate:      "Win+Alt+I",
-			ClipboardHistory:    "Alt+V",
-			InteractiveCapture:  "Ctrl+F1",
-			CustomCapture:       "Alt+1",
-			CaptureAndCopy:      "Ctrl+Alt+1",
+			ScreenshotOCR:         "Win+Alt+Shift+C",
+			SilentOCR:             "Win+Alt+C",
+			ScreenshotTranslate:   "Win+Alt+S",
+			SelectionTranslate:    "Win+Alt+X",
+			InputTranslate:        "Win+Alt+I",
+			ClipboardHistory:      "Alt+V",
+			InteractiveCapture:    "Ctrl+F1",
+			CustomCapture:         "Alt+1",
+			CaptureAndCopy:        "Ctrl+Alt+1",
 			PinClipboard:          "F3",
 			RestoreClosedPin:      "Ctrl+3",
 			SwitchPinGroup:        "Ctrl+`",

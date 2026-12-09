@@ -60,6 +60,7 @@ type settingsPage struct {
 	idxInstallBt     widget.Button
 	idxUninstallBt   widget.Button
 	idxRefreshBt     widget.Button
+	shortcutRegBt    widget.Button
 	idxSummary       LauncherIndexSummary
 	idxSummaryLoaded bool
 
@@ -275,6 +276,11 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	}}
 	p.idxRefreshBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("刷新索引状态"), OnClick: func() {
 		p.refreshIndexStatusAsync()
+	}}
+	p.shortcutRegBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("注册 / 管理快捷项"), OnClick: func() {
+		if ws.opts.OnOpenLauncherRegister != nil {
+			ws.opts.OnOpenLauncherRegister()
+		}
 	}}
 
 	// Sub-tab 1: Appearance & Motion (live preview!)
@@ -804,6 +810,7 @@ func (p *settingsPage) reloadLabels() {
 	p.idxInstallBt.Text = i18n.Tr("安装全盘索引服务 (UAC)")
 	p.idxUninstallBt.Text = i18n.Tr("卸载索引服务")
 	p.idxRefreshBt.Text = i18n.Tr("刷新索引状态")
+	p.shortcutRegBt.Text = i18n.Tr("注册 / 管理快捷项")
 }
 
 func (p *settingsPage) revertPreviewIfUnsaved() {
@@ -1095,6 +1102,7 @@ func (p *settingsPage) layoutControls() {
 	p.autoTog.Bounds, p.histTog.Bounds, p.clipTog.Bounds, p.trayLiveTog.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
 	p.launcherTog.Bounds, p.launcherIdxTog.Bounds = gfx.Rect{}, gfx.Rect{}
 	p.launcherOpenBt.Bounds, p.idxInstallBt.Bounds, p.idxUninstallBt.Bounds, p.idxRefreshBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
+	p.shortcutRegBt.Bounds = gfx.Rect{}
 	for _, hk := range p.hotkeys {
 		hk.box.Bounds = gfx.Rect{}
 	}
@@ -1146,7 +1154,9 @@ func (p *settingsPage) layoutControls() {
 		p.idxUninstallBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 108, H: 30}
 		bx += 116
 		p.idxRefreshBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 108, H: 30}
-		p.scroller.SetBounds(680, r.H)
+		y += 100
+		p.shortcutRegBt.Bounds = gfx.Rect{X: x + w - 146 - 16, Y: y + 12, W: 146, H: 30}
+		p.scroller.SetBounds(748, r.H)
 
 	case 1: // Appearance & Motion
 		p.themeDD.Bounds = gfx.Rect{X: x + w - 200 - 16, Y: y + 11, W: 200, H: 32}
@@ -1286,7 +1296,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		dirty = true
 	}
 
-	for _, bt := range []*widget.Button{&p.saveBt, &p.resetBt, &p.applyKeyBt, &p.testBt, &p.hwTestBt, &p.expConfBt, &p.impConfBt, &p.viewerRegBt, &p.viewerUnregBt, &p.viewerOpenBt, &p.launcherOpenBt, &p.idxInstallBt, &p.idxUninstallBt, &p.idxRefreshBt} {
+	for _, bt := range []*widget.Button{&p.saveBt, &p.resetBt, &p.applyKeyBt, &p.testBt, &p.hwTestBt, &p.expConfBt, &p.impConfBt, &p.viewerRegBt, &p.viewerUnregBt, &p.viewerOpenBt, &p.launcherOpenBt, &p.idxInstallBt, &p.idxUninstallBt, &p.idxRefreshBt, &p.shortcutRegBt} {
 		if c, d := bt.HandleEvent(p.ws.win, ev, th); c {
 			return true, true
 		} else if d {
@@ -1495,6 +1505,12 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			keep = true
 		}
 		if p.idxRefreshBt.Draw(c, th, now) {
+			keep = true
+		}
+		y += 100
+		scCount := len(p.currentConfig().Launcher.Shortcuts)
+		drawSettingRow(y, 54, i18n.Tr("快捷启动项"), i18n.Trf("已注册 %d 个自定义快捷启动项（支持关键字触发与拖拽注册）", scCount), 178)
+		if p.shortcutRegBt.Draw(c, th, now) {
 			keep = true
 		}
 

@@ -56,6 +56,18 @@ func (p *SnipGlyphProvider) Query(_ context.Context, raw string, mode Mode) []It
 	return items
 }
 
+func (p *SnipGlyphProvider) FindByID(id string) (Item, bool) {
+	p.mu.RLock()
+	cmds := p.cmds
+	p.mu.RUnlock()
+	for _, c := range cmds {
+		if c.ID == id {
+			return p.toItem(c, 900, nil), true
+		}
+	}
+	return Item{}, false
+}
+
 func (p *SnipGlyphProvider) QuickItems(limit int) []Item {
 	p.mu.RLock()
 	cmds := p.cmds

@@ -150,8 +150,12 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 				IconKind:   IconClock,
 				Score:      1120,
 				CopyText:   sec,
-				Primary:    func() ActionResult { return ActionResult{Hide: true, CopyText: sec, Toast: "已复制时间戳 " + sec} },
-				Secondary:  func() ActionResult { return ActionResult{Hide: true, CopyText: ms, Toast: "已复制毫秒时间戳 " + ms} },
+				Primary: func() ActionResult {
+					return ActionResult{Hide: true, CopyText: sec, Toast: "已复制时间戳 " + sec}
+				},
+				Secondary: func() ActionResult {
+					return ActionResult{Hide: true, CopyText: ms, Toast: "已复制毫秒时间戳 " + ms}
+				},
 			},
 			Item{
 				Key:        "smart:ts:ms",
@@ -188,8 +192,10 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 				IconKind:   IconClock,
 				Score:      1130,
 				CopyText:   localStr,
-				Primary:    func() ActionResult { return ActionResult{Hide: true, CopyText: localStr, Toast: "已复制 " + localStr} },
-				Secondary:  func() ActionResult { return ActionResult{Hide: true, CopyText: utcStr, Toast: "已复制 " + utcStr} },
+				Primary: func() ActionResult {
+					return ActionResult{Hide: true, CopyText: localStr, Toast: "已复制 " + localStr}
+				},
+				Secondary: func() ActionResult { return ActionResult{Hide: true, CopyText: utcStr, Toast: "已复制 " + utcStr} },
 			})
 		}
 	}
@@ -262,7 +268,9 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 				IconKind:   IconCalc,
 				Score:      1140,
 				CopyText:   formatted,
-				Primary:    func() ActionResult { return ActionResult{Hide: true, CopyText: formatted, Toast: "已复制 " + formatted} },
+				Primary: func() ActionResult {
+					return ActionResult{Hide: true, CopyText: formatted, Toast: "已复制 " + formatted}
+				},
 			})
 		}
 	}

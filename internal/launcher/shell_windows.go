@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -52,6 +53,26 @@ func ShellOpenAdmin(path string) {
 
 func ShellOpenURL(u string) {
 	shellExecVerb("open", u, "", "", 1)
+}
+
+// ShellOpenTarget launches a local file/exe/folder or URL with optional args and working directory.
+func ShellOpenTarget(target, args, workDir string) {
+	t := strings.TrimSpace(target)
+	if t == "" {
+		return
+	}
+	lower := strings.ToLower(t)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "ms-settings:") || strings.HasPrefix(lower, "mailto:") ||
+		strings.HasPrefix(lower, "shell:") {
+		shellExecVerb("open", t, args, "", 1)
+		return
+	}
+	dir := strings.TrimSpace(workDir)
+	if dir == "" {
+		dir = filepath.Dir(t)
+	}
+	shellExecVerb("open", t, args, dir, 1)
 }
 
 func ShellRevealInExplorer(path string) {

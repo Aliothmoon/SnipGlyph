@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,23 @@ type usageRec struct {
 	lastUsed int64
 }
 
+// RecentRecord persists a launchable snapshot of a recently used item in SQLite.
+type RecentRecord struct {
+	Key        string
+	ProviderID string
+	Title      string
+	Subtitle   string
+	Target     string
+	Args       string
+	WorkDir    string
+	IconPath   string
+	IconKind   IconKind
+	IsDir      bool
+	Pinned     bool
+	LastUsed   int64
+	UseCount   int
+}
+
 // FrecencyStore tracks item usage frequency+recency (7-day half-life) and
 // query-prefix muscle memory ("ch" -> Chrome) in SQLite, backed by an in-memory
 // read cache so typing never touches disk.
@@ -25,6 +43,7 @@ type FrecencyStore struct {
 	mu     sync.RWMutex
 	usage  map[string]usageRec
 	prefix map[string]map[string]usageRec // normQuery -> itemKey -> usageRec
+	recent map[string]RecentRecord        // itemKey -> RecentRecord
 }
 
 func OpenFrecencyStore(path string) (*FrecencyStore, error) {
@@ -51,6 +70,21 @@ func OpenFrecencyStore(path string) (*FrecencyStore, error) {
 			last_used INTEGER NOT NULL,
 			PRIMARY KEY (prefix, item_key)
 		);
+		CREATE TABLE IF NOT EXISTS recent_items (
+			item_key TEXT PRIMARY KEY,
+			provider_id TEXT NOT NULL,
+			title TEXT NOT NULL,
+			subtitle TEXT NOT NULL DEFAULT '',
+			target TEXT NOT NULL DEFAULT '',
+			args TEXT NOT NULL DEFAULT '',
+			work_dir TEXT NOT NULL DEFAULT '',
+			icon_path TEXT NOT NULL DEFAULT '',
+			icon_kind INTEGER NOT NULL DEFAULT 0,
+			is_dir INTEGER NOT NULL DEFAULT 0,
+			pinned INTEGER NOT NULL DEFAULT 0,
+			last_used INTEGER NOT NULL,
+			use_count INTEGER NOT NULL DEFAULT 1
+		);
 	`); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -59,6 +93,7 @@ func OpenFrecencyStore(path string) (*FrecencyStore, error) {
 		db:     db,
 		usage:  make(map[string]usageRec, 256),
 		prefix: make(map[string]map[string]usageRec, 128),
+		recent: make(map[string]RecentRecord, 64),
 	}
 	s.loadCache()
 	return s, nil
@@ -97,6 +132,20 @@ func (s *FrecencyStore) loadCache() {
 			}
 		}
 		_ = rows2.Close()
+	}
+	rows3, err := s.db.Query(`SELECT item_key, provider_id, title, subtitle, target, args, work_dir, icon_path, icon_kind, is_dir, pinned, last_used, use_count FROM recent_items`)
+	if err == nil {
+		for rows3.Next() {
+			var r RecentRecord
+			var iconKind, isDir, pinned int
+			if rows3.Scan(&r.Key, &r.ProviderID, &r.Title, &r.Subtitle, &r.Target, &r.Args, &r.WorkDir, &r.IconPath, &iconKind, &isDir, &pinned, &r.LastUsed, &r.UseCount) == nil {
+				r.IconKind = IconKind(iconKind)
+				r.IsDir = isDir != 0
+				r.Pinned = pinned != 0
+				s.recent[r.Key] = r
+			}
+		}
+		_ = rows3.Close()
 	}
 }
 
@@ -219,6 +268,124 @@ func (s *FrecencyStore) TopRecentKeys(limit int) []string {
 		out[i] = a.key
 	}
 	return out
+}
+
+// RecordRecent persists a launchable item snapshot into the Recent Items table.
+func (s *FrecencyStore) RecordRecent(rec RecentRecord) {
+	if s == nil || rec.Key == "" || rec.Title == "" {
+		return
+	}
+	now := rec.LastUsed
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+
+	s.mu.Lock()
+	prev, exists := s.recent[rec.Key]
+	if exists {
+		rec.Pinned = prev.Pinned
+		rec.UseCount = prev.UseCount + 1
+	} else if rec.UseCount <= 0 {
+		rec.UseCount = 1
+	}
+	rec.LastUsed = now
+	s.recent[rec.Key] = rec
+	s.mu.Unlock()
+
+	if s.db != nil {
+		isDirInt := 0
+		if rec.IsDir {
+			isDirInt = 1
+		}
+		pinnedInt := 0
+		if rec.Pinned {
+			pinnedInt = 1
+		}
+		_, _ = s.db.Exec(`
+			INSERT INTO recent_items(item_key, provider_id, title, subtitle, target, args, work_dir, icon_path, icon_kind, is_dir, pinned, last_used, use_count)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(item_key) DO UPDATE SET
+				provider_id = excluded.provider_id,
+				title = excluded.title,
+				subtitle = excluded.subtitle,
+				target = excluded.target,
+				args = excluded.args,
+				work_dir = excluded.work_dir,
+				icon_path = excluded.icon_path,
+				icon_kind = excluded.icon_kind,
+				is_dir = excluded.is_dir,
+				last_used = excluded.last_used,
+				use_count = recent_items.use_count + 1
+		`, rec.Key, rec.ProviderID, rec.Title, rec.Subtitle, rec.Target, rec.Args, rec.WorkDir, rec.IconPath, int(rec.IconKind), isDirInt, pinnedInt, rec.LastUsed, rec.UseCount)
+	}
+}
+
+// RecentItems returns up to limit recent items sorted by Pinned DESC, LastUsed DESC,
+// along with the total number of stored recent entries.
+func (s *FrecencyStore) RecentItems(limit int) ([]RecentRecord, int) {
+	if s == nil {
+		return nil, 0
+	}
+	s.mu.RLock()
+	total := len(s.recent)
+	arr := make([]RecentRecord, 0, total)
+	for _, r := range s.recent {
+		arr = append(arr, r)
+	}
+	s.mu.RUnlock()
+
+	sort.Slice(arr, func(i, j int) bool {
+		if arr[i].Pinned != arr[j].Pinned {
+			return arr[i].Pinned
+		}
+		if arr[i].LastUsed != arr[j].LastUsed {
+			return arr[i].LastUsed > arr[j].LastUsed
+		}
+		return arr[i].UseCount > arr[j].UseCount
+	})
+	if limit > 0 && len(arr) > limit {
+		arr = arr[:limit]
+	}
+	return arr, total
+}
+
+// TogglePinRecent flips the pinned state of a recent item and returns the new state.
+func (s *FrecencyStore) TogglePinRecent(itemKey string) bool {
+	if s == nil || itemKey == "" {
+		return false
+	}
+	s.mu.Lock()
+	rec, ok := s.recent[itemKey]
+	if !ok {
+		s.mu.Unlock()
+		return false
+	}
+	rec.Pinned = !rec.Pinned
+	s.recent[itemKey] = rec
+	pinned := rec.Pinned
+	s.mu.Unlock()
+
+	if s.db != nil {
+		pInt := 0
+		if pinned {
+			pInt = 1
+		}
+		_, _ = s.db.Exec(`UPDATE recent_items SET pinned = ? WHERE item_key = ?`, pInt, itemKey)
+	}
+	return pinned
+}
+
+// RemoveRecent deletes an entry from the Recent Items list.
+func (s *FrecencyStore) RemoveRecent(itemKey string) {
+	if s == nil || itemKey == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.recent, itemKey)
+	s.mu.Unlock()
+	if s.db != nil {
+		_, _ = s.db.Exec(`DELETE FROM recent_items WHERE item_key = ?`, itemKey)
+	}
 }
 
 func normalizePrefix(q string) string {

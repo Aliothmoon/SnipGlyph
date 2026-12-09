@@ -111,6 +111,17 @@ func (p *FilesProvider) hitToItem(h filesearch.SearchHit) Item {
 		})
 	}
 	actions = append(actions, Action{
+		ID:    "register_shortcut",
+		Label: "注册为快捷启动项…",
+		Run: func() ActionResult {
+			base := strings.TrimSuffix(h.Name, filepath.Ext(h.Name))
+			if isDir || base == "" {
+				base = h.Name
+			}
+			return ActionResult{OpenShortcutReg: &ShortcutDraft{Name: base, Target: full, IconPath: full}}
+		},
+	})
+	actions = append(actions, Action{
 		ID:     "recycle",
 		Label:  "移入回收站",
 		Danger: true,
@@ -134,6 +145,7 @@ func (p *FilesProvider) hitToItem(h filesearch.SearchHit) Item {
 		FileSize:     h.Size,
 		FileMtime:    h.Mtime,
 		IsDir:        isDir,
+		LaunchTarget: full,
 		CopyText:     full,
 		CopyFilePath: full,
 		Primary:      openFn,

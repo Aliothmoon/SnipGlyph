@@ -27,7 +27,7 @@ import (
 )
 
 var (
-	modIPHlpAPI            = windows.NewLazySystemDLL("iphlpapi.dll")
+	modIPHlpAPI             = windows.NewLazySystemDLL("iphlpapi.dll")
 	procGetExtendedTcpTable = modIPHlpAPI.NewProc("GetExtendedTcpTable")
 )
 
@@ -158,12 +158,16 @@ func (p *DevToolsProvider) queryJSON(arg string) []Item {
 
 	it1 := copyToolItem("dev:json:pretty", "格式化 JSON（合法）", fmt.Sprintf("%d 字节 · 回车复制美化后的 JSON", len(prettyStr)), "JSON", 1080)
 	it1.CopyText = prettyStr
-	it1.Primary = func() ActionResult { return ActionResult{Hide: true, CopyText: prettyStr, Toast: "已复制格式化 JSON"} }
+	it1.Primary = func() ActionResult {
+		return ActionResult{Hide: true, CopyText: prettyStr, Toast: "已复制格式化 JSON"}
+	}
 	it1.Preview = &Preview{Kind: PreviewCode, Title: "格式化 JSON", Body: prettyStr}
 
 	it2 := copyToolItem("dev:json:minify", "压缩 JSON（单行）", compactStr, "JSON", 1050)
 	it2.CopyText = compactStr
-	it2.Primary = func() ActionResult { return ActionResult{Hide: true, CopyText: compactStr, Toast: "已复制压缩 JSON"} }
+	it2.Primary = func() ActionResult {
+		return ActionResult{Hide: true, CopyText: compactStr, Toast: "已复制压缩 JSON"}
+	}
 	return []Item{it1, it2}
 }
 

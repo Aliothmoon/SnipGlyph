@@ -86,13 +86,13 @@ type WorkspaceOptions struct {
 	TestBaidu       func(ctx context.Context, b config.Baidu) (string, error)
 
 	// Stitching & Extended Settings hooks
-	StitchRecoveryDir string
-	OnStitchEdit      func(img *image.NRGBA)
-	OnStitchPin       func(img *image.NRGBA)
-	OnPinGIF          func(gifBytes []byte, title string)
-	OnStitchSave      func(img *image.NRGBA, caps stitch.ExportCapabilities) string
-	OnOpenBBox        func(img *image.NRGBA, name string)
-	OnTestHWAccel     func() error
+	StitchRecoveryDir       string
+	OnStitchEdit            func(img *image.NRGBA)
+	OnStitchPin             func(img *image.NRGBA)
+	OnPinGIF                func(gifBytes []byte, title string)
+	OnStitchSave            func(img *image.NRGBA, caps stitch.ExportCapabilities) string
+	OnOpenBBox              func(img *image.NRGBA, name string)
+	OnTestHWAccel           func() error
 	OnPrtScTakeover         func(enable bool) error
 	OnExplorerMenu          func(enable bool) error
 	OnOpenViewer            func(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int)
@@ -113,6 +113,7 @@ type WorkspaceOptions struct {
 	OnInstallIndexService   func() error
 	OnUninstallIndexService func() error
 	OnOpenLauncher          func()
+	OnOpenLauncherRegister  func()
 }
 
 // LauncherIndexSummary reports live NTFS index service or portable fallback health for Settings.
@@ -147,15 +148,15 @@ type Workspace struct {
 	tooltip     widget.Tooltip
 
 	// Pages
-	clipP    *clipPage
-	histP    *historyPage
-	transP   *translatePage
-	stitchP  *stitchPage
-	formulaP *formulaPage
+	clipP     *clipPage
+	histP     *historyPage
+	transP    *translatePage
+	stitchP   *stitchPage
+	formulaP  *formulaPage
 	bboxP     *bboxPage
 	compressP *compressPage
 	trayP     *trayPage
-	setP     *settingsPage
+	setP      *settingsPage
 
 	// Shell motion & mode state
 	navWidthAnim   motion.FloatTween

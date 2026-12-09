@@ -18,6 +18,8 @@ type QueryResponse struct {
 	RawQuery      string
 	Mode          Mode
 	Items         []Item
+	RecentItems   []Item
+	RecentTotal   int
 	FileTotalHits uint32
 	FileElapsedUs uint32
 	FileSyncState filesearch.SyncState
@@ -32,6 +34,7 @@ type Engine struct {
 	files         *FilesProvider
 	frecency      *FrecencyStore
 	apps          *AppsProvider
+	shortcuts     *ShortcutsProvider
 	snip          *SnipGlyphProvider
 	system        *SystemProvider
 
@@ -43,14 +46,15 @@ type Engine struct {
 }
 
 type EngineOptions struct {
-	Files       *filesearch.Engine
-	FileHooks   FileActionHooks
-	FrecencyDB  string
-	SnipCmds    []SnipGlyphCmd
-	ClipHooks   ClipboardHooks
-	WebEngines  []WebEngine
-	OpenURL     func(string)
-	OpenPath    func(string)
+	Files      *filesearch.Engine
+	FileHooks  FileActionHooks
+	FrecencyDB string
+	SnipCmds   []SnipGlyphCmd
+	Shortcuts  []CustomShortcut
+	ClipHooks  ClipboardHooks
+	WebEngines []WebEngine
+	OpenURL    func(string)
+	OpenPath   func(string)
 }
 
 func NewEngine(opts EngineOptions) *Engine {
@@ -69,6 +73,7 @@ func NewEngine(opts EngineOptions) *Engine {
 	}
 
 	apps := NewAppsProvider()
+	shortcuts := NewShortcutsProvider(opts.Shortcuts)
 	snip := NewSnipGlyphProvider(opts.SnipCmds)
 	sys := NewSystemProvider(opts.WebEngines)
 	files := NewFilesProvider(opts.Files, opts.FileHooks)
@@ -77,6 +82,7 @@ func NewEngine(opts EngineOptions) *Engine {
 		syncProviders: []Provider{
 			NewSmartProvider(openURL, openPath),
 			NewDevToolsProvider(),
+			shortcuts,
 			snip,
 			apps,
 			NewWindowsProvider(),
@@ -86,6 +92,7 @@ func NewEngine(opts EngineOptions) *Engine {
 		files:     files,
 		frecency:  frec,
 		apps:      apps,
+		shortcuts: shortcuts,
 		snip:      snip,
 		system:    sys,
 		sortField: filesearch.SortRelevance,
@@ -132,6 +139,46 @@ func (e *Engine) UpdateSnipCmds(cmds []SnipGlyphCmd) {
 	if e.snip != nil {
 		e.snip.SetCmds(cmds)
 	}
+}
+
+func (e *Engine) UpdateShortcuts(list []CustomShortcut) {
+	if e.shortcuts != nil {
+		e.shortcuts.SetShortcuts(list)
+	}
+}
+
+func (e *Engine) ShortcutByID(id string) (CustomShortcut, bool) {
+	if e.shortcuts == nil {
+		return CustomShortcut{}, false
+	}
+	return e.shortcuts.ByID(id)
+}
+
+func (e *Engine) RecentItems(limit int) ([]Item, int) {
+	if e.frecency == nil {
+		return nil, 0
+	}
+	recs, total := e.frecency.RecentItems(limit)
+	items := make([]Item, 0, len(recs))
+	for _, rec := range recs {
+		if it, ok := e.recentRecordToItem(rec); ok {
+			items = append(items, it)
+		}
+	}
+	return items, total
+}
+
+func (e *Engine) RemoveRecent(key string) {
+	if e.frecency != nil {
+		e.frecency.RemoveRecent(key)
+	}
+}
+
+func (e *Engine) TogglePinRecent(key string) bool {
+	if e.frecency == nil {
+		return false
+	}
+	return e.frecency.TogglePinRecent(key)
 }
 
 func (e *Engine) SetFileSort(field filesearch.SortField, asc bool) {
@@ -199,11 +246,14 @@ func (e *Engine) QuerySync(raw string) QueryResponse {
 	mode, inner := DetectMode(raw)
 
 	if strings.TrimSpace(raw) == "" {
+		recents, total := e.RecentItems(48)
 		return QueryResponse{
-			Seq:      seq,
-			RawQuery: raw,
-			Mode:     ModeAll,
-			Items:    e.emptyStateItems(),
+			Seq:         seq,
+			RawQuery:    raw,
+			Mode:        ModeAll,
+			Items:       e.emptyStateItems(),
+			RecentItems: recents,
+			RecentTotal: total,
 		}
 	}
 
@@ -316,15 +366,144 @@ func (e *Engine) QueryAsync(raw string, onUpdate func(QueryResponse)) QueryRespo
 	return syncResp
 }
 
-// RecordSelection persists usage + prefix-binding for muscle-memory ranking.
+// RecordSelection persists usage + prefix-binding + recent history snapshot for muscle-memory ranking and the Recent Grid.
 func (e *Engine) RecordSelection(rawQuery string, item Item) {
 	if e.frecency == nil || item.Key == "" {
 		return
 	}
-	if strings.HasPrefix(item.Key, "smart:") || strings.HasPrefix(item.Key, "dev:") || strings.HasPrefix(item.Key, "web:") {
+	if strings.HasPrefix(item.Key, "smart:") || strings.HasPrefix(item.Key, "dev:") ||
+		strings.HasPrefix(item.Key, "web:") || strings.HasPrefix(item.Key, "hint:") ||
+		strings.HasPrefix(item.Key, "clip:") || strings.HasPrefix(item.Key, "win:") ||
+		item.Key == "shortcut:action:register" {
 		return
 	}
 	e.frecency.Record(rawQuery, item.Key)
+
+	// Record launchable metadata for the uTools-style "最近使用" grid.
+	target := item.LaunchTarget
+	if target == "" {
+		target = item.CopyFilePath
+	}
+	if target == "" && (item.ProviderID == "apps" || item.ProviderID == "files" || item.ProviderID == "shortcut") {
+		target = item.CopyText
+	}
+	if item.ProviderID == "snipglyph" || target != "" {
+		e.frecency.RecordRecent(RecentRecord{
+			Key:        item.Key,
+			ProviderID: item.ProviderID,
+			Title:      item.Title,
+			Subtitle:   item.Subtitle,
+			Target:     target,
+			Args:       item.LaunchArgs,
+			WorkDir:    item.LaunchWorkDir,
+			IconPath:   item.IconPath,
+			IconKind:   item.IconKind,
+			IsDir:      item.IsDir,
+		})
+	}
+}
+
+func (e *Engine) recentRecordToItem(rec RecentRecord) (Item, bool) {
+	// Resolve live SnipGlyph command
+	if strings.HasPrefix(rec.Key, "snip:") && e.snip != nil {
+		id := strings.TrimPrefix(rec.Key, "snip:")
+		if it, ok := e.snip.FindByID(id); ok {
+			it.Pinned = rec.Pinned
+			it.Actions = e.wrapRecentActions(rec, it.Primary, it.Actions)
+			return it, true
+		}
+		return Item{}, false
+	}
+	// Resolve live custom shortcut
+	if strings.HasPrefix(rec.Key, "shortcut:") && e.shortcuts != nil {
+		id := strings.TrimPrefix(rec.Key, "shortcut:")
+		if sc, ok := e.shortcuts.ByID(id); ok {
+			it := e.shortcuts.shortcutToItem(sc, "", 900, nil)
+			it.Pinned = rec.Pinned
+			it.Actions = e.wrapRecentActions(rec, it.Primary, it.Actions)
+			return it, true
+		}
+		// Deleted shortcut -> skip cleanly
+		return Item{}, false
+	}
+	if rec.Target == "" {
+		return Item{}, false
+	}
+
+	target, args, workDir := rec.Target, rec.Args, rec.WorkDir
+	openFn := func() ActionResult {
+		ShellOpenTarget(target, args, workDir)
+		return ActionResult{Hide: true}
+	}
+	baseActions := []Action{
+		{ID: "open", Label: "打开", Shortcut: "Enter", Run: openFn},
+	}
+	if !strings.HasPrefix(strings.ToLower(target), "http://") &&
+		!strings.HasPrefix(strings.ToLower(target), "https://") &&
+		!strings.HasPrefix(strings.ToLower(target), "ms-settings:") {
+		baseActions = append(baseActions,
+			Action{ID: "reveal", Label: "在资源管理器中显示", Shortcut: "Ctrl+Enter", Run: func() ActionResult {
+				ShellRevealInExplorer(target)
+				return ActionResult{Hide: true}
+			}},
+			Action{ID: "register_shortcut", Label: "注册为快捷启动项…", Run: func() ActionResult {
+				return ActionResult{OpenShortcutReg: &ShortcutDraft{Name: rec.Title, Target: target, IconPath: rec.IconPath}}
+			}},
+		)
+	}
+
+	it := Item{
+		Key:           rec.Key,
+		ProviderID:    rec.ProviderID,
+		Title:         rec.Title,
+		Subtitle:      rec.Subtitle,
+		IconKind:      rec.IconKind,
+		IconPath:      rec.IconPath,
+		IsDir:         rec.IsDir,
+		Pinned:        rec.Pinned,
+		LaunchTarget:  target,
+		LaunchArgs:    args,
+		LaunchWorkDir: workDir,
+		CopyText:      target,
+		Primary:       openFn,
+		Actions:       e.wrapRecentActions(rec, openFn, baseActions),
+	}
+	if rec.ProviderID == "files" {
+		it.CopyFilePath = target
+	}
+	return it, true
+}
+
+func (e *Engine) wrapRecentActions(rec RecentRecord, openFn func() ActionResult, existing []Action) []Action {
+	out := append([]Action(nil), existing...)
+	if len(out) == 0 && openFn != nil {
+		out = append(out, Action{ID: "open", Label: "打开", Shortcut: "Enter", Run: openFn})
+	}
+	pinLabel := "固定在最近使用顶部"
+	if rec.Pinned {
+		pinLabel = "取消固定"
+	}
+	key := rec.Key
+	out = append(out,
+		Action{
+			ID:    "toggle_pin_recent",
+			Label: pinLabel,
+			Run: func() ActionResult {
+				e.TogglePinRecent(key)
+				return ActionResult{RefreshQuery: true}
+			},
+		},
+		Action{
+			ID:     "remove_recent",
+			Label:  "从最近使用移除",
+			Danger: true,
+			Run: func() ActionResult {
+				e.RemoveRecent(key)
+				return ActionResult{RefreshQuery: true}
+			},
+		},
+	)
+	return out
 }
 
 func (e *Engine) applyRanking(raw string, items []Item) {
@@ -383,8 +562,14 @@ func (e *Engine) emptyStateItems() []Item {
 			Primary:    func() ActionResult { return ActionResult{SetQuery: "w "} },
 		},
 	)
+	if e.shortcuts != nil {
+		for i, sc := range e.shortcuts.AllItems() {
+			sc.Score = 920 - i*3
+			items = append(items, sc)
+		}
+	}
 	if e.snip != nil {
-		for i, c := range e.snip.QuickItems(5) {
+		for i, c := range e.snip.QuickItems(6) {
 			c.Score = 900 - i*5
 			items = append(items, c)
 		}

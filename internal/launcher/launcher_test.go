@@ -152,3 +152,79 @@ func TestEngineModeRouting(t *testing.T) {
 		t.Fatalf("expected snip:ocr first, got %+v", resp.Items)
 	}
 }
+
+func TestRecentItemsPersistenceAndPinning(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "launcher.db")
+	st, err := OpenFrecencyStore(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	st.RecordRecent(RecentRecord{Key: "app:a", ProviderID: "apps", Title: "App A", Target: `C:\a.exe`, IconKind: IconApp, LastUsed: 100})
+	st.RecordRecent(RecentRecord{Key: "app:b", ProviderID: "apps", Title: "App B", Target: `C:\b.exe`, IconKind: IconApp, LastUsed: 200})
+	st.RecordRecent(RecentRecord{Key: "file:c", ProviderID: "files", Title: "Doc C", Target: `C:\c.pdf`, IconKind: IconFile, LastUsed: 150})
+
+	recs, total := st.RecentItems(10)
+	if total != 3 || len(recs) != 3 {
+		t.Fatalf("got total=%d len=%d, want 3", total, len(recs))
+	}
+	if recs[0].Key != "app:b" {
+		t.Fatalf("expected newest app:b first, got %q", recs[0].Key)
+	}
+
+	if !st.TogglePinRecent("app:a") {
+		t.Fatalf("expected app:a to become pinned")
+	}
+	recs, _ = st.RecentItems(10)
+	if recs[0].Key != "app:a" || !recs[0].Pinned {
+		t.Fatalf("expected pinned app:a first, got %+v", recs[0])
+	}
+
+	st.RemoveRecent("file:c")
+	st.Close()
+
+	// Re-open from disk and verify SQLite persistence.
+	st2, err := OpenFrecencyStore(dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st2.Close()
+	recs2, total2 := st2.RecentItems(10)
+	if total2 != 2 || len(recs2) != 2 || recs2[0].Key != "app:a" || !recs2[0].Pinned {
+		t.Fatalf("persisted recents mismatch: total=%d recs=%+v", total2, recs2)
+	}
+}
+
+func TestCustomShortcutsKeywordAndParameterizedQuery(t *testing.T) {
+	p := NewShortcutsProvider([]CustomShortcut{
+		{ID: "s1", Name: "Android Studio", Keywords: []string{"as", "studio"}, Target: `C:\as\studio64.exe`},
+		{ID: "s2", Name: "GitHub 搜索", Keywords: []string{"gh"}, Target: "https://github.com/search?q={query}"},
+	})
+
+	// Exact keyword trigger
+	hits := p.Query(context.Background(), "as", ModeAll)
+	if len(hits) == 0 || hits[0].Key != "shortcut:s1" || hits[0].Score < 1300 {
+		t.Fatalf("expected high-priority shortcut s1 for keyword 'as', got %+v", hits)
+	}
+
+	// Parameterized {query} trigger
+	ghHits := p.Query(context.Background(), "gh snipglyph launcher", ModeAll)
+	if len(ghHits) == 0 || ghHits[0].Key != "shortcut:s2" {
+		t.Fatalf("expected parameterized shortcut s2 for 'gh snipglyph launcher', got %+v", ghHits)
+	}
+	if !strings.Contains(ghHits[0].LaunchTarget, "snipglyph+launcher") {
+		t.Fatalf("expected URL-encoded query substitution, got %q", ghHits[0].LaunchTarget)
+	}
+
+	// Built-in registration command discovery
+	regHits := p.Query(context.Background(), "reg", ModeAll)
+	foundReg := false
+	for _, h := range regHits {
+		if h.Key == "shortcut:action:register" {
+			foundReg = true
+		}
+	}
+	if !foundReg {
+		t.Fatalf("expected built-in register shortcut command on 'reg'")
+	}
+}

@@ -204,6 +204,7 @@ func (p *AppsProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			IconPath:     entry.iconPath,
 			MatchIndices: idx,
 			Score:        sc + 40, // slight preference for apps over random files
+			LaunchTarget: entry.target,
 			CopyText:     entry.target,
 			Primary: func() ActionResult {
 				if entry.isURL {
@@ -224,6 +225,16 @@ func (p *AppsProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 				{ID: "admin", Label: "以管理员身份运行", Shortcut: "Ctrl+Enter", Run: it.Secondary},
 				{ID: "reveal", Label: "打开文件位置", Run: func() ActionResult { ShellRevealInExplorer(entry.target); return ActionResult{Hide: true} }},
 				{ID: "copy", Label: "复制路径", Shortcut: "Ctrl+C", Run: func() ActionResult { return ActionResult{Hide: true, CopyText: entry.target, Toast: "已复制路径"} }},
+				{ID: "register_shortcut", Label: "注册为快捷启动项…", Run: func() ActionResult {
+					return ActionResult{OpenShortcutReg: &ShortcutDraft{Name: entry.name, Target: entry.target, IconPath: entry.iconPath}}
+				}},
+			}
+		} else {
+			it.Actions = []Action{
+				{ID: "open", Label: "打开设置", Shortcut: "Enter", Run: it.Primary},
+				{ID: "register_shortcut", Label: "注册为快捷启动项…", Run: func() ActionResult {
+					return ActionResult{OpenShortcutReg: &ShortcutDraft{Name: entry.name, Target: entry.target}}
+				}},
 			}
 		}
 		items = append(items, it)

@@ -15,7 +15,10 @@ import (
 
 	"github.com/tailscale/win"
 
+	"fmt"
+
 	"SnipGlyph/internal/cliphist"
+	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/filesearch"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/input"
@@ -43,6 +46,7 @@ func (a *App) initLauncher() {
 		},
 		FrecencyDB: filepath.Join(a.dataDir(), "launcher.db"),
 		SnipCmds:   a.buildLauncherSnipCmds(),
+		Shortcuts:  configShortcutsToLauncher(a.cfg.Launcher.Shortcuts),
 		ClipHooks:  a.launcherClipHooks(),
 	})
 
@@ -57,6 +61,7 @@ func (a *App) applyLauncherConfig() {
 	}
 	if a.launcherEng != nil {
 		a.launcherEng.UpdateSnipCmds(a.buildLauncherSnipCmds())
+		a.launcherEng.UpdateShortcuts(configShortcutsToLauncher(a.cfg.Launcher.Shortcuts))
 	}
 	if !a.cfg.Launcher.Enabled && a.launcherUI != nil && a.launcherUI.Visible() {
 		a.launcherUI.Hide()
@@ -83,8 +88,10 @@ func (a *App) ensureLauncherUI() *ui.Launcher {
 		return a.launcherUI
 	}
 	a.launcherUI = ui.NewLauncher(ui.LauncherOptions{
-		Engine:         a.launcherEng,
-		OnActionResult: a.handleLauncherResult,
+		Engine:           a.launcherEng,
+		OnActionResult:   a.handleLauncherResult,
+		OnSaveShortcut:   a.saveLauncherShortcut,
+		OnDeleteShortcut: a.deleteLauncherShortcut,
 		OnInstallService: func() {
 			go func() {
 				if err := a.installIndexService(); err != nil {
@@ -114,6 +121,83 @@ func (a *App) toggleLauncher() {
 	}
 	l := a.ensureLauncherUI()
 	l.Toggle()
+}
+
+// openLauncherRegister opens the launcher directly into the inline custom shortcut registration form. UI thread.
+func (a *App) openLauncherRegister() {
+	if a.launcherEng == nil {
+		return
+	}
+	l := a.ensureLauncherUI()
+	l.ShowRegisterShortcut(nil)
+}
+
+func configShortcutsToLauncher(src []config.LauncherShortcut) []launcher.CustomShortcut {
+	out := make([]launcher.CustomShortcut, 0, len(src))
+	for _, s := range src {
+		out = append(out, launcher.CustomShortcut{
+			ID:       s.ID,
+			Name:     s.Name,
+			Keywords: append([]string(nil), s.Keywords...),
+			Target:   s.Target,
+			Args:     s.Args,
+			WorkDir:  s.WorkDir,
+			IconPath: s.IconPath,
+		})
+	}
+	return out
+}
+
+func (a *App) saveLauncherShortcut(sc launcher.CustomShortcut) error {
+	if sc.ID == "" {
+		sc.ID = fmt.Sprintf("sc_%d", time.Now().UnixNano())
+	}
+	cfgSc := config.LauncherShortcut{
+		ID:       sc.ID,
+		Name:     sc.Name,
+		Keywords: append([]string(nil), sc.Keywords...),
+		Target:   sc.Target,
+		Args:     sc.Args,
+		WorkDir:  sc.WorkDir,
+		IconPath: sc.IconPath,
+	}
+	updated := false
+	for i := range a.cfg.Launcher.Shortcuts {
+		if a.cfg.Launcher.Shortcuts[i].ID == sc.ID {
+			a.cfg.Launcher.Shortcuts[i] = cfgSc
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		a.cfg.Launcher.Shortcuts = append(a.cfg.Launcher.Shortcuts, cfgSc)
+	}
+	if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+		return err
+	}
+	if a.launcherEng != nil {
+		a.launcherEng.UpdateShortcuts(configShortcutsToLauncher(a.cfg.Launcher.Shortcuts))
+	}
+	toast.Show(i18n.Tr("已保存快捷启动项：")+sc.Name, cursorAnchor())
+	return nil
+}
+
+func (a *App) deleteLauncherShortcut(id string) error {
+	filtered := a.cfg.Launcher.Shortcuts[:0]
+	for _, s := range a.cfg.Launcher.Shortcuts {
+		if s.ID != id {
+			filtered = append(filtered, s)
+		}
+	}
+	a.cfg.Launcher.Shortcuts = filtered
+	if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+		return err
+	}
+	if a.launcherEng != nil {
+		a.launcherEng.UpdateShortcuts(configShortcutsToLauncher(a.cfg.Launcher.Shortcuts))
+	}
+	toast.Show(i18n.Tr("已删除快捷启动项"), cursorAnchor())
+	return nil
 }
 
 func (a *App) handleLauncherResult(res launcher.ActionResult) {
