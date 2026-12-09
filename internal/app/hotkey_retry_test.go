@@ -3,7 +3,6 @@
 package app
 
 import (
-	"strings"
 	"testing"
 
 	"SnipGlyph/internal/config"
@@ -56,7 +55,7 @@ func TestHotkeyRetryReclaimsTakenHotkey(t *testing.T) {
 			},
 		},
 	}
-	defer a.stopHotkeyTimers()
+	defer a.stopHotkeyRetry()
 
 	// 1. Initial register fails with IsTaken and queues QuickLauncher for auto-reclaim.
 	problems := a.registerHotkeys()
@@ -71,9 +70,6 @@ func TestHotkeyRetryReclaimsTakenHotkey(t *testing.T) {
 	}
 	if got, ok := a.pendingHotkeys[QuickLauncher]; !ok || got != parsedHK {
 		t.Fatalf("expected QuickLauncher queued in pendingHotkeys, got ok=%v hk=%v", ok, got)
-	}
-	if msg := a.startupHotkeyConflictMessage(); !strings.Contains(msg, rawHK) {
-		t.Fatalf("expected startup conflict message to include %s, got %q", rawHK, msg)
 	}
 
 	// 2. Retrying while still occupied must stay pending without disturbing state.
@@ -114,9 +110,6 @@ func TestHotkeyRetryReclaimsTakenHotkey(t *testing.T) {
 	}
 	if a.hotkeyConflicts[QuickLauncher] != "" {
 		t.Fatalf("expected conflict cleared after reclaim, got %q", a.hotkeyConflicts[QuickLauncher])
-	}
-	if msg := a.startupHotkeyConflictMessage(); msg != "" {
-		t.Fatalf("expected empty startup conflict message after reclaim, got %q", msg)
 	}
 
 	// 5. Verify SnipGlyph truly owns the OS hotkey now.

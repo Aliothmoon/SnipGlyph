@@ -317,7 +317,7 @@ func (a *App) probeHotkey(raw string) string {
 func (a *App) pauseHotkeys(pause bool) {
 	a.hotkeysPaused = pause
 	if pause {
-		a.stopHotkeyTimers()
+		a.stopHotkeyRetry()
 		slog.Info("hotkeys paused for recording")
 		for _, act := range allActions {
 			_ = a.hk.Unregister(int(act))

@@ -211,8 +211,6 @@ type App struct {
 	hkRetryTimer    *time.Timer
 	hkRetryGen      uint64
 	hkRetryAttempts int
-	hkWarnTimer     *time.Timer
-	hkWarnGen       uint64
 	ocr             *ocr.Client
 	ocrDir          atomic.Value // string; custom OneOCR dir read off UI thread
 	busy            atomic.Bool  // a screenshot flow is running
@@ -275,7 +273,7 @@ func Run(opts Options) error {
 		return fmt.Errorf("start hotkey manager: %w", err)
 	}
 	defer a.hk.Close()
-	defer a.stopHotkeyTimers()
+	defer a.stopHotkeyRetry()
 
 	_ = a.registerHotkeys()
 	problems = append(problems, a.buildEngines()...)
@@ -324,7 +322,6 @@ func Run(opts Options) error {
 	if len(problems) > 0 {
 		a.tray.Warn(i18n.Current().TrayStartupProblemsTitle, strings.Join(problems, "\n"))
 	}
-	a.scheduleStartupHotkeyWarn()
 
 	go func() {
 		for id := range a.hk.Events() {
@@ -432,8 +429,6 @@ func (a *App) registerHotkeys() []string {
 	if !a.hotkeysPaused && len(a.pendingHotkeys) > 0 {
 		a.hkRetryAttempts = 0
 		a.scheduleHotkeyRetry()
-	} else if len(a.hotkeyConflicts) == 0 {
-		a.stopStartupHotkeyWarn()
 	}
 	return problems
 }
