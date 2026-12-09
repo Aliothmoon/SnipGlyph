@@ -133,11 +133,13 @@ jobs:
           components: llvm-tools-preview, rustfmt, clippy
 
       # Layer 4: Cargo registry, git & compiled crate dependency cache
-      - name: Restore Cargo dependency cache (on native cache miss)
-        if: steps.native-lib-cache.outputs.cache-hit != 'true'
+      - name: Restore Cargo dependency cache (on native or idx cache miss)
+        if: steps.native-lib-cache.outputs.cache-hit != 'true' || steps.idx-bin-cache.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: 'native/snipglyph_native -> target'
+          workspaces: |
+            native/snipglyph_native -> target
+            native/snipglyph_idx -> target
           cache-on-failure: true
           shared-key: rust-gnu-zig${{ env.ZIG_VERSION }}
 

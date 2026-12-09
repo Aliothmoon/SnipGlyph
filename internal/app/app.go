@@ -513,7 +513,25 @@ func (a *App) menu() []ui.MenuItem {
 
 // trigger starts an action without waiting for it. Safe to call from any
 // goroutine, including the UI thread.
+func altDigitHotkey(hk string) (int, bool) {
+	s := strings.ToLower(strings.TrimSpace(hk))
+	if len(s) == 5 && strings.HasPrefix(s, "alt+") && s[4] >= '1' && s[4] <= '9' {
+		return int(s[4] - '1'), true
+	}
+	return 0, false
+}
+
 func (a *App) trigger(act Action) {
+	if act != QuickLauncher && a.launcherUI != nil && a.launcherUI.Visible() {
+		if idx, ok := altDigitHotkey(act.hotkey(a.cfg.Hotkeys)); ok {
+			ui.Post(func() {
+				if a.launcherUI != nil && a.launcherUI.Visible() {
+					a.launcherUI.ExecuteQuickIndex(idx)
+				}
+			})
+			return
+		}
+	}
 	slog.Info("action triggered", "action", act.logName())
 	switch act {
 	case ScreenshotOCR, ScreenshotTranslate:

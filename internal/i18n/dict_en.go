@@ -1587,4 +1587,9 @@ var enDict = map[string]string{
 	"文件搜索": "File Search",
 	"搜索应用、命令或输入内容…": "Search apps, commands, or type text…",
 	"已注册 %d 项":      "%d registered",
+	"再次按 Enter 确认：%s": "Press Enter again to confirm: %s",
+	"再次按 Ctrl+Enter 确认：%s": "Press Ctrl+Enter again to confirm: %s",
+	"再次按 Delete 将「%s」移入回收站": "Press Delete again to recycle \"%s\"",
+	"已移入回收站：%s": "Moved to Recycle Bin: %s",
+	"已写回剪贴板": "Copied to clipboard",
 }

@@ -69,13 +69,47 @@ func (p *ClipboardProvider) Query(ctx context.Context, raw string, mode Mode) []
 		} else if entry.Kind == "files" {
 			badge = "文件"
 		}
+		fullBody := entry.Full
+		if fullBody == "" {
+			fullBody = entry.Preview
+		}
 		var prev *Preview
-		if entry.Kind == "text" && entry.Full != "" {
-			body := entry.Full
-			if len(body) > 8192 {
-				body = body[:8192] + "\n..."
+		if entry.Kind == "text" && fullBody != "" {
+			body := fullBody
+			if len(body) > 16384 {
+				body = body[:16384] + "\n..."
 			}
 			prev = &Preview{Kind: PreviewText, Title: "剪贴板文本", Subtitle: entry.Source, Body: body}
+		} else if entry.Kind == "image" {
+			prev = &Preview{
+				Kind:     PreviewFileMeta,
+				Title:    title,
+				Subtitle: entry.Source,
+				Meta: [][2]string{
+					{"类型", "剪贴板图片"},
+					{"尺寸", fmt.Sprintf("%d × %d", entry.Width, entry.Height)},
+				},
+			}
+		}
+		pasteFn := func() ActionResult {
+			if p.hooks.Paste != nil {
+				if err := p.hooks.Paste(entry.ID); err != nil {
+					return ActionResult{Err: err}
+				}
+			}
+			return ActionResult{Hide: true}
+		}
+		copyFn := func() ActionResult {
+			if p.hooks.Copy != nil {
+				if err := p.hooks.Copy(entry.ID); err != nil {
+					return ActionResult{Err: err}
+				}
+			}
+			return ActionResult{Hide: true, Toast: "已写回剪贴板"}
+		}
+		actions := []Action{
+			{ID: "paste", Label: "粘贴到前一个窗口", Shortcut: "Enter", Run: pasteFn},
+			{ID: "copy", Label: "写回剪贴板", Shortcut: "Ctrl+C", Run: copyFn},
 		}
 		items = append(items, Item{
 			Key:        fmt.Sprintf("clip:%d", entry.ID),
@@ -85,24 +119,11 @@ func (p *ClipboardProvider) Query(ctx context.Context, raw string, mode Mode) []
 			Badge:      badge,
 			IconKind:   IconClipboard,
 			Score:      1000 - i*5,
-			CopyText:   entry.Full,
+			CopyText:   fullBody,
 			Preview:    prev,
-			Primary: func() ActionResult {
-				if p.hooks.Paste != nil {
-					if err := p.hooks.Paste(entry.ID); err != nil {
-						return ActionResult{Err: err}
-					}
-				}
-				return ActionResult{Hide: true}
-			},
-			Secondary: func() ActionResult {
-				if p.hooks.Copy != nil {
-					if err := p.hooks.Copy(entry.ID); err != nil {
-						return ActionResult{Err: err}
-					}
-				}
-				return ActionResult{Hide: true, Toast: "已写回剪贴板"}
-			},
+			Primary:    pasteFn,
+			Secondary:  copyFn,
+			Actions:    actions,
 		})
 	}
 	return items

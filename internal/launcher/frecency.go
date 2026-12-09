@@ -490,6 +490,44 @@ func (s *FrecencyStore) RemoveRecent(itemKey string) {
 	})
 }
 
+// PruneMissingLocalTargets drops stale local .lnk/.exe entries from recent_items
+// when the underlying file has been uninstalled or deleted. Safe to run off the UI thread.
+func (s *FrecencyStore) PruneMissingLocalTargets() {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	candidates := make([]RecentRecord, 0, len(s.recent))
+	for _, r := range s.recent {
+		if r.ProviderID == ProviderApps || r.ProviderID == ProviderShortcuts {
+			if r.Target != "" && !IsURLLikeTarget(r.Target) && isSafeLocalPath(r.Target) {
+				candidates = append(candidates, r)
+			}
+		}
+	}
+	s.mu.RUnlock()
+
+	var missing []string
+	for _, r := range candidates {
+		if _, err := os.Stat(r.Target); os.IsNotExist(err) {
+			missing = append(missing, r.Key)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	s.mu.Lock()
+	for _, k := range missing {
+		delete(s.recent, k)
+	}
+	s.mu.Unlock()
+	s.enqueueWrite(func(tx *sql.Tx) {
+		for _, k := range missing {
+			_, _ = tx.Exec(`DELETE FROM recent_items WHERE item_key = ?`, k)
+		}
+	})
+}
+
 func normalizePrefix(q string) string {
 	q = strings.ToLower(strings.TrimSpace(q))
 	if len(q) == 0 || len(q) > 24 {

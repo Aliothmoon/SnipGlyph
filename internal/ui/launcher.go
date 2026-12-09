@@ -124,8 +124,15 @@ type Launcher struct {
 	// Inline custom shortcut registration / edit overlay
 	regOpen     bool
 	regEditID   string
+	regWorkDir  string
 	regIconPath string
 	regErr      string
+
+	// Two-step inline safety confirmation state for destructive commands
+	confirmKey       string
+	confirmSecondary bool
+	confirmPrompt    string
+	confirmUntil     time.Time
 	regNameEd   *text.Editor
 	regKwEd     *text.Editor
 	regTargetEd *text.Editor
@@ -234,9 +241,17 @@ func (l *Launcher) initRegFormWidgets() {
 	l.regTargetEd = text.New(text.Config{
 		Placeholder: i18n.Tr("支持直接拖入文件，用 {query} 代表搜索词"),
 		FontSize:    13,
-		OnChange:    clearErr,
-		OnSubmit:    func(string) { l.submitRegForm() },
-		OnEscape:    func() { l.closeRegForm() },
+		OnChange: func(s string) {
+			clearErr(s)
+			t := strings.TrimSpace(s)
+			if t == "" || launcher.IsURLLikeTarget(t) {
+				l.regIconPath = ""
+			} else {
+				l.regIconPath = t
+			}
+		},
+		OnSubmit: func(string) { l.submitRegForm() },
+		OnEscape: func() { l.closeRegForm() },
 	})
 	l.regArgsEd = text.New(text.Config{
 		Placeholder: i18n.Tr("选填，例如 --incognito"),
@@ -413,6 +428,10 @@ func (l *Launcher) Show(initialQuery string) {
 	if l.opts.OnWillShow != nil {
 		l.opts.OnWillShow()
 	}
+	if l.opts.Engine != nil {
+		l.opts.Engine.RefreshAppsIfStale(5 * time.Minute)
+	}
+	l.clearConfirm()
 	if err := l.ensureWindow(); err != nil {
 		return
 	}
@@ -597,6 +616,7 @@ func (l *Launcher) Hide() {
 	widget.DismissActiveMenu()
 	l.tooltip.Dismiss()
 	l.regOpen = false
+	l.clearConfirm()
 	rm := theme.Current().ReducedMotion
 	l.ed.Focus(l.win, false, rm)
 	if l.previewEd != nil {
@@ -654,6 +674,7 @@ func (l *Launcher) openRegForm(draft *launcher.ShortcutDraft) {
 	}
 	l.regOpen = true
 	l.regEditID = draft.ID
+	l.regWorkDir = draft.WorkDir
 	l.regIconPath = draft.IconPath
 	l.regErr = ""
 	l.regNameEd.SetText(draft.Name)
@@ -723,6 +744,7 @@ func (l *Launcher) submitRegForm() {
 		Keywords: launcher.ParseKeywords(l.regKwEd.Text()),
 		Target:   target,
 		Args:     strings.TrimSpace(l.regArgsEd.Text()),
+		WorkDir:  l.regWorkDir,
 		IconPath: l.regIconPath,
 	}
 	if l.opts.OnSaveShortcut != nil {
@@ -972,6 +994,7 @@ func (l *Launcher) applyResponse(resp launcher.QueryResponse) {
 		prevKey = cur.Key
 	}
 	l.resp = resp
+	l.clearConfirm()
 	l.recentScroller.SetImmediate(0)
 
 	gridItems := l.visibleGridItems()
@@ -1055,6 +1078,7 @@ func (l *Launcher) ensureSelectionVisible(animate bool) {
 }
 
 func (l *Launcher) moveSelectionVertical(delta int) {
+	l.clearConfirm()
 	grid := l.visibleGridItems()
 	list := l.lowerListItems()
 
@@ -1066,27 +1090,39 @@ func (l *Launcher) moveSelectionVertical(delta int) {
 				step = -1
 			}
 			l.recentSelected = (l.recentSelected + step + len(grid)) % len(grid)
-		} else if delta > 0 {
-			next := l.recentSelected + launcherGridCols
-			if next < len(grid) {
-				l.recentSelected = next
-			} else if len(list) > 0 {
-				l.inRecentGrid = false
-				l.selected = 0
-			} else {
-				l.recentSelected = l.recentSelected % launcherGridCols
-			}
 		} else {
-			prev := l.recentSelected - launcherGridCols
-			if prev >= 0 {
-				l.recentSelected = prev
-			} else if len(list) > 0 {
-				l.inRecentGrid = false
-				l.selected = len(list) - 1
+			rowsStep := delta
+			if rowsStep == 0 {
+				rowsStep = 1
+			}
+			if rowsStep > 0 {
+				next := l.recentSelected + rowsStep*launcherGridCols
+				if next < len(grid) {
+					l.recentSelected = next
+				} else if rowsStep > 1 && l.recentSelected < len(grid)-1 {
+					// PageDown clamps to last row same column (or final tile) instead of wrapping unexpectedly
+					lastRowStart := ((len(grid) - 1) / launcherGridCols) * launcherGridCols
+					l.recentSelected = min(len(grid)-1, lastRowStart+(l.recentSelected%launcherGridCols))
+				} else if len(list) > 0 {
+					l.inRecentGrid = false
+					l.selected = 0
+				} else {
+					l.recentSelected = l.recentSelected % launcherGridCols
+				}
 			} else {
-				// Wrap from top row to bottom row same column (clamped)
-				lastRowStart := ((len(grid) - 1) / launcherGridCols) * launcherGridCols
-				l.recentSelected = min(len(grid)-1, lastRowStart+(l.recentSelected%launcherGridCols))
+				prev := l.recentSelected + rowsStep*launcherGridCols
+				if prev >= 0 {
+					l.recentSelected = prev
+				} else if rowsStep < -1 && l.recentSelected >= launcherGridCols {
+					// PageUp clamps to top row same column
+					l.recentSelected = l.recentSelected % launcherGridCols
+				} else if len(list) > 0 {
+					l.inRecentGrid = false
+					l.selected = len(list) - 1
+				} else {
+					lastRowStart := ((len(grid) - 1) / launcherGridCols) * launcherGridCols
+					l.recentSelected = min(len(grid)-1, lastRowStart+(l.recentSelected%launcherGridCols))
+				}
 			}
 		}
 	} else if len(list) > 0 {
@@ -1369,13 +1405,68 @@ func (l *Launcher) executeActiveItem(secondary bool) {
 	l.executeGivenItem(it, secondary)
 }
 
+func (l *Launcher) clearConfirm() {
+	l.confirmKey = ""
+	l.confirmSecondary = false
+	l.confirmPrompt = ""
+	l.confirmUntil = time.Time{}
+}
+
+func (l *Launcher) hasPendingConfirm(now time.Time) bool {
+	return l.confirmKey != "" && now.Before(l.confirmUntil)
+}
+
+// ExecuteQuickIndex runs the 0-based quick-select item (Alt+1..9) when the launcher is visible.
+func (l *Launcher) ExecuteQuickIndex(idx int) bool {
+	if l == nil || !l.Visible() || l.regOpen || idx < 0 {
+		return false
+	}
+	if l.inRecentGrid {
+		if grid := l.visibleGridItems(); idx < len(grid) {
+			l.executeGivenItem(grid[idx], false)
+			return true
+		}
+		return false
+	}
+	if list := l.lowerListItems(); idx < len(list) {
+		l.executeGivenItem(list[idx], false)
+		return true
+	}
+	return false
+}
+
 func (l *Launcher) executeGivenItem(it launcher.Item, secondary bool) {
 	fn := it.Primary
+	confirmPrompt := it.ConfirmPrompt
 	if secondary && it.Secondary != nil {
 		fn = it.Secondary
+		confirmPrompt = it.SecondaryConfirmPrompt
 	}
 	if fn == nil {
 		return
+	}
+	if confirmPrompt != "" {
+		now := time.Now()
+		if !(l.confirmKey == it.Key && l.confirmSecondary == secondary && now.Before(l.confirmUntil)) {
+			l.confirmKey = it.Key
+			l.confirmSecondary = secondary
+			l.confirmPrompt = confirmPrompt
+			l.confirmUntil = now.Add(4 * time.Second)
+			if l.win != nil {
+				l.win.Invalidate()
+			}
+			if l.opts.OnActionResult != nil {
+				msg := i18n.Trf("再次按 Enter 确认：%s", confirmPrompt)
+				if secondary {
+					msg = i18n.Trf("再次按 Ctrl+Enter 确认：%s", confirmPrompt)
+				}
+				l.opts.OnActionResult(launcher.ActionResult{Toast: msg})
+			}
+			return
+		}
+		l.clearConfirm()
+	} else {
+		l.clearConfirm()
 	}
 	if l.opts.Engine != nil {
 		l.opts.Engine.RecordSelection(l.ed.Text(), it)
@@ -1387,6 +1478,11 @@ func (l *Launcher) executeGivenItem(it launcher.Item, secondary bool) {
 func (l *Launcher) executeCopyActive(pathOnly bool) {
 	it, ok := l.activeSelectedItem()
 	if !ok {
+		return
+	}
+	if it.ProviderID == launcher.ProviderClipboard && !pathOnly && it.Secondary != nil {
+		res := it.Secondary()
+		l.applyActionResult(res)
 		return
 	}
 	var res launcher.ActionResult
@@ -1508,6 +1604,13 @@ func (l *Launcher) openActionMenuForItem(it launcher.Item, anchorScreenPx image.
 func (l *Launcher) handleEscape() {
 	if widget.IsMenuOpen() {
 		widget.DismissActiveMenu()
+		return
+	}
+	if l.hasPendingConfirm(time.Now()) {
+		l.clearConfirm()
+		if l.win != nil {
+			l.win.Invalidate()
+		}
 		return
 	}
 	if l.regOpen {
@@ -1748,21 +1851,21 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				l.openRegForm(&launcher.ShortcutDraft{})
 				return
 			}
+			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'E' {
+				if it, ok := l.activeSelectedItem(); ok && it.ProviderID == launcher.ProviderShortcuts && strings.HasPrefix(it.Key, "shortcut:") {
+					id := strings.TrimPrefix(it.Key, "shortcut:")
+					if id != "" && id != "action:register" {
+						l.applyActionResult(launcher.ActionResult{EditShortcutID: id})
+						return
+					}
+				}
+			}
 			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'C' && !l.ed.HasSelection() {
 				l.executeCopyActive(ev.Mods.Shift)
 				return
 			}
 			if ev.Mods.Alt && !ev.Mods.Ctrl && ev.VK >= '1' && ev.VK <= '9' {
-				idx := int(ev.VK - '1')
-				if l.inRecentGrid {
-					if grid := l.visibleGridItems(); idx < len(grid) {
-						l.executeGivenItem(grid[idx], false)
-						return
-					}
-				} else if list := l.lowerListItems(); idx < len(list) {
-					l.executeGivenItem(list[idx], false)
-					return
-				}
+				l.ExecuteQuickIndex(int(ev.VK - '1'))
 				return
 			}
 		}
@@ -2068,6 +2171,22 @@ func (l *Launcher) hitRow(x, y float32) int {
 	return idx
 }
 
+func (l *Launcher) gridTileRect(idx int) gfx.Rect {
+	if idx < 0 || l.recentGridRect.Empty() {
+		return gfx.Rect{}
+	}
+	tileW := l.recentGridRect.W / float32(launcherGridCols)
+	col := idx % launcherGridCols
+	row := idx / launcherGridCols
+	ty := l.recentGridRect.Y + float32(row*launcherGridTileH) - l.recentScroller.Offset()
+	return gfx.Rect{
+		X: l.recentGridRect.X + float32(col)*tileW + 2,
+		Y: ty + 3,
+		W: tileW - 4,
+		H: launcherGridTileH - 6,
+	}
+}
+
 func (l *Launcher) updateHover(x, y float32, now time.Time) {
 	newTile := l.hitGridTile(x, y)
 	newRow := l.hitRow(x, y)
@@ -2085,6 +2204,15 @@ func (l *Launcher) updateHover(x, y float32, now time.Time) {
 
 	if newPrev {
 		l.tooltip.SetTargetWithShortcut(i18n.Tr("切换预览"), "Ctrl+P", l.prevBtnR, now)
+	} else if newTile >= 0 {
+		if grid := l.visibleGridItems(); newTile < len(grid) {
+			it := grid[newTile]
+			tip := it.Title
+			if it.Subtitle != "" && it.Subtitle != it.Title && it.Subtitle != "应用程序" {
+				tip = it.Title + " · " + it.Subtitle
+			}
+			l.tooltip.SetTarget(tip, l.gridTileRect(newTile), now)
+		}
 	} else {
 		l.tooltip.Dismiss()
 	}
@@ -2235,6 +2363,19 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 		if l.drawPreviewPane(c, th, previewRect, now) {
 			keepAnim = true
 		}
+	}
+
+	if l.hasPendingConfirm(now) {
+		barR := gfx.Rect{X: 16, Y: h - 34, W: w - 32, H: 26}
+		c.FillRoundedRect(barR, 6, pal.Danger.WithAlpha(0.18))
+		c.StrokeRoundedRect(barR, 6, pal.Danger.WithAlpha(0.55), 1)
+		msg := i18n.Trf("再次按 Enter 确认：%s", l.confirmPrompt)
+		if l.confirmSecondary {
+			msg = i18n.Trf("再次按 Ctrl+Enter 确认：%s", l.confirmPrompt)
+		}
+		c.DrawText(msg, barR.Inset(10, 0), gfx.TextStyle{
+			Family: th.FontSans, Size: 12, Weight: 600, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		}, pal.Danger)
 	}
 
 	if l.tooltip.Draw(c, th, now) {

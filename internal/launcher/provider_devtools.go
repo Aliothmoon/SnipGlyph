@@ -344,9 +344,10 @@ func (p *DevToolsProvider) queryKill(filter string) []Item {
 			Subtitle:     fmt.Sprintf("PID %d", pid),
 			Badge:        "结束进程",
 			IconKind:     IconSystem,
-			MatchIndices: idx,
-			Score:        sc,
-			CopyText:     strconv.Itoa(int(pid)),
+			MatchIndices:  idx,
+			Score:         sc,
+			CopyText:      strconv.Itoa(int(pid)),
+			ConfirmPrompt: fmt.Sprintf("结束进程 %s (PID %d)", name, pid),
 			Primary: func() ActionResult {
 				if err := terminatePID(pid); err != nil {
 					return ActionResult{Err: fmt.Errorf("结束 %s (PID %d) 失败: %w", name, pid, err)}
@@ -370,51 +371,89 @@ type mibTcpRowOwnerPid struct {
 	OwningPid  uint32
 }
 
-func (p *DevToolsProvider) queryPorts(filter string) []Item {
-	const afInet = 2
+type mibTcp6RowOwnerPid struct {
+	LocalAddr     [16]byte
+	LocalScopeId  uint32
+	LocalPort     uint32
+	RemoteAddr    [16]byte
+	RemoteScopeId uint32
+	RemotePort    uint32
+	State         uint32
+	OwningPid     uint32
+}
+
+func queryTcpListenerTable(af uintptr) []byte {
 	const tcpTableOwnerPidListener = 3
 	var size uint32
-	_, _, _ = procGetExtendedTcpTable.Call(0, uintptr(unsafe.Pointer(&size)), 1, afInet, tcpTableOwnerPidListener, 0)
+	_, _, _ = procGetExtendedTcpTable.Call(0, uintptr(unsafe.Pointer(&size)), 1, af, tcpTableOwnerPidListener, 0)
 	if size == 0 {
 		return nil
 	}
 	buf := make([]byte, size+1024)
 	sz := uint32(len(buf))
-	r1, _, _ := procGetExtendedTcpTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&sz)), 1, afInet, tcpTableOwnerPidListener, 0)
+	r1, _, _ := procGetExtendedTcpTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&sz)), 1, af, tcpTableOwnerPidListener, 0)
 	if r1 != 0 || sz < 4 {
 		return nil
 	}
-	num := int(binary.LittleEndian.Uint32(buf[0:4]))
-	procs := listProcesses()
-	rowSize := int(unsafe.Sizeof(mibTcpRowOwnerPid{}))
+	return buf[:sz]
+}
 
+func (p *DevToolsProvider) queryPorts(filter string) []Item {
+	const (
+		afInet  = 2
+		afInet6 = 23
+	)
+	procs := listProcesses()
 	type portEntry struct {
 		port uint16
 		addr string
 		pid  uint32
 		proc string
 	}
-	seen := make(map[string]struct{})
+	seen := make(map[string]struct{}, 64)
 	var entries []portEntry
-	for i := range num {
-		off := 4 + i*rowSize
-		if off+rowSize > int(sz) {
-			break
-		}
-		row := (*mibTcpRowOwnerPid)(unsafe.Pointer(&buf[off]))
-		port := uint16((row.LocalPort&0xFF)<<8 | ((row.LocalPort >> 8) & 0xFF))
-		ip := net.IPv4(byte(row.LocalAddr), byte(row.LocalAddr>>8), byte(row.LocalAddr>>16), byte(row.LocalAddr>>24)).String()
-		procName := procs[row.OwningPid]
+	addEntry := func(port uint16, addr string, pid uint32) {
+		procName := procs[pid]
 		if procName == "" {
-			procName = fmt.Sprintf("PID %d", row.OwningPid)
+			procName = fmt.Sprintf("PID %d", pid)
 		}
-		key := fmt.Sprintf("%d:%d", port, row.OwningPid)
+		key := fmt.Sprintf("%d:%d", port, pid)
 		if _, dup := seen[key]; dup {
-			continue
+			return
 		}
 		seen[key] = struct{}{}
-		entries = append(entries, portEntry{port: port, addr: ip, pid: row.OwningPid, proc: procName})
+		entries = append(entries, portEntry{port: port, addr: addr, pid: pid, proc: procName})
 	}
+
+	if buf := queryTcpListenerTable(afInet); len(buf) >= 4 {
+		num := int(binary.LittleEndian.Uint32(buf[0:4]))
+		rowSize := int(unsafe.Sizeof(mibTcpRowOwnerPid{}))
+		for i := range num {
+			off := 4 + i*rowSize
+			if off+rowSize > len(buf) {
+				break
+			}
+			row := (*mibTcpRowOwnerPid)(unsafe.Pointer(&buf[off]))
+			port := uint16((row.LocalPort&0xFF)<<8 | ((row.LocalPort >> 8) & 0xFF))
+			ip := net.IPv4(byte(row.LocalAddr), byte(row.LocalAddr>>8), byte(row.LocalAddr>>16), byte(row.LocalAddr>>24)).String()
+			addEntry(port, ip, row.OwningPid)
+		}
+	}
+	if buf6 := queryTcpListenerTable(afInet6); len(buf6) >= 4 {
+		num := int(binary.LittleEndian.Uint32(buf6[0:4]))
+		rowSize := int(unsafe.Sizeof(mibTcp6RowOwnerPid{}))
+		for i := range num {
+			off := 4 + i*rowSize
+			if off+rowSize > len(buf6) {
+				break
+			}
+			row := (*mibTcp6RowOwnerPid)(unsafe.Pointer(&buf6[off]))
+			port := uint16((row.LocalPort&0xFF)<<8 | ((row.LocalPort >> 8) & 0xFF))
+			ip := "[" + net.IP(row.LocalAddr[:]).String() + "]"
+			addEntry(port, ip, row.OwningPid)
+		}
+	}
+
 	sort.Slice(entries, func(i, j int) bool { return entries[i].port < entries[j].port })
 
 	var items []Item
@@ -426,17 +465,19 @@ func (p *DevToolsProvider) queryPorts(filter string) []Item {
 		}
 		pid := e.pid
 		pname := filepath.Base(e.proc)
+		listenAddr := fmt.Sprintf("%s:%d", e.addr, e.port)
 		items = append(items, Item{
-			Key:        fmt.Sprintf("dev:port:%d:%d", e.port, pid),
-			ProviderID: ProviderDevTools,
-			Title:      fmt.Sprintf(":%d  —  %s", e.port, pname),
-			Subtitle:   fmt.Sprintf("%s:%d · PID %d", e.addr, e.port, pid),
-			Badge:      "端口",
-			IconKind:   IconCode,
-			Score:      1020,
-			CopyText:   fmt.Sprintf("%s:%d", e.addr, e.port),
+			Key:                    fmt.Sprintf("dev:port:%d:%d", e.port, pid),
+			ProviderID:             ProviderDevTools,
+			Title:                  fmt.Sprintf(":%d  —  %s", e.port, pname),
+			Subtitle:               fmt.Sprintf("%s · PID %d  (Ctrl+Enter 结束进程)", listenAddr, pid),
+			Badge:                  "端口",
+			IconKind:               IconCode,
+			Score:                  1020,
+			CopyText:               listenAddr,
+			SecondaryConfirmPrompt: fmt.Sprintf("结束占用 :%d 的 %s (PID %d)", e.port, pname, pid),
 			Primary: func() ActionResult {
-				return ActionResult{Hide: true, CopyText: fmt.Sprintf("%s:%d", e.addr, e.port), Toast: "已复制监听地址"}
+				return ActionResult{Hide: true, CopyText: listenAddr, Toast: "已复制监听地址"}
 			},
 			Secondary: func() ActionResult {
 				if err := terminatePID(pid); err != nil {

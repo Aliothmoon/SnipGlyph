@@ -23,6 +23,8 @@ var (
 	procSetSuspendState = modPowrProf.NewProc("SetSuspendState")
 	procLockWorkStation = winapi.User32.NewProc("LockWorkStation")
 	procSHEmptyRecycle  = winapi.Shell32.NewProc("SHEmptyRecycleBinW")
+	procShellExecuteExW = winapi.Shell32.NewProc("ShellExecuteExW")
+	procGetDriveTypeW   = winapi.Kernel32.NewProc("GetDriveTypeW")
 )
 
 // goShellRun executes blocking Win32 shell verbs on a dedicated STA goroutine so the
@@ -201,4 +203,71 @@ func EmptyRecycleBin() {
 
 func RestartExplorer() {
 	_ = exec.Command("cmd", "/c", "taskkill /f /im explorer.exe && start explorer.exe").Start()
+}
+
+type shellExecuteInfoW struct {
+	cbSize       uint32
+	fMask        uint32
+	hwnd         uintptr
+	lpVerb       *uint16
+	lpFile       *uint16
+	lpParameters *uint16
+	lpDirectory  *uint16
+	nShow        int32
+	hInstApp     uintptr
+	lpIDList     uintptr
+	lpClass      *uint16
+	hkeyClass    uintptr
+	dwHotKey     uint32
+	hIconMonitor uintptr
+	hProcess     uintptr
+}
+
+// ShellShowProperties opens the native Windows file/folder Properties dialog off the UI thread.
+func ShellShowProperties(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	goShellRun(func() {
+		verb, err := windows.UTF16PtrFromString("properties")
+		if err != nil {
+			return
+		}
+		file, err := windows.UTF16PtrFromString(path)
+		if err != nil {
+			return
+		}
+		const seeMaskInvokeIDList = 0x0000000C
+		sei := shellExecuteInfoW{
+			cbSize: uint32(unsafe.Sizeof(shellExecuteInfoW{})),
+			fMask:  seeMaskInvokeIDList,
+			lpVerb: verb,
+			lpFile: file,
+			nShow:  1,
+		}
+		_, _, _ = procShellExecuteExW.Call(uintptr(unsafe.Pointer(&sei)))
+		runtime.KeepAlive(verb)
+		runtime.KeepAlive(file)
+		runtime.KeepAlive(&sei)
+	})
+}
+
+// isSafeLocalPath reports whether path is on a local (non-UNC, non-network) drive
+// so synchronous os.Stat checks never block the UI thread on unreachable SMB shares.
+func isSafeLocalPath(path string) bool {
+	p := strings.TrimSpace(path)
+	if p == "" || strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `//`) {
+		return false
+	}
+	if len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' {
+		root, err := windows.UTF16PtrFromString(strings.ToUpper(p[:2]) + `\`)
+		if err != nil {
+			return false
+		}
+		const driveRemote = 4
+		dt, _, _ := procGetDriveTypeW.Call(uintptr(unsafe.Pointer(root)))
+		runtime.KeepAlive(root)
+		return dt != driveRemote
+	}
+	return true
 }

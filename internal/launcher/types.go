@@ -147,12 +147,14 @@ type Item struct {
 	LaunchArgs    string
 	LaunchWorkDir string
 
-	CopyText     string
-	CopyFilePath string
-	Primary      func() ActionResult
-	Secondary    func() ActionResult
-	Actions      []Action
-	Preview      *Preview
+	CopyText               string
+	CopyFilePath           string
+	ConfirmPrompt          string // Non-empty triggers inline 2-step confirmation before Primary executes
+	SecondaryConfirmPrompt string // Non-empty triggers inline 2-step confirmation before Secondary executes
+	Primary                func() ActionResult
+	Secondary              func() ActionResult
+	Actions                []Action
+	Preview                *Preview
 }
 
 // Provider is the clean extension seam for built-in (v1) and future script/WASM (v2) sources.

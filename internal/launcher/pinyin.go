@@ -22,13 +22,13 @@ var gbkInitialBounds = [...]struct {
 	{0xCEF4, 'x'}, {0xD1B9, 'y'}, {0xD4D1, 'z'},
 }
 
-// High-frequency full Pinyin syllables for common launcher/app/system characters
-// so both full Pinyin ("jietu", "weixin", "shezhi", "fanyi") and initials ("jt", "wx", "sz", "fy") match cleanly.
+// High-frequency full Pinyin syllables for common launcher/app/system/brand characters
+// so both full Pinyin ("jietu", "weixin", "wangyiyunyinyue", "huohu") and initials match cleanly.
 var commonFullPinyin = map[rune]string{
 	'截': "jie", '图': "tu", '贴': "tie", '取': "qu", '色': "se", '翻': "fan", '译': "yi",
 	'设': "she", '置': "zhi", '剪': "jian", '板': "ban", '历': "li", '史': "shi", '文': "wen",
 	'件': "jian", '搜': "sou", '索': "suo", '窗': "chuang", '口': "kou", '切': "qie", '换': "huan",
-	'微': "wei", '信': "xin", '网': "wang", '易': "yi", '云': "yun", '音': "yin", '乐': "le",
+	'微': "wei", '信': "xin", '网': "wang", '易': "yi", '云': "yun", '音': "yin", '乐': "yue",
 	'浏': "liu", '览': "lan", '器': "qi", '终': "zhong", '端': "duan", '命': "ming", '令': "ling",
 	'计': "ji", '算': "suan", '机': "ji", '颜': "yan", '时': "shi", '间': "jian", '戳': "chuo",
 	'进': "jin", '程': "cheng", '锁': "suo", '屏': "ping", '睡': "shui", '眠': "mian",
@@ -45,9 +45,112 @@ var commonFullPinyin = map[rune]string{
 	'键': "jian", '动': "dong", '项': "xiang", '托': "tuo", '盘': "pan",
 	'纳': "na", '还': "huan", '原': "yuan", '全': "quan", '部': "bu", '交': "jiao", '互': "hu",
 	'钉': "ding", '飞': "fei", '书': "shu", '腾': "teng", '讯': "xun", '会': "hui", '议': "yi",
+	'火': "huo", '狐': "hu", '绒': "rong", '迅': "xun", '雷': "lei", '抖': "dou", '映': "ying",
+	'夸': "kua", '克': "ke", '哔': "bi", '哩': "li", '金': "jin", '山': "shan", '有': "you",
+	'道': "dao", '狗': "gou", '阿': "a", '里': "li", '字': "zi", '节': "jie", '美': "mei",
+	'团': "tuan", '小': "xiao", '红': "hong", '酷': "ku", '爱': "ai", '奇': "qi", '艺': "yi",
+	'优': "you", '芒': "mang", '果': "guo", '高': "gao", '德': "de", '滴': "di", '淘': "tao",
+	'宝': "bao", '京': "jing", '东': "dong", '拼': "pin", '多': "duo", '支': "zhi", '付': "fu",
+	'银': "yin", '联': "lian", '企': "qi", '业': "ye", '向': "xiang", '葵': "kui", '虎': "hu",
+	'斗': "dou", '鱼': "yu", '地': "di", '主': "zhu", '神': "shen", '崩': "beng", '坏': "huai",
+	'鸣': "ming", '潮': "chao", '英': "ying", '雄': "xiong", '盟': "meng", '绝': "jue", '求': "qiu",
+	'生': "sheng", '邮': "you", '箱': "xiang", '大': "da", '师': "shi", '安': "an", '软': "ruan",
+	'硬': "ying", '办': "ban", '笔': "bi", '记': "ji", '本': "ben", '思': "si",
+	'维': "wei", '导': "dao", '画': "hua", '放': "fang", '镜': "jing", '语': "yu", '相': "xiang",
+	'商': "shang", '店': "dian", '备': "bei", '磁': "ci", '服': "fu", '防': "fang",
+	'墙': "qiang", '远': "yuan", '便': "bian", '签': "qian", '闹': "nao", '钟': "zhong", '天': "tian",
+	'气': "qi", '闻': "wen", '照': "zhao", '片': "pian", '影': "ying", '视': "shi", '频': "pin",
+	'反': "fan", '馈': "kui", '帮': "bang", '助': "zhu", '提': "ti", '份': "fen", '清': "qing",
+	'卸': "xie", '装': "zhuang", '辑': "ji", '查': "cha", '预': "yu", '印': "yin", '扫': "sao",
+	'描': "miao", '出': "chu", '同': "tong", '步': "bu", '共': "gong", '享': "xiang", '典': "dian",
+	'法': "fa", '体': "ti", '题': "ti", '壁': "bi", '纸': "zhi", '保': "bao", '亮': "liang",
+	'量': "liang", '代': "dai", '热': "re", '点': "dian", '池': "chi", '休': "xiu", '销': "xiao",
+	'定': "ding", '位': "wei", '路': "lu", '径': "jing", '夹': "jia", '名': "ming", '称': "cheng",
+	'修': "xiu", '改': "gai", '删': "shan", '除': "chu", '移': "yi", '拷': "kao", '贝': "bei",
+	'粘': "zhan", '撤': "che", '存': "cun", '储': "chu", '空': "kong", '内': "nei",
+	'外': "wai", '左': "zuo", '右': "you", '上': "shang", '中': "zhong", '前': "qian", '后': "hou",
+	'首': "shou", '页': "ye", '标': "biao", '卡': "ka", '栏': "lan", '菜': "cai",
+	'单': "dan", '按': "an", '钮': "niu", '选': "xuan", '择': "ze", '认': "ren", '确': "que",
+	'消': "xiao", '完': "wan", '成': "cheng", '始': "shi", '停': "ting",
+	'止': "zhi", '暂': "zan", '继': "ji", '续': "xu", '刷': "shua", '加': "jia", '减': "jian",
+	'乘': "cheng", '等': "deng", '于': "yu", '率': "lv", '数': "shu", '据': "ju",
+	'库': "ku", '格': "ge", '演': "yan", '稿': "gao", '幻': "huan", '灯': "deng",
+	'插': "cha", '市': "shi", '场': "chang", '扩': "kuo", '展': "zhan", '脚': "jiao", '工': "gong",
+	'具': "ju", '手': "shou", '精': "jing", '灵': "ling", '卫': "wei", '士': "shi",
+	'家': "jia", '盒': "he", '子': "zi", '极': "ji", '速': "su",
+	'版': "ban", '专': "zhuan", '旗': "qi", '舰': "jian", '轻': "qing", '智': "zhi", '能': "neng",
+	'人': "ren", '脑': "nao", '超': "chao", '级': "ji", '无': "wu", '线': "xian", '宽': "kuan",
+	'带': "dai", '密': "mi", '秘': "mi", '钥': "yao", '证': "zheng", '行': "xing",
+	'调': "tiao", '试': "shi", '测': "ce", '性': "xing", '析': "xi", '监': "jian",
+	'捕': "bu", '获': "huo", '传': "chuan", '送': "song", '播': "bo", '媒': "mei", '转': "zhuan",
+	'接': "jie", '裁': "cai", '旋': "xuan", '滤': "lv",
+	'校': "xiao", '正': "zheng", '藏': "cang", '弹': "tan", '幕': "mu", '直': "zhi",
+	'聊': "liao", '群': "qun", '友': "you", '圈': "quan", '态': "tai",
+	'息': "xi", '通': "tong", '告': "gao", '警': "jing", '报': "bao", '错': "cuo", '误': "wu",
+	'诊': "zhen", '断': "duan", '环': "huan", '境': "jing", '变': "bian", '权': "quan",
+	'限': "xian", '账': "zhang", '户': "hu", '登': "deng", '退': "tui", '游': "you", '戏': "xi",
+	'平': "ping", '台': "tai", '社': "she", '区': "qu", '论': "lun", '坛': "tan", '博': "bo",
+	'客': "ke", '阅': "yue", '读': "du", '写': "xie", '作': "zuo", '创': "chuang", '意': "yi",
+	'模': "mo", '型': "xing", '推': "tui", '训': "xun",
+	'练': "lian", '识': "shi", '别': "bie", '合': "he", '分': "fen", '类': "lei",
+	'排': "pai", '序': "xu", '筛': "shai", '过': "guo", '聚': "ju",
+	'概': "gai", '详': "xiang", '情': "qing", '属': "shu", '自': "zi",
+	'义': "yi", '批': "pi", '处': "chu",
+	'符': "fu", '边': "bian", '框': "kuang", '透': "tou", '明': "ming", '深': "shen",
+	'浅': "qian", '暗': "an", '黑': "hei", '白': "bai", '灰': "hui", '绿': "lv",
+	'黄': "huang", '紫': "zi", '橙': "cheng", '粉': "fen", '青': "qing", '棕': "zong",
+	'个': "ge", '化': "hua", '观': "guan", '效': "xiao",
+	 '局': "ju", '域': "yu",
+	'穿': "chuan", '隧': "sui", '桥': "qiao", '由': "you",
+	'发': "fa", '吊': "diao", '审': "shen", '核': "he",
+	'觉': "jue", '省': "sheng", '都': "dou", '着': "zhe", '得': "de", '没': "mei", '给': "gei",
+	'了': "le", '和': "he",
 }
 
-var gbkInitialCache sync.Map // rune -> byte
+// Secondary readings for common polyphones so e.g. both "yinle"/"yinyue", "chongqi"/"zhongqi",
+// "zhang"/"chang", "tiaoshi"/"diaoshi" match intuitively.
+var polyphonePinyin = map[rune][]string{
+	'乐': {"yue", "le"},
+	'行': {"xing", "hang"},
+	'重': {"chong", "zhong"},
+	'长': {"chang", "zhang"},
+	'调': {"tiao", "diao"},
+	'传': {"chuan", "zhuan"},
+	'觉': {"jue", "jiao"},
+	'校': {"xiao", "jiao"},
+	'藏': {"cang", "zang"},
+	'弹': {"tan", "dan"},
+	'解': {"jie", "xie"},
+	'便': {"bian", "pian"},
+	'单': {"dan", "shan"},
+	'奇': {"qi", "ji"},
+	'都': {"dou", "du"},
+	'和': {"he", "huo"},
+	'会': {"hui", "kuai"},
+	'省': {"sheng", "xing"},
+	'度': {"du", "duo"},
+	'率': {"lv", "shuai"},
+	'模': {"mo", "mu"},
+	'还': {"huan", "hai"},
+	'没': {"mei", "mo"},
+	'给': {"gei", "ji"},
+	'了': {"le", "liao"},
+	'着': {"zhe", "zhao"},
+	'地': {"di", "de"},
+	'得': {"de", "dei"},
+}
+
+type pinyinForm struct {
+	initials string
+	initMap  []int
+	full     string
+	fullMap  []int
+}
+
+var (
+	gbkInitialCache  sync.Map // rune -> byte
+	pinyinFormsCache sync.Map // string -> []pinyinForm
+)
 
 // runePinyinInitial returns the ASCII Pinyin initial ('a'..'z') for a CJK rune, or 0.
 func runePinyinInitial(r rune) byte {
@@ -78,44 +181,111 @@ func runePinyinInitial(r rune) byte {
 	return initCh
 }
 
-// buildPinyinForms returns (initials, fullPinyin) lowercase ASCII strings for target,
-// plus rune index mapping back to the target rune slice for highlight rendering.
-func buildPinyinForms(targetRunes []rune) (initials string, initMap []int, full string, fullMap []int) {
-	var ib, fb strings.Builder
-	ib.Grow(len(targetRunes))
-	fb.Grow(len(targetRunes) * 3)
+func cachedPinyinForms(target string, targetRunes []rune) []pinyinForm {
+	if v, ok := pinyinFormsCache.Load(target); ok {
+		return v.([]pinyinForm)
+	}
+	forms := buildAllPinyinForms(targetRunes)
+	if len(target) <= 128 {
+		pinyinFormsCache.Store(target, forms)
+	}
+	return forms
+}
+
+// buildAllPinyinForms builds primary + bounded polyphone variant forms (capped at 8)
+// so both primary and alternate readings match cleanly in O(1) after caching.
+func buildAllPinyinForms(targetRunes []rune) []pinyinForm {
+	const maxVariants = 8
+	type builder struct {
+		ib      []byte
+		initMap []int
+		fb      []byte
+		fullMap []int
+	}
+	cur := []builder{{
+		ib:      make([]byte, 0, len(targetRunes)),
+		initMap: make([]int, 0, len(targetRunes)),
+		fb:      make([]byte, 0, len(targetRunes)*3),
+		fullMap: make([]int, 0, len(targetRunes)*3),
+	}}
+
+	appendReading := func(b *builder, rIdx int, reading string, isInitial bool) {
+		if isInitial && len(reading) > 0 {
+			b.ib = append(b.ib, reading[0])
+			b.initMap = append(b.initMap, rIdx)
+		}
+		b.fb = append(b.fb, reading...)
+		for range len(reading) {
+			b.fullMap = append(b.fullMap, rIdx)
+		}
+	}
+
 	for i, r := range targetRunes {
 		if r >= 0x4E00 && r <= 0x9FFF {
-			if p, ok := commonFullPinyin[r]; ok {
-				ib.WriteByte(p[0])
-				initMap = append(initMap, i)
-				fb.WriteString(p)
-				for range len(p) {
-					fullMap = append(fullMap, i)
+			if readings, ok := polyphonePinyin[r]; ok && len(readings) > 1 && len(cur)*len(readings) <= maxVariants {
+				next := make([]builder, 0, len(cur)*len(readings))
+				for idx := range cur {
+					base := &cur[idx]
+					for _, rd := range readings {
+						nb := builder{
+							ib:      append([]byte(nil), base.ib...),
+							initMap: append([]int(nil), base.initMap...),
+							fb:      append([]byte(nil), base.fb...),
+							fullMap: append([]int(nil), base.fullMap...),
+						}
+						appendReading(&nb, i, rd, true)
+						next = append(next, nb)
+					}
 				}
+				cur = next
+				continue
+			}
+			var rd string
+			if p, ok := commonFullPinyin[r]; ok {
+				rd = p
 			} else if ch := runePinyinInitial(r); ch != 0 {
-				ib.WriteByte(ch)
-				initMap = append(initMap, i)
-				fb.WriteByte(ch)
-				fullMap = append(fullMap, i)
+				rd = string(ch)
+			}
+			if rd != "" {
+				for idx := range cur {
+					appendReading(&cur[idx], i, rd, true)
+				}
 			}
 			continue
 		}
-		// Project only ASCII letters/digits into the ASCII pinyin buffers so
-		// len(initials) == len(initMap) and len(full) == len(fullMap) always hold.
 		if r < 128 {
 			lr := unicode.ToLower(r)
 			if (lr >= 'a' && lr <= 'z') || (lr >= '0' && lr <= '9') {
-				if i == 0 || !unicode.IsLetter(targetRunes[i-1]) || (unicode.IsUpper(r) && unicode.IsLower(targetRunes[i-1])) {
-					ib.WriteByte(byte(lr))
-					initMap = append(initMap, i)
+				isWordStart := i == 0 || !unicode.IsLetter(targetRunes[i-1]) || (unicode.IsUpper(r) && unicode.IsLower(targetRunes[i-1]))
+				s := string(byte(lr))
+				for idx := range cur {
+					appendReading(&cur[idx], i, s, isWordStart)
 				}
-				fb.WriteByte(byte(lr))
-				fullMap = append(fullMap, i)
 			}
 		}
 	}
-	return ib.String(), initMap, fb.String(), fullMap
+
+	out := make([]pinyinForm, len(cur))
+	for i := range cur {
+		out[i] = pinyinForm{
+			initials: string(cur[i].ib),
+			initMap:  cur[i].initMap,
+			full:     string(cur[i].fb),
+			fullMap:  cur[i].fullMap,
+		}
+	}
+	return out
+}
+
+// buildPinyinForms returns primary (initials, fullPinyin) lowercase ASCII strings for target,
+// plus rune index mapping back to the target rune slice for highlight rendering.
+func buildPinyinForms(targetRunes []rune) (initials string, initMap []int, full string, fullMap []int) {
+	forms := buildAllPinyinForms(targetRunes)
+	if len(forms) == 0 {
+		return "", nil, "", nil
+	}
+	f := forms[0]
+	return f.initials, f.initMap, f.full, f.fullMap
 }
 
 // MatchText scores query against target across:
@@ -153,34 +323,51 @@ func MatchText(query, target string) (matched bool, score int, indices []int) {
 		return true, sc, seqIndices(subPos, len(qRunes))
 	}
 
-	// 4. ASCII query against Pinyin initials / CamelCase initials / Full Pinyin
+	// 4. ASCII query against cached Pinyin initials / CamelCase initials / Full Pinyin (including polyphones)
 	if isASCIIString(q) {
-		initials, initMap, full, fullMap := buildPinyinForms(tRunes)
-		if initials != "" {
-			if idx := strings.Index(initials, q); idx >= 0 {
-				sc := 820
-				if idx > 0 {
-					sc = 740 - min(idx*10, 60)
+		forms := cachedPinyinForms(target, tRunes)
+		bestSc := -1
+		var bestIdx []int
+		for _, f := range forms {
+			if f.initials != "" {
+				if idx := strings.Index(f.initials, q); idx >= 0 {
+					sc := 820
+					if idx > 0 {
+						sc = 740 - min(idx*10, 60)
+					}
+					if sc > bestSc {
+						bestSc = sc
+						bestIdx = dedupIndices(f.initMap[idx : idx+len(q)])
+					}
 				}
-				return true, sc, dedupIndices(initMap[idx : idx+len(q)])
+			}
+			if f.full != "" {
+				if idx := strings.Index(f.full, q); idx >= 0 {
+					sc := 790
+					if idx > 0 {
+						sc = 700 - min(idx*4, 80)
+					}
+					if sc > bestSc {
+						bestSc = sc
+						bestIdx = dedupIndices(f.fullMap[idx : idx+len(q)])
+					}
+				}
+				// Subsequence on initials (e.g. "vsc" in "Visual Studio Code")
+				if pos, ok := subseqASCII(f.initials, q); ok {
+					sc := 720 - min(len(f.initials)-len(q), 50)
+					if sc > bestSc {
+						mapped := make([]int, len(pos))
+						for i, p := range pos {
+							mapped[i] = f.initMap[p]
+						}
+						bestSc = sc
+						bestIdx = dedupIndices(mapped)
+					}
+				}
 			}
 		}
-		if full != "" {
-			if idx := strings.Index(full, q); idx >= 0 {
-				sc := 790
-				if idx > 0 {
-					sc = 700 - min(idx*4, 80)
-				}
-				return true, sc, dedupIndices(fullMap[idx : idx+len(q)])
-			}
-			// Subsequence on initials (e.g. "vsc" in "Visual Studio Code")
-			if pos, ok := subseqASCII(initials, q); ok {
-				mapped := make([]int, len(pos))
-				for i, p := range pos {
-					mapped[i] = initMap[p]
-				}
-				return true, 720 - min(len(initials)-len(q), 50), dedupIndices(mapped)
-			}
+		if bestSc >= 0 {
+			return true, bestSc, bestIdx
 		}
 	}
 

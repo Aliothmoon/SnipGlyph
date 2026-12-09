@@ -67,11 +67,12 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 		return items
 	}
 
-	// 2. Direct filesystem path (C:\..., %APPDATA%...)
+	// 2. Direct filesystem path (C:\..., %APPDATA%...), skipping UNC & remote network drives so UI never stalls
 	if (len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/')) ||
 		(strings.HasPrefix(s, "%") && strings.Count(s, "%") >= 2) {
 		expanded := expandWinEnv(s)
-		if st, err := os.Stat(expanded); err == nil {
+		if isSafeLocalPath(expanded) {
+			if st, err := os.Stat(expanded); err == nil {
 			kind := IconFile
 			badge := "打开文件"
 			if st.IsDir() {
@@ -97,7 +98,8 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 					return ActionResult{Hide: true}
 				},
 			})
-			return items
+				return items
+			}
 		}
 	}
 
@@ -198,9 +200,9 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 		}
 	}
 
-	// 5. Base conversion (`255 to hex`, `0xff to dec`)
+	// 5. Base conversion (`255 to hex`, `0xff to dec`, full uint64 range)
 	if m := reBaseConv.FindStringSubmatch(s); m != nil {
-		if val, err := strconv.ParseInt(m[1], 0, 64); err == nil {
+		if val, err := strconv.ParseUint(m[1], 0, 64); err == nil {
 			var out string
 			switch strings.ToLower(m[2]) {
 			case "hex":
@@ -210,7 +212,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			case "oct":
 				out = fmt.Sprintf("0o%o", val)
 			default:
-				out = strconv.FormatInt(val, 10)
+				out = strconv.FormatUint(val, 10)
 			}
 			items = append(items, Item{
 				Key:        "smart:base",
@@ -380,15 +382,23 @@ func hslToRGB(h, s, l float64) (uint8, uint8, uint8) {
 }
 
 func convertUnit(val float64, from, to string) (string, bool) {
-	// Temperature
-	if (from == "c" || from == "celsius") && (to == "f" || to == "fahrenheit") {
+	// Temperature (Celsius, Fahrenheit, Kelvin)
+	isC := func(u string) bool { return u == "c" || u == "celsius" }
+	isF := func(u string) bool { return u == "f" || u == "fahrenheit" }
+	isK := func(u string) bool { return u == "k" || u == "kelvin" }
+	switch {
+	case isC(from) && isF(to):
 		return formatNumber(val*9/5+32) + " °F", true
-	}
-	if (from == "f" || from == "fahrenheit") && (to == "c" || to == "celsius") {
+	case isF(from) && isC(to):
 		return formatNumber((val-32)*5/9) + " °C", true
-	}
-	if from == "c" && to == "k" {
+	case isC(from) && isK(to):
 		return formatNumber(val+273.15) + " K", true
+	case isK(from) && isC(to):
+		return formatNumber(val-273.15) + " °C", true
+	case isF(from) && isK(to):
+		return formatNumber((val-32)*5/9+273.15) + " K", true
+	case isK(from) && isF(to):
+		return formatNumber((val-273.15)*9/5+32) + " °F", true
 	}
 	// Data size (binary IEC/Windows)
 	bytesMap := map[string]float64{
@@ -425,6 +435,11 @@ func convertUnit(val float64, from, to string) (string, bool) {
 	return "", false
 }
 
+var (
+	reDateLike   = regexp.MustCompile(`^\d{4}-\d{1,2}(?:-\d{1,2})?$`)
+	reDashedCode = regexp.MustCompile(`^\d{2,4}(?:-\d{2,4}){2,}$`)
+)
+
 func looksLikeMath(raw, expr string) bool {
 	if expr == "" {
 		return false
@@ -435,6 +450,10 @@ func looksLikeMath(raw, expr string) bool {
 	el := strings.ToLower(expr)
 	if strings.HasPrefix(el, "0x") || strings.HasPrefix(el, "0b") || strings.HasPrefix(el, "0o") {
 		return true
+	}
+	// Do not hijack dates (`2026-12-09`, `2024-01`) or hyphenated IDs/phone numbers as subtraction.
+	if reDateLike.MatchString(expr) || reDashedCode.MatchString(expr) {
+		return false
 	}
 	hasOp := strings.ContainsAny(expr, "+-*/%^()")
 	hasDigit := strings.ContainsAny(expr, "0123456789")
@@ -449,7 +468,14 @@ func looksLikeMath(raw, expr string) bool {
 }
 
 func formatNumber(v float64) string {
-	if math.Abs(v-math.Round(v)) < 1e-9 && math.Abs(v) < 1e15 {
+	if v == 0 {
+		return "0"
+	}
+	av := math.Abs(v)
+	if av >= 1e15 || av < 1e-6 {
+		return strconv.FormatFloat(v, 'g', 10, 64)
+	}
+	if math.Abs(v-math.Round(v)) < 1e-9 {
 		return strconv.FormatInt(int64(math.Round(v)), 10)
 	}
 	return strconv.FormatFloat(v, 'f', -1, 64)
@@ -501,7 +527,7 @@ func (p *mathParser) parseAddSub() float64 {
 }
 
 func (p *mathParser) parseMulDiv() float64 {
-	v := p.parsePow()
+	v := p.parseUnary()
 	for p.ok {
 		p.skipWS()
 		if p.pos >= len(p.s) {
@@ -512,7 +538,7 @@ func (p *mathParser) parseMulDiv() float64 {
 			break
 		}
 		p.pos++
-		rhs := p.parsePow()
+		rhs := p.parseUnary()
 		switch op {
 		case '*':
 			v *= rhs
@@ -534,11 +560,11 @@ func (p *mathParser) parseMulDiv() float64 {
 }
 
 func (p *mathParser) parsePow() float64 {
-	base := p.parseUnary()
+	base := p.parsePrimary()
 	p.skipWS()
 	if p.ok && p.pos < len(p.s) && p.s[p.pos] == '^' {
 		p.pos++
-		exp := p.parsePow()
+		exp := p.parseUnary()
 		return math.Pow(base, exp)
 	}
 	return base
@@ -556,7 +582,7 @@ func (p *mathParser) parseUnary() float64 {
 			return -p.parseUnary()
 		}
 	}
-	return p.parsePrimary()
+	return p.parsePow()
 }
 
 func (p *mathParser) parsePrimary() float64 {
@@ -576,25 +602,39 @@ func (p *mathParser) parsePrimary() float64 {
 		p.pos++
 		return v
 	}
-	// Hex / Binary / Octal literals
+	// Hex / Binary / Octal literals (full uint64 range)
 	if p.pos+2 < len(p.s) && p.s[p.pos] == '0' && (p.s[p.pos+1] == 'x' || p.s[p.pos+1] == 'X' || p.s[p.pos+1] == 'b' || p.s[p.pos+1] == 'B' || p.s[p.pos+1] == 'o' || p.s[p.pos+1] == 'O') {
 		start := p.pos
 		p.pos += 2
 		for p.pos < len(p.s) && isHexDigit(p.s[p.pos]) {
 			p.pos++
 		}
-		iv, err := strconv.ParseInt(p.s[start:p.pos], 0, 64)
+		uv, err := strconv.ParseUint(p.s[start:p.pos], 0, 64)
 		if err != nil {
 			p.ok = false
 			return 0
 		}
-		return float64(iv)
+		return float64(uv)
 	}
-	// Decimal number
+	// Decimal & scientific notation (e.g. 123.45, 1e6, 1.5e-3)
 	if (p.s[p.pos] >= '0' && p.s[p.pos] <= '9') || p.s[p.pos] == '.' {
 		start := p.pos
 		for p.pos < len(p.s) && ((p.s[p.pos] >= '0' && p.s[p.pos] <= '9') || p.s[p.pos] == '.') {
 			p.pos++
+		}
+		if p.pos < len(p.s) && (p.s[p.pos] == 'e' || p.s[p.pos] == 'E') {
+			savePos := p.pos
+			p.pos++
+			if p.pos < len(p.s) && (p.s[p.pos] == '+' || p.s[p.pos] == '-') {
+				p.pos++
+			}
+			expStart := p.pos
+			for p.pos < len(p.s) && p.s[p.pos] >= '0' && p.s[p.pos] <= '9' {
+				p.pos++
+			}
+			if p.pos == expStart {
+				p.pos = savePos
+			}
 		}
 		f, err := strconv.ParseFloat(p.s[start:p.pos], 64)
 		if err != nil {

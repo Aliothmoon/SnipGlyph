@@ -755,6 +755,13 @@ func (s *Store) Thumb(ctx context.Context, id int64) ([]byte, error) {
 	return b, err
 }
 
+// GetText returns the full stored text column for an item without loading image/HTML BLOBs.
+func (s *Store) GetText(ctx context.Context, id int64) (string, error) {
+	var txt string
+	err := s.db.QueryRowContext(ctx, `SELECT text FROM items WHERE id = ?`, id).Scan(&txt)
+	return txt, err
+}
+
 func (s *Store) exec(ctx context.Context, q string, args ...any) error {
 	res, err := s.db.ExecContext(ctx, q, args...)
 	if err != nil {

@@ -365,8 +365,10 @@ func (a *App) setAutostart(on bool) error {
 	case on && (!enabled || autostart.NeedsSync(runName, exe, a.opts.AutostartArgs...)):
 		slog.Info("autostart enabled", "exe", exe, "args", a.opts.AutostartArgs)
 		return autostart.Enable(runName, exe, a.opts.AutostartArgs...)
-	case !on && cmd != "":
-		slog.Info("autostart disabled")
+	case !on:
+		if enabled || cmd != "" {
+			slog.Info("autostart disabled")
+		}
 		return autostart.Disable(runName)
 	}
 	return nil

@@ -575,11 +575,18 @@ def build_idx_binary(out_idx: Path, toolchain: dict[str, str]) -> Path:
     if not built.is_file():
         raise FileNotFoundError(f"Expected index binary not produced: {built}")
     out_idx.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(built, out_idx)
-    imported = verify_pe_binary(out_idx)
-    size_mb = out_idx.stat().st_size / (1024 * 1024)
-    log(f"Index service ready: {out_idx} ({size_mb:.2f} MB, {len(imported)} system DLLs)")
-    return out_idx
+    dest = out_idx
+    try:
+        shutil.copy2(built, out_idx)
+    except PermissionError:
+        # Running Windows index service may hold an exclusive lock on bin/snipglyph-idx.exe.
+        dest = out_idx.with_name(f"{out_idx.stem}.new{out_idx.suffix}")
+        shutil.copy2(built, dest)
+        log(f"Note: {out_idx} is locked by the running service; staged updated binary to {dest}")
+    imported = verify_pe_binary(dest)
+    size_mb = dest.stat().st_size / (1024 * 1024)
+    log(f"Index service ready: {dest} ({size_mb:.2f} MB, {len(imported)} system DLLs)")
+    return dest
 
 
 def parse_semver_tag(raw_tag: str) -> dict[str, str]:

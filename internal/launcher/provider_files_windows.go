@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"SnipGlyph/internal/filesearch"
 	"SnipGlyph/internal/save"
@@ -91,6 +94,7 @@ func (p *FilesProvider) hitToItem(h filesearch.SearchHit) Item {
 		{ID: "copy_file", Label: "复制文件", Shortcut: "Ctrl+C", Run: func() ActionResult { return ActionResult{Hide: true, CopyFile: full, Toast: "已复制文件"} }},
 		{ID: "copy_path", Label: "复制完整路径", Shortcut: "Ctrl+Shift+C", Run: func() ActionResult { return ActionResult{Hide: true, CopyText: full, Toast: "已复制路径"} }},
 		{ID: "terminal", Label: "在此目录打开终端", Run: func() ActionResult { ShellOpenTerminalAt(termDir); return ActionResult{Hide: true} }},
+		{ID: "properties", Label: "属性", Shortcut: "Alt+Enter", Run: func() ActionResult { ShellShowProperties(full); return ActionResult{Hide: false} }},
 	}
 
 	isImg := !isDir && isPreviewableImage(h.Name)
@@ -281,30 +285,102 @@ func readTextSnippet(path string, maxBytes int) (string, bool) {
 		return "(空文件)", true
 	}
 	buf = buf[:n]
-	for _, b := range buf {
-		if b == 0 {
-			return "", false // binary file
-		}
-	}
-	if !utf8.Valid(buf) {
-		// Trim possible split UTF-8 rune at buffer tail
-		for len(buf) > 0 && !utf8.Valid(buf) && len(buf) > n-4 {
-			buf = buf[:len(buf)-1]
-		}
-		if !utf8.Valid(buf) {
+
+	var decoded string
+	switch {
+	case len(buf) >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF:
+		b := trimUTF8Tail(buf[3:])
+		if !utf8.Valid(b) {
 			return "", false
 		}
+		decoded = string(b)
+	case len(buf) >= 2 && buf[0] == 0xFF && buf[1] == 0xFE:
+		decoded = decodeUTF16(buf[2:], true)
+	case len(buf) >= 2 && buf[0] == 0xFE && buf[1] == 0xFF:
+		decoded = decodeUTF16(buf[2:], false)
+	case looksLikeUTF16NoBOM(buf):
+		decoded = decodeUTF16(buf, buf[1] == 0)
+	default:
+		for _, b := range buf {
+			if b == 0 {
+				return "", false // binary file
+			}
+		}
+		trimmed := trimUTF8Tail(buf)
+		if utf8.Valid(trimmed) {
+			decoded = string(trimmed)
+		} else {
+			dec, err := simplifiedchinese.GB18030.NewDecoder().Bytes(buf)
+			if err != nil || !utf8.Valid(dec) || hasHighControlRatio(dec) {
+				return "", false
+			}
+			decoded = string(dec)
+		}
 	}
-	s := strings.ReplaceAll(string(buf), "\r\n", "\n")
+
+	s := strings.ReplaceAll(decoded, "\r\n", "\n")
 	if n == maxBytes {
 		s += "\n… (已截断)"
 	}
 	return s, true
 }
 
+func trimUTF8Tail(b []byte) []byte {
+	origLen := len(b)
+	for len(b) > 0 && !utf8.Valid(b) && len(b) > origLen-4 {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+func looksLikeUTF16NoBOM(b []byte) bool {
+	if len(b) < 6 {
+		return false
+	}
+	limit := min(len(b)&^1, 256)
+	evenZero, oddZero := 0, 0
+	for i := 0; i < limit; i += 2 {
+		if b[i] == 0 && b[i+1] != 0 {
+			evenZero++
+		} else if b[i+1] == 0 && b[i] != 0 {
+			oddZero++
+		}
+	}
+	pairs := limit / 2
+	return pairs > 0 && (oddZero*10 >= pairs*6 || evenZero*10 >= pairs*6)
+}
+
+func decodeUTF16(b []byte, littleEndian bool) string {
+	n := len(b) / 2
+	u16 := make([]uint16, n)
+	if littleEndian {
+		for i := range n {
+			u16[i] = uint16(b[2*i]) | uint16(b[2*i+1])<<8
+		}
+	} else {
+		for i := range n {
+			u16[i] = uint16(b[2*i])<<8 | uint16(b[2*i+1])
+		}
+	}
+	return string(utf16.Decode(u16))
+}
+
+func hasHighControlRatio(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	bad := 0
+	for _, c := range b {
+		if c < 0x20 && c != '\t' && c != '\n' && c != '\r' {
+			bad++
+		}
+	}
+	return bad*20 > len(b)
+}
+
 func isPreviewableImage(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".avif", ".jxl", ".tif", ".tiff", ".qoi":
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".avif", ".jxl", ".tif", ".tiff", ".qoi", ".svg":
 		return true
 	}
 	return false

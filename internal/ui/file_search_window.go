@@ -25,6 +25,8 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/imgview"
 	"SnipGlyph/internal/launcher"
+	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/viewer"
 )
 
 const (
@@ -167,6 +169,14 @@ type FileSearchWindow struct {
 	previewViewBt  widget.Button
 	previewPinBt   widget.Button
 
+	// Row OLE drag-out state & Delete 2-step recycle confirmation
+	dragRowIdx    int
+	dragStartX    float32
+	dragStartY    float32
+	dragRowActive bool
+	delConfirmKey string
+	delConfirmEnd time.Time
+
 	tooltip  widget.Tooltip
 	disposed bool
 }
@@ -179,6 +189,7 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 		sortAsc:     true,
 		hovered:     -1,
 		hoverFilter: -1,
+		dragRowIdx:  -1,
 		showPreview: true, // Preview pane ON by default in the secondary File Search window
 		filterRects: make([]gfx.Rect, len(fileSearchFilters)),
 	}
@@ -441,6 +452,9 @@ func (w *FileSearchWindow) Hide() {
 	}
 	w.dragSplitter = false
 	w.hoverSplitter = false
+	w.dragRowIdx = -1
+	w.dragRowActive = false
+	w.delConfirmKey = ""
 	if w.cancelSearch != nil {
 		w.cancelSearch()
 		w.cancelSearch = nil
@@ -1120,6 +1134,8 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		return
 
 	case host.EventCaptureLost:
+		w.dragRowIdx = -1
+		w.dragRowActive = false
 		if w.dragSplitter {
 			w.dragSplitter = false
 			w.hoverSplitter = false
@@ -1163,21 +1179,83 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		if !w.ed.IMEComposing() {
 			switch ev.VK {
 			case win.VK_ESCAPE:
+				if w.delConfirmKey != "" {
+					w.delConfirmKey = ""
+					w.win.Invalidate()
+					return
+				}
 				w.handleEscape()
 				return
 			case win.VK_DOWN:
+				w.delConfirmKey = ""
 				w.moveSelection(1)
 				return
 			case win.VK_UP:
+				w.delConfirmKey = ""
 				w.moveSelection(-1)
 				return
 			case win.VK_NEXT:
+				w.delConfirmKey = ""
 				w.moveSelection(max(1, int(w.listRect.H)/fsRowH-1))
 				return
 			case win.VK_PRIOR:
+				w.delConfirmKey = ""
 				w.moveSelection(-max(1, int(w.listRect.H)/fsRowH-1))
 				return
+			case win.VK_HOME:
+				if (ev.Mods.Ctrl || w.ed.Len() == 0) && len(w.items) > 0 {
+					w.delConfirmKey = ""
+					w.moveSelection(-w.selected)
+					return
+				}
+			case win.VK_END:
+				if (ev.Mods.Ctrl || w.ed.Len() == 0) && len(w.items) > 0 {
+					w.delConfirmKey = ""
+					w.moveSelection(len(w.items) - 1 - w.selected)
+					return
+				}
+			case win.VK_F5:
+				w.delConfirmKey = ""
+				w.refreshIndexStatusAsync()
+				w.runSearch()
+				return
+			case win.VK_DELETE:
+				if !w.ed.HasSelection() && w.ed.CaretAtEnd() && w.selected >= 0 && w.selected < len(w.items) {
+					it := w.items[w.selected]
+					if it.CopyFilePath != "" {
+						if w.delConfirmKey == it.Key && now.Before(w.delConfirmEnd) {
+							w.delConfirmKey = ""
+							target := it.CopyFilePath
+							title := it.Title
+							go func() {
+								err := save.RecycleFile(target)
+								Post(func() {
+									if w.disposed {
+										return
+									}
+									if err != nil {
+										w.dispatchResult(launcher.ActionResult{Err: err})
+										return
+									}
+									w.dispatchResult(launcher.ActionResult{Toast: i18n.Trf("已移入回收站：%s", title)})
+									w.runSearch()
+								})
+							}()
+						} else {
+							w.delConfirmKey = it.Key
+							w.delConfirmEnd = now.Add(3500 * time.Millisecond)
+							w.dispatchResult(launcher.ActionResult{Toast: i18n.Trf("再次按 Delete 将「%s」移入回收站", it.Title)})
+						}
+						return
+					}
+				}
 			case win.VK_RETURN:
+				if ev.Mods.Alt && !ev.Mods.Ctrl && w.selected >= 0 && w.selected < len(w.items) {
+					if p := w.items[w.selected].CopyFilePath; p != "" {
+						launcher.ShellShowProperties(p)
+					}
+					return
+				}
 				w.executeSelected(ev.Mods.Ctrl)
 				return
 			case win.VK_TAB:
@@ -1306,6 +1384,20 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 
 	switch ev.Kind {
 	case host.EventMouseMove:
+		// Native Win32 OLE drag-out when left-dragging a file row past 6 DIP threshold
+		if w.dragRowActive && w.dragRowIdx >= 0 && w.dragRowIdx < len(w.items) {
+			dx := ev.X - w.dragStartX
+			dy := ev.Y - w.dragStartY
+			if dx*dx+dy*dy >= 36 {
+				p := w.items[w.dragRowIdx].CopyFilePath
+				w.dragRowActive = false
+				w.dragRowIdx = -1
+				if p != "" {
+					viewer.StartOLEFileDragOut([]string{p})
+				}
+				return
+			}
+		}
 		if consumed, d := w.scroller.HandlePointer(1, false, ev.X, ev.Y, w.listRect, now, th.ReducedMotion, func(cap bool) {
 			if cap {
 				w.win.SetCapture()
@@ -1429,6 +1521,11 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 			if idx := w.hitRow(ev.X, ev.Y); idx >= 0 {
 				w.focusSearchBox(th)
 				w.selected = idx
+				w.delConfirmKey = ""
+				w.dragRowIdx = idx
+				w.dragStartX = ev.X
+				w.dragStartY = ev.Y
+				w.dragRowActive = true
 				if w.showPreview {
 					w.refreshPreview()
 				}
@@ -1480,6 +1577,8 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		}
 
 	case host.EventMouseUp:
+		w.dragRowIdx = -1
+		w.dragRowActive = false
 		if consumed, d := w.scroller.HandlePointer(4, ev.Button == host.ButtonLeft, ev.X, ev.Y, w.listRect, now, th.ReducedMotion, func(cap bool) {
 			if cap {
 				w.win.SetCapture()

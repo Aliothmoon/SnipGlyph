@@ -108,6 +108,17 @@ func (e *Engine) StartAsync() {
 	if e.files != nil && e.files.Engine() != nil {
 		e.files.Engine().StartAsync()
 	}
+	if e.frecency != nil {
+		go e.frecency.PruneMissingLocalTargets()
+	}
+}
+
+// RefreshAppsIfStale triggers a non-blocking refresh of Start Menu, Registry, and UWP apps
+// when the cached list is older than maxAge so newly installed apps show up without restarting.
+func (e *Engine) RefreshAppsIfStale(maxAge time.Duration) {
+	if e != nil && e.apps != nil {
+		e.apps.RefreshIfStale(maxAge)
+	}
 }
 
 func (e *Engine) Close() {
@@ -250,7 +261,7 @@ func looksLikeEverythingQuery(s string) bool {
 		return true
 	}
 	if len(s) >= 2 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && s[1] == ':' {
-		if len(s) == 2 || s[2] == ' ' {
+		if len(s) == 2 || s[2] == ' ' || s[2] == '\\' {
 			return true
 		}
 	}

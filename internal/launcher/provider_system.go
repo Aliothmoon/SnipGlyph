@@ -28,18 +28,19 @@ func DefaultWebEngines() []WebEngine {
 }
 
 type sysCmd struct {
-	key      string
-	title    string
-	subtitle string
-	aliases  []string
-	run      func()
+	key           string
+	title         string
+	subtitle      string
+	aliases       []string
+	confirmPrompt string
+	run           func()
 }
 
 var builtinSysCmds = []sysCmd{
 	{key: "sys:lock", title: "锁定屏幕", aliases: []string{"lock", "suoping"}, run: LockWorkstation},
-	{key: "sys:sleep", title: "睡眠", aliases: []string{"sleep", "shuimian"}, run: SleepComputer},
-	{key: "sys:recycle", title: "清空回收站", aliases: []string{"empty recycle bin", "qingkong", "huishouzhan"}, run: EmptyRecycleBin},
-	{key: "sys:explorer", title: "重启资源管理器", subtitle: "explorer.exe", aliases: []string{"restart explorer", "chongqi"}, run: RestartExplorer},
+	{key: "sys:sleep", title: "睡眠", aliases: []string{"sleep", "shuimian"}, confirmPrompt: "进入睡眠", run: SleepComputer},
+	{key: "sys:recycle", title: "清空回收站", aliases: []string{"empty recycle bin", "qingkong", "huishouzhan"}, confirmPrompt: "清空回收站", run: EmptyRecycleBin},
+	{key: "sys:explorer", title: "重启资源管理器", subtitle: "explorer.exe", aliases: []string{"restart explorer", "chongqi"}, confirmPrompt: "重启资源管理器", run: RestartExplorer},
 	{key: "sys:taskmgr", title: "任务管理器", subtitle: "taskmgr.exe", aliases: []string{"taskmgr", "task manager", "renwu"}, run: func() { ShellOpenPath("taskmgr.exe") }},
 	{key: "sys:regedit", title: "注册表编辑器", subtitle: "regedit.exe", aliases: []string{"regedit", "zhucebiao"}, run: func() { ShellOpenAdmin("regedit.exe") }},
 	{key: "sys:control", title: "控制面板", subtitle: "control.exe", aliases: []string{"control panel", "kongzhimianban"}, run: func() { ShellOpenPath("control.exe") }},
@@ -126,8 +127,9 @@ func (p *SystemProvider) Query(_ context.Context, raw string, mode Mode) []Item 
 			Subtitle:     cmd.subtitle,
 			Badge:        "系统",
 			IconKind:     IconSystem,
-			MatchIndices: idx,
-			Score:        sc,
+			MatchIndices:  idx,
+			Score:         sc,
+			ConfirmPrompt: cmd.confirmPrompt,
 			Primary: func() ActionResult {
 				if cmd.run != nil {
 					cmd.run()

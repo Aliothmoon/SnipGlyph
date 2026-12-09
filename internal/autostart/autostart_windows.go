@@ -130,23 +130,33 @@ func linkFullPath(name string) (string, error) {
 	return filepath.Join(dir, linkFileName(name)), nil
 }
 
-// NormalizeExePath resolves an archived ".exe.old.<timestamp>" path back to its
-// canonical sibling ".exe" when present, preventing temporary upgrade backups
-// from being written into Windows autostart entries.
+// NormalizeExePath resolves archived upgrade backup paths (both "<stem>.exe.old.<ts>"
+// and "<stem>.old.<ts>.exe") back to the canonical sibling "<stem>.exe" when present,
+// preventing temporary upgrade backups from being written into Windows autostart entries.
 func NormalizeExePath(exe string) string {
 	if exe == "" {
 		return ""
 	}
 	base := filepath.Base(exe)
 	lower := strings.ToLower(base)
-	idx := strings.Index(lower, ".exe.old.")
-	if idx <= 0 && strings.HasSuffix(lower, ".exe.old") {
-		idx = len(lower) - len(".exe.old")
+	var canonical string
+	if idx := strings.Index(lower, ".exe.old."); idx > 0 {
+		canonical = base[:idx+4]
+	} else if strings.HasSuffix(lower, ".exe.old") && len(lower) > len(".exe.old") {
+		canonical = base[:len(lower)-len(".old")]
+	} else if strings.HasSuffix(lower, ".exe") {
+		stem := base[:len(base)-4]
+		stemLower := lower[:len(lower)-4]
+		if idx := strings.LastIndex(stemLower, ".old."); idx > 0 {
+			canonical = stem[:idx] + ".exe"
+		} else if strings.HasSuffix(stemLower, ".old") && len(stemLower) > len(".old") {
+			canonical = stem[:len(stem)-4] + ".exe"
+		}
 	}
-	if idx <= 0 {
+	if canonical == "" {
 		return exe
 	}
-	candidate := filepath.Join(filepath.Dir(exe), base[:idx+4])
+	candidate := filepath.Join(filepath.Dir(exe), canonical)
 	if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
 		return candidate
 	}
