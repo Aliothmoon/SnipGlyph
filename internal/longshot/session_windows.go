@@ -158,10 +158,17 @@ type Session struct {
 	ctrlWin    *host.Window
 	previewWin *host.Window
 
-	previewBmp   *com.ID2D1Bitmap1
-	previewDirty bool
-	previewImg   *image.NRGBA
-	previewGreen image.Rectangle
+	previewBmp      *com.ID2D1Bitmap1
+	previewDirty    bool
+	previewImg      *image.NRGBA
+	previewGreen    image.Rectangle
+	previewImgRect  gfx.Rect
+	hoveringPreview bool
+	hoverFrac       float64
+	seamSliceImg    *image.NRGBA
+	seamSliceOffset int
+	seamSliceDirty  bool
+	seamSliceBmp    *com.ID2D1Bitmap1
 
 	hits       []btnHit
 	hot        string
@@ -234,6 +241,9 @@ func (s *Session) openWindows() error {
 		Dark:               true,
 		Round:              host.RoundNone,
 		OnRender:           s.renderMaskOverlay,
+		OnDestroy: func() {
+			com.Release(&s.seamSliceBmp)
+		},
 	})
 	if maskErr == nil && s.maskWin != nil {
 		s.maskWin.SetBoundsPx(vs.Left, vs.Top, vs.Dx(), vs.Dy())
@@ -667,6 +677,18 @@ func (s *Session) handleKeyDown(ev host.Event) {
 		}
 	case s.cfg.SingleKeyShortcuts && s.keyMatch("ls.autoscroll", ev, 'A', false, false, false):
 		s.invokeButton("auto")
+	case s.cfg.SingleKeyShortcuts && ev.VK == 'J' && ev.Mods.Shift && !ev.Mods.Ctrl && !ev.Mods.Alt:
+		if s.stitcher.TrimHead(-48) {
+			s.refreshPreviewNow()
+		}
+	case s.cfg.SingleKeyShortcuts && ev.VK == 'K' && ev.Mods.Shift && !ev.Mods.Ctrl && !ev.Mods.Alt:
+		if s.stitcher.TrimTail(-48) {
+			s.refreshPreviewNow()
+		}
+	case s.cfg.SingleKeyShortcuts && ev.VK == 'L' && ev.Mods.Shift && !ev.Mods.Ctrl && !ev.Mods.Alt:
+		if s.stitcher.ResetTrim() {
+			s.refreshPreviewNow()
+		}
 	case s.cfg.SingleKeyShortcuts && s.keyMatch("ls.trim_head", ev, 'J', false, false, false):
 		s.invokeButton("trim_head")
 	case s.cfg.SingleKeyShortcuts && s.keyMatch("ls.trim_tail", ev, 'K', false, false, false):
@@ -763,15 +785,83 @@ func (s *Session) refreshPreviewNow() {
 }
 
 func (s *Session) handlePreviewEvent(ev host.Event) {
-	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
-		s.mu.Lock()
-		if !s.lastRes.Matched && !s.failDismiss {
-			s.failDismiss = true
+	switch ev.Kind {
+	case host.EventMouseDown:
+		if ev.Button == host.ButtonLeft {
+			s.mu.Lock()
+			if !s.lastRes.Matched && !s.failDismiss {
+				s.failDismiss = true
+				s.mu.Unlock()
+				s.previewWin.Invalidate()
+				return
+			}
 			s.mu.Unlock()
-			s.previewWin.Invalidate()
-			return
 		}
+	case host.EventMouseMove:
+		s.mu.Lock()
+		r := s.previewImgRect
+		dir := s.cfg.Direction
 		s.mu.Unlock()
+		if r.W > 4 && r.H > 4 && r.Contains(ev.X, ev.Y) {
+			var frac float64
+			var viewLen int
+			if dir == DirHorizontal {
+				frac = float64(ev.X-r.X) / float64(r.W)
+				viewLen = s.rect.Dx()
+			} else {
+				frac = float64(ev.Y-r.Y) / float64(r.H)
+				viewLen = s.rect.Dy()
+			}
+			slice, off := s.stitcher.PreviewSliceAt(frac, viewLen)
+			s.mu.Lock()
+			s.hoveringPreview = slice != nil
+			s.hoverFrac = frac
+			s.seamSliceImg = slice
+			s.seamSliceOffset = off
+			s.seamSliceDirty = true
+			s.mu.Unlock()
+			if s.previewWin != nil && !s.previewWin.Closed() {
+				s.previewWin.Invalidate()
+			}
+			if s.maskWin != nil && !s.maskWin.Closed() {
+				s.maskWin.Invalidate()
+			}
+		} else {
+			s.clearSeamHover()
+		}
+	case host.EventMouseLeave:
+		s.clearSeamHover()
+	case host.EventMouseWheel:
+		// Reversible wheel trim on preview: Ctrl+Wheel adjusts head, Shift+Wheel adjusts tail.
+		step := 32
+		if ev.WheelDelta > 0 {
+			step = -32 // scroll up restores trimmed pixels
+		}
+		if ev.Mods.Ctrl {
+			if s.stitcher.TrimHead(step) {
+				s.refreshPreviewNow()
+			}
+		} else if ev.Mods.Shift {
+			if s.stitcher.TrimTail(step) {
+				s.refreshPreviewNow()
+			}
+		}
+	}
+}
+
+func (s *Session) clearSeamHover() {
+	s.mu.Lock()
+	was := s.hoveringPreview
+	s.hoveringPreview = false
+	s.seamSliceImg = nil
+	s.mu.Unlock()
+	if was {
+		if s.previewWin != nil && !s.previewWin.Closed() {
+			s.previewWin.Invalidate()
+		}
+		if s.maskWin != nil && !s.maskWin.Closed() {
+			s.maskWin.Invalidate()
+		}
 	}
 }
 
@@ -945,7 +1035,25 @@ func (s *Session) renderPreview(c *gfx.Canvas, _ time.Time) bool {
 				ih *= sc
 				ox = (w - iw) * 0.5
 			}
-			c.DrawBitmap(s.previewBmp, gfx.Rect{X: ox, Y: oy, W: iw, H: ih}, 1.0, false)
+			imgR := gfx.Rect{X: ox, Y: oy, W: iw, H: ih}
+			s.mu.Lock()
+			s.previewImgRect = imgR
+			hovering := s.hoveringPreview
+			hFrac := s.hoverFrac
+			dir := s.cfg.Direction
+			s.mu.Unlock()
+			c.DrawBitmap(s.previewBmp, imgR, 1.0, false)
+
+			// Hover scanline indicating the 1:1 seam detail currently shown in the capture frame.
+			if hovering {
+				if dir == DirHorizontal {
+					sx := imgR.X + imgR.W*float32(hFrac)
+					c.Line(sx, imgR.Y, sx, imgR.Y+imgR.H, pal.Accent, 2, false)
+				} else {
+					sy := imgR.Y + imgR.H*float32(hFrac)
+					c.Line(imgR.X, sy, imgR.X+imgR.W, sy, pal.Accent, 2, false)
+				}
+			}
 
 			// Draw green viewport tracker rectangle!
 			if !green.Empty() {
@@ -1010,7 +1118,31 @@ func (s *Session) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 	s.mu.Lock()
 	capturing := s.capturing
 	autoScroll := s.autoScroll
+	hovering := s.hoveringPreview
+	seamImg := s.seamSliceImg
+	seamOff := s.seamSliceOffset
+	seamDirty := s.seamSliceDirty
+	s.seamSliceDirty = false
+	dir := s.cfg.Direction
 	s.mu.Unlock()
+
+	if hovering && seamImg != nil {
+		if seamDirty || s.seamSliceBmp == nil {
+			com.Release(&s.seamSliceBmp)
+			if bmp, err := s.maskWin.Surface().NewBitmapFromNRGBA(seamImg.Bounds().Dx(), seamImg.Bounds().Dy(), seamImg.Pix); err == nil {
+				s.seamSliceBmp = bmp
+			}
+		}
+		if s.seamSliceBmp != nil {
+			dw := float32(seamImg.Bounds().Dx()) / scale
+			dh := float32(seamImg.Bounds().Dy()) / scale
+			// Center 1:1 native-pixel seam preview cleanly inside the capture hole.
+			dx := hx + (hw-dw)*0.5
+			dy := hy + (hh-dh)*0.5
+			c.FillRect(gfx.Rect{X: hx, Y: hy, W: hw, H: hh}, gfx.RGBA(12, 14, 18, 0.92))
+			c.DrawBitmap(s.seamSliceBmp, gfx.Rect{X: dx, Y: dy, W: dw, H: dh}, 1.0, false)
+		}
+	}
 
 	accent := gfx.RGBA(4, 133, 247, 1) // #0485F7 Brand Blue
 	badgeTxt := i18n.Trf("长截图 · 滚动捕获中  %d×%d", s.rect.Dx(), s.rect.Dy())
@@ -1019,6 +1151,13 @@ func (s *Session) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 	} else if !capturing {
 		accent = gfx.RGBA(245, 158, 11, 1) // Amber paused
 		badgeTxt = i18n.Trf("长截图 · 已暂停  %d×%d", s.rect.Dx(), s.rect.Dy())
+	}
+	if hovering && seamImg != nil {
+		if dir == DirHorizontal {
+			badgeTxt = i18n.Trf("1:1 接缝预览 · X=%d", seamOff)
+		} else {
+			badgeTxt = i18n.Trf("1:1 接缝预览 · Y=%d", seamOff)
+		}
 	}
 
 	// Draw outer halo + crisp 2 DIP frame + 4 corner L-brackets strictly OUTSIDE the hole.

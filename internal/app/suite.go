@@ -135,6 +135,8 @@ func (a *App) initSuite() {
 				a.trigger(ScreenshotTranslate)
 			case "stitch":
 				ui.Do(func() { a.openWorkspacePage(ui.PageStitch) })
+			case "whiteboard":
+				ui.Do(a.toggleWhiteboard)
 			case "workspace":
 				ui.Do(func() { a.openWorkspacePage(ui.PageClipboard) })
 			}

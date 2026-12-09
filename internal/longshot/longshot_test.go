@@ -296,3 +296,83 @@ func TestSaveToFileUniqueNeverOverwritesExistingShot(t *testing.T) {
 		t.Fatalf("second image pixel mismatch: got %+v", got)
 	}
 }
+
+func TestReversibleHeadTailTrimAndSeamPreviewSlice(t *testing.T) {
+	st := NewStitcher(DefaultConfig())
+	defer st.Close()
+
+	// Build a 120x300 deterministic vertical gradient document and feed two overlapping 120x200 frames.
+	doc := image.NewNRGBA(image.Rect(0, 0, 120, 300))
+	for y := 0; y < 300; y++ {
+		for x := 0; x < 120; x++ {
+			off := y*doc.Stride + x*4
+			doc.Pix[off+0] = byte((y*3 + x) % 251)
+			doc.Pix[off+1] = byte((y*5 + x*2) % 241)
+			doc.Pix[off+2] = byte((y*7 + x*3) % 233)
+			doc.Pix[off+3] = 255
+		}
+	}
+	sub := func(y0, y1 int) *image.NRGBA {
+		out := image.NewNRGBA(image.Rect(0, 0, 120, y1-y0))
+		for y := y0; y < y1; y++ {
+			copy(out.Pix[(y-y0)*out.Stride:(y-y0+1)*out.Stride], doc.Pix[y*doc.Stride:y*doc.Stride+120*4])
+		}
+		return out
+	}
+
+	if r1 := st.Feed(sub(0, 200)); !r1.Matched {
+		t.Fatalf("frame 1 failed: %+v", r1)
+	}
+	if r2 := st.Feed(sub(100, 300)); !r2.Matched {
+		t.Fatalf("frame 2 failed: %+v", r2)
+	}
+	origW, origH := st.Dimensions()
+	if origW != 120 || origH != 300 {
+		t.Fatalf("expected 120x300, got %dx%d", origW, origH)
+	}
+
+	// Non-destructive TrimHead + TrimTail
+	if !st.TrimHead(40) || !st.TrimTail(50) {
+		t.Fatal("expected TrimHead/TrimTail positive deltas to succeed")
+	}
+	_, trimmedH := st.Dimensions()
+	if trimmedH != 210 {
+		t.Fatalf("expected trimmed height 210, got %d", trimmedH)
+	}
+	imgTrim, err := st.ExportImage()
+	if err != nil || imgTrim.Bounds().Dy() != 210 {
+		t.Fatalf("ExportImage trimmed mismatch: err=%v bounds=%v", err, imgTrim.Bounds())
+	}
+	// First row of trimmed export must equal row 40 of doc.
+	if imgTrim.Pix[0] != doc.Pix[40*doc.Stride] || imgTrim.Pix[1] != doc.Pix[40*doc.Stride+1] {
+		t.Fatal("trimmed export top pixel does not match source row 40")
+	}
+
+	// Reversibly restore 20px head and 30px tail!
+	if !st.TrimHead(-20) || !st.TrimTail(-30) {
+		t.Fatal("expected negative TrimHead/TrimTail restore to succeed")
+	}
+	if h, tl := st.TrimOffsets(); h != 20 || tl != 20 {
+		t.Fatalf("expected offsets (20,20), got (%d,%d)", h, tl)
+	}
+	// Full ResetTrim restores 300px height with zero pixel loss.
+	if !st.ResetTrim() {
+		t.Fatal("expected ResetTrim true")
+	}
+	imgFull, err := st.ExportImage()
+	if err != nil || imgFull.Bounds().Dy() != 300 {
+		t.Fatalf("restored ExportImage mismatch: err=%v bounds=%v", err, imgFull.Bounds())
+	}
+	if imgFull.Pix[299*imgFull.Stride] != doc.Pix[299*doc.Stride] {
+		t.Fatal("restored tail pixel lost after reversible trim")
+	}
+
+	// 1:1 Seam preview slice at middle (frac=0.5, viewLen=100 -> start=100, height=100).
+	slice, start := st.PreviewSliceAt(0.5, 100)
+	if slice == nil || slice.Bounds().Dx() != 120 || slice.Bounds().Dy() != 100 || start != 100 {
+		t.Fatalf("unexpected seam slice: bounds=%v start=%d", slice.Bounds(), start)
+	}
+	if slice.Pix[0] != doc.Pix[100*doc.Stride] || slice.Pix[1] != doc.Pix[100*doc.Stride+1] {
+		t.Fatal("seam preview slice top pixel mismatch with source row 100")
+	}
+}

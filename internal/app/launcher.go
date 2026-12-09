@@ -484,6 +484,11 @@ func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 			Run:     func() { a.openWorkspacePage(ui.PageClipboard) },
 		},
 		{
+			ID: "whiteboard", Title: i18n.Tr("演示白板 / 激光笔"), Icon: launcher.IconSnip,
+			Aliases: []string{"whiteboard", "baiban", "bb", "laser", "jiguang", "jg", "present", "annotate"},
+			Run:     func() { ui.Do(a.toggleWhiteboard) },
+		},
+		{
 			ID: "image_viewer", Title: i18n.Tr("打开看图器"), Icon: launcher.IconImage,
 			Aliases: []string{"viewer", "kantu", "kt", "image"},
 			Run:     func() { a.openViewerFiles(nil, viewer.OpenOptions{}) },

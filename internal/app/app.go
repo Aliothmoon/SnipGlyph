@@ -28,7 +28,9 @@ import (
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
+	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/viewer"
+	"SnipGlyph/internal/whiteboard"
 )
 
 // Action is something the user can trigger by hotkey or tray menu. Its value
@@ -237,6 +239,8 @@ type App struct {
 	fileSearchUI *ui.FileSearchWindow
 	launcherPrev win.HWND
 
+	whiteboard *whiteboard.Overlay
+
 	clipboard
 	suiteState
 }
@@ -289,6 +293,7 @@ func Run(opts Options) error {
 	a.initSuite()
 	defer a.closeSuite()
 	a.initLauncher()
+	defer a.closeWhiteboard()
 	defer a.closeLauncher()
 	if a.tray, err = ui.NewTray("SnipGlyph", a.menu()); err != nil {
 		return fmt.Errorf("create tray icon: %w", err)
@@ -464,6 +469,7 @@ func (a *App) menu() []ui.MenuItem {
 		item(ScreenshotTranslate),
 		item(MinimizeToTray),
 		{Text: i18n.Tr("打开看图器"), OnClick: func() { a.openViewerFiles(nil, viewer.OpenOptions{}) }},
+		{Text: i18n.Tr("演示白板"), OnClick: func() { ui.Do(a.toggleWhiteboard) }},
 	}
 	if a.trayMin != nil {
 		if wins := a.trayMin.List(); len(wins) > 0 {
@@ -634,4 +640,30 @@ func cursorAnchor() image.Rectangle {
 	var pt win.POINT
 	win.GetCursorPos(&pt)
 	return image.Rect(int(pt.X), int(pt.Y), int(pt.X)+1, int(pt.Y)+1)
+}
+
+// toggleWhiteboard toggles the fullscreen transparent presentation whiteboard overlay. UI thread.
+func (a *App) toggleWhiteboard() {
+	if a.whiteboard != nil && a.whiteboard.Open() {
+		a.whiteboard.Close()
+		a.whiteboard = nil
+		return
+	}
+	ov, err := whiteboard.Start(whiteboard.Callbacks{
+		OnClose: func() {
+			a.whiteboard = nil
+		},
+	})
+	if err != nil {
+		toast.Show(i18n.Tr("无法打开演示白板: ")+err.Error(), image.Rectangle{})
+		return
+	}
+	a.whiteboard = ov
+}
+
+func (a *App) closeWhiteboard() {
+	if a.whiteboard != nil {
+		a.whiteboard.Close()
+		a.whiteboard = nil
+	}
 }

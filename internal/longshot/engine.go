@@ -133,8 +133,9 @@ type Stitcher struct {
 	activePix []byte
 	activeLen int
 
-	// Head trim offset applied logically via J key (in pixels from start of spilled+active).
+	// Reversible logical trim offsets (in pixels from start/end of spilled+active).
 	headTrim int
+	tailTrim int
 
 	// Cached 1D line signatures for activePix (updated incrementally on append/trim/spill).
 	activeSig []lineSig
@@ -208,6 +209,7 @@ func (s *Stitcher) Reset() {
 		s.activeSig = s.activeSig[:0]
 	}
 	s.headTrim = 0
+	s.tailTrim = 0
 	s.lastFrame = s.lastFrame[:0]
 	s.viewportPos = 0
 	s.lastDelta = 0
@@ -260,7 +262,7 @@ func (s *Stitcher) rawTotalLenLocked() int {
 }
 
 func (s *Stitcher) logicalLenLocked() int {
-	n := s.rawTotalLenLocked() - s.headTrim
+	n := s.rawTotalLenLocked() - s.headTrim - s.tailTrim
 	if n < 0 {
 		return 0
 	}
@@ -287,6 +289,7 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		s.stickyHead = 0
 		s.stickyTail = 0
 		s.headTrim = 0
+		s.tailTrim = 0
 		s.activePix = append(s.activePix[:0], canon...)
 		s.activeLen = mainLen
 		scrollM := s.cfg.ScrollbarMarginPx
@@ -521,6 +524,9 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 		if writeFromInFrame < 0 {
 			writeFromInFrame = 0
 		}
+		if s.tailTrim > 0 {
+			s.commitTailTrimLocked()
+		}
 		writeDstLine := relNewVP + writeFromInFrame
 		if writeDstLine < 0 {
 			writeDstLine = 0
@@ -601,45 +607,103 @@ func (s *Stitcher) Feed(frame *image.NRGBA) MatchResult {
 	}
 }
 
-// TrimHead trims `px` pixels from the top (vertical) or left (horizontal) edge (`J` key).
-func (s *Stitcher) TrimHead(px int) bool {
+// TrimHead adjusts the top (vertical) or left (horizontal) logical trim offset.
+// Positive delta trims more; negative delta reversibly restores previously trimmed pixels.
+func (s *Stitcher) TrimHead(delta int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if px <= 0 || s.logicalLenLocked() <= 16 {
+	if delta == 0 || s.rawTotalLenLocked() <= 16 {
 		return false
 	}
-	maxTrim := s.logicalLenLocked() - 16
-	if px > maxTrim {
-		px = maxTrim
+	if delta > 0 {
+		if s.logicalLenLocked() <= 16 {
+			return false
+		}
+		maxTrim := s.logicalLenLocked() - 16
+		if delta > maxTrim {
+			delta = maxTrim
+		}
+		s.headTrim += delta
+		return true
 	}
-	s.headTrim += px
+	// Negative delta restores trimmed head pixels without losing data.
+	if s.headTrim <= 0 {
+		return false
+	}
+	restore := -delta
+	if restore > s.headTrim {
+		restore = s.headTrim
+	}
+	s.headTrim -= restore
 	return true
 }
 
-// TrimTail trims `px` pixels from the bottom (vertical) or right (horizontal) edge (`K` key).
-func (s *Stitcher) TrimTail(px int) bool {
+// TrimTail adjusts the bottom (vertical) or right (horizontal) logical trim offset non-destructively.
+// Positive delta trims more; negative delta reversibly restores previously trimmed tail pixels.
+func (s *Stitcher) TrimTail(delta int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if px <= 0 || s.logicalLenLocked() <= 16 {
+	if delta == 0 || s.rawTotalLenLocked() <= 16 {
 		return false
 	}
-	minActive := max(16, s.headTrim-s.spilledLen+16)
-	if s.activeLen <= minActive {
+	if delta > 0 {
+		if s.logicalLenLocked() <= 16 {
+			return false
+		}
+		maxTrim := s.logicalLenLocked() - 16
+		if delta > maxTrim {
+			delta = maxTrim
+		}
+		s.tailTrim += delta
+		return true
+	}
+	if s.tailTrim <= 0 {
 		return false
 	}
-	if px > s.activeLen-minActive {
-		px = s.activeLen - minActive
+	restore := -delta
+	if restore > s.tailTrim {
+		restore = s.tailTrim
 	}
-	s.activeLen -= px
-	s.activePix = s.activePix[:s.activeLen*s.crossLen*4]
-	if len(s.activeSig) > s.activeLen {
-		s.activeSig = s.activeSig[:s.activeLen]
-	}
-	maxVP := max(0, s.rawTotalLenLocked()-s.viewportLen)
-	if s.viewportPos > maxVP {
-		s.viewportPos = maxVP
-	}
+	s.tailTrim -= restore
 	return true
+}
+
+// ResetTrim clears both head and tail logical trims, restoring the full captured length.
+func (s *Stitcher) ResetTrim() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.headTrim == 0 && s.tailTrim == 0 {
+		return false
+	}
+	s.headTrim = 0
+	s.tailTrim = 0
+	return true
+}
+
+// TrimOffsets returns the current non-destructive logical head and tail trim amounts in pixels.
+func (s *Stitcher) TrimOffsets() (head, tail int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.headTrim, s.tailTrim
+}
+
+func (s *Stitcher) commitTailTrimLocked() {
+	if s.tailTrim <= 0 {
+		return
+	}
+	cut := min(s.tailTrim, max(0, s.activeLen-16))
+	if cut > 0 {
+		s.activeLen -= cut
+		s.activePix = s.activePix[:s.activeLen*s.crossLen*4]
+		if len(s.activeSig) > s.activeLen {
+			s.activeSig = s.activeSig[:s.activeLen]
+		}
+		maxVP := max(0, s.rawTotalLenLocked()-s.viewportLen)
+		if s.viewportPos > maxVP {
+			s.viewportPos = maxVP
+		}
+	}
+	s.tailTrim = 0
 }
 
 // spillExcessLocked writes finalized oldest lines to the spill temp file so RAM stays bounded
@@ -695,7 +759,7 @@ func (s *Stitcher) ExportImage() (*image.NRGBA, error) {
 	if total > s.cfg.UltraLongThreshold || s.spilledLen > 0 {
 		return nil, ErrUltraLongSaveOnly
 	}
-	src := s.activePix[s.headTrim*s.crossLen*4 : s.activeLen*s.crossLen*4]
+	src := s.activePix[s.headTrim*s.crossLen*4 : (s.headTrim+total)*s.crossLen*4]
 	return decanonicalize(src, total, s.crossLen, s.cfg.Direction), nil
 }
 
@@ -781,6 +845,47 @@ func (s *Stitcher) PreviewThumbnail(maxW, maxH int) (*image.NRGBA, image.Rectang
 	return out, image.Rect(vpX0, 0, max(vpX0+2, vpX1), th)
 }
 
+// PreviewSliceAt extracts a 1:1 full-resolution detail slice of length min(viewLen, total)
+// centered around normalized fraction frac (0..1) along the main stitch axis so hovering
+// the side thumbnail lets the user inspect stitching seams at native pixel fidelity.
+func (s *Stitcher) PreviewSliceAt(frac float64, viewLen int) (*image.NRGBA, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	total := s.logicalLenLocked()
+	if total <= 0 || s.crossLen <= 0 || viewLen <= 0 {
+		return nil, 0
+	}
+	if frac < 0 {
+		frac = 0
+	} else if frac > 1 {
+		frac = 1
+	}
+	sliceLen := min(viewLen, total)
+	center := int(math.Round(frac * float64(total)))
+	start := center - sliceLen/2
+	if start < 0 {
+		start = 0
+	}
+	if start+sliceLen > total {
+		start = total - sliceLen
+	}
+	lineStride := s.crossLen * 4
+	rawBuf := make([]byte, sliceLen*lineStride)
+	for i := 0; i < sliceLen; i++ {
+		rawIdx := s.headTrim + start + i
+		dstOff := i * lineStride
+		if rawIdx < s.spilledLen && s.spillFile != nil {
+			_, _ = s.spillFile.ReadAt(rawBuf[dstOff:dstOff+lineStride], int64(rawIdx)*int64(lineStride))
+			continue
+		}
+		actIdx := rawIdx - s.spilledLen
+		if actIdx >= 0 && actIdx < s.activeLen {
+			copy(rawBuf[dstOff:dstOff+lineStride], s.activePix[actIdx*lineStride:(actIdx+1)*lineStride])
+		}
+	}
+	return decanonicalize(rawBuf, sliceLen, s.crossLen, s.cfg.Direction), start
+}
+
 // SaveToFile writes the stitched result to PNG or JPEG, supporting streaming ultra-long exports
 // (PNG up to 2,000,000 px, JPG up to 65,000 px) without loading the entire canvas into RAM.
 func (s *Stitcher) SaveToFile(path string, jpgQuality int) error {
@@ -854,7 +959,7 @@ func (s *Stitcher) saveToFile(path string, jpgQuality int, unique bool) (string,
 
 	var srcImg image.Image
 	if s.spilledLen == 0 {
-		raw := s.activePix[s.headTrim*s.crossLen*4 : s.activeLen*s.crossLen*4]
+		raw := s.activePix[s.headTrim*s.crossLen*4 : (s.headTrim+total)*s.crossLen*4]
 		srcImg = decanonicalize(raw, total, s.crossLen, s.cfg.Direction)
 	} else {
 		blockLines := 64

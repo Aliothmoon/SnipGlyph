@@ -695,6 +695,11 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 		{Text: DropActionLabel(DropActionCompress), Icon: icons.Compress, Checked: curDrop == DropActionCompress, OnClick: setDrop(DropActionCompress)},
 	}
 	items := []widget.MenuItem{
+		{Text: i18n.Tr("演示白板"), Icon: icons.Pencil, OnClick: func() {
+			if c.cb.OnAction != nil {
+				c.cb.OnAction("whiteboard")
+			}
+		}},
 		{Text: i18n.Tr("拖放文件动作") + " (" + DropActionLabel(curDrop) + ")", Icon: icons.File, Submenu: dropSub},
 		{Separator: true},
 		{Text: modeLbl, Icon: icons.PanelLeft, OnClick: func() {
