@@ -70,6 +70,14 @@ type LauncherConfig struct {
 	UseIndexService bool               `json:"use_index_service"`
 	FallbackFolders []string           `json:"fallback_folders,omitempty"`
 	Shortcuts       []LauncherShortcut `json:"shortcuts,omitempty"`
+	// HideHidden / HideSystem drop entries with that attribute and everything inside
+	// such folders from file search.
+	HideHidden bool `json:"hide_hidden,omitempty"`
+	HideSystem bool `json:"hide_system,omitempty"`
+	// DisablePinyin turns off matching Chinese file names by pinyin (on by default).
+	DisablePinyin bool `json:"disable_pinyin,omitempty"`
+	// ExcludeFolders are left out of file search together with their contents.
+	ExcludeFolders []string `json:"exclude_folders,omitempty"`
 }
 
 type History struct {

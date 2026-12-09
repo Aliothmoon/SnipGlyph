@@ -128,13 +128,16 @@ func (e *Engine) SearchFiles(ctx context.Context, query string, sortField filese
 
 // SearchFilesOffset executes a paginated direct file search starting at offset.
 func (e *Engine) SearchFilesOffset(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, offset, limit uint32) ([]Item, filesearch.SearchResult, error) {
+	return e.SearchFilesPage(ctx, query, sortField, sortAsc, offset, limit, 0)
+}
+
+// SearchFilesPage fetches one page of the result list listID (0 = start a new list).
+func (e *Engine) SearchFilesPage(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, offset, limit, listID uint32) ([]Item, filesearch.SearchResult, error) {
 	if e == nil || e.files == nil {
 		return nil, filesearch.SearchResult{}, nil
 	}
-	return e.files.SearchOffset(ctx, query, sortField, sortAsc, offset, limit)
+	return e.files.SearchOffset(ctx, query, sortField, sortAsc, offset, limit, listID)
 }
-
-
 
 func (e *Engine) UpdateSnipCmds(cmds []SnipGlyphCmd) {
 	if e.snip != nil {
@@ -185,10 +188,6 @@ func (e *Engine) TogglePinRecent(key string) bool {
 	}
 	return e.frecency.TogglePinRecent(key)
 }
-
-
-
-
 
 // DetectMode parses prefix shortcuts (`f `, `cb `, `v `, `w `, or Everything syntax)
 // into a target Mode and the effective inner query.
@@ -307,9 +306,6 @@ func (e *Engine) QuerySync(raw string) QueryResponse {
 
 // QueryAsync runs QuerySync immediately and, when applicable, dispatches a cancellable
 // Everything file search on a background goroutine that invokes onUpdate with merged items.
-
-
-
 
 func (e *Engine) RecordSelection(rawQuery string, item Item) {
 	if e.frecency == nil || item.Key == "" {

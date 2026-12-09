@@ -37,10 +37,10 @@ func NewFilesProvider(engine *filesearch.Engine, hooks FileActionHooks) *FilesPr
 func (p *FilesProvider) Engine() *filesearch.Engine { return p.engine }
 
 func (p *FilesProvider) Search(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, limit uint32) ([]Item, filesearch.SearchResult, error) {
-	return p.SearchOffset(ctx, query, sortField, sortAsc, 0, limit)
+	return p.SearchOffset(ctx, query, sortField, sortAsc, 0, limit, 0)
 }
 
-func (p *FilesProvider) SearchOffset(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, offset, limit uint32) ([]Item, filesearch.SearchResult, error) {
+func (p *FilesProvider) SearchOffset(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, offset, limit, listID uint32) ([]Item, filesearch.SearchResult, error) {
 	if p.engine == nil {
 		return nil, filesearch.SearchResult{}, nil
 	}
@@ -50,6 +50,7 @@ func (p *FilesProvider) SearchOffset(ctx context.Context, query string, sortFiel
 		SortAsc:   sortAsc,
 		Offset:    offset,
 		Limit:     limit,
+		ListID:    listID,
 	})
 	if err != nil {
 		return nil, res, err

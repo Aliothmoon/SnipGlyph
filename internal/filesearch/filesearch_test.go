@@ -18,6 +18,9 @@ func TestProtocolWireRoundtrip(t *testing.T) {
 		Offset:     5,
 		Limit:      50,
 		VolumeMask: 1 << 5,
+		Flags:      SearchHideHidden | SearchPinyin,
+		ListID:     3,
+		Exclude:    []string{`C:\Windows\WinSxS`},
 	}
 	var buf bytes.Buffer
 	if err := WriteFrame(&buf, MsgSearchReq, 0, 77, req.Encode()); err != nil {
@@ -33,11 +36,19 @@ func TestProtocolWireRoundtrip(t *testing.T) {
 	if binary.LittleEndian.Uint32(payload[6:10]) != 50 {
 		t.Fatalf("limit mismatch")
 	}
+	// Option tail: flags u32, list id u32, exclude count u16, then (u16 len, bytes) each.
+	tail := payload[18+len(req.Query):]
+	if binary.LittleEndian.Uint32(tail[0:4]) != SearchHideHidden|SearchPinyin ||
+		binary.LittleEndian.Uint32(tail[4:8]) != 3 ||
+		binary.LittleEndian.Uint16(tail[8:10]) != 1 ||
+		string(tail[12:]) != `C:\Windows\WinSxS` {
+		t.Fatalf("option tail mismatch: %v", tail)
+	}
 
 	// Build a binary SearchResp payload matching Rust SearchResp::encode byte-for-byte.
 	var rpay bytes.Buffer
-	_ = binary.Write(&rpay, binary.LittleEndian, uint32(12)) // total_hits
-	rpay.Write([]byte{byte(SyncInSync), 0, 0, 0})
+	_ = binary.Write(&rpay, binary.LittleEndian, uint32(12))  // total_hits
+	rpay.Write([]byte{byte(SyncInSync), 0, 9, 0})             // reserved, list_id = 9
 	_ = binary.Write(&rpay, binary.LittleEndian, uint32(450)) // elapsed_us
 	_ = binary.Write(&rpay, binary.LittleEndian, uint32(1))   // count
 	name := "main.go"
@@ -56,7 +67,7 @@ func TestProtocolWireRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.TotalHits != 12 || resp.SyncState != SyncInSync || len(resp.Items) != 1 {
+	if resp.TotalHits != 12 || resp.SyncState != SyncInSync || resp.ListID != 9 || len(resp.Items) != 1 {
 		t.Fatalf("unexpected resp: %+v", resp)
 	}
 	if got := resp.Items[0].FullPath(); got != `F:\Project\SnipGlyph\main.go` {

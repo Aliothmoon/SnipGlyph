@@ -31,6 +31,14 @@ const (
 	FlagHidden    uint8 = 1 << 1
 	FlagSystem    uint8 = 1 << 2
 	FlagSizeKnown uint8 = 1 << 3
+
+	// SearchReq.Flags
+	SearchHideHidden uint32 = 1 << 0 // drop hidden entries and everything inside hidden folders
+	SearchHideSystem uint32 = 1 << 1 // drop system entries and everything inside system folders
+	SearchPinyin     uint32 = 1 << 2 // plain name terms also match CJK names by pinyin
+
+	// MaxExcludePaths caps SearchReq.Exclude.
+	MaxExcludePaths = 256
 )
 
 type SyncState uint8
@@ -109,11 +117,17 @@ type SearchReq struct {
 	Offset     uint32
 	Limit      uint32
 	VolumeMask uint32
+	// Flags holds Search* option bits.
+	Flags uint32
+	// ListID names the full result list being paged (from SearchResp.ListID; 0 = none).
+	ListID uint32
+	// Exclude lists folders whose contents are left out (full paths).
+	Exclude []string
 }
 
 func (r SearchReq) Encode() []byte {
 	qb := []byte(r.Query)
-	out := make([]byte, 18+len(qb))
+	out := make([]byte, 18+len(qb), 18+len(qb)+10)
 	out[0] = byte(r.SortField)
 	if r.SortAsc {
 		out[1] = 1
@@ -123,6 +137,21 @@ func (r SearchReq) Encode() []byte {
 	binary.LittleEndian.PutUint32(out[10:14], r.VolumeMask)
 	binary.LittleEndian.PutUint32(out[14:18], uint32(len(qb)))
 	copy(out[18:], qb)
+	out = binary.LittleEndian.AppendUint32(out, r.Flags)
+	out = binary.LittleEndian.AppendUint32(out, r.ListID)
+	ex := r.Exclude
+	if len(ex) > MaxExcludePaths {
+		ex = ex[:MaxExcludePaths]
+	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(ex)))
+	for _, e := range ex {
+		b := []byte(e)
+		if len(b) > 0xFFFF {
+			b = b[:0xFFFF]
+		}
+		out = binary.LittleEndian.AppendUint16(out, uint16(len(b)))
+		out = append(out, b...)
+	}
 	return out
 }
 
@@ -152,7 +181,11 @@ type SearchResp struct {
 	TotalHits uint32
 	SyncState SyncState
 	ElapsedUs uint32
-	Items     []SearchHit
+	// ListID names the full result list this page came from (0 = the first-pages window).
+	// Pages of different lists may order equal-ranked rows differently, so a client drops
+	// pages of the previous list when it changes.
+	ListID uint16
+	Items  []SearchHit
 }
 
 func DecodeSearchResp(data []byte) (SearchResp, error) {
@@ -162,6 +195,7 @@ func DecodeSearchResp(data []byte) (SearchResp, error) {
 	resp := SearchResp{
 		TotalHits: binary.LittleEndian.Uint32(data[0:4]),
 		SyncState: SyncState(data[4]),
+		ListID:    binary.LittleEndian.Uint16(data[6:8]),
 		ElapsedUs: binary.LittleEndian.Uint32(data[8:12]),
 	}
 	count := int(binary.LittleEndian.Uint32(data[12:16]))

@@ -23,6 +23,7 @@ type Engine struct {
 
 	mu            sync.Mutex
 	probeMu       sync.Mutex
+	opts          SearchOptions
 	useService    bool
 	serviceOnline bool
 	lastProbe     time.Time
@@ -34,6 +35,43 @@ func NewEngine(mainExe string, extraFolders []string) *Engine {
 		fallback:   NewFallbackIndex(extraFolders),
 		mainExe:    mainExe,
 		useService: true,
+		opts:       SearchOptions{Pinyin: true},
+	}
+}
+
+// SearchOptions are user preferences applied to every search.
+type SearchOptions struct {
+	HideHidden bool
+	HideSystem bool
+	Pinyin     bool
+	// Exclude lists folders whose contents never show up.
+	Exclude []string
+}
+
+// SetSearchOptions replaces the preferences applied to every search.
+func (e *Engine) SetSearchOptions(o SearchOptions) {
+	o.Exclude = append([]string(nil), o.Exclude...)
+	e.mu.Lock()
+	e.opts = o
+	e.mu.Unlock()
+}
+
+// applyOptions folds the user preferences into a request.
+func (e *Engine) applyOptions(req *SearchReq) {
+	e.mu.Lock()
+	o := e.opts
+	e.mu.Unlock()
+	if o.HideHidden {
+		req.Flags |= SearchHideHidden
+	}
+	if o.HideSystem {
+		req.Flags |= SearchHideSystem
+	}
+	if o.Pinyin {
+		req.Flags |= SearchPinyin
+	}
+	if len(o.Exclude) > 0 {
+		req.Exclude = append(append([]string(nil), req.Exclude...), o.Exclude...)
 	}
 }
 
@@ -183,6 +221,16 @@ func (e *Engine) Status(ctx context.Context) (StatusResp, bool, error) {
 }
 
 func (e *Engine) Search(ctx context.Context, req SearchReq) (SearchResult, error) {
+	e.applyOptions(&req)
+	if rest, needles := splitContentTerms(req.Query); len(needles) > 0 {
+		req.Query = rest
+		return e.searchContent(ctx, req, needles)
+	}
+	return e.searchNames(ctx, req)
+}
+
+// searchNames runs a name query on the index service, or the fallback index without it.
+func (e *Engine) searchNames(ctx context.Context, req SearchReq) (SearchResult, error) {
 	if e.ServiceOnline() {
 		resp, err := e.client.Search(ctx, req)
 		if err == nil {

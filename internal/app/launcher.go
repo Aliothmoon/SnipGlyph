@@ -29,6 +29,7 @@ import (
 func (a *App) initLauncher() {
 	fsEng := filesearch.NewEngine(a.opts.Exe, a.cfg.Launcher.FallbackFolders)
 	fsEng.SetUseService(a.cfg.Launcher.UseIndexService)
+	fsEng.SetSearchOptions(fileSearchOptions(a.cfg.Launcher))
 	a.fileSearch = fsEng
 
 	a.launcherEng = launcher.NewEngine(launcher.EngineOptions{
@@ -51,8 +52,19 @@ func (a *App) initLauncher() {
 	a.launcherEng.StartAsync()
 }
 
+// fileSearchOptions maps the launcher settings to file search preferences.
+func fileSearchOptions(c config.LauncherConfig) filesearch.SearchOptions {
+	return filesearch.SearchOptions{
+		HideHidden: c.HideHidden,
+		HideSystem: c.HideSystem,
+		Pinyin:     !c.DisablePinyin,
+		Exclude:    c.ExcludeFolders,
+	}
+}
+
 func (a *App) applyLauncherConfig() {
 	if a.fileSearch != nil {
+		a.fileSearch.SetSearchOptions(fileSearchOptions(a.cfg.Launcher))
 		a.fileSearch.SetUseService(a.cfg.Launcher.UseIndexService)
 		a.fileSearch.UpdateFallbackFolders(a.cfg.Launcher.FallbackFolders)
 	}

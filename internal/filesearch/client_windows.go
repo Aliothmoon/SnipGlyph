@@ -30,9 +30,10 @@ var (
 
 const (
 	securitySQOSPresent = 0x00100000
-	securityAnonymous   = 0x00000000
-	errorPipeBusy       = windows.Errno(231)
-	maxIdlePipeConns    = 4
+	// Identification lets the service check what this user may list; it cannot act as us.
+	securityIdentification = 0x00010000
+	errorPipeBusy          = windows.Errno(231)
+	maxIdlePipeConns       = 4
 )
 
 type pipeConn struct {
@@ -119,7 +120,7 @@ func dialPipe() (*pipeConn, error) {
 			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
 			nil,
 			windows.OPEN_EXISTING,
-			securitySQOSPresent|securityAnonymous,
+			securitySQOSPresent|securityIdentification,
 			0,
 		)
 		runtime.KeepAlive(p)

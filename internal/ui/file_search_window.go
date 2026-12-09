@@ -43,9 +43,26 @@ const (
 )
 
 const (
-	fsPageSize      = 300
-	fsMaxLoadedRows = 5000
+	fsPageSize = 300
+	// Pages kept in memory; the farthest from the viewport are dropped first.
+	fsMaxCachedPages = 40
+	// Concurrent page fetches (a jump deep into a huge list must not flood the service).
+	fsMaxPageFetches = 2
 )
+
+// fsQuery is the search the loaded pages belong to.
+type fsQuery struct {
+	q, raw string
+	sf     filesearch.SortField
+	sa     bool
+}
+
+// fsPage is one fetched page of the virtual result list.
+type fsPage struct {
+	items []launcher.Item
+	disp  []fsRowDisplay
+	used  uint64 // last use tick, for eviction
+}
 
 type fileFilterSpec struct {
 	labelZh string
@@ -112,13 +129,19 @@ type FileSearchWindow struct {
 	searchTimer  *time.Timer
 	cancelSearch context.CancelFunc
 	loading      bool
-	loadingMore  bool
-	items        []launcher.Item
-	rowCache     []fsRowDisplay
-	totalHits    uint32
-	elapsedUs    uint32
-	syncState    filesearch.SyncState
-	usingFB      bool
+	// Virtual result list: rowsTotal rows fetched in fsPageSize pages on demand, so any
+	// row of a multi-million-hit result can be reached.
+	cur       fsQuery
+	pages     map[int]*fsPage
+	pending   map[int]bool
+	listID    uint16
+	rowsTotal int
+	useTick   uint64
+	pageErrAt time.Time
+	totalHits uint32
+	elapsedUs uint32
+	syncState filesearch.SyncState
+	usingFB   bool
 
 	// Live index status
 	idxStatus        filesearch.StatusResp
@@ -145,20 +168,20 @@ type FileSearchWindow struct {
 
 	// Right partial preview pane (ON by default) & draggable splitter
 	showPreview    bool
-	previewWidth     float32 // user-dragged DIP width (0 = default 37% ratio)
-	splitterX        float32
-	splitterTop      float32
-	splitterBottom   float32
-	dragGrabOffset   float32
-	hoverSplitter    bool
-	dragSplitter     bool
-	previewRect      gfx.Rect
-	previewEd        *text.Editor
-	previewKey       string
-	preview          *launcher.Preview
-	previewReqSeq uint64
-	previewTimer  *time.Timer
-	previewImg    previewImageSurface
+	previewWidth   float32 // user-dragged DIP width (0 = default 37% ratio)
+	splitterX      float32
+	splitterTop    float32
+	splitterBottom float32
+	dragGrabOffset float32
+	hoverSplitter  bool
+	dragSplitter   bool
+	previewRect    gfx.Rect
+	previewEd      *text.Editor
+	previewKey     string
+	preview        *launcher.Preview
+	previewReqSeq  uint64
+	previewTimer   *time.Timer
+	previewImg     previewImageSurface
 	previewCloseBt widget.Button
 	previewViewBt  widget.Button
 	previewPinBt   widget.Button
@@ -601,19 +624,119 @@ func (w *FileSearchWindow) scheduleSearch(delay time.Duration) {
 	})
 }
 
-func (w *FileSearchWindow) appendRowCache(items []launcher.Item, rawQuery string) {
+func buildRowDisplay(items []launcher.Item, rawQuery string, folderSizes bool) []fsRowDisplay {
+	out := make([]fsRowDisplay, 0, len(items))
 	for _, it := range items {
 		disp := fsRowDisplay{
 			matchIdx: computeFilenameMatchIndices(it.Title, rawQuery),
 			dir:      filepath.Dir(it.CopyFilePath),
 		}
-		if !it.IsDir {
+		// The index service reports a folder's total content size; the fallback scan does not.
+		if !it.IsDir || (folderSizes && it.FileSize > 0) {
 			disp.sizeStr = formatFileBytesShort(it.FileSize)
 		}
 		if it.FileMtime > 0 {
 			disp.mtimeStr = time.Unix(int64(it.FileMtime), 0).Format("06-01-02 15:04")
 		}
-		w.rowCache = append(w.rowCache, disp)
+		out = append(out, disp)
+	}
+	return out
+}
+
+func (w *FileSearchWindow) rowCount() int { return w.rowsTotal }
+
+// pageOf locates a loaded row.
+func (w *FileSearchWindow) pageOf(i int) (*fsPage, int) {
+	if i < 0 || i >= w.rowsTotal {
+		return nil, 0
+	}
+	pg := w.pages[i/fsPageSize]
+	j := i % fsPageSize
+	if pg == nil || j >= len(pg.items) {
+		return nil, 0
+	}
+	return pg, j
+}
+
+// itemAt returns row i when its page is loaded.
+func (w *FileSearchWindow) itemAt(i int) (launcher.Item, bool) {
+	pg, j := w.pageOf(i)
+	if pg == nil {
+		return launcher.Item{}, false
+	}
+	return pg.items[j], true
+}
+
+// ensurePages fetches the missing pages covering rows first..last.
+func (w *FileSearchWindow) ensurePages(first, last int) {
+	if w.opts.Engine == nil || w.rowsTotal == 0 || w.loading || time.Since(w.pageErrAt) < time.Second {
+		return
+	}
+	if w.pending == nil {
+		w.pending = map[int]bool{}
+	}
+	first, last = max(0, first), min(w.rowsTotal-1, last)
+	for p := first / fsPageSize; p <= last/fsPageSize; p++ {
+		if pg := w.pages[p]; pg != nil {
+			w.useTick++
+			pg.used = w.useTick
+			continue
+		}
+		if w.pending[p] || len(w.pending) >= fsMaxPageFetches {
+			continue
+		}
+		w.fetchPage(p)
+	}
+}
+
+func (w *FileSearchWindow) fetchPage(p int) {
+	w.pending[p] = true
+	seq, cur, listID := w.searchSeq, w.cur, w.listID
+	go func() {
+		// Pages past the first window come from a full sorted list the service builds once,
+		// which takes a few seconds on multi-million-hit queries.
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		items, meta, err := w.opts.Engine.SearchFilesPage(ctx, cur.q, cur.sf, cur.sa, uint32(p*fsPageSize), fsPageSize, uint32(listID))
+		Post(func() {
+			if w.disposed || w.searchSeq != seq {
+				return
+			}
+			delete(w.pending, p)
+			if err != nil {
+				w.pageErrAt = time.Now()
+				return
+			}
+			w.storePage(p, items, meta)
+		})
+	}()
+}
+
+func (w *FileSearchWindow) storePage(p int, items []launcher.Item, meta filesearch.SearchResult) {
+	if meta.ListID != w.listID {
+		// Another list may order equal-ranked rows differently: refetch the rest from it.
+		clear(w.pages)
+		w.listID = meta.ListID
+	}
+	w.useTick++
+	w.pages[p] = &fsPage{items: items, disp: buildRowDisplay(items, w.cur.raw, !meta.UsingFallback), used: w.useTick}
+	w.rowsTotal = max(int(meta.TotalHits), p*fsPageSize+len(items))
+	w.totalHits = meta.TotalHits
+	w.selected = min(w.selected, max(0, w.rowsTotal-1))
+	for len(w.pages) > fsMaxCachedPages {
+		victim, oldest := -1, uint64(0)
+		for k, pg := range w.pages {
+			if k != p && (victim < 0 || pg.used < oldest) {
+				victim, oldest = k, pg.used
+			}
+		}
+		delete(w.pages, victim)
+	}
+	if w.showPreview && w.selected/fsPageSize == p {
+		w.refreshPreview()
+	}
+	if w.win != nil && w.win.Visible() {
+		w.win.Invalidate()
 	}
 }
 
@@ -635,14 +758,18 @@ func (w *FileSearchWindow) runSearch() {
 	seq := w.searchSeq
 
 	w.loading = true
-	w.loadingMore = false
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	timeout := 5 * time.Second
+	if strings.Contains(strings.ToLower(q), "content:") {
+		timeout = time.Minute // content: reads up to thousands of files
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	w.cancelSearch = cancel
 	sf, sa := w.sortField, w.sortAsc
 	// On an empty browse query with Relevance selected, default to newest modified first (like Everything).
 	if q == "" && sf == filesearch.SortRelevance {
 		sf, sa = filesearch.SortMtime, false
 	}
+	cur := fsQuery{q: q, raw: rawQ, sf: sf, sa: sa}
 
 	go func() {
 		defer cancel()
@@ -667,13 +794,15 @@ func (w *FileSearchWindow) runSearch() {
 				return
 			}
 			prevKey := ""
-			if w.selected >= 0 && w.selected < len(w.items) {
-				prevKey = w.items[w.selected].Key
+			if it, ok := w.itemAt(w.selected); ok {
+				prevKey = it.Key
 			}
 			w.loading = false
-			w.items = items
-			w.rowCache = w.rowCache[:0]
-			w.appendRowCache(items, rawQ)
+			w.cur = cur
+			w.pages = map[int]*fsPage{0: {items: items, disp: buildRowDisplay(items, rawQ, !meta.UsingFallback)}}
+			w.pending = map[int]bool{}
+			w.listID = meta.ListID
+			w.rowsTotal = max(int(meta.TotalHits), len(items))
 			w.totalHits = meta.TotalHits
 			w.elapsedUs = meta.ElapsedUs
 			w.syncState = meta.SyncState
@@ -698,7 +827,7 @@ func (w *FileSearchWindow) runSearch() {
 				w.selected = min(newSel, len(items)-1)
 			}
 			w.hovered = -1
-			w.scroller.SetBounds(float32(len(items)*fsRowH), w.listRect.H)
+			w.scroller.SetBounds(float32(w.rowsTotal)*fsRowH, w.listRect.H)
 			if w.showPreview {
 				w.refreshPreview()
 			}
@@ -713,48 +842,12 @@ func (w *FileSearchWindow) runSearch() {
 	}
 }
 
+// maybeLoadMorePage fetches the pages around the viewport and the selection.
 func (w *FileSearchWindow) maybeLoadMorePage() {
-	if w.loading || w.loadingMore || w.opts.Engine == nil {
-		return
-	}
-	loaded := len(w.items)
-	if loaded == 0 || loaded >= fsMaxLoadedRows || uint32(loaded) >= w.totalHits {
-		return
-	}
-	bottomRow := int((w.scroller.Offset()+w.listRect.H)/fsRowH) + 12
-	if bottomRow < loaded && w.selected+12 < loaded {
-		return
-	}
-	w.loadingMore = true
-	seq := w.searchSeq
-	rawQ := w.ed.Text()
-	q := w.effectiveQuery()
-	sf, sa := w.sortField, w.sortAsc
-	if q == "" && sf == filesearch.SortRelevance {
-		sf, sa = filesearch.SortMtime, false
-	}
-	offset := uint32(loaded)
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		more, _, err := w.opts.Engine.SearchFilesOffset(ctx, q, sf, sa, offset, fsPageSize)
-		Post(func() {
-			if w.disposed || w.searchSeq != seq {
-				return
-			}
-			w.loadingMore = false
-			if err != nil || len(more) == 0 {
-				return
-			}
-			w.items = append(w.items, more...)
-			w.appendRowCache(more, rawQ)
-			w.scroller.SetBounds(float32(len(w.items)*fsRowH), w.listRect.H)
-			if w.win != nil && w.win.Visible() {
-				w.win.Invalidate()
-			}
-		})
-	}()
+	top := int(w.scroller.Offset() / fsRowH)
+	bottom := int((w.scroller.Offset()+w.listRect.H)/fsRowH) + 1
+	w.ensurePages(w.selected, w.selected)
+	w.ensurePages(top-fsPageSize/6, bottom+fsPageSize/6)
 }
 
 func (w *FileSearchWindow) computePreviewWidth(winW float32) float32 {
@@ -867,7 +960,8 @@ func (w *FileSearchWindow) refreshPreview() {
 }
 
 func (w *FileSearchWindow) refreshPreviewNow(force bool) {
-	if w.selected < 0 || w.selected >= len(w.items) {
+	it, ok := w.itemAt(w.selected)
+	if !ok {
 		w.preview = nil
 		w.previewKey = ""
 		w.clearPreviewBitmap()
@@ -876,7 +970,6 @@ func (w *FileSearchWindow) refreshPreviewNow(force bool) {
 		}
 		return
 	}
-	it := w.items[w.selected]
 	if !force && it.Key == w.previewKey && w.preview != nil {
 		return
 	}
@@ -925,10 +1018,10 @@ func (w *FileSearchWindow) refreshPreviewNow(force bool) {
 }
 
 func (w *FileSearchWindow) moveSelection(delta int) {
-	if len(w.items) == 0 {
+	if w.rowCount() == 0 {
 		return
 	}
-	w.selected = max(0, min(len(w.items)-1, w.selected+delta))
+	w.selected = max(0, min(w.rowCount()-1, w.selected+delta))
 	top := float32(w.selected * fsRowH)
 	w.scroller.EnsureVisible(top, top+fsRowH, true, time.Now(), theme.Current().ReducedMotion)
 	w.maybeLoadMorePage()
@@ -977,10 +1070,10 @@ func (w *FileSearchWindow) toggleColumnSort(field filesearch.SortField) {
 }
 
 func (w *FileSearchWindow) executeSelected(secondary bool) {
-	if w.selected < 0 || w.selected >= len(w.items) {
+	it, ok := w.itemAt(w.selected)
+	if !ok {
 		return
 	}
-	it := w.items[w.selected]
 	fn := it.Primary
 	if secondary && it.Secondary != nil {
 		fn = it.Secondary
@@ -993,10 +1086,10 @@ func (w *FileSearchWindow) executeSelected(secondary bool) {
 }
 
 func (w *FileSearchWindow) copySelected(pathOnly bool) {
-	if w.selected < 0 || w.selected >= len(w.items) {
+	it, ok := w.itemAt(w.selected)
+	if !ok {
 		return
 	}
-	it := w.items[w.selected]
 	if pathOnly {
 		w.dispatchResult(launcher.ActionResult{CopyText: it.CopyFilePath, Toast: i18n.Tr("已复制路径")})
 	} else {
@@ -1017,11 +1110,8 @@ func (w *FileSearchWindow) dispatchResult(res launcher.ActionResult) {
 }
 
 func (w *FileSearchWindow) openContextMenu(idx int, anchorPx image.Point) {
-	if idx < 0 || idx >= len(w.items) {
-		return
-	}
-	it := w.items[idx]
-	if len(it.Actions) == 0 {
+	it, ok := w.itemAt(idx)
+	if !ok || len(it.Actions) == 0 {
 		return
 	}
 	items := make([]widget.MenuItem, 0, len(it.Actions))
@@ -1162,15 +1252,15 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				w.moveSelection(-max(1, int(w.listRect.H)/fsRowH-1))
 				return
 			case win.VK_HOME:
-				if (ev.Mods.Ctrl || w.ed.Len() == 0) && len(w.items) > 0 {
+				if (ev.Mods.Ctrl || w.ed.Len() == 0) && w.rowCount() > 0 {
 					w.delConfirmKey = ""
 					w.moveSelection(-w.selected)
 					return
 				}
 			case win.VK_END:
-				if (ev.Mods.Ctrl || w.ed.Len() == 0) && len(w.items) > 0 {
+				if (ev.Mods.Ctrl || w.ed.Len() == 0) && w.rowCount() > 0 {
 					w.delConfirmKey = ""
-					w.moveSelection(len(w.items) - 1 - w.selected)
+					w.moveSelection(w.rowCount() - 1 - w.selected)
 					return
 				}
 			case win.VK_F5:
@@ -1179,8 +1269,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				w.runSearch()
 				return
 			case win.VK_DELETE:
-				if !w.ed.HasSelection() && w.ed.CaretAtEnd() && w.selected >= 0 && w.selected < len(w.items) {
-					it := w.items[w.selected]
+				if it, ok := w.itemAt(w.selected); ok && !w.ed.HasSelection() && w.ed.CaretAtEnd() {
 					if it.CopyFilePath != "" {
 						if w.delConfirmKey == it.Key && now.Before(w.delConfirmEnd) {
 							w.delConfirmKey = ""
@@ -1209,8 +1298,8 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 					}
 				}
 			case win.VK_RETURN:
-				if ev.Mods.Alt && !ev.Mods.Ctrl && w.selected >= 0 && w.selected < len(w.items) {
-					if p := w.items[w.selected].CopyFilePath; p != "" {
+				if it, ok := w.itemAt(w.selected); ok && ev.Mods.Alt && !ev.Mods.Ctrl {
+					if p := it.CopyFilePath; p != "" {
 						launcher.ShellShowProperties(p)
 					}
 					return
@@ -1218,7 +1307,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				w.executeSelected(ev.Mods.Ctrl)
 				return
 			case win.VK_TAB:
-				if w.selected >= 0 && w.selected < len(w.items) {
+				if _, ok := w.itemAt(w.selected); ok {
 					w.openContextMenu(w.selected, w.selectedMenuAnchorPx())
 				}
 				return
@@ -1344,11 +1433,11 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 	switch ev.Kind {
 	case host.EventMouseMove:
 		// Native Win32 OLE drag-out when left-dragging a file row past 6 DIP threshold
-		if w.dragRowActive && w.dragRowIdx >= 0 && w.dragRowIdx < len(w.items) {
+		if it, ok := w.itemAt(w.dragRowIdx); ok && w.dragRowActive {
 			dx := ev.X - w.dragStartX
 			dy := ev.Y - w.dragStartY
 			if dx*dx+dy*dy >= 36 {
-				p := w.items[w.dragRowIdx].CopyFilePath
+				p := it.CopyFilePath
 				w.dragRowActive = false
 				w.dragRowIdx = -1
 				if p != "" {
@@ -1574,7 +1663,7 @@ func (w *FileSearchWindow) allButtons() []*widget.Button {
 }
 
 func (w *FileSearchWindow) hitRow(x, y float32) int {
-	if !w.listRect.Contains(x, y) || len(w.items) == 0 {
+	if !w.listRect.Contains(x, y) || w.rowCount() == 0 {
 		return -1
 	}
 	relY := y - w.listRect.Y + w.scroller.Offset()
@@ -1582,7 +1671,7 @@ func (w *FileSearchWindow) hitRow(x, y float32) int {
 		return -1
 	}
 	idx := int(relY) / fsRowH
-	if idx < 0 || idx >= len(w.items) {
+	if idx < 0 || idx >= w.rowCount() {
 		return -1
 	}
 	return idx
@@ -1761,7 +1850,7 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	// scrollbar gutter.
 	w.listRect = gfx.Rect{X: 10, Y: bodyTop + fsColHeaderH, W: leftW - 12, H: max(0, bodyH-fsColHeaderH-4)}
 	w.colHdrRect = gfx.Rect{X: 10, Y: bodyTop, W: motion.ContentRect(w.listRect).W, H: fsColHeaderH}
-	w.scroller.SetBounds(float32(len(w.items)*fsRowH), w.listRect.H)
+	w.scroller.SetBounds(float32(w.rowCount())*fsRowH, w.listRect.H)
 
 	w.drawColumnHeader(c, th, w.colHdrRect)
 	c.Line(1, w.colHdrRect.Bottom(), leftW, w.colHdrRect.Bottom(), pal.Stroke, 1, false)
@@ -1954,7 +2043,7 @@ func (w *FileSearchWindow) drawColumnHeader(c *gfx.Canvas, th *theme.Theme, r gf
 func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gfx.Rect, scrollOff float32) {
 	pal := th.Palette
 
-	if len(w.items) == 0 {
+	if w.rowCount() == 0 {
 		msg := i18n.Tr("输入文件名开始搜索")
 		sub := ""
 		ic := icons.Search
@@ -1984,17 +2073,14 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 	}
 
 	c.PushClip(rect)
-	first := max(0, int(scrollOff)/fsRowH)
-	last := min(len(w.items)-1, int(scrollOff+rect.H)/fsRowH+1)
+	first := max(0, int(scrollOff/fsRowH))
+	last := min(w.rowCount()-1, int((scrollOff+rect.H)/fsRowH)+1)
+	w.ensurePages(first, last)
 
 	for i := first; i <= last; i++ {
-		ry := rect.Y + float32(i*fsRowH) - scrollOff
+		// Row offsets in float64: float32 loses whole pixels past ~400K rows.
+		ry := rect.Y + float32(float64(i)*fsRowH-float64(scrollOff))
 		rowR := gfx.Rect{X: rect.X, Y: ry + 1, W: motion.ContentRect(rect).W, H: fsRowH - 2}
-		it := w.items[i]
-		var disp fsRowDisplay
-		if i < len(w.rowCache) {
-			disp = w.rowCache[i]
-		}
 
 		selected := i == w.selected
 		hovered := i == w.hovered
@@ -2006,6 +2092,14 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 		}
 
 		nameR, pathR, sizeR, mtimeR := w.columnLayout(rowR)
+		pg, j := w.pageOf(i)
+		if pg == nil {
+			// Page still loading: placeholder bars where the name and folder go.
+			c.FillRoundedRect(gfx.Rect{X: nameR.X + 30, Y: rowR.Y + rowR.H*0.5 - 4, W: min(160, nameR.W*0.6), H: 8}, 4, pal.Layer)
+			c.FillRoundedRect(gfx.Rect{X: pathR.X, Y: rowR.Y + rowR.H*0.5 - 4, W: min(220, pathR.W*0.7), H: 8}, 4, pal.Layer)
+			continue
+		}
+		it, disp := pg.items[j], pg.disp[j]
 		iconR := gfx.Rect{X: nameR.X + 2, Y: rowR.Y + (rowR.H-20)*0.5, W: 20, H: 20}
 		if it.IconPath != "" && w.win != nil && w.icons != nil {
 			if bmp := w.icons.Bitmap(w.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
@@ -2069,7 +2163,8 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	w.previewCloseBt.Bounds = gfx.Rect{X: pad.Right() - 26, Y: pad.Y + 2, W: 26, H: 26}
 
 	p := w.preview
-	if p == nil || w.selected < 0 || w.selected >= len(w.items) {
+	it, ok := w.itemAt(w.selected)
+	if p == nil || !ok {
 		if w.previewCloseBt.Draw(c, th, now) {
 			keep = true
 		}
@@ -2083,7 +2178,6 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		}, pal.Ink3)
 		return keep
 	}
-	it := w.items[w.selected]
 
 	// Header: crisp icon slot + filename + metadata subtitle
 	y := pad.Y
@@ -2260,7 +2354,22 @@ func computeFilenameMatchIndices(title, query string) []int {
 			continue
 		}
 		needle := []rune(strings.ToLower(tok))
-		if len(needle) == 0 || len(needle) > len(titleRunes) {
+		if len(needle) == 0 {
+			continue
+		}
+		if !strings.Contains(string(titleRunes), string(needle)) && len(needle) >= 2 && isASCIIAlnum(tok) {
+			// No literal hit: the service may have matched a Chinese name by pinyin.
+			if ok, score, idx := launcher.MatchText(tok, title); ok && score > 560 { // above the fuzzy subsequence tier
+				for _, k := range idx {
+					if k >= 0 && k < len(marks) {
+						marks[k] = true
+						any = true
+					}
+				}
+			}
+			continue
+		}
+		if len(needle) > len(titleRunes) {
 			continue
 		}
 		for i := 0; i <= len(titleRunes)-len(needle); i++ {
@@ -2290,4 +2399,14 @@ func computeFilenameMatchIndices(title, query string) []int {
 		}
 	}
 	return out
+}
+
+func isASCIIAlnum(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
 }

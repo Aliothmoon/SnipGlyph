@@ -56,6 +56,10 @@ type settingsPage struct {
 	trayLiveTog      *widget.Toggle
 	launcherTog      *widget.Toggle
 	launcherIdxTog   *widget.Toggle
+	fsHiddenTog      *widget.Toggle
+	fsSystemTog      *widget.Toggle
+	fsPinyinTog      *widget.Toggle
+	fsExcludeEd      *text.Editor
 	launcherOpenBt   widget.Button
 	idxInstallBt     widget.Button
 	idxUninstallBt   widget.Button
@@ -230,6 +234,16 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.launcherTog.OnChange = func(bool) { markDirty() }
 	p.launcherIdxTog = widget.NewToggle(true)
 	p.launcherIdxTog.OnChange = func(bool) { markDirty() }
+	p.fsHiddenTog = widget.NewToggle(false)
+	p.fsHiddenTog.OnChange = func(bool) { markDirty() }
+	p.fsSystemTog = widget.NewToggle(false)
+	p.fsSystemTog.OnChange = func(bool) { markDirty() }
+	p.fsPinyinTog = widget.NewToggle(true)
+	p.fsPinyinTog.OnChange = func(bool) { markDirty() }
+	p.fsExcludeEd = text.New(text.Config{
+		Placeholder: `C:\Windows\WinSxS; D:\Temp`,
+		OnChange:    func(string) { markDirty() },
+	})
 
 	p.launcherOpenBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("打开启动器"), OnClick: func() {
 		if ws.opts.OnOpenLauncher != nil {
@@ -683,6 +697,10 @@ func (p *settingsPage) reloadFromConfig() {
 	p.trayLiveTog.SetChecked(cfg.Suite.TrayMin.LivePreview, instant)
 	p.launcherTog.SetChecked(cfg.Launcher.Enabled, instant)
 	p.launcherIdxTog.SetChecked(cfg.Launcher.UseIndexService, instant)
+	p.fsHiddenTog.SetChecked(cfg.Launcher.HideHidden, instant)
+	p.fsSystemTog.SetChecked(cfg.Launcher.HideSystem, instant)
+	p.fsPinyinTog.SetChecked(!cfg.Launcher.DisablePinyin, instant)
+	p.fsExcludeEd.SetText(strings.Join(cfg.Launcher.ExcludeFolders, "; "))
 	p.refreshIndexStatusAsync()
 
 	p.themeDD.Selected = max(0, slices.Index(p.themeModes, cfg.Appearance.Theme))
@@ -868,6 +886,10 @@ func (p *settingsPage) collect() (config.Config, error) {
 	cfg.Suite.TrayMin.LivePreview = p.trayLiveTog.Checked
 	cfg.Launcher.Enabled = p.launcherTog.Checked
 	cfg.Launcher.UseIndexService = p.launcherIdxTog.Checked
+	cfg.Launcher.HideHidden = p.fsHiddenTog.Checked
+	cfg.Launcher.HideSystem = p.fsSystemTog.Checked
+	cfg.Launcher.DisablePinyin = !p.fsPinyinTog.Checked
+	cfg.Launcher.ExcludeFolders = parseFolderList(p.fsExcludeEd.Text())
 	for _, hk := range p.hotkeys {
 		*hk.ptr(&cfg.Hotkeys) = hk.box.Value
 	}
@@ -1057,8 +1079,24 @@ func (p *settingsPage) allSuiteToggles() []*widget.Toggle {
 	}
 }
 
+// parseFolderList splits a `;`-separated folder list, dropping blanks and trailing
+// separators (`C:\` keeps its root separator).
+func parseFolderList(s string) []string {
+	var out []string
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ';' || r == '\n' || r == '\r' }) {
+		f = strings.TrimSpace(strings.Trim(strings.TrimSpace(f), `"`))
+		if len(f) > 3 {
+			f = strings.TrimRight(f, `\/`)
+		}
+		if f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func (p *settingsPage) allEditors() []*text.Editor {
-	return []*text.Editor{p.clipLimitEd, p.baiduID, p.baiduKey, p.proxyURL, p.ignoreProcEd, p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret}
+	return []*text.Editor{p.clipLimitEd, p.fsExcludeEd, p.baiduID, p.baiduKey, p.proxyURL, p.ignoreProcEd, p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret}
 }
 
 func (p *settingsPage) closeAllDropdowns() {
@@ -1112,6 +1150,7 @@ func (p *settingsPage) layoutControls() {
 	}
 	p.autoTog.Bounds, p.histTog.Bounds, p.clipTog.Bounds, p.trayLiveTog.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
 	p.launcherTog.Bounds, p.launcherIdxTog.Bounds = gfx.Rect{}, gfx.Rect{}
+	p.fsHiddenTog.Bounds, p.fsSystemTog.Bounds, p.fsPinyinTog.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
 	p.launcherOpenBt.Bounds, p.idxInstallBt.Bounds, p.idxUninstallBt.Bounds, p.idxRefreshBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
 	p.shortcutRegBt.Bounds = gfx.Rect{}
 	for _, hk := range p.hotkeys {
@@ -1155,6 +1194,14 @@ func (p *settingsPage) layoutControls() {
 		y += 58
 		p.launcherIdxTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
 		y += 58
+		p.fsHiddenTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
+		y += 58
+		p.fsSystemTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
+		y += 58
+		p.fsPinyinTog.Bounds = gfx.Rect{X: x + w - 44 - 16, Y: y + 17, W: 44, H: 22}
+		y += 58
+		p.fsExcludeEd.SetBounds(gfx.Rect{X: x + w - 300 - 16, Y: y + 11, W: 300, H: 32})
+		y += 58
 		// Index service status card (height 92) with action buttons on bottom row
 		btnY := y + 48
 		bx := x + 16
@@ -1167,7 +1214,7 @@ func (p *settingsPage) layoutControls() {
 		p.idxRefreshBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 100, H: 30}
 		y += 100
 		p.shortcutRegBt.Bounds = gfx.Rect{X: x + w - 146 - 16, Y: y + 12, W: 146, H: 30}
-		p.scroller.SetBounds(748, r.H)
+		p.scroller.SetBounds(980, r.H)
 
 	case 1: // Appearance & Motion
 		p.themeDD.Bounds = gfx.Rect{X: x + w - 200 - 16, Y: y + 11, W: 200, H: 32}
@@ -1323,7 +1370,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		}
 	}
 
-	allTogs := append([]*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.trayLiveTog, p.launcherTog, p.launcherIdxTog}, p.allSuiteToggles()...)
+	allTogs := append([]*widget.Toggle{p.autoTog, p.histTog, p.clipTog, p.trayLiveTog, p.launcherTog, p.launcherIdxTog, p.fsHiddenTog, p.fsSystemTog, p.fsPinyinTog}, p.allSuiteToggles()...)
 	allTogs = append(allTogs, p.allViewerToggles()...)
 	for _, tog := range allTogs {
 		if c, d := tog.HandleEvent(p.ws.win, ev, th); c {
@@ -1482,6 +1529,26 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		y += 58
 		drawSettingRow(y, 54, i18n.Tr("启用全盘文件搜索"), i18n.Tr("未开启服务时，仅搜索桌面、文档、下载等常用目录"), 74)
 		if p.launcherIdxTog.Draw(c, th, now) {
+			keep = true
+		}
+		y += 58
+		drawSettingRow(y, 54, i18n.Tr("不显示隐藏文件"), i18n.Tr("同时略过隐藏文件夹中的全部内容"), 74)
+		if p.fsHiddenTog.Draw(c, th, now) {
+			keep = true
+		}
+		y += 58
+		drawSettingRow(y, 54, i18n.Tr("不显示系统文件"), i18n.Tr("同时略过系统文件夹中的全部内容"), 74)
+		if p.fsSystemTog.Draw(c, th, now) {
+			keep = true
+		}
+		y += 58
+		drawSettingRow(y, 54, i18n.Tr("拼音匹配文件名"), i18n.Tr("输入全拼或首字母即可找到中文文件名，如 wjj 找到「文件夹」"), 74)
+		if p.fsPinyinTog.Draw(c, th, now) {
+			keep = true
+		}
+		y += 58
+		drawSettingRow(y, 54, i18n.Tr("排除的文件夹"), i18n.Tr("这些文件夹及其内容不出现在搜索结果中，用分号分隔"), 330)
+		if p.fsExcludeEd.Draw(c, th, now) {
 			keep = true
 		}
 		y += 58
