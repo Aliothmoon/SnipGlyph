@@ -209,7 +209,33 @@ type staImageLists struct {
 	jumbo      unsafe.Pointer // 256x256
 }
 
+var shellImageListInitMu sync.Mutex
+
+// primeShellSystemImageLists ensures shell32 has initialized its process-wide
+// system image lists before SHGetImageList is queried (otherwise the first call
+// in a fresh process or concurrent startup race can fail with E_OUTOFMEMORY).
+func primeShellSystemImageLists() {
+	p16, err := windows.UTF16PtrFromString("file")
+	if err != nil {
+		return
+	}
+	var sfi launcherSHFileInfoW
+	procLauncherSHGetFileInfoW.Call(
+		uintptr(unsafe.Pointer(p16)),
+		fileAttrNormal,
+		uintptr(unsafe.Pointer(&sfi)),
+		unsafe.Sizeof(sfi),
+		uintptr(shgfiSysIconIndex|shgfiUseFileAttributes),
+	)
+	runtime.KeepAlive(p16)
+}
+
 func acquireSTAImageLists() staImageLists {
+	shellImageListInitMu.Lock()
+	defer shellImageListInitMu.Unlock()
+
+	primeShellSystemImageLists()
+
 	var lists staImageLists
 	get := func(shil uintptr) unsafe.Pointer {
 		var iml unsafe.Pointer
@@ -581,6 +607,10 @@ func extractCleanSystemImageListIcon(lists *staImageLists, p16 *uint16, attrs, e
 			return hicon
 		}
 		return 0
+	}
+
+	if lists.extraLarge == nil && lists.large == nil && lists.jumbo == nil {
+		*lists = acquireSTAImageLists()
 	}
 
 	if hiDPI && lists.jumbo != nil {
