@@ -291,7 +291,9 @@ pub fn read_usn_batch(
         // ReturnOnlyOnClose=1 coalesces multi-write bursts into a single close record,
         // cutting OpenFileById syscalls and WAL bloat by 5-10x.
         ReturnOnlyOnClose: 1,
-        Timeout: if bytes_to_wait > 0 { 10_000_000 } else { 0 }, // 1s in 100ns ticks
+        // Seconds between internal re-checks; the read itself stays pending until a record
+        // arrives or the I/O is cancelled (see TailerCtl in engine.rs).
+        Timeout: if bytes_to_wait > 0 { 1 } else { 0 },
         BytesToWaitFor: bytes_to_wait,
         UsnJournalID: journal_id,
     };

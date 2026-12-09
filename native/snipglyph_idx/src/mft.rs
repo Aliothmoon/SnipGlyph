@@ -6,7 +6,7 @@
 //! - Extracts authoritative `$STANDARD_INFORMATION` mtime, unnamed `$DATA` real size,
 //!   and ALL Win32/POSIX `$FILE_NAME` hardlink names (filtering DOS 8.3 duplicates).
 
-use crate::snapshot::{FLAG_HIDDEN, FLAG_IS_DIR, FLAG_SIZE_KNOWN, FLAG_SYSTEM, RawEntry};
+use crate::snapshot::{EntryBatch, FLAG_HIDDEN, FLAG_IS_DIR, FLAG_SIZE_KNOWN, FLAG_SYSTEM};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::io;
@@ -254,17 +254,40 @@ fn get_mft_extents(letter: u8) -> io::Result<Vec<MftExtent>> {
     Ok(extents)
 }
 
-#[derive(Debug, Clone)]
+/// One `$FILE_NAME` attribute; the UTF-8 name lives in the owning chunk's arena.
+#[derive(Debug, Clone, Copy)]
+struct ParsedName {
+    parent_frn: u64,
+    off: u32,
+    len: u16,
+    ns: u8,
+}
+
+/// Fixed-size parse result of one in-use MFT record (no per-record heap allocation).
+#[derive(Debug, Clone, Copy)]
 struct ParsedRecord {
     frn: u64,
     base_record_idx: u64, // 0 if this IS a base record; non-zero if extension record
+    size: u64,
+    mtime: u32,
+    names_start: u32,
+    names_len: u16,
+    size_known: bool,
     is_dir: bool,
     hidden: bool,
     system: bool,
-    mtime: u32,
-    size: Option<u64>,
-    names: Vec<(u64, String, u8)>, // (parent_frn, name, namespace)
 }
+
+/// Parse output of one <= 8 MiB read task.
+#[derive(Default)]
+struct ParsedChunk {
+    recs: Vec<ParsedRecord>,
+    names: Vec<ParsedName>,
+    arena: Vec<u8>,
+}
+
+const MFT_INDEX_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+const ROOT_FRN_INDEX: u64 = 5;
 
 /// Apply NTFS USA (Update Sequence Array) fixup to every 512-byte sector in `rec`.
 pub fn apply_usa_fixup(rec: &mut [u8], sector_size: usize) -> bool {
@@ -294,8 +317,30 @@ pub fn apply_usa_fixup(rec: &mut [u8], sector_size: usize) -> bool {
     true
 }
 
-/// Parse one fixup'd NTFS MFT record buffer (`record_index` = 48-bit MFT slot index).
-fn parse_mft_record(rec: &mut [u8], record_index: u64, sector_size: usize) -> Option<ParsedRecord> {
+/// Parse one fixup'd NTFS MFT record buffer (`record_index` = 48-bit MFT slot index) into
+/// `out`. Returns false (leaving `out` untouched) for unused or malformed records.
+fn parse_mft_record(rec: &mut [u8], record_index: u64, sector_size: usize, out: &mut ParsedChunk) -> bool {
+    let names_mark = out.names.len();
+    let arena_mark = out.arena.len();
+    match parse_mft_record_into(rec, record_index, sector_size, out) {
+        Some(pr) => {
+            out.recs.push(pr);
+            true
+        }
+        None => {
+            out.names.truncate(names_mark);
+            out.arena.truncate(arena_mark);
+            false
+        }
+    }
+}
+
+fn parse_mft_record_into(
+    rec: &mut [u8],
+    record_index: u64,
+    sector_size: usize,
+    out: &mut ParsedChunk,
+) -> Option<ParsedRecord> {
     if !apply_usa_fixup(rec, sector_size) {
         return None;
     }
@@ -305,9 +350,9 @@ fn parse_mft_record(rec: &mut [u8], record_index: u64, sector_size: usize) -> Op
     }
     let is_dir = (rec_flags & 0x0002) != 0;
     let seq = u16::from_le_bytes([rec[16], rec[17]]) as u64;
-    let frn = (seq << 48) | (record_index & 0x0000_FFFF_FFFF_FFFF);
+    let frn = (seq << 48) | (record_index & MFT_INDEX_MASK);
     let base_ref_raw = u64::from_le_bytes(rec[32..40].try_into().ok()?);
-    let base_record_idx = base_ref_raw & 0x0000_FFFF_FFFF_FFFF;
+    let base_record_idx = base_ref_raw & MFT_INDEX_MASK;
 
     let first_attr = u16::from_le_bytes([rec[20], rec[21]]) as usize;
     let used_size = u32::from_le_bytes(rec[24..28].try_into().ok()?) as usize;
@@ -320,7 +365,7 @@ fn parse_mft_record(rec: &mut [u8], record_index: u64, sector_size: usize) -> Op
     let mut hidden = false;
     let mut system = false;
     let mut size: Option<u64> = None;
-    let mut names: Vec<(u64, String, u8)> = Vec::new();
+    let names_start = out.names.len();
 
     let mut off = first_attr;
     while off + 8 <= limit {
@@ -359,14 +404,26 @@ fn parse_mft_record(rec: &mut [u8], record_index: u64, sector_size: usize) -> Op
                     let ns = rec[v + 65];
                     let fn_bytes = fn_len * 2;
                     if v + 66 + fn_bytes <= off + attr_len {
-                        let mut u16s = Vec::with_capacity(fn_len);
-                        for k in 0..fn_len {
+                        // Decode UTF-16LE straight into the chunk arena (same result as
+                        // `String::from_utf16_lossy`, without a temporary Vec/String per name).
+                        let name_off = out.arena.len();
+                        let units = (0..fn_len).map(|k| {
                             let p = v + 66 + k * 2;
-                            u16s.push(u16::from_le_bytes([rec[p], rec[p + 1]]));
+                            u16::from_le_bytes([rec[p], rec[p + 1]])
+                        });
+                        let mut utf8 = [0u8; 4];
+                        for ch in char::decode_utf16(units) {
+                            let ch = ch.unwrap_or(char::REPLACEMENT_CHARACTER);
+                            out.arena.extend_from_slice(ch.encode_utf8(&mut utf8).as_bytes());
                         }
-                        let name = String::from_utf16_lossy(&u16s);
-                        if !name.is_empty() {
-                            names.push((parent_frn, name, ns));
+                        let len = out.arena.len() - name_off;
+                        if len > 0 {
+                            out.names.push(ParsedName {
+                                parent_frn,
+                                off: u32::try_from(name_off).ok()?,
+                                len: len as u16,
+                                ns,
+                            });
                         }
                     }
                 }
@@ -389,40 +446,165 @@ fn parse_mft_record(rec: &mut [u8], record_index: u64, sector_size: usize) -> Op
         off += attr_len;
     }
 
+    // Drop DOS 8.3 aliases that sit next to a Win32/POSIX name for the same parent in this
+    // record (the common case); aliases whose long name lives in an extension record are
+    // filtered again in `assemble_entries`.
+    drop_dos_aliases(&mut out.names, names_start);
+    let names_len = u16::try_from(out.names.len() - names_start).ok()?;
+
     Some(ParsedRecord {
         frn,
         base_record_idx,
+        size: size.unwrap_or(0),
+        mtime,
+        names_start: u32::try_from(names_start).ok()?,
+        names_len,
+        size_known: size.is_some(),
         is_dir,
         hidden,
         system,
-        mtime,
-        size,
-        names,
     })
 }
 
-/// Filter out pure DOS 8.3 (`namespace == 2`) entries when a Win32/POSIX name exists for the same parent.
-fn select_canonical_names(names: &[(u64, String, u8)]) -> Vec<(u64, String)> {
-    let mut by_parent: HashMap<u64, Vec<(&str, u8)>> = HashMap::new();
-    for (p, n, ns) in names {
-        by_parent.entry(*p).or_default().push((n.as_str(), *ns));
+#[inline]
+fn is_redundant_dos_alias(name: &ParsedName, all: &[ParsedName]) -> bool {
+    name.ns == 2 && all.iter().any(|o| o.ns != 2 && o.parent_frn == name.parent_frn)
+}
+
+/// Remove pure DOS 8.3 (`namespace == 2`) names from `names[start..]` when a Win32/POSIX name
+/// exists for the same parent.
+fn drop_dos_aliases(names: &mut Vec<ParsedName>, start: usize) {
+    if !names[start..].iter().any(|n| n.ns == 2) {
+        return;
     }
-    let mut out = Vec::with_capacity(names.len());
-    for (p, list) in by_parent {
-        let has_long = list.iter().any(|(_, ns)| *ns != 2);
-        for (n, ns) in list {
-            if has_long && ns == 2 {
-                continue;
-            }
-            out.push((p, n.to_string()));
+    let mut w = start;
+    for r in start..names.len() {
+        let nm = names[r];
+        // Compaction only ever moves kept names, so the set of long names scanned is stable.
+        if !is_redundant_dos_alias(&nm, &names[start..]) {
+            names[w] = nm;
+            w += 1;
         }
     }
-    out
+    names.truncate(w);
+}
+
+/// Merge extension records into their base records and emit one entry per canonical
+/// (parent, name) link, skipping NTFS metadata records and orphans whose parent is missing.
+/// Chunks are consumed in order so their record tables are freed as the batch grows.
+fn assemble_entries(chunks: Vec<ParsedChunk>) -> io::Result<EntryBatch> {
+    struct ExtInfo {
+        size: Option<u64>,
+        names: Vec<(u16, ParsedName)>,
+    }
+
+    // Pass 1: bitset of in-use base records (parent validation) + extension data by base index.
+    let mut present: Vec<u64> = Vec::new();
+    let mut base_count = 0usize;
+    let mut ext: HashMap<u64, ExtInfo> = HashMap::new();
+    for (ci, c) in chunks.iter().enumerate() {
+        let ci = u16::try_from(ci).map_err(|_| io::Error::other("MFT too large: too many read chunks"))?;
+        for r in &c.recs {
+            if r.base_record_idx == 0 {
+                let idx = (r.frn & MFT_INDEX_MASK) as usize;
+                if idx / 64 >= present.len() {
+                    present.resize(idx / 64 + 1, 0);
+                }
+                present[idx / 64] |= 1u64 << (idx % 64);
+                base_count += 1;
+            } else {
+                let e = ext.entry(r.base_record_idx).or_insert(ExtInfo { size: None, names: Vec::new() });
+                if e.size.is_none() && r.size_known {
+                    e.size = Some(r.size);
+                }
+                let names = &c.names[r.names_start as usize..][..r.names_len as usize];
+                e.names.extend(names.iter().map(|n| (ci, *n)));
+            }
+        }
+    }
+    let is_present = |idx: u64| -> bool {
+        let w = (idx / 64) as usize;
+        w < present.len() && (present[w] & (1u64 << (idx % 64))) != 0
+    };
+
+    let mut batch = EntryBatch::default();
+    batch.reserve(base_count + base_count / 32);
+    let mut tables = Vec::with_capacity(chunks.len());
+    for c in chunks {
+        batch
+            .add_arena(c.arena)
+            .ok_or_else(|| io::Error::other("MFT too large: too many name arenas"))?;
+        tables.push((c.recs, c.names));
+    }
+
+    // Pass 2: emit entries in MFT record order.
+    let mut picked: Vec<(u16, ParsedName)> = Vec::new();
+    let mut picked_names: Vec<ParsedName> = Vec::new();
+    for (ci, (recs, names)) in tables.into_iter().enumerate() {
+        let ci = ci as u16;
+        for r in &recs {
+            if r.base_record_idx != 0 {
+                continue;
+            }
+            let idx = r.frn & MFT_INDEX_MASK;
+            if idx < 16 {
+                continue; // skip $MFT, $LogFile, root '.', etc. (root children point to ROOT_PARENT)
+            }
+            picked.clear();
+            picked.extend(
+                names[r.names_start as usize..][..r.names_len as usize]
+                    .iter()
+                    .map(|n| (ci, *n)),
+            );
+            let (mut size, mut size_known) = (r.size, r.size_known);
+            if let Some(e) = ext.get(&idx) {
+                if !size_known {
+                    if let Some(s) = e.size {
+                        size = s;
+                        size_known = true;
+                    }
+                }
+                picked.extend_from_slice(&e.names);
+            }
+
+            let mut flags = 0u8;
+            if r.is_dir {
+                flags |= FLAG_IS_DIR;
+            }
+            if r.hidden {
+                flags |= FLAG_HIDDEN;
+            }
+            if r.system {
+                flags |= FLAG_SYSTEM;
+            }
+            if size_known || r.is_dir {
+                flags |= FLAG_SIZE_KNOWN;
+            }
+            let sz = if r.is_dir || !size_known { 0 } else { size };
+
+            picked_names.clear();
+            picked_names.extend(picked.iter().map(|(_, n)| *n));
+            for &(arena, nm) in &picked {
+                if is_redundant_dos_alias(&nm, &picked_names) {
+                    continue;
+                }
+                let parent_idx_48 = nm.parent_frn & MFT_INDEX_MASK;
+                // Skip NTFS internal metadata children (e.g. $Extend FRN 11) and orphaned
+                // records whose parent MFT record is not in use.
+                if parent_idx_48 != ROOT_FRN_INDEX && (parent_idx_48 < 16 || !is_present(parent_idx_48)) {
+                    continue;
+                }
+                let parent_frn = if parent_idx_48 == ROOT_FRN_INDEX { 0 } else { nm.parent_frn };
+                batch.push(r.frn, parent_frn, sz, r.mtime, flags, arena, nm.off, nm.len);
+            }
+        }
+    }
+    Ok(batch)
 }
 
 /// Perform a full multi-handle parallel raw `$MFT` scan for one NTFS volume.
 #[cfg(windows)]
-pub fn scan_mft_volume(letter: u8, info: &NtfsVolumeInfo) -> io::Result<Vec<RawEntry>> {
+pub fn scan_mft_volume(letter: u8, info: &NtfsVolumeInfo) -> io::Result<EntryBatch> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_SEQUENTIAL_SCAN, FILE_READ_DATA, FILE_SHARE_DELETE,
@@ -482,7 +664,7 @@ pub fn scan_mft_volume(letter: u8, info: &NtfsVolumeInfo) -> io::Result<Vec<RawE
     }
 
     // Parallel scan across Rayon worker threads (1 volume handle per worker, propagating I/O failures).
-    let parsed_chunks: Vec<Vec<ParsedRecord>> = tasks
+    let parsed_chunks: Vec<ParsedChunk> = tasks
         .into_par_iter()
         .map_init(
             || {
@@ -503,7 +685,7 @@ pub fn scan_mft_volume(letter: u8, info: &NtfsVolumeInfo) -> io::Result<Vec<RawE
                     Ok(ThreadVolHandle(h))
                 }
             },
-            |handle_res, task| -> io::Result<Vec<ParsedRecord>> {
+            |handle_res, task| -> io::Result<ParsedChunk> {
                 let h = match handle_res {
                     Ok(th) => th.0,
                     Err(e) => return Err(io::Error::new(e.kind(), e.to_string())),
@@ -535,101 +717,30 @@ pub fn scan_mft_volume(letter: u8, info: &NtfsVolumeInfo) -> io::Result<Vec<RawE
                 }
 
                 let recs = read_total / rec_size;
-                let mut out = Vec::with_capacity(recs / 2);
+                let mut out = ParsedChunk {
+                    recs: Vec::with_capacity(recs),
+                    names: Vec::with_capacity(recs),
+                    arena: Vec::with_capacity(recs * 24),
+                };
                 for i in 0..recs {
                     let slice = &mut buf[i * rec_size..(i + 1) * rec_size];
-                    if let Some(pr) =
-                        parse_mft_record(slice, task.first_record_idx + i as u64, sec_size)
-                    {
-                        out.push(pr);
-                    }
+                    parse_mft_record(slice, task.first_record_idx + i as u64, sec_size, &mut out);
                 }
+                // Return the unused headroom: these tables live until the batch is assembled.
+                out.recs.shrink_to_fit();
+                out.names.shrink_to_fit();
+                out.arena.shrink_to_fit();
                 Ok(out)
             },
         )
         .collect::<io::Result<Vec<_>>>()?;
 
-    // Merge base records and extension records (e.g. $ATTRIBUTE_LIST overflow).
-    let est = (max_bytes / rec_size as u64) as usize;
-    let mut base_map: HashMap<u64, ParsedRecord> = HashMap::with_capacity(est / 2 + 64);
-    let mut extensions: Vec<ParsedRecord> = Vec::new();
-
-    for chunk in parsed_chunks {
-        for pr in chunk {
-            if pr.base_record_idx == 0 {
-                let idx = pr.frn & 0x0000_FFFF_FFFF_FFFF;
-                base_map.insert(idx, pr);
-            } else {
-                extensions.push(pr);
-            }
-        }
-    }
-
-    for ext in extensions {
-        if let Some(base) = base_map.get_mut(&ext.base_record_idx) {
-            if base.size.is_none() && ext.size.is_some() {
-                base.size = ext.size;
-            }
-            if !ext.names.is_empty() {
-                base.names.extend(ext.names);
-            }
-        }
-    }
-
-    // Emit RawEntries (skip NTFS internal metadata records 0..15 except root dir 5).
-    const ROOT_FRN_INDEX: u64 = 5;
-    let mut entries = Vec::with_capacity(base_map.len());
-    for (&idx, pr) in &base_map {
-        if idx < 16 {
-            continue; // skip $MFT, $LogFile, root '.', etc. (root children point to parent_idx=ROOT_PARENT)
-        }
-        let chosen = select_canonical_names(&pr.names);
-        let mut flags = 0u8;
-        if pr.is_dir {
-            flags |= FLAG_IS_DIR;
-        }
-        if pr.hidden {
-            flags |= FLAG_HIDDEN;
-        }
-        if pr.system {
-            flags |= FLAG_SYSTEM;
-        }
-        if pr.size.is_some() || pr.is_dir {
-            flags |= FLAG_SIZE_KNOWN;
-        }
-        let sz = if pr.is_dir { 0 } else { pr.size.unwrap_or(0) };
-
-        for (pfrn, name) in chosen {
-            let parent_idx_48 = pfrn & 0x0000_FFFF_FFFF_FFFF;
-            // Skip NTFS internal metadata children (e.g. $Extend FRN 11) and orphaned records
-            // whose parent MFT record does not exist in base_map.
-            if parent_idx_48 != ROOT_FRN_INDEX
-                && (parent_idx_48 < 16 || !base_map.contains_key(&parent_idx_48))
-            {
-                continue;
-            }
-            let parent_frn = if parent_idx_48 == ROOT_FRN_INDEX {
-                0
-            } else {
-                pfrn
-            };
-            entries.push(RawEntry {
-                frn: pr.frn,
-                parent_frn,
-                name,
-                size: sz,
-                mtime: pr.mtime,
-                flags,
-            });
-        }
-    }
-
     let _ = FILE_ATTR_DIRECTORY;
-    Ok(entries)
+    assemble_entries(parsed_chunks)
 }
 
 #[cfg(not(windows))]
-pub fn scan_mft_volume(_letter: u8, _info: &NtfsVolumeInfo) -> io::Result<Vec<RawEntry>> {
+pub fn scan_mft_volume(_letter: u8, _info: &NtfsVolumeInfo) -> io::Result<EntryBatch> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
 }
 
@@ -696,11 +807,71 @@ mod tests {
         off += 64;
         rec[off..off + 4].copy_from_slice(&ATTR_END.to_le_bytes());
 
-        let pr = parse_mft_record(&mut rec, 42, 512).expect("record parsed");
+        let mut chunk = ParsedChunk::default();
+        assert!(parse_mft_record(&mut rec, 42, 512, &mut chunk), "record parsed");
+        let pr = chunk.recs[0];
         assert_eq!(pr.frn, (7u64 << 48) | 42);
         assert_eq!(pr.mtime, 1_750_000_000);
-        assert_eq!(pr.size, Some(44_000_000));
-        let chosen = select_canonical_names(&pr.names);
-        assert_eq!(chosen, vec![(100, "SnipGlyph.exe".to_string())]);
+        assert!(pr.size_known);
+        assert_eq!(pr.size, 44_000_000);
+        let names: Vec<(u64, &str)> = chunk
+            .names
+            .iter()
+            .map(|n| {
+                let b = &chunk.arena[n.off as usize..n.off as usize + n.len as usize];
+                (n.parent_frn, std::str::from_utf8(b).unwrap())
+            })
+            .collect();
+        assert_eq!(names, vec![(100, "SnipGlyph.exe")]);
+    }
+
+    fn push_rec(c: &mut ParsedChunk, idx: u64, base: u64, is_dir: bool, size: Option<u64>, names: &[(u64, &str, u8)]) {
+        let start = c.names.len();
+        for &(parent, name, ns) in names {
+            let off = c.arena.len() as u32;
+            c.arena.extend_from_slice(name.as_bytes());
+            c.names.push(ParsedName { parent_frn: parent, off, len: name.len() as u16, ns });
+        }
+        c.recs.push(ParsedRecord {
+            frn: (1u64 << 48) | idx,
+            base_record_idx: base,
+            size: size.unwrap_or(0),
+            mtime: 7,
+            names_start: start as u32,
+            names_len: (c.names.len() - start) as u16,
+            size_known: size.is_some(),
+            is_dir,
+            hidden: false,
+            system: false,
+        });
+    }
+
+    #[test]
+    fn assemble_merges_extensions_and_skips_orphans() {
+        use crate::snapshot::EntrySource;
+        let root = (1u64 << 48) | ROOT_FRN_INDEX;
+        let dir = (1u64 << 48) | 100;
+        let mut a = ParsedChunk::default();
+        push_rec(&mut a, ROOT_FRN_INDEX, 0, true, None, &[(root, ".", 3)]);
+        push_rec(&mut a, 100, 0, true, None, &[(root, "Work", 1)]);
+        // File whose size and second hardlink live in an extension record (other chunk).
+        push_rec(&mut a, 200, 0, false, None, &[(dir, "REPORT~1.PDF", 2)]);
+        push_rec(&mut a, 300, 0, false, Some(5), &[((1u64 << 48) | 999, "orphan.txt", 1)]);
+        let mut b = ParsedChunk::default();
+        push_rec(&mut b, 201, 200, false, Some(4096), &[(dir, "report.pdf", 1), (root, "link.pdf", 1)]);
+
+        let batch = assemble_entries(vec![a, b]).unwrap();
+        let mut got: Vec<(u64, u64, String, u64, u8)> = (0..batch.len())
+            .map(|i| (batch.frn(i) & MFT_INDEX_MASK, batch.parent_frn(i), batch.name(i).to_string(), batch.size(i), batch.flags(i)))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                (100, 0, "Work".into(), 0, FLAG_IS_DIR | FLAG_SIZE_KNOWN),
+                (200, 0, "link.pdf".into(), 4096, FLAG_SIZE_KNOWN),
+                (200, dir, "report.pdf".into(), 4096, FLAG_SIZE_KNOWN),
+            ]
+        );
     }
 }

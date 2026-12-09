@@ -7,8 +7,8 @@ use crate::mft::{self, NtfsVolumeInfo};
 use crate::protocol::{SearchHit, SearchReq, SearchResp, SortField, StatusResp, SyncState, VolumeStatus};
 use crate::query::{parse_query, search_volume, sort_hits};
 use crate::snapshot::{
-    DeltaOverlay, SnapshotView, WalRecord, read_current_generation, snap_path, wal_path,
-    write_current_generation, write_snapshot, write_wal_records,
+    DeltaOverlay, EntrySource, MergedSource, SnapshotView, WalRecord, read_current_generation,
+    snap_path, wal_path, write_current_generation, write_snapshot, write_wal_records,
 };
 use crate::usn::{self, UsnAction, UsnError};
 use rayon::prelude::*;
@@ -16,14 +16,28 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const COMPACT_DELTA_THRESHOLD: usize = 50_000;
+/// Large, churn-heavy volumes (build output, caches) compact once the overlay reaches this
+/// fraction of the base snapshot instead of rewriting millions of entries every 50K changes.
+const COMPACT_DELTA_RATIO: usize = 50; // 2%
 const COMPACT_WAL_BYTES_THRESHOLD: u64 = 32 * 1024 * 1024; // 32 MiB
 const WAL_FLUSH_INTERVAL: Duration = Duration::from_secs(300);
+/// Deepest result window a client can page to (UI infinite scroll stops at 5000 rows).
+const MAX_TOP_K: usize = 5_000;
+/// Follow-up pages of the same query are served from the cached Top-K window for this long,
+/// which also keeps pagination stable while the index changes underneath.
+const PAGE_CACHE_TTL: Duration = Duration::from_secs(60);
+/// After a USN batch, wait this long before reading again so bursts (builds, installs,
+/// browser caches) are applied as one batch instead of one wakeup + lock per file.
+const USN_BATCH_WINDOW: Duration = Duration::from_millis(300);
+/// A 64 KiB journal read holds ~500+ close records; a smaller batch means the journal tail
+/// was drained, so waiting for the batch window cannot make the index fall behind.
+const USN_DRAINED_EVENTS: usize = 256;
 
 fn sync_state_rank(st: SyncState) -> u8 {
     match st {
@@ -32,6 +46,56 @@ fn sync_state_rank(st: SyncState) -> u8 {
         SyncState::CatchingUp => 2,
         SyncState::InSync => 3,
     }
+}
+
+/// Top-K window of the most recent query, so paging does not rescan every volume per page.
+struct PageCache {
+    query: String,
+    sort_field: SortField,
+    sort_asc: bool,
+    volume_mask: u32,
+    at: Instant,
+    total_hits: u32,
+    sync_state: SyncState,
+    hits: Vec<SearchHit>,
+}
+
+/// Handle on a volume's USN tailer thread. With `BytesToWaitFor > 0`, FSCTL_READ_USN_JOURNAL
+/// stays outstanding until a record arrives or the I/O is cancelled, so on a quiet volume the
+/// tailer would never notice a rescan request without being woken explicitly.
+#[derive(Default)]
+struct TailerCtl {
+    /// Thread HANDLE opened with THREAD_TERMINATE (required by CancelSynchronousIo); 0 = none.
+    thread: AtomicUsize,
+    in_read: AtomicBool,
+}
+
+impl TailerCtl {
+    #[cfg(windows)]
+    fn bind_current_thread(&self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{GetCurrentThreadId, OpenThread, THREAD_TERMINATE};
+        let h = unsafe { OpenThread(THREAD_TERMINATE, 0, GetCurrentThreadId()) };
+        let old = self.thread.swap(h as usize, Ordering::AcqRel);
+        if old != 0 {
+            unsafe { CloseHandle(old as _) };
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn bind_current_thread(&self) {}
+
+    /// Abort the tailer's pending journal read, if it is blocked in one.
+    #[cfg(windows)]
+    fn interrupt_read(&self) {
+        let h = self.thread.load(Ordering::Acquire);
+        if h != 0 && self.in_read.load(Ordering::SeqCst) {
+            unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(h as _) };
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn interrupt_read(&self) {}
 }
 
 struct LiveVolume {
@@ -50,6 +114,12 @@ pub struct IndexEngine {
     shutdown: Arc<AtomicBool>,
     flushed: AtomicBool,
     boot_ready_ms: AtomicU32,
+    /// Serializes cold MFT builds and compactions across volumes: each one holds O(entries)
+    /// scratch memory, so running them concurrently (e.g. rescan of every drive) would stack
+    /// their peaks.
+    build_lock: Mutex<()>,
+    page_cache: Mutex<Option<PageCache>>,
+    tailers: Mutex<HashMap<u8, Arc<TailerCtl>>>,
 }
 
 impl IndexEngine {
@@ -63,6 +133,9 @@ impl IndexEngine {
             shutdown: Arc::new(AtomicBool::new(false)),
             flushed: AtomicBool::new(false),
             boot_ready_ms: AtomicU32::new(0),
+            build_lock: Mutex::new(()),
+            page_cache: Mutex::new(None),
+            tailers: Mutex::new(HashMap::new()),
         })
     }
 
@@ -183,6 +256,7 @@ impl IndexEngine {
         info: NtfsVolumeInfo,
         generation: u64,
     ) -> io::Result<Arc<LiveVolume>> {
+        let _build = self.build_lock.lock().unwrap_or_else(|e| e.into_inner());
         // CRITICAL INVARIANT: lock USN anchor BEFORE reading raw $MFT!
         let journal = usn::ensure_and_query_journal(letter)?;
         let entries = mft::scan_mft_volume(letter, &info)?;
@@ -195,6 +269,7 @@ impl IndexEngine {
             journal.next_usn,
             &entries,
         )?;
+        drop(entries);
         write_current_generation(&self.data_dir, letter, generation)?;
         let snap = Arc::new(SnapshotView::open(sp, generation)?);
         let ov = DeltaOverlay::new(snap.entry_count(), journal.next_usn);
@@ -211,6 +286,9 @@ impl IndexEngine {
 
     fn run_volume_usn_loop(self: Arc<Self>, mut lv: Arc<LiveVolume>) {
         let letter = lv.letter;
+        let tailer = Arc::new(TailerCtl::default());
+        tailer.bind_current_thread();
+        self.tailers.lock().unwrap().insert(letter, tailer.clone());
         while !self.shutdown.load(Ordering::Relaxed) {
             if lv.rescan_requested.swap(false, Ordering::AcqRel) {
                 *lv.sync_state.lock().unwrap() = SyncState::Building;
@@ -262,14 +340,20 @@ impl IndexEngine {
             let mut caught_up = false;
 
             while !self.shutdown.load(Ordering::Relaxed) {
-                if lv.rescan_requested.load(Ordering::Acquire) {
+                // Publish `in_read` before re-checking the flag: either this check sees a rescan
+                // request, or the requester sees `in_read` and cancels the blocking read.
+                tailer.in_read.store(true, Ordering::SeqCst);
+                if lv.rescan_requested.load(Ordering::SeqCst) {
+                    tailer.in_read.store(false, Ordering::SeqCst);
                     break;
                 }
                 let wait_bytes = if caught_up { 1 } else { 0 };
-                match usn::read_usn_batch(vol_handle.raw(), journal.journal_id, start_usn, wait_bytes)
-                {
+                let read = usn::read_usn_batch(vol_handle.raw(), journal.journal_id, start_usn, wait_bytes);
+                tailer.in_read.store(false, Ordering::SeqCst);
+                match read {
                     Ok((next_usn, events)) => {
                         let had_events = !events.is_empty();
+                        let drained = events.len() < USN_DRAINED_EVENTS;
                         let mut need_size_refresh: Vec<u64> = Vec::new();
                         if had_events || next_usn > start_usn {
                             let mut ov = lv.overlay.write().unwrap();
@@ -351,6 +435,8 @@ impl IndexEngine {
 
                         if caught_up && !had_events {
                             thread::sleep(Duration::from_millis(250));
+                        } else if caught_up && drained {
+                            thread::sleep(USN_BATCH_WINDOW);
                         }
                     }
                     Err(UsnError::NeedRescan) => {
@@ -366,7 +452,10 @@ impl IndexEngine {
                     }
                     Err(UsnError::Io(_)) => {
                         drop(vol_handle);
-                        thread::sleep(Duration::from_secs(2));
+                        // A read cancelled for a rescan is not a device error: rebuild right away.
+                        if !lv.rescan_requested.load(Ordering::Acquire) {
+                            thread::sleep(Duration::from_secs(2));
+                        }
                         break;
                     }
                 }
@@ -404,26 +493,31 @@ impl IndexEngine {
         };
         *lv.last_wal_flush.lock().unwrap() = Instant::now();
 
-        if delta_len >= COMPACT_DELTA_THRESHOLD
-            || meta_len >= COMPACT_DELTA_THRESHOLD
+        let delta_threshold = COMPACT_DELTA_THRESHOLD.max(lv.snap.entry_count() / COMPACT_DELTA_RATIO);
+        if delta_len >= delta_threshold
+            || meta_len >= delta_threshold
             || wal_bytes >= COMPACT_WAL_BYTES_THRESHOLD
         {
-            let (merged, last_usn) = {
-                let ov = lv.overlay.read().unwrap();
-                (ov.materialize_merged(&lv.snap), ov.last_usn)
-            };
+            let _build = self.build_lock.lock().unwrap_or_else(|e| e.into_inner());
             let next_gen = lv.snap.generation + 1;
             let sp = snap_path(&self.data_dir, lv.letter, next_gen);
-            if write_snapshot(
-                &sp,
-                lv.letter,
-                lv.info.volume_serial,
-                lv.snap.header.usn_journal_id,
-                last_usn,
-                &merged,
-            )
-            .is_ok()
-            {
+            // Stream base + overlay straight into the new generation. The read lock only
+            // excludes this same USN thread's writers; concurrent searches keep running.
+            let (written, last_usn) = {
+                let ov = lv.overlay.read().unwrap();
+                let merged = MergedSource::new(&lv.snap, &ov);
+                let res = write_snapshot(
+                    &sp,
+                    lv.letter,
+                    lv.info.volume_serial,
+                    lv.snap.header.usn_journal_id,
+                    ov.last_usn,
+                    &merged,
+                )
+                .map(|()| merged.len());
+                (res, ov.last_usn)
+            };
+            if let Ok(merged_len) = written {
                 if write_current_generation(&self.data_dir, lv.letter, next_gen).is_ok() {
                     if let Ok(new_snap) = SnapshotView::open(sp, next_gen) {
                         lv.snap.mark_delete_on_drop();
@@ -431,7 +525,7 @@ impl IndexEngine {
                             letter: lv.letter,
                             info: lv.info,
                             snap: Arc::new(new_snap),
-                            overlay: RwLock::new(DeltaOverlay::new(merged.len(), last_usn)),
+                            overlay: RwLock::new(DeltaOverlay::new(merged_len, last_usn)),
                             sync_state: Mutex::new(SyncState::InSync),
                             last_wal_flush: Mutex::new(Instant::now()),
                             rescan_requested: AtomicBool::new(false),
@@ -470,13 +564,104 @@ impl IndexEngine {
     /// without spawning conflicting threads or orphaning live USN tailers.
     pub fn trigger_rescan(&self) {
         let vols: Vec<Arc<LiveVolume>> = self.volumes.read().unwrap().values().cloned().collect();
-        for lv in vols {
-            lv.rescan_requested.store(true, Ordering::Release);
+        for lv in &vols {
+            lv.rescan_requested.store(true, Ordering::SeqCst);
         }
+        let tailers = self.tailers.lock().unwrap().clone();
+        let pairs: Vec<(Arc<LiveVolume>, Arc<TailerCtl>)> = vols
+            .into_iter()
+            .filter_map(|lv| tailers.get(&lv.letter).cloned().map(|t| (lv, t)))
+            .collect();
+        // Quiet volumes sit in a journal read that only returns on a new record; keep cancelling
+        // until each tailer has picked up its request (retries cover a read that starts just
+        // after a cancel).
+        thread::spawn(move || {
+            for _ in 0..100 {
+                let mut pending = false;
+                for (lv, t) in &pairs {
+                    if lv.rescan_requested.load(Ordering::SeqCst) {
+                        pending = true;
+                        t.interrupt_read();
+                    }
+                }
+                if !pending {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
     }
 
     pub fn search(&self, req: &SearchReq, cancel: &AtomicBool) -> SearchResp {
         let t0 = Instant::now();
+        let offset = req.offset as usize;
+        let limit = req.limit as usize;
+        let want = offset.saturating_add(limit).min(MAX_TOP_K);
+        if offset > 0 {
+            if let Some(resp) = self.page_from_cache(req, want, t0) {
+                return resp;
+            }
+        }
+        // The first page only ranks what it shows; a request for a later page ranks the whole
+        // window once and caches it, so the remaining pages are slices instead of full rescans.
+        let target_k = if offset > 0 { MAX_TOP_K } else { want.max(1) };
+        let (total_hits, overall_state, mut all_hits) = self.search_top_k(req, target_k, cancel);
+        all_hits.truncate(target_k);
+        let start = offset.min(all_hits.len());
+        let end = (start + limit).min(all_hits.len());
+        let items = all_hits[start..end].to_vec();
+        if !cancel.load(Ordering::Relaxed) {
+            *self.page_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PageCache {
+                query: req.query.clone(),
+                sort_field: req.sort_field,
+                sort_asc: req.sort_asc,
+                volume_mask: req.volume_mask,
+                at: Instant::now(),
+                total_hits,
+                sync_state: overall_state,
+                hits: all_hits,
+            });
+        }
+        SearchResp {
+            total_hits,
+            sync_state: overall_state,
+            elapsed_us: t0.elapsed().as_micros() as u32,
+            items,
+        }
+    }
+
+    fn page_from_cache(&self, req: &SearchReq, want: usize, t0: Instant) -> Option<SearchResp> {
+        let cache = self.page_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let c = cache.as_ref()?;
+        if c.query != req.query
+            || c.sort_field != req.sort_field
+            || c.sort_asc != req.sort_asc
+            || c.volume_mask != req.volume_mask
+            || c.at.elapsed() > PAGE_CACHE_TTL
+        {
+            return None;
+        }
+        // The cached window must cover the requested page (or already hold every hit).
+        if c.hits.len() < want && c.hits.len() < c.total_hits as usize {
+            return None;
+        }
+        let start = (req.offset as usize).min(c.hits.len());
+        let end = (start + req.limit as usize).min(c.hits.len());
+        Some(SearchResp {
+            total_hits: c.total_hits,
+            sync_state: c.sync_state,
+            elapsed_us: t0.elapsed().as_micros() as u32,
+            items: c.hits[start..end].to_vec(),
+        })
+    }
+
+    /// Globally sorted Top-K hits across volumes plus the total hit count and overall state.
+    fn search_top_k(
+        &self,
+        req: &SearchReq,
+        target_k: usize,
+        cancel: &AtomicBool,
+    ) -> (u32, SyncState, Vec<SearchHit>) {
         let parsed = parse_query(&req.query);
         let effective_mask = match (req.volume_mask, parsed.volume_filter) {
             (0, None) => 0,
@@ -497,7 +682,6 @@ impl IndexEngine {
                 effective_mask == 0 || (effective_mask & bit) != 0
             })
             .collect();
-        let target_k = ((req.offset as usize).saturating_add(req.limit as usize)).clamp(1, 5_000);
         let per_vol: Vec<(SyncState, u32, Vec<SearchHit>)> = active_vols
             .into_par_iter()
             .map(|lv| {
@@ -533,16 +717,7 @@ impl IndexEngine {
         }
 
         sort_hits(&mut all_hits, req.sort_field, req.sort_asc);
-        let start = (req.offset as usize).min(all_hits.len());
-        let end = (start + req.limit as usize).min(all_hits.len());
-        let items = all_hits[start..end].to_vec();
-
-        SearchResp {
-            total_hits,
-            sync_state: overall_state,
-            elapsed_us: t0.elapsed().as_micros() as u32,
-            items,
-        }
+        (total_hits, overall_state, all_hits)
     }
 
     pub fn status(&self) -> StatusResp {

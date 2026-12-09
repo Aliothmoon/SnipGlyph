@@ -85,7 +85,8 @@ fn main() -> ExitCode {
             attach_parent_console();
             let q = args.get(2).map(|s| s.as_str()).unwrap_or("");
             let limit: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20);
-            match pipe::client_query(q, SortField::Relevance, true, 0, limit, 0) {
+            let offset: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
+            match pipe::client_query(q, SortField::Relevance, true, 0, limit, offset) {
                 Ok(resp) => {
                     println!(
                         "hits={} elapsed={}us state={:?}",
@@ -138,6 +139,19 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "--rescan" => {
+            attach_parent_console();
+            match pipe::client_rescan() {
+                Ok(()) => {
+                    println!("rescan requested");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("rescan failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "--ping" => {
             attach_parent_console();
             match pipe::client_ping() {
@@ -153,7 +167,7 @@ fn main() -> ExitCode {
         }
         _ => {
             attach_parent_console();
-            eprintln!("Usage: snipglyph-idx [--service|--install|--uninstall|--foreground [dir]|--query <q> [limit]|--status|--ping]");
+            eprintln!("Usage: snipglyph-idx [--service|--install|--uninstall|--foreground [dir]|--query <q> [limit] [offset]|--status|--rescan|--ping]");
             ExitCode::FAILURE
         }
     }

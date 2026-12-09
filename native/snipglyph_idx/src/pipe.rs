@@ -363,6 +363,24 @@ pub fn client_ping() -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
 }
 
+/// Ask the service to rebuild every volume from a fresh MFT scan (one volume at a time).
+#[cfg(windows)]
+pub fn client_rescan() -> io::Result<()> {
+    let mut f = win_pipe::open_client_pipe()?;
+    write_frame(&mut f, MSG_RESCAN_REQ, 0, 3, &[])?;
+    let (hdr, _) = read_frame(&mut f, MAX_RESP_BYTES)?;
+    if hdr.msg_type == MSG_PONG {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected rescan reply"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn client_rescan() -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
+}
+
 #[cfg(windows)]
 pub fn client_status() -> io::Result<StatusResp> {
     let mut f = win_pipe::open_client_pipe()?;

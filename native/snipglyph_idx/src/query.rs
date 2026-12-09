@@ -4,7 +4,7 @@ use crate::protocol::{SearchHit, SortField};
 use crate::snapshot::{DeltaOverlay, FLAG_IS_DIR, SnapshotView, fold_name};
 use memchr::memmem;
 use rayon::prelude::*;
-use regex_lite::Regex;
+use regex::Regex;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -685,6 +685,48 @@ fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
     ab.len().cmp(&bb.len())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Lets tests compare the pruned scan against the exhaustive one on the same data.
+    static DISABLE_NAME_PRUNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[inline]
+fn name_pruning_enabled() -> bool {
+    #[cfg(test)]
+    {
+        !DISABLE_NAME_PRUNING.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
+/// Number of tombstoned base entries whose name id is in `nids` (corrects hit counts taken
+/// from per-name totals).
+fn tombstoned_entries_with_names(base: &SnapshotView, overlay: &DeltaOverlay, nids: &[u32]) -> u32 {
+    let mut wanted = vec![0u64; base.name_meta().len().div_ceil(64)];
+    for &nid in nids {
+        wanted[(nid as usize) >> 6] |= 1u64 << (nid & 63);
+    }
+    let name_ids = base.name_id();
+    let mut removed = 0u32;
+    for (w, &word) in overlay.tombstones.iter().enumerate() {
+        let mut bits = word;
+        while bits != 0 {
+            let idx = w * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            if let Some(&nid) = name_ids.get(idx) {
+                if wanted[(nid as usize) >> 6] & (1u64 << (nid & 63)) != 0 {
+                    removed += 1;
+                }
+            }
+        }
+    }
+    removed
+}
+
 #[derive(Clone)]
 struct CachedDir {
     orig: String,
@@ -958,6 +1000,11 @@ pub fn search_volume(
 
     let mut total_hits: u32 = 0;
     let mut dir_cache: HashMap<u32, Option<CachedDir>> = HashMap::new();
+    // Relevance rank is per-name (plus a fixed directory bonus) when no entry-level predicate
+    // applies, so hit counts come from per-name totals and names whose best possible rank
+    // cannot beat the current Top-K floor are never expanded entry by entry.
+    let count_by_name =
+        sort_field == SortField::Relevance && entry_groups.is_empty() && !need_path && name_pruning_enabled();
 
     match sort_field {
         SortField::Size | SortField::Mtime | SortField::Relevance => {
@@ -986,14 +1033,27 @@ pub fn search_volume(
                                 } else {
                                     0
                                 };
+                                if count_by_name {
+                                    ltotal = ltotal.saturating_add(metas[nid as usize].count);
+                                    let best = make_numeric_rank(
+                                        sort_field,
+                                        sort_asc,
+                                        base_sc.saturating_add(15),
+                                        fname.len(),
+                                        0,
+                                        0,
+                                    );
+                                    if lheap.len() >= target_k
+                                        && lheap.peek().is_some_and(|w| best < (w.0.rank_key, w.0.tie_key))
+                                    {
+                                        continue;
+                                    }
+                                }
                                 let mut eidx = metas[nid as usize].first_entry;
                                 while eidx != crate::snapshot::NO_LINK {
                                     if !overlay.is_tombstoned(eidx) {
                                         let (sz, mt, fl) = if has_meta_updates {
-                                            overlay
-                                                .base_meta_updates
-                                                .get(&eidx)
-                                                .copied()
+                                            overlay.meta_override(eidx)
                                                 .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
                                         } else {
                                             (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
@@ -1026,7 +1086,9 @@ pub fn search_volume(
                                                 false
                                             };
                                             if pass_path {
-                                                ltotal = ltotal.saturating_add(1);
+                                                if !count_by_name {
+                                                    ltotal = ltotal.saturating_add(1);
+                                                }
                                                 let sc = if sort_field == SortField::Relevance {
                                                     if (fl & FLAG_IS_DIR) != 0 { base_sc.saturating_add(15) } else { base_sc }
                                                 } else {
@@ -1072,7 +1134,12 @@ pub fn search_volume(
                             (t1.saturating_add(t2), h1)
                         },
                     );
-                total_hits = total_hits.saturating_add(ptotal);
+                let removed = if count_by_name && overlay.tombstone_count > 0 {
+                    tombstoned_entries_with_names(base, overlay, &matched_nids)
+                } else {
+                    0
+                };
+                total_hits = total_hits.saturating_add(ptotal.saturating_sub(removed));
                 heap = pheap;
             } else {
                 for nid in matched_nids {
@@ -1090,10 +1157,7 @@ pub fn search_volume(
                     while eidx != crate::snapshot::NO_LINK {
                         if !overlay.is_tombstoned(eidx) {
                             let (sz, mt, fl) = if has_meta_updates {
-                                overlay
-                                    .base_meta_updates
-                                    .get(&eidx)
-                                    .copied()
+                                overlay.meta_override(eidx)
                                     .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
                             } else {
                                 (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
@@ -1268,10 +1332,7 @@ pub fn search_volume(
                 while eidx != crate::snapshot::NO_LINK {
                     if !overlay.is_tombstoned(eidx) {
                         let (sz, mt, fl) = if has_meta_updates {
-                            overlay
-                                .base_meta_updates
-                                .get(&eidx)
-                                .copied()
+                            overlay.meta_override(eidx)
                                 .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
                         } else {
                             (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
@@ -1362,10 +1423,7 @@ pub fn search_volume(
                             while eidx != crate::snapshot::NO_LINK {
                                 if !overlay.is_tombstoned(eidx) {
                                     let (sz, mt, fl) = if has_meta_updates {
-                                        overlay
-                                            .base_meta_updates
-                                            .get(&eidx)
-                                            .copied()
+                                        overlay.meta_override(eidx)
                                             .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
                                     } else {
                                         (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
@@ -1508,10 +1566,7 @@ fn search_volume_fast_numeric(
                         continue;
                     }
                     let (sz, mt, fl) = if has_meta_updates {
-                        overlay
-                            .base_meta_updates
-                            .get(&eidx)
-                            .copied()
+                        overlay.meta_override(eidx)
                             .unwrap_or((sizes[i], mtimes[i], flags_col[i]))
                     } else {
                         (sizes[i], mtimes[i], flags_col[i])
@@ -1680,10 +1735,7 @@ fn search_volume_name_order_borrowed(
         while eidx != crate::snapshot::NO_LINK {
             if !overlay.is_tombstoned(eidx) {
                 let (sz, mt, fl) = if has_meta_updates {
-                    overlay
-                        .base_meta_updates
-                        .get(&eidx)
-                        .copied()
+                    overlay.meta_override(eidx)
                         .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
                 } else {
                     (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
@@ -1749,10 +1801,7 @@ fn search_volume_name_order_borrowed(
                                                         continue;
                                                     }
                                                     let (csz, cmt, cfl) = if has_meta_updates {
-                                                        overlay
-                                                            .base_meta_updates
-                                                            .get(&idx)
-                                                            .copied()
+                                                        overlay.meta_override(idx)
                                                             .unwrap_or((sizes[i], mtimes[i], flags_col[i]))
                                                     } else {
                                                         (sizes[i], mtimes[i], flags_col[i])
@@ -1870,10 +1919,7 @@ fn search_volume_path_linear(
                         continue;
                     }
                     let (sz, mt, fl) = if has_meta_updates {
-                        overlay
-                            .base_meta_updates
-                            .get(&eidx)
-                            .copied()
+                        overlay.meta_override(eidx)
                             .unwrap_or((sizes[i], mtimes[i], flags_col[i]))
                     } else {
                         (sizes[i], mtimes[i], flags_col[i])
@@ -2196,6 +2242,61 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn relevance_name_pruning_matches_exhaustive_scan() {
+        let dir = std::env::temp_dir().join(format!("sg_q_prune_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sp = dir.join("vol_F.1.snap");
+        let words = ["alpha", "beta", "gamma", "delta", "data", "cache", "abc", "a", "Ab", "readme"];
+        let mut entries = Vec::new();
+        for i in 0..60_000u64 {
+            let w = words[(i % words.len() as u64) as usize];
+            // ~16K distinct names (> the 8192-name parallel threshold), each used by 3 entries.
+            let name = if i % 5 == 0 { w.to_string() } else { format!("{w}_{}{}", i % 20_000, [".txt", ".a"][(i % 2) as usize]) };
+            entries.push(RawEntry {
+                frn: 100 + i,
+                parent_frn: if i < 50 { 0 } else { 100 + i % 50 },
+                name,
+                size: i * 3,
+                mtime: (i * 7 % 5_000) as u32,
+                flags: if i % 11 == 0 { FLAG_IS_DIR } else { 0 },
+            });
+        }
+        write_snapshot(&sp, b'F', 1, 1, 100, entries.as_slice()).unwrap();
+        let view = SnapshotView::open(sp, 1).unwrap();
+        let mut ov = DeltaOverlay::new(view.entry_count(), 100);
+        for i in (0..60_000u64).step_by(17) {
+            ov.apply_record(&view, WalRecord::Delete { frn: 100 + i }, false);
+        }
+        for i in (3..60_000u64).step_by(29) {
+            ov.apply_record(&view, WalRecord::MetaUpdate { frn: 100 + i, size: 1, mtime: 9, flags: 0 }, false);
+        }
+        ov.apply_record(
+            &view,
+            WalRecord::Upsert { frn: 900_000, parent_frn: 100, size: 1, mtime: 1, flags: 0, name: "a".into() },
+            false,
+        );
+        let cancel = AtomicBool::new(false);
+        for query in ["a", "e", "data", "a !txt", "ab|cache", "_1"] {
+            let q = parse_query(query);
+            for k in [1usize, 10, 300, 5_000] {
+                let run = |disable: bool| {
+                    DISABLE_NAME_PRUNING.with(|c| c.set(disable));
+                    let mut hits = Vec::new();
+                    let total = search_volume(&view, &ov, &q, SortField::Relevance, false, k, &cancel, &mut hits);
+                    DISABLE_NAME_PRUNING.with(|c| c.set(false));
+                    (total, hits)
+                };
+                let (pruned_total, pruned_hits) = run(false);
+                let (full_total, full_hits) = run(true);
+                assert_eq!(pruned_total, full_total, "total for {query:?} k={k}");
+                assert!(pruned_hits == full_hits, "top-{k} hits differ for {query:?}");
+            }
+        }
+        drop(view);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn utf8_chinese_query_does_not_panic() {
         let q = parse_query("中文 测试文件 报告.pdf");
         assert_eq!(q.groups.len(), 3);
@@ -2228,7 +2329,7 @@ mod tests {
             RawEntry { frn: 40, parent_frn: 10, name: "Archive".into(), size: 0, mtime: 1200, flags: FLAG_IS_DIR },
             RawEntry { frn: 50, parent_frn: 40, name: "中文报告.pdf".into(), size: 4096, mtime: 2500, flags: 0 },
         ];
-        write_snapshot(&sp, b'F', 1, 1, 100, &entries).unwrap();
+        write_snapshot(&sp, b'F', 1, 1, 100, entries.as_slice()).unwrap();
         let view = SnapshotView::open(sp, 1).unwrap();
         let mut ov = DeltaOverlay::new(view.entry_count(), 100);
         let cancel = AtomicBool::new(false);
