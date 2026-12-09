@@ -1753,4 +1753,13 @@ var enDict = map[string]string{
 	"已保存 %d 张切片": "Saved %d slices",
 	"已导出多页 PDF": "Exported multi-page PDF",
 	"已导出 %d 个独立 PDF": "Exported %d separate PDFs",
+	"复制 MCP 配置": "Copy MCP Config",
+	"已复制零端口 MCP 客户端配置": "Copied zero-port MCP client config",
+	"本机 MCP 服务": "Local MCP Server",
+	"启用本机 MCP 服务": "Enable local MCP server",
+	"已关闭 · 零端口 stdio（--mcp-server）供本机 AI 客户端按需调用": "Off · Zero-port stdio (--mcp-server) for local AI clients on demand",
+	"运行中 · 零端口 stdio（已响应 %d 次调用）": "Running · Zero-port stdio (%d calls served)",
+	"运行中 · 零端口 stdio（仅本机当前用户 Named Pipe 可访问）": "Running · Zero-port stdio (current-user Named Pipe only)",
+	"客户端配置片段": "Client configuration snippet",
+	"复制含当前可执行路径的 JSON 配置到 AI 客户端": "Copy ready-to-paste JSON config pointing to this executable",
 }

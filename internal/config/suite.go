@@ -117,6 +117,11 @@ type AISettings struct {
 	FallbackLang string `json:"fallback_lang"`
 }
 
+// MCPSettings controls the zero-port local stdio MCP integration (forwarded over Named Pipe IPC).
+type MCPSettings struct {
+	Enabled bool `json:"enabled"`
+}
+
 // TrayMinSettings configures Traymond-style minimize-to-tray behavior.
 type TrayMinSettings struct {
 	// LivePreview keeps hidden windows alive off-screen so DwmRegisterThumbnail
@@ -183,6 +188,7 @@ type SuiteConfig struct {
 	FloatBall             floatball.Config  `json:"floatball"`
 	GlobalMouse           hook.Config       `json:"global_mouse"`
 	AI                    AISettings        `json:"ai"`
+	MCP                   MCPSettings       `json:"mcp"`
 	MixNumpad             bool              `json:"mix_numpad"`
 	BuiltInShortcuts      []BuiltInShortcut `json:"builtin_shortcuts"`
 	CustomActions         []CustomAction    `json:"custom_actions"`

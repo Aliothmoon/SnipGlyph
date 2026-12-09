@@ -198,6 +198,9 @@ func (a *App) initSuite() {
 	// 5. Embedded goja JS Script Engine + Named Pipe IPC for `--view` / `--pin-file` / `-r` / `-f` CLI!
 	a.scriptEng = script.NewEngine(&appScriptHost{app: a})
 	a.stopIPC = script.StartIPCServer(func(req script.IPCRequest) script.IPCResponse {
+		if req.MCPTool != "" {
+			return a.handleMCPRequest(req)
+		}
 		var out string
 		var err error
 		done := make(chan struct{})

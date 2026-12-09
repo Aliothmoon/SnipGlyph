@@ -22,6 +22,7 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/instance"
 	"SnipGlyph/internal/logging"
+	"SnipGlyph/internal/mcpserver"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/script"
 	"SnipGlyph/internal/ui"
@@ -35,6 +36,7 @@ var version = "dev" // set with -ldflags "-X main.version=..."
 // out of the tray process.
 const (
 	workerFlag     = "--ocr-worker"
+	mcpServerFlag  = "--mcp-server"
 	portableFlag   = "--portable"
 	backgroundFlag = "--background"
 	pinFileFlag    = "--pin-file"
@@ -45,6 +47,9 @@ const (
 )
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == mcpServerFlag {
+		os.Exit(runMCPServer())
+	}
 	if len(os.Args) >= 3 && os.Args[1] == workerFlag {
 		var customDir string
 		if len(os.Args) >= 4 {
@@ -101,6 +106,17 @@ func main() {
 
 // runWorker serves OCR over stdin/stdout; logs go to stderr, which the
 // parent forwards into its own log.
+// runMCPServer serves zero-port MCP JSON-RPC 2.0 over stdin/stdout, forwarding each
+// tool call to the running SnipGlyph instance via current-user Named Pipe IPC.
+func runMCPServer() int {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	if err := mcpserver.RunStdio(os.Stdin, os.Stdout, version, mcpserver.NamedPipeDispatcher()); err != nil {
+		slog.Error("mcp server", "err", err)
+		return 1
+	}
+	return 0
+}
+
 func runWorker(cacheDir, customDir string) int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if err := ocr.ServeWorkerWith(os.Stdin, os.Stdout, ocr.WorkerOptions{

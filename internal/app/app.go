@@ -216,6 +216,7 @@ type App struct {
 	busy            atomic.Bool  // a screenshot flow is running
 
 	grabbing atomic.Bool // a selection is being read
+	mcpCalls atomic.Int64 // count of MCP tool calls served over named-pipe IPC
 
 	// Translation engines from the config, rebuilt on reload. UI thread only.
 	engines       []translate.Engine

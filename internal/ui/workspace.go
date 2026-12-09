@@ -95,6 +95,7 @@ type WorkspaceOptions struct {
 	OnStitchSave            func(img *image.NRGBA, caps stitch.ExportCapabilities) string
 	OnOpenBBox              func(img *image.NRGBA, name string)
 	OnTestHWAccel           func() error
+	MCPCallCount            func() int64
 	OnPrtScTakeover         func(enable bool) error
 	OnExplorerMenu          func(enable bool) error
 	OnOpenViewer            func(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int)

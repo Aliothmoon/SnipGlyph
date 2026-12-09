@@ -22,6 +22,7 @@ import (
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/mcpserver"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/translate"
 )
@@ -146,6 +147,8 @@ type settingsPage struct {
 	aiAppSecret *text.Editor
 	expConfBt   widget.Button
 	impConfBt   widget.Button
+	mcpTog      *widget.Toggle
+	mcpCopyBt   widget.Button
 
 	// Image viewer and file associations
 	viewerMultiTog     *widget.Toggle
@@ -445,6 +448,25 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.aiKey = newEd(text.Config{Placeholder: i18n.Tr("API Key（本地服务可留空）"), Password: true, PasswordEye: true})
 	p.aiAppID = newEd(text.Config{Placeholder: i18n.Tr("应用 App ID（有道智云 / 百度）")})
 	p.aiAppSecret = newEd(text.Config{Placeholder: i18n.Tr("应用密钥 App Secret"), Password: true, PasswordEye: true})
+	p.mcpTog = newTog(false)
+	p.mcpCopyBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Copy, Text: i18n.Tr("复制 MCP 配置")}
+	p.mcpCopyBt.OnClick = func() {
+		exe, _ := os.Executable()
+		cfgJSON := mcpserver.ClientConfigJSON(exe)
+		copyTextAsync(cfgJSON, func(err error) {
+			Post(func() {
+				if p.ws.disposed {
+					return
+				}
+				if err != nil {
+					p.setStatus(err.Error(), true)
+				} else {
+					p.setStatus(i18n.Tr("已复制零端口 MCP 客户端配置"), false)
+				}
+				p.ws.invalidate()
+			})
+		})
+	}
 	p.expConfBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
 		p.flush()
 		cfg, _ := p.collect()
@@ -663,6 +685,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.aiKey.SetText(string(cfg.Suite.AI.APIKey))
 	p.aiAppID.SetText(cfg.Suite.AI.AppID)
 	p.aiAppSecret.SetText(string(cfg.Suite.AI.AppSecret))
+	p.mcpTog.SetChecked(cfg.Suite.MCP.Enabled, instant)
 
 	p.viewerMultiTog.SetChecked(cfg.Suite.Viewer.MultiWindow, instant)
 	p.viewerFreePanTog.SetChecked(cfg.Suite.Viewer.FreePan, instant)
@@ -715,6 +738,7 @@ func (p *settingsPage) reloadLabels() {
 	p.pinOrderSeg.Items = []string{i18n.Tr("按最近关闭"), i18n.Tr("按创建时间")}
 	p.hwTestBt.Text = i18n.Tr("立即检测")
 	p.aiProvDD.Items = []string{i18n.Tr("OpenAI 兼容接口"), i18n.Tr("百度翻译"), i18n.Tr("有道智云")}
+	p.mcpCopyBt.Text = i18n.Tr("复制 MCP 配置")
 	p.expConfBt.Text = i18n.Tr("导出 .sgconf")
 	p.impConfBt.Text = i18n.Tr("导入 .sgconf")
 	p.viewerZoomDD.Items = []string{
@@ -832,6 +856,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.AI.APIKey = config.Secret(strings.TrimSpace(p.aiKey.Text()))
 	cfg.Suite.AI.AppID = strings.TrimSpace(p.aiAppID.Text())
 	cfg.Suite.AI.AppSecret = config.Secret(strings.TrimSpace(p.aiAppSecret.Text()))
+	cfg.Suite.MCP.Enabled = p.mcpTog.Checked
 	cfg.Suite.Viewer.MultiWindow = p.viewerMultiTog.Checked
 	cfg.Suite.Viewer.FreePan = p.viewerFreePanTog.Checked
 	cfg.Suite.Viewer.ShowFilmstrip = p.viewerFilmstripTog.Checked
@@ -1309,6 +1334,24 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			add(settingRow{icon: icons.Document, title: "App ID", ed: p.aiAppID, ctrlW: 280})
 			add(settingRow{icon: icons.Key, title: "App Secret", ed: p.aiAppSecret, ctrlW: 280})
 		}
+		header(i18n.Tr("本机 MCP 服务"))
+		mcpDot := pal.Ink3
+		mcpDesc := i18n.Tr("已关闭 · 零端口 stdio（--mcp-server）供本机 AI 客户端按需调用")
+		if p.mcpTog.Checked {
+			mcpDot = pal.Success
+			var calls int64
+			if p.ws.opts.MCPCallCount != nil {
+				calls = p.ws.opts.MCPCallCount()
+			}
+			if calls > 0 {
+				mcpDesc = i18n.Trf("运行中 · 零端口 stdio（已响应 %d 次调用）", calls)
+			} else {
+				mcpDesc = i18n.Tr("运行中 · 零端口 stdio（仅本机当前用户 Named Pipe 可访问）")
+			}
+		}
+		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("启用本机 MCP 服务"), desc: mcpDesc, dot: mcpDot, tog: p.mcpTog})
+		add(settingRow{icon: icons.Copy, title: i18n.Tr("客户端配置片段"), desc: i18n.Tr("复制含当前可执行路径的 JSON 配置到 AI 客户端"), btns: btns(&p.mcpCopyBt)})
+
 		header(i18n.Tr("配置迁移"))
 		add(settingRow{icon: icons.File, title: i18n.Tr("导入与导出配置"), desc: i18n.Trf("已修改 %d 项设置（导出不包含密钥）", p.nonDefaultCount), btns: btns(&p.impConfBt, &p.expConfBt)})
 

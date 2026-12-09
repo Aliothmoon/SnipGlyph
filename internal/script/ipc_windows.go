@@ -28,8 +28,10 @@ type IPCRequest struct {
 	ViewFullscreen bool     `json:"view_fullscreen,omitempty"`
 	ViewNewWindow  bool     `json:"view_new_window,omitempty"`
 	ViewSlideshow  bool     `json:"view_slideshow,omitempty"`
-	InlineCode     string   `json:"inline_code,omitempty"`
-	FilePath       string   `json:"file_path,omitempty"`
+	InlineCode     string          `json:"inline_code,omitempty"`
+	FilePath       string          `json:"file_path,omitempty"`
+	MCPTool        string          `json:"mcp_tool,omitempty"`
+	MCPArgs        json.RawMessage `json:"mcp_args,omitempty"`
 }
 
 // IPCResponse is returned synchronously after the primary instance processes the request.
@@ -56,8 +58,9 @@ const (
 	pipeWait                = 0x00000000
 	pipeRejectRemoteClients = 0x00000008
 
-	ipcIOMaxBytes = 64 * 1024
-	ipcIOTimeout  = 5000 // ms
+	ipcIOMaxBytes     = 64 * 1024
+	ipcMaxPayloadSize = 8 * 1024 * 1024 // 8 MiB ceiling for base64 screenshot MCP replies
+	ipcIOTimeout      = 15000           // ms (allows OneOCR/capture calls over named pipe)
 )
 
 // buildCurrentUserPipeSecurityAttributes constructs a protected DACL granting GENERIC_ALL
@@ -108,13 +111,27 @@ func SendIPCRequestNamed(pipeName string, req IPCRequest) (IPCResponse, error) {
 		return IPCResponse{}, err
 	}
 
-	buf := make([]byte, ipcIOMaxBytes)
-	var n uint32
-	if err := windows.ReadFile(h, buf, &n, nil); err != nil && n == 0 {
-		return IPCResponse{}, err
+	var full []byte
+	chunk := make([]byte, ipcIOMaxBytes)
+	for len(full) < ipcMaxPayloadSize {
+		var n uint32
+		rErr := windows.ReadFile(h, chunk, &n, nil)
+		if n > 0 {
+			full = append(full, chunk[:n]...)
+		}
+		if rErr == nil {
+			break
+		}
+		if errors.Is(rErr, windows.ERROR_MORE_DATA) {
+			continue
+		}
+		if len(full) == 0 {
+			return IPCResponse{}, rErr
+		}
+		break
 	}
 	var resp IPCResponse
-	if err := json.Unmarshal(buf[:n], &resp); err != nil {
+	if err := json.Unmarshal(full, &resp); err != nil {
 		return IPCResponse{}, err
 	}
 	return resp, nil
@@ -204,11 +221,11 @@ func StartIPCServerNamed(pipeName string, handler func(IPCRequest) IPCResponse) 
 				}
 			}
 
-			n, rErr := readPipeOverlapped(h, buf, ioEv, stopEv)
-			if rErr == nil && n > 0 {
+			payload, rErr := readPipeMessageOverlapped(h, buf, ioEv, stopEv)
+			if rErr == nil && len(payload) > 0 {
 				var req IPCRequest
 				resp := IPCResponse{OK: false, Error: "invalid request"}
-				if uErr := json.Unmarshal(buf[:n], &req); uErr == nil && handler != nil {
+				if uErr := json.Unmarshal(payload, &req); uErr == nil && handler != nil {
 					resp = handler(req)
 				}
 				if out, mErr := json.Marshal(resp); mErr == nil {
@@ -227,6 +244,27 @@ func StartIPCServerNamed(pipeName string, handler func(IPCRequest) IPCResponse) 
 			<-doneCh
 		})
 	}, nil
+}
+
+func readPipeMessageOverlapped(h windows.Handle, buf []byte, ioEv, stopEv windows.Handle) ([]byte, error) {
+	var full []byte
+	for len(full) < ipcMaxPayloadSize {
+		n, err := readPipeOverlapped(h, buf, ioEv, stopEv)
+		if n > 0 {
+			full = append(full, buf[:n]...)
+		}
+		if err == nil {
+			return full, nil
+		}
+		if errors.Is(err, windows.ERROR_MORE_DATA) {
+			continue
+		}
+		if len(full) > 0 {
+			return full, nil
+		}
+		return nil, err
+	}
+	return full, nil
 }
 
 func readPipeOverlapped(h windows.Handle, buf []byte, ioEv, stopEv windows.Handle) (uint32, error) {
@@ -249,6 +287,9 @@ func readPipeOverlapped(h windows.Handle, buf []byte, ioEv, stopEv windows.Handl
 		return 0, errors.New("ipc read cancelled or timed out")
 	}
 	if err := windows.GetOverlappedResult(h, &ov, &n, false); err != nil {
+		if errors.Is(err, windows.ERROR_MORE_DATA) {
+			return n, err
+		}
 		return 0, err
 	}
 	return n, nil
