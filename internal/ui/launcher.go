@@ -2378,8 +2378,10 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 		selected := l.inRecentGrid && i == l.recentSelected
 		hovered := i == l.recentHovered
 		if selected {
-			c.FillRoundedRect(tileR, 10, pal.SelectedBg)
-			c.StrokeRoundedRect(tileR, 10, pal.Accent.WithAlpha(0.35), 1)
+			// Calm elevated neutral card + crisp subtle accent rim so vibrant app icons never clash.
+			c.FillRoundedRect(tileR, 10, pal.LayerStrong)
+			c.FillRoundedRect(tileR, 10, pal.Accent.WithAlpha(0.08))
+			c.StrokeRoundedRect(tileR, 10, pal.Accent.WithAlpha(0.45), 1)
 		} else if hovered {
 			c.FillRoundedRect(tileR, 10, pal.Hover)
 		}
@@ -2433,27 +2435,96 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 }
 
 func (l *Launcher) drawGridTileIcon(c *gfx.Canvas, th *theme.Theme, box gfx.Rect, it launcher.Item) {
-	pal := th.Palette
 	if it.IconPath != "" && l.win != nil && l.icons != nil {
 		if bmp := l.icons.Bitmap(l.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-			// Crisp direct app icon without an extra muddy frame (matches uTools native density).
+			// Crisp arrow-free 48x48 shell icon drawn cleanly without an extra cage.
 			c.DrawBitmap(bmp, box.Inset(1, 1), 1, false)
 			return
 		}
 	}
+	drawBuiltInAppBadge(c, th, box, it.IconKind)
+}
 
-	// Built-in / vector tools sit inside a clean tinted squircle matching native app icon weight.
-	tint := iconAccentTone(it.IconKind, pal)
-	fillAlpha := float32(0.18)
-	strokeAlpha := float32(0.32)
-	if !th.Dark {
-		fillAlpha = 0.13
-		strokeAlpha = 0.24
+// builtInIconGradient returns a curated macOS/Fluent jewel-tone diagonal gradient pair
+// (topLeft -> bottomRight) so first-party SnipGlyph icons stand proudly beside native apps.
+func builtInIconGradient(kind launcher.IconKind, pal theme.Palette) (topCol, botCol gfx.Color) {
+	switch kind {
+	case launcher.IconSearch:
+		return gfx.Hex(0x4CA5FF, 1), gfx.Hex(0x1D5BF0, 1) // Electric Cobalt
+	case launcher.IconSnip:
+		return gfx.Hex(0x2DD4E8, 1), gfx.Hex(0x0284C7, 1) // Luminous Aqua-Sky
+	case launcher.IconOCR:
+		return gfx.Hex(0x818CF8, 1), gfx.Hex(0x4338CA, 1) // Royal Indigo
+	case launcher.IconTranslate:
+		return gfx.Hex(0xA78BFA, 1), gfx.Hex(0x6D28D9, 1) // Deep Violet
+	case launcher.IconPin:
+		return gfx.Hex(0xFBBF24, 1), gfx.Hex(0xEA580C, 1) // Warm Amber-Orange
+	case launcher.IconImage:
+		return gfx.Hex(0xFB7185, 1), gfx.Hex(0xE11D48, 1) // Vibrant Coral-Rose
+	case launcher.IconCalc:
+		return gfx.Hex(0x34D399, 1), gfx.Hex(0x059669, 1) // Fresh Emerald
+	case launcher.IconCode:
+		return gfx.Hex(0x2DD4BF, 1), gfx.Hex(0x0F766E, 1) // Crisp Teal
+	case launcher.IconClipboard:
+		return gfx.Hex(0x38BDF8, 1), gfx.Hex(0x0369A1, 1) // Ocean Cyan
+	case launcher.IconWindow:
+		return gfx.Hex(0x60A5FA, 1), gfx.Hex(0x1E40AF, 1) // Sapphire Blue
+	case launcher.IconWeb:
+		return gfx.Hex(0x38BDF8, 1), gfx.Hex(0x2563EB, 1) // Azure Globe
+	case launcher.IconClock:
+		return gfx.Hex(0x94A3B8, 1), gfx.Hex(0x475569, 1) // Cool Slate
+	case launcher.IconSystem:
+		return gfx.Hex(0x71717A, 1), gfx.Hex(0x3F3F46, 1) // Titanium Graphite
+	case launcher.IconFolder:
+		return gfx.Hex(0xFCD34D, 1), gfx.Hex(0xD97706, 1) // Warm Gold
+	default:
+		return gfx.Hex(0x60A5FA, 1), gfx.Hex(0x6D28D9, 1) // Indigo-Blue Aurora
 	}
-	c.FillRoundedRect(box, 10, tint.WithAlpha(fillAlpha))
-	c.StrokeRoundedRect(box, 10, tint.WithAlpha(strokeAlpha), 1)
-	id, _ := mapLauncherVectorIcon(it.IconKind, pal)
-	icons.Draw(c, id, box.Inset(10, 10), tint)
+}
+
+// drawBuiltInAppBadge paints a crisp, luminous first-party app icon squircle:
+// subtle ambient shadow + 135° GPU linear gradient + clipped top specular sheen +
+// inner highlight bevel + bold pure-white vector glyph with soft drop shadow.
+func drawBuiltInAppBadge(c *gfx.Canvas, th *theme.Theme, box gfx.Rect, kind launcher.IconKind) {
+	pal := th.Palette
+	rad := box.W * 0.255 // Apple/Fluent superellipse-inspired corner ratio (10.2 DIP on 40x40)
+	topCol, botCol := builtInIconGradient(kind, pal)
+
+	// 1. Soft grounded ambient shadow
+	shadowAlpha := float32(0.26)
+	if !th.Dark {
+		shadowAlpha = 0.16
+	}
+	c.FillRoundedRect(gfx.Rect{X: box.X, Y: box.Y + 1.5, W: box.W, H: box.H}, rad, gfx.RGBA(0, 0, 0, shadowAlpha))
+
+	// 2. Smooth 135° GPU diagonal linear gradient body
+	c.FillRoundedRectGradient(
+		box, rad,
+		gfx.Point{X: box.X, Y: box.Y},
+		gfx.Point{X: box.Right(), Y: box.Bottom()},
+		topCol, botCol,
+	)
+
+	// 3. Soft top specular dome sheen (clipped cleanly inside squircle)
+	c.PushRoundedClip(box, rad)
+	c.FillEllipse(box.X+box.W*0.5, box.Y+box.H*0.04, box.W*0.72, box.H*0.44, gfx.RGBA(255, 255, 255, 0.16))
+	c.PopRoundedClip()
+
+	// 4. Crisp subtle inner top highlight & outer definition rim
+	c.StrokeRoundedRect(box.Inset(0.5, 0.5), max(1, rad-0.5), gfx.RGBA(255, 255, 255, 0.22), 1)
+	rimCol := gfx.RGBA(0, 0, 0, 0.24)
+	if !th.Dark {
+		rimCol = gfx.RGBA(0, 0, 0, 0.12)
+	}
+	c.StrokeRoundedRect(box, rad, rimCol, 1)
+
+	// 5. Bold pure-white vector glyph with delicate grounding micro-shadow
+	inset := box.W * 0.23
+	glyphR := box.Inset(inset, inset)
+	id, _ := mapLauncherVectorIcon(kind, pal)
+	shadowR := gfx.Rect{X: glyphR.X, Y: glyphR.Y + 0.9, W: glyphR.W, H: glyphR.H}
+	icons.DrawWeighted(c, id, shadowR, gfx.RGBA(0, 0, 0, 0.24), 1.35)
+	icons.DrawWeighted(c, id, glyphR, gfx.RGBA(255, 255, 255, 0.97), 1.35)
 }
 
 func iconAccentTone(k launcher.IconKind, pal theme.Palette) gfx.Color {
@@ -2726,24 +2797,20 @@ func (l *Launcher) drawItemIcon(c *gfx.Canvas, th *theme.Theme, box gfx.Rect, it
 	pal := th.Palette
 	if it.IconKind == launcher.IconColor && it.AccentColor != "" {
 		if col, ok := parseHexColor(it.AccentColor); ok {
-			c.FillRoundedRect(box.Inset(2, 2), 7, col)
-			c.StrokeRoundedRect(box.Inset(2, 2), 7, pal.StrokeStrong, 1)
+			c.FillRoundedRect(box.Inset(2, 2), 8, col)
+			c.StrokeRoundedRect(box.Inset(2, 2), 8, pal.StrokeStrong, 1)
 			return
 		}
 	}
 
 	if it.IconPath != "" && l.win != nil && l.icons != nil {
 		if bmp := l.icons.Bitmap(l.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-			c.DrawBitmap(bmp, box.Inset(2, 2), 1, false)
+			c.DrawBitmap(bmp, box.Inset(1, 1), 1, false)
 			return
 		}
 	}
 
-	tint := iconAccentTone(it.IconKind, pal)
-	c.FillRoundedRect(box, 8, tint.WithAlpha(0.14))
-	c.StrokeRoundedRect(box, 8, tint.WithAlpha(0.28), 1)
-	id, _ := mapLauncherVectorIcon(it.IconKind, pal)
-	icons.Draw(c, id, box.Inset(7, 7), tint)
+	drawBuiltInAppBadge(c, th, box.Inset(1, 1), it.IconKind)
 }
 
 func mapLauncherVectorIcon(k launcher.IconKind, pal theme.Palette) (icons.ID, gfx.Color) {

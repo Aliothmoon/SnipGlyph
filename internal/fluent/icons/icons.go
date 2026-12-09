@@ -127,16 +127,25 @@ const (
 	BBox
 )
 
-// Draw paints icon id centered inside dst with color col at 1.35 DIP stroke.
+// Draw paints icon id centered inside dst with color col at standard 1.38 DIP stroke.
 func Draw(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color) {
+	DrawWeighted(c, id, dst, col, 1.0)
+}
+
+// DrawWeighted paints icon id centered inside dst with a custom stroke multiplier
+// (e.g. 1.35 for bold crisp white app-icon glyphs on luminous gradient badges).
+func DrawWeighted(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color, strokeScale float32) {
 	if id == None || col.A <= 0 || dst.Empty() {
 		return
+	}
+	if strokeScale <= 0 {
+		strokeScale = 1.0
 	}
 	side := min(dst.W, dst.H)
 	scale := side / 16.0
 	ox := dst.X + (dst.W-side)*0.5
 	oy := dst.Y + (dst.H-side)*0.5
-	sw := max(1.0, 1.38*scale)
+	sw := max(1.0, 1.38*scale*strokeScale)
 
 	p := func(x, y float32) (float32, float32) {
 		return ox + x*scale, oy + y*scale

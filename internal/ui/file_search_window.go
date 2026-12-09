@@ -1665,11 +1665,7 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		}
 	}
 	if !hasShellBmp {
-		tint := iconAccentTone(it.IconKind, pal)
-		c.FillRoundedRect(iconSlot, 8, tint.WithAlpha(0.14))
-		c.StrokeRoundedRect(iconSlot, 8, tint.WithAlpha(0.28), 1)
-		id, _ := mapLauncherVectorIcon(it.IconKind, pal)
-		icons.Draw(c, id, iconSlot.Inset(9, 9), tint)
+		drawBuiltInAppBadge(c, th, iconSlot, it.IconKind)
 	}
 	c.DrawText(p.Title, gfx.Rect{X: iconSlot.Right() + 10, Y: y, W: max(40, pad.W-46), H: 20}, gfx.TextStyle{
 		Family: th.FontSans, Size: 13.5, Weight: 600, VAlign: gfx.VAlignCenter, Ellipsis: true,

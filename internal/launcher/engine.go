@@ -609,8 +609,8 @@ func (e *Engine) buildSmartSuggestions(raw string, existing []Item) []Item {
 		out = append(out, Item{
 			Key:        "suggest:translate",
 			ProviderID: "suggest",
-			Title:      "翻译：" + preview,
-			Subtitle:   "",
+			Title:      "输入翻译",
+			Subtitle:   preview,
 			Badge:      "翻译",
 			IconKind:   IconTranslate,
 			Score:      trScore,
@@ -639,8 +639,8 @@ func (e *Engine) buildSmartSuggestions(raw string, existing []Item) []Item {
 		out = append(out, Item{
 			Key:        "suggest:filesearch",
 			ProviderID: "suggest",
-			Title:      "文件搜索：" + preview,
-			Subtitle:   "",
+			Title:      "文件搜索",
+			Subtitle:   preview,
 			Badge:      "文件搜索",
 			IconKind:   IconSearch,
 			Score:      fsScore,

@@ -3,6 +3,10 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"SnipGlyph/internal/launcher"
@@ -164,5 +168,52 @@ func TestLauncherSearchUsesIconGridExceptInstantAnswers(t *testing.T) {
 	}
 	if len(list2) != 1 || list2[0].Key != "calc:2" {
 		t.Fatalf("expected calc answer in row banner, got %+v", list2)
+	}
+}
+
+func TestExtractShellIconHighResNoShortcutArrow(t *testing.T) {
+	// Find a real .lnk in Windows Start Menu to verify clean 48x48 extraction via SHGetImageList.
+	var lnkPath string
+	roots := []string{
+		filepath.Join(os.Getenv("ProgramData"), `Microsoft\Windows\Start Menu\Programs`),
+		filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`),
+	}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if strings.EqualFold(filepath.Ext(p), ".lnk") {
+				lnkPath = p
+				return filepath.SkipAll
+			}
+			return nil
+		})
+		if lnkPath != "" {
+			break
+		}
+	}
+	if lnkPath == "" {
+		t.Skip("no .lnk shortcut found in Start Menu")
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hr, _, _ := procLauncherCoInitEx.Call(0, coinitApartmentThreaded)
+	if int32(hr) >= 0 {
+		defer procLauncherCoUninit.Call()
+	}
+
+	img := extractShellIconNRGBA(lnkPath, false, false)
+	if img == nil {
+		t.Fatalf("extractShellIconNRGBA(%q) returned nil", lnkPath)
+	}
+	b := img.Bounds()
+	t.Logf("extracted clean icon for %s: %dx%d", filepath.Base(lnkPath), b.Dx(), b.Dy())
+	if b.Dx() < 48 || b.Dy() < 48 {
+		t.Fatalf("expected 48x48 SHIL_EXTRALARGE icon, got %dx%d", b.Dx(), b.Dy())
 	}
 }

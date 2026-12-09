@@ -12,6 +12,7 @@ import (
 	_ "image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"unsafe"
@@ -28,8 +29,15 @@ const (
 	shgfiIcon              = 0x000000100
 	shgfiLargeIcon         = 0x000000000
 	shgfiUseFileAttributes = 0x000000010
+	shgfiSysIconIndex      = 0x000004000
 	fileAttrDirectory      = 0x00000010
 	fileAttrNormal         = 0x00000080
+
+	shilLarge      = 0 // 32x32
+	shilExtraLarge = 2 // 48x48 crisp high-DPI icon without shortcut arrow overlay
+	ildTransparent = 0x00000001
+
+	coinitApartmentThreaded = 0x2
 
 	launcherMaxCachedIcons = 256
 	launcherMaxThumbBytes  = 16 << 20
@@ -38,9 +46,20 @@ const (
 
 var (
 	procLauncherSHGetFileInfoW = winapi.Shell32.NewProc("SHGetFileInfoW")
+	procLauncherSHGetImageList = winapi.Shell32.NewProc("SHGetImageList")
 	procLauncherDestroyIcon    = winapi.User32.NewProc("DestroyIcon")
 	procLauncherGetObjectW     = winapi.Gdi32.NewProc("GetObjectW")
 	procLauncherGetDIBits      = winapi.Gdi32.NewProc("GetDIBits")
+	procLauncherCoInitEx       = winapi.Ole32.NewProc("CoInitializeEx")
+	procLauncherCoUninit       = winapi.Ole32.NewProc("CoUninitialize")
+
+	// IID_IImageList = {46EB5926-582E-4017-9FDF-E8998DAA0950}
+	iidIImageList = windows.GUID{
+		Data1: 0x46EB5926,
+		Data2: 0x582E,
+		Data3: 0x4017,
+		Data4: [8]byte{0x9F, 0xDF, 0xE8, 0x99, 0x8D, 0xAA, 0x09, 0x50},
+	}
 )
 
 type launcherSHFileInfoW struct {
@@ -108,6 +127,13 @@ func newLauncherIconCache(onReady func()) *launcherIconCache {
 }
 
 func (c *launcherIconCache) worker() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hr, _, _ := procLauncherCoInitEx.Call(0, coinitApartmentThreaded)
+	if int32(hr) >= 0 {
+		defer procLauncherCoUninit.Call()
+	}
+
 	for {
 		select {
 		case <-c.stopCh:
@@ -264,11 +290,11 @@ func iconCacheKey(path string, isDir bool) (key string, byExtAttrs bool) {
 
 func extractShellIconNRGBA(path string, isDir bool, byExtAttrs bool) *image.NRGBA {
 	target := path
-	flags := uintptr(shgfiIcon | shgfiLargeIcon)
+	extraFlags := uintptr(0)
 	attrs := uintptr(0)
 	if isDir {
 		target = "folder"
-		flags |= shgfiUseFileAttributes
+		extraFlags = shgfiUseFileAttributes
 		attrs = fileAttrDirectory
 	} else if byExtAttrs {
 		ext := filepath.Ext(path)
@@ -277,7 +303,7 @@ func extractShellIconNRGBA(path string, isDir bool, byExtAttrs bool) *image.NRGB
 		} else {
 			target = "file" + ext
 		}
-		flags |= shgfiUseFileAttributes
+		extraFlags = shgfiUseFileAttributes
 		attrs = fileAttrNormal
 	}
 
@@ -285,19 +311,67 @@ func extractShellIconNRGBA(path string, isDir bool, byExtAttrs bool) *image.NRGB
 	if err != nil {
 		return nil
 	}
+
+	// Primary path: SHGFI_SYSICONINDEX + SHGetImageList(SHIL_EXTRALARGE 48x48) + IImageList::GetIcon(ILD_TRANSPARENT).
+	// This yields crisp high-DPI 48x48 icons with ZERO .lnk shortcut arrow overlay!
+	if hicon := extractCleanSystemImageListIcon(p16, attrs, extraFlags); hicon != 0 {
+		defer procLauncherDestroyIcon.Call(hicon)
+		if img := launcherHIconToNRGBA(hicon); img != nil {
+			return img
+		}
+	}
+
+	// Graceful fallback if shell image list is unavailable on an exotic environment.
 	var sfi launcherSHFileInfoW
 	r, _, _ := procLauncherSHGetFileInfoW.Call(
 		uintptr(unsafe.Pointer(p16)),
 		attrs,
 		uintptr(unsafe.Pointer(&sfi)),
 		unsafe.Sizeof(sfi),
-		flags,
+		uintptr(shgfiIcon|shgfiLargeIcon)|extraFlags,
 	)
 	if r == 0 || sfi.HIcon == 0 {
 		return nil
 	}
 	defer procLauncherDestroyIcon.Call(sfi.HIcon)
 	return launcherHIconToNRGBA(sfi.HIcon)
+}
+
+func extractCleanSystemImageListIcon(p16 *uint16, attrs, extraFlags uintptr) uintptr {
+	var sfi launcherSHFileInfoW
+	r, _, _ := procLauncherSHGetFileInfoW.Call(
+		uintptr(unsafe.Pointer(p16)),
+		attrs,
+		uintptr(unsafe.Pointer(&sfi)),
+		unsafe.Sizeof(sfi),
+		uintptr(shgfiSysIconIndex)|extraFlags,
+	)
+	if r == 0 {
+		return 0
+	}
+	// Strip any accidental overlay bits in upper 8 bits (index lives in lower 24 bits).
+	iconIdx := int32(uint32(sfi.IIcon) & 0x00FFFFFF)
+
+	for _, shil := range []uintptr{shilExtraLarge, shilLarge} {
+		var iml unsafe.Pointer
+		hr, _, _ := procLauncherSHGetImageList.Call(
+			shil,
+			uintptr(unsafe.Pointer(&iidIImageList)),
+			uintptr(unsafe.Pointer(&iml)),
+		)
+		if int32(hr) < 0 || iml == nil {
+			continue
+		}
+		// IImageList::GetIcon is vtable slot 10: HRESULT GetIcon(int i, UINT flags, HICON *picon)
+		var hicon uintptr
+		getHR := com.CallHR(iml, 10, uintptr(iconIdx), uintptr(ildTransparent), uintptr(unsafe.Pointer(&hicon)))
+		// IUnknown::Release is vtable slot 2
+		com.Call(iml, 2)
+		if !getHR.Failed() && hicon != 0 {
+			return hicon
+		}
+	}
+	return 0
 }
 
 func launcherHIconToNRGBA(hicon uintptr) *image.NRGBA {
