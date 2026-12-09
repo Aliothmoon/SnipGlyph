@@ -31,6 +31,7 @@ import (
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/splitter"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -161,6 +162,20 @@ type WorkbenchView struct {
 	rightRect   gfx.Rect
 	lastWin     *host.Window
 
+	// Embedded 3-mode Image Workbench switcher (0=Stitch, 1=Split, 2=PDF) — zero extra nav pages
+	wbMode        int
+	modeSeg       *widget.SegmentedControl
+	splitOpts     splitter.Options
+	splitHCuts    []int
+	splitVCuts    []int
+	splitDragIdx  int
+	splitDragVert bool // true = dragging horizontal cut (Y), false = vertical cut (X)
+	splitSelIdx   int
+	splitSelVert  bool
+	pdfOpts       save.PDFLayoutOptions
+	pdfSlices     []*image.NRGBA
+	pdfSeparate   bool
+
 	invalidate func()
 }
 
@@ -203,7 +218,15 @@ func NewWorkbenchView(opts WorkbenchOptions, invalidate func()) *WorkbenchView {
 		hlColor:        hlPal[0],
 		strokeW:        4,
 		fontSize:       20,
+		splitOpts:      splitter.DefaultOptions(),
+		splitDragIdx:   -1,
+		splitSelIdx:    -1,
+		pdfOpts:        save.DefaultPDFLayoutOptions(),
 		invalidate:     invalidate,
+	}
+	v.modeSeg = widget.NewSegmentedControl([]string{i18n.Tr("拼图"), i18n.Tr("切图"), "PDF"}, 0)
+	v.modeSeg.OnChange = func(idx int) {
+		v.setWorkbenchMode(idx)
 	}
 	v.wmEd = text.New(text.Config{
 		Placeholder: i18n.Tr("输入水印或图章文字…"),
@@ -737,6 +760,21 @@ func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area
 		}
 	}
 
+	th := theme.Current()
+	if v.modeSeg != nil && !v.modeSeg.Bounds.Empty() {
+		if c, d := v.modeSeg.HandleEvent(win, ev, th); c {
+			return true, true
+		} else if d {
+			dirty = true
+		}
+	}
+	if v.wbMode == 1 {
+		if c, d := v.handleSplitCanvasEvent(win, ev); c {
+			return true, true
+		} else if d {
+			dirty = true
+		}
+	}
 	switch ev.Kind {
 	case host.EventKeyDown:
 		if v.typing && v.draft != nil {
@@ -1951,6 +1989,8 @@ func (v *WorkbenchView) invokeHit(win *host.Window, h uiHit) {
 		v.exportCopy()
 	case "save":
 		v.exportSave()
+	default:
+		v.invokeSplitPDFHit(h)
 	}
 }
 
@@ -2589,6 +2629,9 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 					c.Line(ox+float32(g.Start)*sc, gy, ox+float32(g.End)*sc, gy, gfx.RGBA(239, 68, 68, 0.9), 1.5, false)
 				}
 			}
+			if v.wbMode == 1 {
+				v.drawSplitOverlay(c, th, ox, oy, sc, caps.Width, caps.Height)
+			}
 		}
 
 		footer := i18n.Trf("画布 %d × %d px · %d 张图片", caps.Width, caps.Height, len(itemsCopy))
@@ -2610,10 +2653,20 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	bw3 := (rw - 8) / 3
 	bw2 := (rw - 6) / 2
 
-	footerTop := rightRect.Bottom() - 74
-	inspClip := gfx.Rect{X: rightRect.X + 2, Y: rightRect.Y + 4, W: rightRect.W - 4, H: max(40, footerTop-rightRect.Y-8)}
+	// Top 3-mode SegmentedControl inside Right Inspector (Stitch | Split | PDF)
+	if v.modeSeg != nil {
+		v.modeSeg.Items = []string{i18n.Tr("拼图"), i18n.Tr("切图"), "PDF"}
+		v.modeSeg.Bounds = gfx.Rect{X: rx, Y: rightRect.Y + 8, W: rw, H: 28}
+		if v.modeSeg.Draw(c, th, now) {
+			anim = true
+		}
+	}
 
-	contentH := float32(316)
+	footerTop := rightRect.Bottom() - 74
+	inspTop := rightRect.Y + 42
+	inspClip := gfx.Rect{X: rightRect.X + 2, Y: inspTop, W: rightRect.W - 4, H: max(40, footerTop-inspTop-4)}
+
+	contentH := float32(340)
 	if v.opts.OnRequestClose != nil {
 		contentH += 32
 	}
@@ -2621,7 +2674,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	v.rightScroll = max(0, min(v.rightMaxScr, v.rightScroll))
 
 	c.PushClip(inspClip)
-	ry := rightRect.Y + 10 - v.rightScroll
+	ry := inspTop + 6 - v.rightScroll
 	addInspBtn := func(id string, r gfx.Rect, label string, active bool) {
 		vis := r.Bottom() > inspClip.Y && r.Y < inspClip.Bottom()
 		if vis {
@@ -2638,6 +2691,25 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 		c.DrawText(txt, gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
 			gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink2)
 		ry += 21
+	}
+
+	if v.wbMode == 1 {
+		v.renderSplitInspector(c, th, pal, rx, ry, rw, bw2, bw3, footerTop, hasCanvas, addBtn, addInspBtn, secTitle)
+		c.PopClip()
+		v.renderSplitFooter(c, pal, rx, rw, bw2, footerTop, hasCanvas, addBtn)
+		if v.tip.Draw(c, th, now) {
+			anim = true
+		}
+		return anim
+	}
+	if v.wbMode == 2 {
+		v.renderPDFInspector(c, th, pal, rx, ry, rw, bw2, bw3, footerTop, hasCanvas, addBtn, addInspBtn, secTitle)
+		c.PopClip()
+		v.renderPDFFooter(c, pal, rx, rw, bw2, footerTop, hasCanvas, addBtn)
+		if v.tip.Draw(c, th, now) {
+			anim = true
+		}
+		return anim
 	}
 
 	secTitle(i18n.Tr("布局模式"))
