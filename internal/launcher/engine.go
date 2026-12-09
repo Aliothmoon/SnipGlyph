@@ -131,10 +131,15 @@ func (e *Engine) FilesEngine() *filesearch.Engine {
 
 // SearchFiles executes a direct file search for the dedicated secondary File Search window.
 func (e *Engine) SearchFiles(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, limit uint32) ([]Item, filesearch.SearchResult, error) {
-	if e.files == nil {
+	return e.SearchFilesOffset(ctx, query, sortField, sortAsc, 0, limit)
+}
+
+// SearchFilesOffset executes a paginated direct file search starting at offset.
+func (e *Engine) SearchFilesOffset(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, offset, limit uint32) ([]Item, filesearch.SearchResult, error) {
+	if e == nil || e.files == nil {
 		return nil, filesearch.SearchResult{}, nil
 	}
-	return e.files.Search(ctx, query, sortField, sortAsc, limit)
+	return e.files.SearchOffset(ctx, query, sortField, sortAsc, offset, limit)
 }
 
 func (e *Engine) UpdateWebEngines(engines []WebEngine) {

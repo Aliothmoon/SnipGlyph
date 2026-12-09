@@ -16,6 +16,7 @@ var (
 
 var (
 	IID_IDXGIDevice     = GUID{Data1: 0x54ec77fa, Data2: 0x1377, Data3: 0x44e6, Data4: [8]byte{0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}}
+	IID_IDXGIDevice3    = GUID{Data1: 0x6007896c, Data2: 0x3244, Data3: 0x4afd, Data4: [8]byte{0xbf, 0x18, 0xa6, 0xd3, 0xbe, 0xda, 0x50, 0x23}}
 	IID_IDXGISurface    = GUID{Data1: 0xcafcb56c, Data2: 0x6ac3, Data3: 0x4889, Data4: [8]byte{0xbf, 0x47, 0x9e, 0x23, 0xbb, 0xd2, 0x60, 0xec}}
 	IID_IDXGIFactory2   = GUID{Data1: 0x50c83a1c, Data2: 0xe072, Data3: 0x4c48, Data4: [8]byte{0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}}
 	IID_IDXGISwapChain1 = GUID{Data1: 0x790a45f7, Data2: 0x0d42, Data3: 0x4876, Data4: [8]byte{0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa}}
@@ -61,6 +62,20 @@ type DXGI_SWAP_CHAIN_DESC1 struct {
 }
 
 type IDXGIDevice struct{ IUnknown }
+type IDXGIDevice3 struct{ IDXGIDevice }
+
+// Trim calls IDXGIDevice3::Trim (vtable slot 17 per Windows SDK dxgi1_3.h) to release
+// idle GPU staging/driver buffers when floating windows hide.
+func (d *IDXGIDevice) Trim() {
+	if d == nil {
+		return
+	}
+	var dev3 *IDXGIDevice3
+	if hr := d.QueryInterface(&IID_IDXGIDevice3, unsafe.Pointer(&dev3)); !hr.Failed() && dev3 != nil {
+		Call(unsafe.Pointer(dev3), 17)
+		Release(&dev3)
+	}
+}
 type IDXGISurface struct{ IUnknown }
 type IDXGIFactory2 struct{ IUnknown }
 type IDXGISwapChain1 struct{ IUnknown }

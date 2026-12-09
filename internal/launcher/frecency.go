@@ -38,12 +38,19 @@ type RecentRecord struct {
 // FrecencyStore tracks item usage frequency+recency (7-day half-life) and
 // query-prefix muscle memory ("ch" -> Chrome) in SQLite, backed by an in-memory
 // read cache so typing never touches disk.
+const maxUnpinnedRecent = 64
+
 type FrecencyStore struct {
 	db     *sql.DB
 	mu     sync.RWMutex
 	usage  map[string]usageRec
 	prefix map[string]map[string]usageRec // normQuery -> itemKey -> usageRec
 	recent map[string]RecentRecord        // itemKey -> RecentRecord
+
+	writeMu   sync.Mutex
+	writeCh   chan func(*sql.Tx)
+	writeDone chan struct{}
+	closed    bool
 }
 
 func OpenFrecencyStore(path string) (*FrecencyStore, error) {
@@ -90,21 +97,81 @@ func OpenFrecencyStore(path string) (*FrecencyStore, error) {
 		return nil, err
 	}
 	s := &FrecencyStore{
-		db:     db,
-		usage:  make(map[string]usageRec, 256),
-		prefix: make(map[string]map[string]usageRec, 128),
-		recent: make(map[string]RecentRecord, 64),
+		db:        db,
+		usage:     make(map[string]usageRec, 256),
+		prefix:    make(map[string]map[string]usageRec, 128),
+		recent:    make(map[string]RecentRecord, 64),
+		writeCh:   make(chan func(*sql.Tx), 256),
+		writeDone: make(chan struct{}),
 	}
 	// Purge any legacy disk-file/transient records from recent_items; Recently Used is for apps & tools only.
 	_, _ = db.Exec("DELETE FROM recent_items WHERE provider_id NOT IN (?, ?, ?, ?)",
 		ProviderApps, ProviderSnipGlyph, ProviderShortcuts, ProviderSystem)
 	s.loadCache()
+	go s.writeLoop()
 	return s, nil
 }
 
+func (s *FrecencyStore) writeLoop() {
+	defer close(s.writeDone)
+	for op := range s.writeCh {
+		batch := []func(*sql.Tx){op}
+	drain:
+		for len(batch) < 64 {
+			select {
+			case next, ok := <-s.writeCh:
+				if !ok {
+					break drain
+				}
+				batch = append(batch, next)
+			default:
+				break drain
+			}
+		}
+		if s.db == nil {
+			continue
+		}
+		tx, err := s.db.Begin()
+		if err != nil {
+			continue
+		}
+		for _, fn := range batch {
+			fn(tx)
+		}
+		_ = tx.Commit()
+	}
+}
+
+func (s *FrecencyStore) enqueueWrite(fn func(*sql.Tx)) {
+	if s == nil || s.db == nil || fn == nil {
+		return
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.closed {
+		return
+	}
+	s.writeCh <- fn
+}
+
 func (s *FrecencyStore) Close() {
-	if s != nil && s.db != nil {
+	if s == nil {
+		return
+	}
+	s.writeMu.Lock()
+	if !s.closed {
+		s.closed = true
+		if s.writeCh != nil {
+			close(s.writeCh)
+		}
+	}
+	s.writeMu.Unlock()
+	if s.writeDone != nil {
+		<-s.writeDone
+	}
+	if s.db != nil {
 		_ = s.db.Close()
+		s.db = nil
 	}
 }
 
@@ -179,20 +246,20 @@ func (s *FrecencyStore) Record(rawQuery, itemKey string) {
 	}
 	s.mu.Unlock()
 
-	if s.db != nil {
-		_, _ = s.db.Exec(
+	s.enqueueWrite(func(tx *sql.Tx) {
+		_, _ = tx.Exec(
 			`INSERT INTO usage(item_key, count, last_used) VALUES(?, 1, ?)
 			 ON CONFLICT(item_key) DO UPDATE SET count = count + 1, last_used = excluded.last_used`,
 			itemKey, now,
 		)
 		if normQ != "" {
-			_, _ = s.db.Exec(
+			_, _ = tx.Exec(
 				`INSERT INTO prefix_bind(prefix, item_key, count, last_used) VALUES(?, ?, 1, ?)
 				 ON CONFLICT(prefix, item_key) DO UPDATE SET count = count + 1, last_used = excluded.last_used`,
 				normQ, itemKey, now,
 			)
 		}
-	}
+	})
 }
 
 // Bonus returns the combined Frecency (0..400) + Query-Prefix Binding (0..600) score boost.
@@ -293,18 +360,47 @@ func (s *FrecencyStore) RecordRecent(rec RecentRecord) {
 	}
 	rec.LastUsed = now
 	s.recent[rec.Key] = rec
+	var evicted []string
+	// Keep all pinned entries plus at most maxUnpinnedRecent unpinned entries so empty-query
+	// sorting and SQLite storage stay O(1) bounded forever.
+	if len(s.recent) > maxUnpinnedRecent {
+		type unpinned struct {
+			key      string
+			lastUsed int64
+			useCount int
+		}
+		var list []unpinned
+		for k, v := range s.recent {
+			if !v.Pinned {
+				list = append(list, unpinned{key: k, lastUsed: v.LastUsed, useCount: v.UseCount})
+			}
+		}
+		if len(list) > maxUnpinnedRecent {
+			sort.Slice(list, func(i, j int) bool {
+				if list[i].lastUsed != list[j].lastUsed {
+					return list[i].lastUsed > list[j].lastUsed
+				}
+				return list[i].useCount > list[j].useCount
+			})
+			for _, drop := range list[maxUnpinnedRecent:] {
+				delete(s.recent, drop.key)
+				evicted = append(evicted, drop.key)
+			}
+		}
+	}
 	s.mu.Unlock()
 
-	if s.db != nil {
-		isDirInt := 0
-		if rec.IsDir {
-			isDirInt = 1
-		}
-		pinnedInt := 0
-		if rec.Pinned {
-			pinnedInt = 1
-		}
-		_, _ = s.db.Exec(`
+	recCopy := rec
+	isDirInt := 0
+	if recCopy.IsDir {
+		isDirInt = 1
+	}
+	pinnedInt := 0
+	if recCopy.Pinned {
+		pinnedInt = 1
+	}
+	s.enqueueWrite(func(tx *sql.Tx) {
+		_, _ = tx.Exec(`
 			INSERT INTO recent_items(item_key, provider_id, title, subtitle, target, args, work_dir, icon_path, icon_kind, is_dir, pinned, last_used, use_count)
 			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(item_key) DO UPDATE SET
@@ -319,8 +415,11 @@ func (s *FrecencyStore) RecordRecent(rec RecentRecord) {
 				is_dir = excluded.is_dir,
 				last_used = excluded.last_used,
 				use_count = recent_items.use_count + 1
-		`, rec.Key, rec.ProviderID, rec.Title, rec.Subtitle, rec.Target, rec.Args, rec.WorkDir, rec.IconPath, int(rec.IconKind), isDirInt, pinnedInt, rec.LastUsed, rec.UseCount)
-	}
+		`, recCopy.Key, recCopy.ProviderID, recCopy.Title, recCopy.Subtitle, recCopy.Target, recCopy.Args, recCopy.WorkDir, recCopy.IconPath, int(recCopy.IconKind), isDirInt, pinnedInt, recCopy.LastUsed, recCopy.UseCount)
+		for _, k := range evicted {
+			_, _ = tx.Exec(`DELETE FROM recent_items WHERE item_key = ?`, k)
+		}
+	})
 }
 
 // RecentItems returns up to limit recent items sorted by Pinned DESC, LastUsed DESC,
@@ -368,13 +467,13 @@ func (s *FrecencyStore) TogglePinRecent(itemKey string) bool {
 	pinned := rec.Pinned
 	s.mu.Unlock()
 
-	if s.db != nil {
-		pInt := 0
-		if pinned {
-			pInt = 1
-		}
-		_, _ = s.db.Exec(`UPDATE recent_items SET pinned = ? WHERE item_key = ?`, pInt, itemKey)
+	pInt := 0
+	if pinned {
+		pInt = 1
 	}
+	s.enqueueWrite(func(tx *sql.Tx) {
+		_, _ = tx.Exec(`UPDATE recent_items SET pinned = ? WHERE item_key = ?`, pInt, itemKey)
+	})
 	return pinned
 }
 
@@ -386,9 +485,9 @@ func (s *FrecencyStore) RemoveRecent(itemKey string) {
 	s.mu.Lock()
 	delete(s.recent, itemKey)
 	s.mu.Unlock()
-	if s.db != nil {
-		_, _ = s.db.Exec(`DELETE FROM recent_items WHERE item_key = ?`, itemKey)
-	}
+	s.enqueueWrite(func(tx *sql.Tx) {
+		_, _ = tx.Exec(`DELETE FROM recent_items WHERE item_key = ?`, itemKey)
+	})
 }
 
 func normalizePrefix(q string) string {

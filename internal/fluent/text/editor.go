@@ -113,6 +113,17 @@ type Editor struct {
 	contentH    float32
 	lineH       float32
 
+	textCacheVer uint64
+	textCache    string
+	allBMPVer    uint64
+	allBMP       bool
+
+	selCacheVer  uint64
+	selCacheW    float32
+	selCacheLo   int
+	selCacheHi   int
+	selCacheRect []com.DWRITE_HIT_TEST_METRICS
+
 	undoStack []undoSnap
 	redoStack []undoSnap
 }
@@ -145,13 +156,43 @@ func (e *Editor) Focused() bool                    { return e.focused }
 func (e *Editor) ReadOnly() bool                   { return e.cfg.ReadOnly }
 func (e *Editor) SetReadOnly(ro bool)              { e.cfg.ReadOnly = ro }
 func (e *Editor) SetPlaceholder(s string)          { e.cfg.Placeholder = s }
-func (e *Editor) Text() string                     { return string(e.runes) }
-func (e *Editor) Len() int                         { return len(e.runes) }
-func (e *Editor) HasSelection() bool               { return e.caret != e.anchor }
-func (e *Editor) CaretAtEnd() bool                 { return e.caret == len(e.runes) && e.anchor == len(e.runes) }
-func (e *Editor) Dragging() bool                   { return e.dragging }
-func (e *Editor) IMEComposing() bool               { return len(e.imeComp) > 0 }
-func (e *Editor) Scroller() *motion.SmoothScroller { return &e.scroller }
+func (e *Editor) Text() string {
+	if len(e.runes) == 0 {
+		return ""
+	}
+	if e.textCacheVer != e.contentVer || e.textCacheVer == 0 {
+		e.textCache = string(e.runes)
+		e.textCacheVer = e.contentVer
+		if e.textCacheVer == 0 {
+			e.contentVer = 1
+			e.textCacheVer = 1
+		}
+	}
+	return e.textCache
+}
+func (e *Editor) Len() int           { return len(e.runes) }
+func (e *Editor) HasSelection() bool { return e.caret != e.anchor }
+func (e *Editor) CaretAtEnd() bool   { return e.caret == len(e.runes) && e.anchor == len(e.runes) }
+func (e *Editor) Dragging() bool     { return e.dragging }
+func (e *Editor) IMEComposing() bool { return len(e.imeComp) > 0 }
+
+func (e *Editor) isAllBMP() bool {
+	if e.allBMPVer != e.contentVer || e.allBMPVer == 0 {
+		ok := true
+		for _, r := range e.runes {
+			if r > 0xFFFF {
+				ok = false
+				break
+			}
+		}
+		e.allBMP = ok
+		if e.contentVer == 0 {
+			e.contentVer = 1
+		}
+		e.allBMPVer = e.contentVer
+	}
+	return e.allBMP
+}
 
 func (e *Editor) SetMonospace(mono bool) {
 	if e.cfg.Monospace == mono {
@@ -277,12 +318,15 @@ func (e *Editor) Focus(win *host.Window, on bool, reducedMotion bool) {
 			}
 		}
 	} else {
-		if len(e.imeComp) > 0 && win != nil {
+		hadIME := len(e.imeComp) > 0
+		if hadIME && win != nil {
 			win.CancelIME()
 		}
 		e.imeComp = nil
 		e.imeCursor = 0
-		e.invalidateLayout()
+		if hadIME {
+			e.invalidateLayout()
+		}
 		e.focusBar.To(0, motion.DurFastIndicator, motion.FluentDecel, reducedMotion)
 		if e.cfg.Password && win != nil {
 			win.SetIMEEnabled(true)
@@ -294,6 +338,7 @@ func (e *Editor) resetBlink() { e.blinkBase = time.Now() }
 
 func (e *Editor) invalidateLayout() {
 	e.contentVer++
+	e.selCacheRect = nil
 	com.Release(&e.layout)
 }
 
@@ -1143,27 +1188,48 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		}, pal.Ink3)
 	}
 
-	// Selection rectangles
+	// Selection rectangles (cached in layout-local space & viewport-culled for 60/120fps scrolling)
 	if e.HasSelection() && tl != nil && len(e.imeComp) == 0 {
 		lo, hi := e.selRange()
-		disp, _, _ := e.displayRunes()
-		uLo := runeIndexToUTF16(disp, lo)
-		uHi := runeIndexToUTF16(disp, hi)
-		if rects, err := tl.HitTestTextRange(uLo, uHi-uLo, originX, originY); err == nil {
+		if e.selCacheRect == nil || e.selCacheVer != e.layoutVer || e.selCacheW != e.layoutW || e.selCacheLo != lo || e.selCacheHi != hi {
+			var uLo, uHi uint32
+			if !e.cfg.Password && e.isAllBMP() {
+				uLo = uint32(lo)
+				uHi = uint32(hi)
+			} else {
+				disp, _, _ := e.displayRunes()
+				uLo = runeIndexToUTF16(disp, lo)
+				uHi = runeIndexToUTF16(disp, hi)
+			}
+			if rects, err := tl.HitTestTextRange(uLo, uHi-uLo, 0, 0); err == nil {
+				e.selCacheRect = rects
+				e.selCacheVer = e.layoutVer
+				e.selCacheW = e.layoutW
+				e.selCacheLo = lo
+				e.selCacheHi = hi
+			}
+		}
+		if len(e.selCacheRect) > 0 {
 			selCol := pal.SelectionTextBg
 			if !e.focused {
 				selCol = pal.SelectionTextBg.MulAlpha(0.45)
 			}
-			for _, rm := range rects {
+			vpTop := vp.Y - 4
+			vpBot := vp.Bottom() + 4
+			for _, rm := range e.selCacheRect {
+				top := rm.Top + originY
+				if top+rm.Height < vpTop || top > vpBot {
+					continue
+				}
+				left := rm.Left + originX
 				w := rm.Width
 				if w < 5 {
 					w = 6
 				}
 				if e.cfg.Multiline {
-					// Span line-to-line smoothly without dark zebra gaps on multiline selections.
-					c.FillRoundedRect(gfx.Rect{X: rm.Left, Y: rm.Top, W: w, H: max(rm.Height+0.5, 6)}, 2, selCol)
+					c.FillRoundedRect(gfx.Rect{X: left, Y: top, W: w, H: max(rm.Height+0.5, 6)}, 2, selCol)
 				} else {
-					c.FillRoundedRect(gfx.Rect{X: rm.Left, Y: rm.Top + 0.5, W: w, H: max(rm.Height-1, 4)}, 2.5, selCol)
+					c.FillRoundedRect(gfx.Rect{X: left, Y: top + 0.5, W: w, H: max(rm.Height-1, 4)}, 2.5, selCol)
 				}
 			}
 		}

@@ -23,6 +23,7 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgview"
 	"SnipGlyph/internal/launcher"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winapi"
@@ -79,9 +80,24 @@ type Launcher struct {
 
 	unsubTheme func()
 	icons      *launcherIconCache
+	unregIcons func()
+	checker    imgview.CheckerBrush
 
-	// Query & result state
-	resp       launcher.QueryResponse
+	// Query & result state + zero-alloc cached grid/list partition
+	resp            launcher.QueryResponse
+	partValid       bool
+	partSeq         uint64
+	partRawQuery    string
+	partMode        launcher.Mode
+	partItemsLen    int
+	partFirstKey    string
+	partRecentsLen  int
+	partFirstRecKey string
+	partRegOpen     bool
+	cachedGridAll   []launcher.Item
+	cachedGridTotal int
+	cachedGridKind  launcherGridKind
+	cachedLowerList []launcher.Item
 	selected   int // list selection index when !inRecentGrid
 	hovered    int
 	scroller   motion.SmoothScroller
@@ -124,10 +140,11 @@ type Launcher struct {
 	previewEd      *text.Editor
 	previewKey     string
 	preview        *launcher.Preview
-	previewImgPath string
-	previewImgCPU  *image.NRGBA
-	previewImgBmp  *com.ID2D1Bitmap1
-	previewReqSeq  uint64
+	previewImgPath  string
+	previewImgCPU   *image.NRGBA
+	previewImgBmp   *com.ID2D1Bitmap1
+	previewImgEpoch uint64
+	previewReqSeq   uint64
 	tooltip        widget.Tooltip
 
 	// Window placement anchor (physical pixels of monitor work area on show)
@@ -178,12 +195,10 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 	}
 	l.initRegFormWidgets()
 
-	l.icons = newLauncherIconCache(func() {
-		Post(func() {
-			if l.win != nil && l.win.Visible() {
-				l.win.Invalidate()
-			}
-		})
+	l.icons, l.unregIcons = acquireSharedIconCache(func() {
+		if !l.disposed && l.win != nil && l.win.Visible() {
+			l.win.Invalidate()
+		}
 	})
 	l.unsubTheme = theme.Subscribe(func(th *theme.Theme) {
 		Post(func() {
@@ -235,27 +250,39 @@ func (l *Launcher) initRegFormWidgets() {
 		Kind: widget.ButtonStandard,
 		Text: i18n.Tr("浏览…"),
 		OnClick: func() {
+			if l.suppressHide {
+				return
+			}
 			l.suppressHide = true
-			p, ok, _ := save.ShowOpenFileDialog("", i18n.Tr("选择目标程序或文件"), i18n.Tr("所有文件 (*.*)"), "*.*")
-			if l.win != nil && l.win.Visible() {
-				l.win.Activate()
-				host.ForceForeground(l.win.HWND())
-			}
-			l.suppressHide = false
-			if ok && p != "" {
-				l.regTargetEd.SetText(p)
-				l.regIconPath = p
-				if strings.TrimSpace(l.regNameEd.Text()) == "" {
-					base := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
-					if base != "" {
-						l.regNameEd.SetText(base)
+			title := i18n.Tr("选择目标程序或文件")
+			filterName := i18n.Tr("所有文件 (*.*)")
+			go func() {
+				p, ok, _ := save.ShowOpenFileDialog("", title, filterName, "*.*")
+				Post(func() {
+					if l.disposed {
+						return
 					}
-				}
-				l.regErr = ""
-				if l.win != nil {
-					l.win.Invalidate()
-				}
-			}
+					l.suppressHide = false
+					if l.win != nil && l.win.Visible() {
+						l.win.Activate()
+						host.ForceForeground(l.win.HWND())
+					}
+					if ok && p != "" && l.regOpen {
+						l.regTargetEd.SetText(p)
+						l.regIconPath = p
+						if strings.TrimSpace(l.regNameEd.Text()) == "" {
+							base := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+							if base != "" {
+								l.regNameEd.SetText(base)
+							}
+						}
+						l.regErr = ""
+						if l.win != nil {
+							l.win.Invalidate()
+						}
+					}
+				})
+			}()
 		},
 	}
 	l.regSaveBt = widget.Button{
@@ -485,7 +512,9 @@ func (l *Launcher) startBlurWatch() {
 			return false
 		}
 		// Wait until any mouse button held during trigger (e.g. clicking Settings/Tray button) is released.
-		mouseArmed := !anyMouseDown()
+		prevDown := anyMouseDown()
+		mouseArmed := !prevDown
+		lastNotifiedFG := uintptr(0)
 
 		for {
 			select {
@@ -493,29 +522,40 @@ func (l *Launcher) startBlurWatch() {
 				return
 			case <-ticker.C:
 				if time.Since(shownAt) < 110*time.Millisecond {
-					if !anyMouseDown() {
+					d := anyMouseDown()
+					if !d {
 						mouseArmed = true
 					}
+					prevDown = d
 					continue
 				}
 				fg := host.ForegroundWindow()
 				if fg == hwnd {
 					everFG = true
+					lastNotifiedFG = 0
 				}
 				down := anyMouseDown()
 				if !mouseArmed {
 					if !down {
 						mouseArmed = true
 					}
+					prevDown = down
 					continue
 				}
 
-				fgChangedAway := (everFG && fg != hwnd) || (!everFG && fg != 0 && fg != fgInitial && fg != hwnd)
-				if fgChangedAway || down {
+				// Edge-trigger clicks and foreground transitions so we never flood the UI message queue.
+				clickEdge := down && !prevDown
+				prevDown = down
+				fgChangedAway := ((everFG && fg != hwnd) || (!everFG && fg != 0 && fg != fgInitial && fg != hwnd)) && fg != lastNotifiedFG
+				if fgChangedAway {
+					lastNotifiedFG = fg
+				}
+
+				if fgChangedAway || clickEdge {
 					pt := host.CursorPos()
-					clicked := down
+					clicked := clickEdge
 					Post(func() {
-						if l.disposed || l.win == nil || !l.win.Visible() || l.win.HWND() != hwnd || l.suppressHide {
+						if l.disposed || l.win == nil || !l.win.Visible() || l.win.HWND() != hwnd || l.suppressHide || l.regOpen || l.ed.IMEComposing() {
 							return
 						}
 						// If a context menu is open, keep open when focus/click is inside the menu or launcher.
@@ -564,10 +604,13 @@ func (l *Launcher) Hide() {
 		l.previewEd.ClearSelection()
 	}
 	for _, ed := range l.regEditors() {
-		ed.Focus(l.win, false, theme.Current().ReducedMotion)
+		ed.Focus(l.win, false, rm)
 	}
 	l.win.Hide()
 	l.clearPreviewBitmap()
+	if dev := host.Device(); dev != nil {
+		dev.Trim()
+	}
 }
 
 // Dispose permanently releases GPU resources, caches, and theme subscriptions.
@@ -582,10 +625,12 @@ func (l *Launcher) Dispose() {
 		l.unsubTheme = nil
 	}
 	l.clearPreviewBitmap()
-	if l.icons != nil {
-		l.icons.Close()
-		l.icons = nil
+	l.checker.Close()
+	if l.unregIcons != nil {
+		l.unregIcons()
+		l.unregIcons = nil
 	}
+	l.icons = nil
 	if l.ed != nil {
 		l.ed.Close()
 	}
@@ -700,32 +745,81 @@ func isInstantAnswerItem(it launcher.Item) bool {
 	return it.ProviderID == launcher.ProviderSmart || it.ProviderID == launcher.ProviderDevTools
 }
 
-func (l *Launcher) gridSection() (items []launcher.Item, total int, kind launcherGridKind) {
-	if l.regOpen || l.resp.Mode != launcher.ModeAll {
-		return nil, 0, gridKindNone
+func (l *Launcher) ensurePartitionCache() {
+	firstKey := ""
+	if len(l.resp.Items) > 0 {
+		firstKey = l.resp.Items[0].Key
 	}
-	// 1. Empty home view: show Recently Used (or Quick Start on first run) as a 9-column icon grid.
+	firstRecKey := ""
+	if len(l.resp.RecentItems) > 0 {
+		firstRecKey = l.resp.RecentItems[0].Key
+	}
+	if l.partValid &&
+		l.partSeq == l.resp.Seq &&
+		l.partRawQuery == l.resp.RawQuery &&
+		l.partMode == l.resp.Mode &&
+		l.partItemsLen == len(l.resp.Items) &&
+		l.partFirstKey == firstKey &&
+		l.partRecentsLen == len(l.resp.RecentItems) &&
+		l.partFirstRecKey == firstRecKey &&
+		l.partRegOpen == l.regOpen {
+		return
+	}
+	l.partValid = true
+	l.partSeq = l.resp.Seq
+	l.partRawQuery = l.resp.RawQuery
+	l.partMode = l.resp.Mode
+	l.partItemsLen = len(l.resp.Items)
+	l.partFirstKey = firstKey
+	l.partRecentsLen = len(l.resp.RecentItems)
+	l.partFirstRecKey = firstRecKey
+	l.partRegOpen = l.regOpen
+
+	l.cachedGridAll = nil
+	l.cachedGridTotal = 0
+	l.cachedGridKind = gridKindNone
+	l.cachedLowerList = nil
+
+	if l.regOpen {
+		return
+	}
+	if l.resp.Mode != launcher.ModeAll {
+		l.cachedLowerList = l.resp.Items
+		return
+	}
 	if strings.TrimSpace(l.resp.RawQuery) == "" {
 		if len(l.resp.RecentItems) > 0 {
-			return l.resp.RecentItems, l.resp.RecentTotal, gridKindRecent
+			l.cachedGridAll = l.resp.RecentItems
+			l.cachedGridTotal = l.resp.RecentTotal
+			l.cachedGridKind = gridKindRecent
+		} else if len(l.resp.Items) > 0 {
+			l.cachedGridAll = l.resp.Items
+			l.cachedGridTotal = len(l.resp.Items)
+			l.cachedGridKind = gridKindStarter
 		}
-		starter := l.resp.Items
-		if len(starter) > 0 {
-			return starter, len(starter), gridKindStarter
-		}
-		return nil, 0, gridKindNone
+		return
 	}
-	// 2. Non-empty search in ModeAll: render apps, shortcuts, tools & suggestions in the horizontal icon grid.
-	var grid []launcher.Item
+
+	grid := make([]launcher.Item, 0, len(l.resp.Items))
+	var answers []launcher.Item
 	for _, it := range l.resp.Items {
-		if !isInstantAnswerItem(it) {
+		if isInstantAnswerItem(it) {
+			answers = append(answers, it)
+		} else {
 			grid = append(grid, it)
 		}
 	}
 	if len(grid) > 0 {
-		return grid, len(grid), gridKindSearch
+		l.cachedGridAll = grid
+		l.cachedGridTotal = len(grid)
+		l.cachedGridKind = gridKindSearch
 	}
-	return nil, 0, gridKindNone
+	l.cachedLowerList = answers
+}
+
+func (l *Launcher) gridSection() (items []launcher.Item, total int, kind launcherGridKind) {
+	l.ensurePartitionCache()
+	return l.cachedGridAll, l.cachedGridTotal, l.cachedGridKind
 }
 
 func (l *Launcher) visibleGridItems() []launcher.Item {
@@ -758,25 +852,8 @@ func (l *Launcher) gridVisibleRows(itemCount int, kind launcherGridKind) int {
 }
 
 func (l *Launcher) lowerListItems() []launcher.Item {
-	if l.regOpen {
-		return nil
-	}
-	// Clipboard & Windows modes always use compact readable rows.
-	if l.resp.Mode != launcher.ModeAll {
-		return l.resp.Items
-	}
-	// Empty home view shows only the clean icon grid (no redundant 1-per-row list below).
-	if strings.TrimSpace(l.resp.RawQuery) == "" {
-		return nil
-	}
-	// Non-empty search in ModeAll: keep only inline computed answers (calc / devtool) as wide answer rows.
-	var answers []launcher.Item
-	for _, it := range l.resp.Items {
-		if isInstantAnswerItem(it) {
-			answers = append(answers, it)
-		}
-	}
-	return answers
+	l.ensurePartitionCache()
+	return l.cachedLowerList
 }
 
 func (l *Launcher) desiredWidthDIP() int {
@@ -1124,6 +1201,7 @@ func (l *Launcher) clearPreviewBitmap() {
 		l.previewImgBmp.Release()
 		l.previewImgBmp = nil
 	}
+	l.previewImgEpoch = 0
 	l.previewImgCPU = nil
 	l.previewImgPath = ""
 }
@@ -1551,7 +1629,9 @@ func (l *Launcher) handleRegFormEvent(ev host.Event, th *theme.Theme) {
 			dirty = true
 		}
 		if c {
-			l.win.Invalidate()
+			if dirty || ev.Kind == host.EventMouseDown || ev.Kind == host.EventMouseUp {
+				l.win.Invalidate()
+			}
 			return
 		}
 	}
@@ -1561,7 +1641,9 @@ func (l *Launcher) handleRegFormEvent(ev host.Event, th *theme.Theme) {
 			dirty = true
 		}
 		if c {
-			l.win.Invalidate()
+			if dirty || ev.Kind == host.EventMouseDown || ev.Kind == host.EventMouseUp {
+				l.win.Invalidate()
+			}
 			return
 		}
 	}
@@ -1575,7 +1657,7 @@ func (l *Launcher) handleEvent(ev host.Event) {
 	now := time.Now()
 
 	if ev.Kind == host.EventDeactivate || ev.Kind == host.EventBlur {
-		if l.suppressHide || widget.IsMenuOpen() || time.Since(l.shownAt) < 60*time.Millisecond {
+		if l.suppressHide || l.regOpen || widget.IsMenuOpen() || l.ed.IMEComposing() || time.Since(l.shownAt) < 60*time.Millisecond {
 			return
 		}
 		if ev.Kind == host.EventBlur && l.win != nil && host.ForegroundWindow() == l.win.HWND() {
@@ -2185,18 +2267,23 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 		Family: th.FontMono,
 		Size:   10,
 		Weight: 500,
-		Align:  gfx.AlignCenter,
+		Align:  gfx.AlignLeading,
 		VAlign: gfx.VAlignCenter,
 	}
 
-	// Pre-measure tabs to render a unified recessed Fluent 2 segmented track.
-	var tabW, lblW, keyW [4]float32
+	// Pre-measure tabs with matching style & bounds so DrawText reuses the cached DWrite layouts.
+	var tabW, lblW, keyTextW, keyW [4]float32
 	totalTrackW := float32(6)
 	for i, tab := range tabs {
-		tw, _ := c.Device().MeasureText(tab.label, lblStyle, 100, 24)
+		st := lblStyle
+		if l.resp.Mode == launcher.Mode(i) {
+			st.Weight = 600
+		}
+		tw, _ := c.Device().MeasureText(tab.label, st, 100, 24)
 		lblW[i] = tw
 		if tab.key != "" {
 			mw, _ := c.Device().MeasureText(tab.key, keyStyle, 40, 15)
+			keyTextW[i] = mw
 			keyW[i] = mw + 8
 		}
 		pw := 10 + tw + 10
@@ -2231,7 +2318,7 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 			fg = pal.Ink
 			st.Weight = 600
 		}
-		c.DrawText(tab.label, gfx.Rect{X: r.X + 10, Y: r.Y, W: lblW[i] + 2, H: r.H}, st, fg)
+		c.DrawText(tab.label, gfx.Rect{X: r.X + 10, Y: r.Y, W: 100, H: 24}, st, fg)
 
 		if keyW[i] > 0 {
 			kr := gfx.Rect{X: r.X + 10 + lblW[i] + 5, Y: r.Y + (r.H-15)*0.5, W: keyW[i], H: 15}
@@ -2242,7 +2329,7 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 				kFg = pal.Accent
 			}
 			c.FillRoundedRect(kr, 4, kBg)
-			c.DrawText(tab.key, kr, keyStyle, kFg)
+			c.DrawText(tab.key, gfx.Rect{X: kr.X + (kr.W-keyTextW[i])*0.5, Y: kr.Y, W: 40, H: 15}, keyStyle, kFg)
 		}
 		x += tabW[i] + 2
 	}
@@ -2434,8 +2521,8 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 func (l *Launcher) drawGridTileIcon(c *gfx.Canvas, th *theme.Theme, box gfx.Rect, it launcher.Item) {
 	if it.IconPath != "" && l.win != nil && l.icons != nil {
 		if bmp := l.icons.Bitmap(l.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-			// Crisp arrow-free 48x48 shell icon drawn cleanly without an extra cage.
-			c.DrawBitmap(bmp, box.Inset(1, 1), 1, false)
+			// Crisp arrow-free shell icon with high-quality cubic resampling for both 1x and HiDPI.
+			c.DrawBitmapSrc(bmp, box.Inset(1, 1), nil, 1, com.D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
 			return
 		}
 	}
@@ -2771,7 +2858,7 @@ func (l *Launcher) drawItemIcon(c *gfx.Canvas, th *theme.Theme, box gfx.Rect, it
 
 	if it.IconPath != "" && l.win != nil && l.icons != nil {
 		if bmp := l.icons.Bitmap(l.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-			c.DrawBitmap(bmp, box.Inset(1, 1), 1, false)
+			c.DrawBitmapSrc(bmp, box.Inset(1, 1), nil, 1, com.D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
 			return
 		}
 	}
@@ -2854,15 +2941,26 @@ func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, n
 		y = swatchR.Bottom() + 12
 
 	case launcher.PreviewImage:
-		if l.previewImgBmp == nil && l.previewImgCPU != nil && l.win != nil {
-			if bmp, err := l.win.Surface().NewBitmapFromNRGBA(l.previewImgCPU.Bounds().Dx(), l.previewImgCPU.Bounds().Dy(), l.previewImgCPU.Pix); err == nil {
+		surf := l.win.Surface()
+		curEp := uint64(0)
+		if surf != nil && surf.Device() != nil {
+			curEp = surf.Device().Epoch()
+		}
+		if l.previewImgBmp != nil && curEp != 0 && l.previewImgEpoch != curEp {
+			l.clearPreviewBitmap()
+			l.previewKey = ""
+			l.refreshPreview()
+		}
+		if l.previewImgBmp == nil && l.previewImgCPU != nil && surf != nil {
+			if bmp, err := surf.NewBitmapFromNRGBA(l.previewImgCPU.Bounds().Dx(), l.previewImgCPU.Bounds().Dy(), l.previewImgCPU.Pix); err == nil {
 				l.previewImgBmp = bmp
+				l.previewImgEpoch = curEp
 				l.previewImgCPU = nil
 			}
 		}
 		imgBox := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: 164}
 		c.FillRoundedRect(imgBox, theme.RadiusCard, pal.Layer)
-		drawSubtleCheckerboard(c, imgBox.Inset(1, 1), th.Dark)
+		l.checker.Draw(c, surf, imgBox.Inset(1, 1), th.Dark, 8)
 		c.StrokeRoundedRect(imgBox, theme.RadiusCard, pal.Stroke, 1)
 		if l.previewImgBmp != nil {
 			sz := l.previewImgBmp.GetPixelSize()
@@ -2877,7 +2975,7 @@ func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, n
 					W: dw,
 					H: dh,
 				}
-				c.DrawBitmap(l.previewImgBmp, dst, 1, false)
+				c.DrawBitmapSrc(l.previewImgBmp, dst, nil, 1, com.D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
 			}
 		}
 		y = imgBox.Bottom() + 10
@@ -2931,6 +3029,8 @@ func drawHighlightedTitle(c *gfx.Canvas, title string, matchIdx []int, r gfx.Rec
 	c.PushClip(r)
 	segStyle := style
 	segStyle.Ellipsis = false
+	segStyle.Align = gfx.AlignLeading
+	const segMaxW = float32(4096)
 	x := r.X
 	for i := 0; i < len(runes) && x < r.Right(); {
 		j := i + 1
@@ -2944,8 +3044,10 @@ func drawHighlightedTitle(c *gfx.Canvas, title string, matchIdx []int, r gfx.Rec
 			col = accentCol
 			st.Weight = 700
 		}
-		segW, _ := c.Device().MeasureText(seg, st, r.Right()-x+200, r.H)
-		c.DrawText(seg, gfx.Rect{X: x, Y: r.Y, W: segW + 2, H: r.H}, st, col)
+		// Use the same constant segMaxW for both MeasureText and DrawText so DirectWrite
+		// hits a single cached layout regardless of column width or horizontal offset.
+		segW, _ := c.Device().MeasureText(seg, st, segMaxW, r.H)
+		c.DrawText(seg, gfx.Rect{X: x, Y: r.Y, W: segMaxW, H: r.H}, st, col)
 		x += segW
 		i = j
 	}

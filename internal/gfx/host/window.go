@@ -105,6 +105,7 @@ const (
 	EventBlur
 	EventResize
 	EventDPIChange
+	EventCaptureLost
 )
 
 // Event is delivered synchronously on the UI thread to Window.OnEvent.
@@ -1124,6 +1125,10 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		w.emit(Event{Kind: EventMouseUp, Button: btn, X: w.toDIP(signedLoWord(lp)), Y: w.toDIP(signedHiWord(lp)), Mods: currentModifiers()})
 		return 1
+
+	case 0x0215: // WM_CAPTURECHANGED
+		w.emit(Event{Kind: EventCaptureLost})
+		return 0
 
 	case wmMouseWheel, wmMouseHWheel:
 		pt := pointW{X: signedLoWord(lp), Y: signedHiWord(lp)}

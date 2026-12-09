@@ -23,6 +23,7 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgview"
 	"SnipGlyph/internal/launcher"
 )
 
@@ -40,9 +41,21 @@ const (
 	fsFooterH    = 28
 )
 
+const (
+	fsPageSize      = 300
+	fsMaxLoadedRows = 5000
+)
+
 type fileFilterSpec struct {
 	labelZh string
 	query   string
+}
+
+type fsRowDisplay struct {
+	matchIdx []int
+	dir      string
+	sizeStr  string
+	mtimeStr string
 }
 
 var fileSearchFilters = []fileFilterSpec{
@@ -76,6 +89,8 @@ type FileSearchWindow struct {
 	ed         *text.Editor
 	unsubTheme func()
 	icons      *launcherIconCache
+	unregIcons func()
+	checker    imgview.CheckerBrush
 
 	// Window chrome buttons
 	backBt    widget.Button
@@ -93,9 +108,12 @@ type FileSearchWindow struct {
 	sortField    filesearch.SortField
 	sortAsc      bool
 	searchSeq    uint64
+	searchTimer  *time.Timer
 	cancelSearch context.CancelFunc
 	loading      bool
+	loadingMore  bool
 	items        []launcher.Item
+	rowCache     []fsRowDisplay
 	totalHits    uint32
 	elapsedUs    uint32
 	syncState    filesearch.SyncState
@@ -126,21 +144,25 @@ type FileSearchWindow struct {
 
 	// Right partial preview pane (ON by default) & draggable splitter
 	showPreview    bool
-	previewWidth   float32 // user-dragged DIP width (0 = default 37% ratio)
-	splitterX      float32
-	splitterTop    float32
-	splitterBottom float32
-	hoverSplitter  bool
-	dragSplitter   bool
-	previewRect    gfx.Rect
-	previewEd      *text.Editor
-	previewKey     string
-	preview        *launcher.Preview
-	previewReqSeq  uint64
-	previewImgCPU  *image.NRGBA
-	previewImgBmp  *com.ID2D1Bitmap1
-	previewImgW    int
-	previewImgH    int
+	previewWidth     float32 // user-dragged DIP width (0 = default 37% ratio)
+	splitterX        float32
+	splitterTop      float32
+	splitterBottom   float32
+	dragGrabOffset   float32
+	hoverSplitter    bool
+	dragSplitter     bool
+	previewRect      gfx.Rect
+	previewEd        *text.Editor
+	previewKey       string
+	preview          *launcher.Preview
+	previewReqSeq    uint64
+	previewTimer     *time.Timer
+	previewImgCPU    *image.NRGBA
+	previewImgBmp    *com.ID2D1Bitmap1
+	previewImgEpoch  uint64
+	previewImgMaxDim int
+	previewImgW      int
+	previewImgH      int
 	previewCloseBt widget.Button
 	previewViewBt  widget.Button
 	previewPinBt   widget.Button
@@ -166,7 +188,7 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 		ClearButton: true,
 		Placeholder: i18n.Tr("搜索文件名或路径…"),
 		OnChange: func(string) {
-			w.runSearch()
+			w.scheduleSearch(60 * time.Millisecond)
 		},
 		OnEscape: func() {
 			w.handleEscape()
@@ -188,12 +210,10 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 		}
 	}
 	w.initButtons()
-	w.icons = newLauncherIconCache(func() {
-		Post(func() {
-			if w.win != nil && w.win.Visible() {
-				w.win.Invalidate()
-			}
-		})
+	w.icons, w.unregIcons = acquireSharedIconCache(func() {
+		if !w.disposed && w.win != nil && w.win.Visible() {
+			w.win.Invalidate()
+		}
 	})
 	w.unsubTheme = theme.Subscribe(func(th *theme.Theme) {
 		Post(func() {
@@ -403,11 +423,22 @@ func (w *FileSearchWindow) closeOrReturn() {
 func (w *FileSearchWindow) Hide() {
 	w.fromLauncher = false
 	w.returnQuery = ""
+	if w.searchTimer != nil {
+		w.searchTimer.Stop()
+		w.searchTimer = nil
+	}
+	if w.previewTimer != nil {
+		w.previewTimer.Stop()
+		w.previewTimer = nil
+	}
 	if w.win == nil || w.win.Closed() {
 		return
 	}
 	widget.DismissActiveMenu()
 	w.tooltip.Dismiss()
+	if w.dragSplitter {
+		w.win.ReleaseCapture()
+	}
 	w.dragSplitter = false
 	w.hoverSplitter = false
 	if w.cancelSearch != nil {
@@ -422,6 +453,9 @@ func (w *FileSearchWindow) Hide() {
 	}
 	w.win.Hide()
 	w.clearPreviewBitmap()
+	if dev := host.Device(); dev != nil {
+		dev.Trim()
+	}
 }
 
 // Dispose permanently releases GPU resources and background caches.
@@ -430,6 +464,14 @@ func (w *FileSearchWindow) Dispose() {
 		return
 	}
 	w.disposed = true
+	if w.searchTimer != nil {
+		w.searchTimer.Stop()
+		w.searchTimer = nil
+	}
+	if w.previewTimer != nil {
+		w.previewTimer.Stop()
+		w.previewTimer = nil
+	}
 	if w.cancelSearch != nil {
 		w.cancelSearch()
 		w.cancelSearch = nil
@@ -439,10 +481,12 @@ func (w *FileSearchWindow) Dispose() {
 		w.unsubTheme = nil
 	}
 	w.clearPreviewBitmap()
-	if w.icons != nil {
-		w.icons.Close()
-		w.icons = nil
+	w.checker.Close()
+	if w.unregIcons != nil {
+		w.unregIcons()
+		w.unregIcons = nil
 	}
+	w.icons = nil
 	if w.ed != nil {
 		w.ed.Close()
 	}
@@ -522,7 +566,41 @@ func (w *FileSearchWindow) effectiveQuery() string {
 	}
 }
 
+func (w *FileSearchWindow) scheduleSearch(delay time.Duration) {
+	if w.searchTimer != nil {
+		w.searchTimer.Stop()
+	}
+	w.searchTimer = time.AfterFunc(delay, func() {
+		Post(func() {
+			if w.disposed {
+				return
+			}
+			w.runSearch()
+		})
+	})
+}
+
+func (w *FileSearchWindow) appendRowCache(items []launcher.Item, rawQuery string) {
+	for _, it := range items {
+		disp := fsRowDisplay{
+			matchIdx: computeFilenameMatchIndices(it.Title, rawQuery),
+			dir:      filepath.Dir(it.CopyFilePath),
+		}
+		if !it.IsDir {
+			disp.sizeStr = formatFileBytesShort(it.FileSize)
+		}
+		if it.FileMtime > 0 {
+			disp.mtimeStr = time.Unix(int64(it.FileMtime), 0).Format("06-01-02 15:04")
+		}
+		w.rowCache = append(w.rowCache, disp)
+	}
+}
+
 func (w *FileSearchWindow) runSearch() {
+	if w.searchTimer != nil {
+		w.searchTimer.Stop()
+		w.searchTimer = nil
+	}
 	if w.opts.Engine == nil {
 		return
 	}
@@ -530,11 +608,13 @@ func (w *FileSearchWindow) runSearch() {
 		w.cancelSearch()
 		w.cancelSearch = nil
 	}
+	rawQ := w.ed.Text()
 	q := w.effectiveQuery()
 	w.searchSeq++
 	seq := w.searchSeq
 
 	w.loading = true
+	w.loadingMore = false
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	w.cancelSearch = cancel
 	sf, sa := w.sortField, w.sortAsc
@@ -545,8 +625,20 @@ func (w *FileSearchWindow) runSearch() {
 
 	go func() {
 		defer cancel()
-		items, meta, err := w.opts.Engine.SearchFiles(ctx, q, sf, sa, 300)
-		if err != nil || ctx.Err() != nil {
+		items, meta, err := w.opts.Engine.SearchFilesOffset(ctx, q, sf, sa, 0, fsPageSize)
+		if err != nil {
+			if ctx.Err() == context.Canceled {
+				return
+			}
+			Post(func() {
+				if w.disposed || w.searchSeq != seq {
+					return
+				}
+				w.loading = false
+				if w.win != nil {
+					w.win.Invalidate()
+				}
+			})
 			return
 		}
 		Post(func() {
@@ -559,10 +651,16 @@ func (w *FileSearchWindow) runSearch() {
 			}
 			w.loading = false
 			w.items = items
+			w.rowCache = w.rowCache[:0]
+			w.appendRowCache(items, rawQ)
 			w.totalHits = meta.TotalHits
 			w.elapsedUs = meta.ElapsedUs
 			w.syncState = meta.SyncState
 			w.usingFB = meta.UsingFallback
+			if !meta.UsingFallback && w.idxUsingFallback {
+				w.idxUsingFallback = false
+				w.refreshIndexStatusAsync()
+			}
 
 			if len(items) == 0 {
 				w.selected = 0
@@ -592,6 +690,50 @@ func (w *FileSearchWindow) runSearch() {
 	if w.win != nil {
 		w.win.Invalidate()
 	}
+}
+
+func (w *FileSearchWindow) maybeLoadMorePage() {
+	if w.loading || w.loadingMore || w.opts.Engine == nil {
+		return
+	}
+	loaded := len(w.items)
+	if loaded == 0 || loaded >= fsMaxLoadedRows || uint32(loaded) >= w.totalHits {
+		return
+	}
+	bottomRow := int((w.scroller.Offset()+w.listRect.H)/fsRowH) + 12
+	if bottomRow < loaded && w.selected+12 < loaded {
+		return
+	}
+	w.loadingMore = true
+	seq := w.searchSeq
+	rawQ := w.ed.Text()
+	q := w.effectiveQuery()
+	sf, sa := w.sortField, w.sortAsc
+	if q == "" && sf == filesearch.SortRelevance {
+		sf, sa = filesearch.SortMtime, false
+	}
+	offset := uint32(loaded)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		more, _, err := w.opts.Engine.SearchFilesOffset(ctx, q, sf, sa, offset, fsPageSize)
+		Post(func() {
+			if w.disposed || w.searchSeq != seq {
+				return
+			}
+			w.loadingMore = false
+			if err != nil || len(more) == 0 {
+				return
+			}
+			w.items = append(w.items, more...)
+			w.appendRowCache(more, rawQ)
+			w.scroller.SetBounds(float32(len(w.items)*fsRowH), w.listRect.H)
+			if w.win != nil && w.win.Visible() {
+				w.win.Invalidate()
+			}
+		})
+	}()
 }
 
 func (w *FileSearchWindow) computePreviewWidth(winW float32) float32 {
@@ -651,12 +793,70 @@ func (w *FileSearchWindow) clearPreviewBitmap() {
 		w.previewImgBmp.Release()
 		w.previewImgBmp = nil
 	}
+	w.previewImgEpoch = 0
+	w.previewImgMaxDim = 0
 	w.previewImgCPU = nil
 	w.previewImgW = 0
 	w.previewImgH = 0
 }
 
+func (w *FileSearchWindow) desiredPreviewThumbDim() int {
+	scale := float32(1)
+	if w.win != nil && w.win.DPI() > 0 {
+		scale = float32(w.win.DPI()) / 96.0
+	}
+	pw := w.previewRect.W
+	if pw <= 0 && w.win != nil {
+		pw = w.computePreviewWidth(w.win.WidthDIP())
+	}
+	ph := w.previewRect.H - 170
+	dim := int(math.Ceil(float64(max(pw-32, ph) * scale)))
+	if dim < 420 {
+		dim = 420
+	}
+	if dim > 1400 {
+		dim = 1400
+	}
+	return dim
+}
+
+func (w *FileSearchWindow) maybeUpgradePreviewImageResolution() {
+	if !w.showPreview || w.preview == nil || w.preview.Kind != launcher.PreviewImage {
+		return
+	}
+	want := w.desiredPreviewThumbDim()
+	if w.previewImgMaxDim > 0 && want > w.previewImgMaxDim+96 {
+		if w.previewImgW > w.previewImgMaxDim || w.previewImgH > w.previewImgMaxDim {
+			w.refreshPreviewNow(true)
+		}
+	}
+}
+
+func (w *FileSearchWindow) schedulePreviewRefresh(delay time.Duration) {
+	if w.previewTimer != nil {
+		w.previewTimer.Stop()
+	}
+	w.previewReqSeq++
+	seq := w.previewReqSeq
+	w.previewTimer = time.AfterFunc(delay, func() {
+		Post(func() {
+			if w.disposed || w.previewReqSeq != seq || !w.showPreview {
+				return
+			}
+			w.refreshPreviewNow(false)
+		})
+	})
+}
+
 func (w *FileSearchWindow) refreshPreview() {
+	if w.previewTimer != nil {
+		w.previewTimer.Stop()
+		w.previewTimer = nil
+	}
+	w.refreshPreviewNow(false)
+}
+
+func (w *FileSearchWindow) refreshPreviewNow(force bool) {
 	if w.selected < 0 || w.selected >= len(w.items) {
 		w.preview = nil
 		w.previewKey = ""
@@ -667,16 +867,13 @@ func (w *FileSearchWindow) refreshPreview() {
 		return
 	}
 	it := w.items[w.selected]
-	if it.Key == w.previewKey && w.preview != nil {
+	if !force && it.Key == w.previewKey && w.preview != nil {
 		return
 	}
 	w.previewKey = it.Key
 	w.previewReqSeq++
 	reqSeq := w.previewReqSeq
-	if w.previewEd != nil {
-		w.previewEd.ScrollToTop()
-		w.previewEd.ClearSelection()
-	}
+	maxDim := w.desiredPreviewThumbDim()
 
 	itemCopy := it
 	go func() {
@@ -684,7 +881,7 @@ func (w *FileSearchWindow) refreshPreview() {
 		var thumb *image.NRGBA
 		var ow, oh int
 		if p != nil && p.Kind == launcher.PreviewImage && p.ImagePath != "" {
-			thumb, ow, oh = loadPreviewThumbnailWithDims(p.ImagePath, 420)
+			thumb, ow, oh = loadPreviewThumbnailWithDims(p.ImagePath, maxDim)
 		}
 		Post(func() {
 			if w.disposed || w.previewReqSeq != reqSeq {
@@ -696,8 +893,10 @@ func (w *FileSearchWindow) refreshPreview() {
 				w.previewImgCPU = thumb
 				w.previewImgW = ow
 				w.previewImgH = oh
+				w.previewImgMaxDim = maxDim
 			}
 			if w.previewEd != nil {
+				w.previewEd.ClearSelection()
 				if p != nil && (p.Kind == launcher.PreviewCode || p.Kind == launcher.PreviewText) {
 					w.previewEd.SetMonospace(p.Kind == launcher.PreviewCode)
 					if p.Kind == launcher.PreviewCode {
@@ -706,6 +905,7 @@ func (w *FileSearchWindow) refreshPreview() {
 						w.previewEd.SetFontSize(12.2)
 					}
 					w.previewEd.SetText(p.Body)
+					w.previewEd.ScrollToTop()
 				} else {
 					w.previewEd.SetText("")
 					if w.previewEd.Focused() {
@@ -727,8 +927,9 @@ func (w *FileSearchWindow) moveSelection(delta int) {
 	w.selected = max(0, min(len(w.items)-1, w.selected+delta))
 	top := float32(w.selected * fsRowH)
 	w.scroller.EnsureVisible(top, top+fsRowH, true, time.Now(), theme.Current().ReducedMotion)
+	w.maybeLoadMorePage()
 	if w.showPreview {
-		w.refreshPreview()
+		w.schedulePreviewRefresh(75 * time.Millisecond)
 	}
 	if w.win != nil {
 		w.win.Invalidate()
@@ -753,8 +954,16 @@ func (w *FileSearchWindow) cycleSort() {
 }
 
 func (w *FileSearchWindow) toggleColumnSort(field filesearch.SortField) {
-	if w.sortField == field {
-		w.sortAsc = !w.sortAsc
+	// On an empty browse query with Relevance selected, the UI displays Mtime DESC;
+	// clicking the Mtime column should immediately flip to Mtime ASC instead of no-oping.
+	effectiveField := w.sortField
+	effectiveAsc := w.sortAsc
+	if w.effectiveQuery() == "" && effectiveField == filesearch.SortRelevance {
+		effectiveField, effectiveAsc = filesearch.SortMtime, false
+	}
+	if effectiveField == field {
+		w.sortField = field
+		w.sortAsc = !effectiveAsc
 	} else {
 		w.sortField = field
 		w.sortAsc = (field == filesearch.SortName || field == filesearch.SortPath)
@@ -910,6 +1119,14 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		w.win.Invalidate()
 		return
 
+	case host.EventCaptureLost:
+		if w.dragSplitter {
+			w.dragSplitter = false
+			w.hoverSplitter = false
+			w.win.Invalidate()
+		}
+		return
+
 	case host.EventKeyDown:
 		// Window-level shortcuts active regardless of whether search or preview has focus
 		if ev.Mods.Alt && !ev.Mods.Ctrl && ev.VK == win.VK_LEFT && w.fromLauncher {
@@ -1001,6 +1218,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		}
 		if w.listRect.Contains(ev.X, ev.Y) {
 			w.scroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), now, th.ReducedMotion)
+			w.maybeLoadMorePage()
 			w.win.Invalidate()
 		}
 		return
@@ -1011,7 +1229,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		switch ev.Kind {
 		case host.EventMouseMove:
 			winW := w.win.WidthDIP()
-			rawW := winW - ev.X
+			rawW := winW - (ev.X - w.dragGrabOffset)
 			if rawW < 120 {
 				// Dragged all the way to the right edge: snap preview closed cleanly.
 				w.dragSplitter = false
@@ -1022,14 +1240,21 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 			}
 			minPrev := float32(220)
 			maxPrev := max(minPrev, winW-320)
-			w.previewWidth = max(minPrev, min(maxPrev, rawW))
+			clamped := max(minPrev, min(maxPrev, rawW))
+			// Quantize to 4 DIP steps during drag so DirectWrite layout cache isn't invalidated every 1px.
+			quant := float32(math.Round(float64(clamped)/4.0) * 4.0)
+			quant = max(minPrev, min(maxPrev, quant))
+			if quant != w.previewWidth {
+				w.previewWidth = quant
+				w.win.Invalidate()
+			}
 			w.win.SetCursor(host.CursorSizeWE)
-			w.win.Invalidate()
 			return
 		case host.EventMouseUp:
 			if ev.Button == host.ButtonLeft {
 				w.dragSplitter = false
 				w.win.ReleaseCapture()
+				w.maybeUpgradePreviewImageResolution()
 				w.win.Invalidate()
 				return
 			}
@@ -1058,11 +1283,23 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		}
 		if c {
 			if ev.Kind == host.EventMouseMove {
+				if w.hovered != -1 || w.hoverFilter != -1 || w.hoverCol != 0 || w.hoverSort || w.hoverInst || w.hoverSplitter {
+					w.hovered = -1
+					w.hoverFilter = -1
+					w.hoverCol = 0
+					w.hoverSort = false
+					w.hoverInst = false
+					w.hoverSplitter = false
+					dirty = true
+				}
 				w.updateChromeTooltip(ev.X, ev.Y, now)
 			} else if ev.Kind == host.EventMouseDown {
 				w.tooltip.Dismiss()
+				dirty = true
 			}
-			w.win.Invalidate()
+			if dirty {
+				w.win.Invalidate()
+			}
 			return
 		}
 	}
@@ -1076,6 +1313,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				w.win.ReleaseCapture()
 			}
 		}); consumed || d {
+			w.maybeLoadMorePage()
 			w.win.Invalidate()
 			if consumed {
 				return
@@ -1116,6 +1354,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		w.tooltip.Dismiss()
 		if ev.Button == host.ButtonLeft && w.hitSplitter(ev.X, ev.Y) {
 			w.dragSplitter = true
+			w.dragGrabOffset = ev.X - w.splitterX
 			w.hoverSplitter = true
 			w.win.SetCapture()
 			w.win.SetCursor(host.CursorSizeWE)
@@ -1219,6 +1458,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		if ev.Button == host.ButtonLeft {
 			if w.hitSplitter(ev.X, ev.Y) {
 				w.previewWidth = 0 // double-click divider restores balanced 37% ratio
+				w.maybeUpgradePreviewImageResolution()
 				w.win.Invalidate()
 				return
 			}
@@ -1247,6 +1487,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				w.win.ReleaseCapture()
 			}
 		}); consumed || d {
+			w.maybeLoadMorePage()
 			w.win.Invalidate()
 			if consumed {
 				return
@@ -1510,15 +1751,23 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 
 func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, width float32) {
 	pal := th.Palette
-	style := gfx.TextStyle{
-		Family: th.FontSans, Size: 12, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+	baseStyle := gfx.TextStyle{
+		Family: th.FontSans, Size: 12, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter,
 	}
+	activeStyle := baseStyle
+	activeStyle.Weight = 600
 
-	// Measure filter buttons first so we can frame them inside a single recessed segmented tray.
-	widths := make([]float32, len(fileSearchFilters))
+	// Measure filter buttons with matching (100, 24) bounds so DrawText reuses the exact same cached DWrite layout.
+	var textW [7]float32
+	var widths [7]float32
 	totalW := float32(6)
 	for i, flt := range fileSearchFilters {
-		tw, _ := c.Device().MeasureText(i18n.Tr(flt.labelZh), style, 100, 24)
+		st := baseStyle
+		if w.activeFilter == i {
+			st = activeStyle
+		}
+		tw, _ := c.Device().MeasureText(i18n.Tr(flt.labelZh), st, 100, 24)
+		textW[i] = tw
 		widths[i] = tw + 18
 		totalW += widths[i] + 2
 	}
@@ -1535,17 +1784,16 @@ func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, widt
 		w.filterRects[i] = r
 
 		active := w.activeFilter == i
+		drawR := gfx.Rect{X: r.X + (r.W-textW[i])*0.5, Y: r.Y, W: 100, H: 24}
 		if active {
 			c.FillRoundedRect(r, 6, pal.LayerStrong)
 			c.StrokeRoundedRect(r, 6, pal.StrokeStrong, 1)
-			st := style
-			st.Weight = 600
-			c.DrawText(lbl, r, st, pal.Ink)
+			c.DrawText(lbl, drawR, activeStyle, pal.Ink)
 		} else {
 			if w.hoverFilter == i {
 				c.FillRoundedRect(r, 6, pal.Hover)
 			}
-			c.DrawText(lbl, r, style, pal.Ink2)
+			c.DrawText(lbl, drawR, baseStyle, pal.Ink2)
 		}
 		x += widths[i] + 2
 	}
@@ -1571,7 +1819,7 @@ func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, widt
 			sortLbl += " ↓"
 		}
 	}
-	sw, _ := c.Device().MeasureText(sortLbl, style, 140, 24)
+	sw, _ := c.Device().MeasureText(sortLbl, baseStyle, 140, 24)
 	pw := sw + 18
 	sr := gfx.Rect{X: width - pw - 16, Y: y + 4, W: pw, H: 30}
 	w.sortRect = sr
@@ -1583,7 +1831,7 @@ func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, widt
 	}
 	c.FillRoundedRect(sr, 7, bg)
 	c.StrokeRoundedRect(sr, 7, pal.Stroke, 1)
-	c.DrawText(sortLbl, sr, style, fg)
+	c.DrawText(sortLbl, gfx.Rect{X: sr.X + (sr.W-sw)*0.5, Y: sr.Y + 3, W: 140, H: 24}, baseStyle, fg)
 }
 
 func (w *FileSearchWindow) columnLayout(r gfx.Rect) (nameR, pathR, sizeR, mtimeR gfx.Rect) {
@@ -1671,7 +1919,6 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 		return
 	}
 
-	q := w.ed.Text()
 	c.PushClip(rect)
 	first := max(0, int(scrollOff)/fsRowH)
 	last := min(len(w.items)-1, int(scrollOff+rect.H)/fsRowH+1)
@@ -1680,6 +1927,10 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 		ry := rect.Y + float32(i*fsRowH) - scrollOff
 		rowR := gfx.Rect{X: rect.X, Y: ry + 1, W: rect.W - 8, H: fsRowH - 2}
 		it := w.items[i]
+		var disp fsRowDisplay
+		if i < len(w.rowCache) {
+			disp = w.rowCache[i]
+		}
 
 		selected := i == w.selected
 		hovered := i == w.hovered
@@ -1694,7 +1945,7 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 		iconR := gfx.Rect{X: nameR.X + 2, Y: rowR.Y + (rowR.H-20)*0.5, W: 20, H: 20}
 		if it.IconPath != "" && w.win != nil && w.icons != nil {
 			if bmp := w.icons.Bitmap(w.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-				c.DrawBitmap(bmp, iconR, 1, false)
+				c.DrawBitmapSrc(bmp, iconR, nil, 1, com.D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
 			} else {
 				id, col := mapLauncherVectorIcon(it.IconKind, pal)
 				icons.Draw(c, id, iconR.Inset(2, 2), col)
@@ -1712,26 +1963,23 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 		nameStyle := gfx.TextStyle{
 			Family: th.FontSans, Size: 12.5, Weight: wt, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}
-		matchIdx := computeFilenameMatchIndices(it.Title, q)
-		drawHighlightedTitle(c, it.Title, matchIdx, nameTextR, nameStyle, pal.Ink, pal.Accent)
+		drawHighlightedTitle(c, it.Title, disp.matchIdx, nameTextR, nameStyle, pal.Ink, pal.Accent)
 
-		dirTxt := filepath.Dir(it.CopyFilePath)
 		pathCol := pal.Ink3
 		if selected || hovered {
 			pathCol = pal.Ink2
 		}
-		c.DrawText(dirTxt, pathR, gfx.TextStyle{
+		c.DrawText(disp.dir, pathR, gfx.TextStyle{
 			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pathCol)
 
-		if !it.IsDir {
-			c.DrawText(formatFileBytesShort(it.FileSize), sizeR, gfx.TextStyle{
+		if disp.sizeStr != "" {
+			c.DrawText(disp.sizeStr, sizeR, gfx.TextStyle{
 				Family: th.FontSans, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
 			}, pal.Ink2)
 		}
-		if it.FileMtime > 0 {
-			mt := time.Unix(int64(it.FileMtime), 0).Format("06-01-02 15:04")
-			c.DrawText(mt, mtimeR, gfx.TextStyle{
+		if disp.mtimeStr != "" {
+			c.DrawText(disp.mtimeStr, mtimeR, gfx.TextStyle{
 				Family: th.FontSans, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
 			}, pal.Ink3)
 		}
@@ -1779,7 +2027,7 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	hasShellBmp := false
 	if it.IconPath != "" && w.win != nil && w.icons != nil {
 		if bmp := w.icons.Bitmap(w.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-			c.DrawBitmap(bmp, iconSlot.Inset(2, 2), 1, false)
+			c.DrawBitmapSrc(bmp, iconSlot.Inset(2, 2), nil, 1, com.D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
 			hasShellBmp = true
 		}
 	}
@@ -1793,6 +2041,14 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	sub := p.Subtitle
 	if p.Kind == launcher.PreviewImage && w.previewImgW > 0 && w.previewImgH > 0 {
 		sub = fmt.Sprintf("%d × %d  ·  %s", w.previewImgW, w.previewImgH, formatFileBytesShort(it.FileSize))
+	} else if p.Kind == launcher.PreviewFileMeta && len(p.Meta) > 0 {
+		// Avoid duplicating the directory path that is already displayed in the Meta "路径" row below.
+		typeLbl := p.Meta[0][1]
+		if !it.IsDir && it.FileSize > 0 {
+			sub = typeLbl + "  ·  " + formatFileBytesShort(it.FileSize)
+		} else {
+			sub = typeLbl
+		}
 	}
 	c.DrawText(sub, gfx.Rect{X: iconSlot.Right() + 10, Y: y + 21, W: hdrTextW, H: 16}, gfx.TextStyle{
 		Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
@@ -1809,16 +2065,27 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	// Content preview area
 	switch p.Kind {
 	case launcher.PreviewImage:
-		if w.previewImgBmp == nil && w.previewImgCPU != nil && w.win != nil {
-			if bmp, err := w.win.Surface().NewBitmapFromNRGBA(w.previewImgCPU.Bounds().Dx(), w.previewImgCPU.Bounds().Dy(), w.previewImgCPU.Pix); err == nil {
+		surf := w.win.Surface()
+		curEp := uint64(0)
+		if surf != nil && surf.Device() != nil {
+			curEp = surf.Device().Epoch()
+		}
+		if w.previewImgBmp != nil && curEp != 0 && w.previewImgEpoch != curEp {
+			w.clearPreviewBitmap()
+			w.previewKey = ""
+			w.refreshPreviewNow(true)
+		}
+		if w.previewImgBmp == nil && w.previewImgCPU != nil && surf != nil {
+			if bmp, err := surf.NewBitmapFromNRGBA(w.previewImgCPU.Bounds().Dx(), w.previewImgCPU.Bounds().Dy(), w.previewImgCPU.Pix); err == nil {
 				w.previewImgBmp = bmp
+				w.previewImgEpoch = curEp
 				w.previewImgCPU = nil
 			}
 		}
-		imgH := min(availContentH-38, 340)
-		imgBox := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: max(124, imgH)}
+		imgH := max(140, availContentH-38)
+		imgBox := gfx.Rect{X: pad.X, Y: y, W: pad.W, H: imgH}
 		c.FillRoundedRect(imgBox, theme.RadiusCard, pal.Layer)
-		drawSubtleCheckerboard(c, imgBox.Inset(1, 1), th.Dark)
+		w.checker.Draw(c, surf, imgBox.Inset(1, 1), th.Dark, 8)
 		c.StrokeRoundedRect(imgBox, theme.RadiusCard, pal.Stroke, 1)
 		if w.previewImgBmp != nil {
 			sz := w.previewImgBmp.GetPixelSize()
@@ -1833,7 +2100,7 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 					W: dw,
 					H: dh,
 				}
-				c.DrawBitmap(w.previewImgBmp, dst, 1, false)
+				c.DrawBitmapSrc(w.previewImgBmp, dst, nil, 1, com.D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
 			}
 		}
 		y = imgBox.Bottom() + 8
@@ -1860,7 +2127,6 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 			}
 		}
 		y = bodyBox.Bottom() + 10
-
 	}
 
 	// Metadata key-value rows anchored cleanly below preview content
@@ -1934,33 +2200,6 @@ func (w *FileSearchWindow) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect
 	c.DrawText(i18n.Tr("↵ 打开 · Ctrl+Enter 定位 · Ctrl+C 复制文件 · Tab 动作 · Ctrl+P 预览"), gfx.Rect{X: r.X + 320, Y: r.Y, W: r.W - 334, H: r.H}, gfx.TextStyle{
 		Family: th.FontSans, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink3)
-}
-
-// drawSubtleCheckerboard paints a low-contrast transparency grid behind image previews
-// so transparent PNGs, SVGs, and white icons stay clearly readable in both themes.
-func drawSubtleCheckerboard(c *gfx.Canvas, rect gfx.Rect, dark bool) {
-	if rect.W < 8 || rect.H < 8 {
-		return
-	}
-	const cell = float32(8)
-	col := gfx.RGBA(0, 0, 0, 0.045)
-	if dark {
-		col = gfx.RGBA(255, 255, 255, 0.038)
-	}
-	c.PushClip(rect)
-	rows := int(rect.H/cell) + 1
-	cols := int(rect.W/cell) + 1
-	for r := 0; r < rows; r++ {
-		for k := r & 1; k < cols; k += 2 {
-			c.FillRect(gfx.Rect{
-				X: rect.X + float32(k)*cell,
-				Y: rect.Y + float32(r)*cell,
-				W: cell,
-				H: cell,
-			}, col)
-		}
-	}
-	c.PopClip()
 }
 
 // computeFilenameMatchIndices finds rune positions in title matching non-operator terms in query.

@@ -16,49 +16,69 @@ import (
 )
 
 var (
+	modShellOle32       = windows.NewLazySystemDLL("ole32.dll")
+	procShellCoInitEx   = modShellOle32.NewProc("CoInitializeEx")
+	procShellCoUninit   = modShellOle32.NewProc("CoUninitialize")
 	modPowrProf         = windows.NewLazySystemDLL("powrprof.dll")
 	procSetSuspendState = modPowrProf.NewProc("SetSuspendState")
 	procLockWorkStation = winapi.User32.NewProc("LockWorkStation")
 	procSHEmptyRecycle  = winapi.Shell32.NewProc("SHEmptyRecycleBinW")
 )
 
+// goShellRun executes blocking Win32 shell verbs on a dedicated STA goroutine so the
+// UI pump never stalls on slow app launches, network paths, UAC prompts, or Recycle Bin I/O.
+func goShellRun(fn func()) {
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		const coinitSTA = 0x2 | 0x4 // COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE
+		hr, _, _ := procShellCoInitEx.Call(0, coinitSTA)
+		if int32(hr) >= 0 {
+			defer procShellCoUninit.Call()
+		}
+		fn()
+	}()
+}
+
 func shellExecVerb(verb, target, params, dir string, show int32) {
-	v, err := windows.UTF16PtrFromString(verb)
-	if err != nil {
-		return
-	}
-	t, err := windows.UTF16PtrFromString(target)
-	if err != nil {
-		return
-	}
-	var p, d *uint16
-	var pPtr, dPtr uintptr
-	if params != "" {
-		p, err = windows.UTF16PtrFromString(params)
+	goShellRun(func() {
+		v, err := windows.UTF16PtrFromString(verb)
 		if err != nil {
 			return
 		}
-		pPtr = uintptr(unsafe.Pointer(p))
-	}
-	if dir != "" {
-		d, err = windows.UTF16PtrFromString(dir)
+		t, err := windows.UTF16PtrFromString(target)
 		if err != nil {
 			return
 		}
-		dPtr = uintptr(unsafe.Pointer(d))
-	}
-	_, _, _ = winapi.ShellExecuteW.Call(
-		0,
-		uintptr(unsafe.Pointer(v)),
-		uintptr(unsafe.Pointer(t)),
-		pPtr,
-		dPtr,
-		uintptr(show),
-	)
-	runtime.KeepAlive(v)
-	runtime.KeepAlive(t)
-	runtime.KeepAlive(p)
-	runtime.KeepAlive(d)
+		var p, d *uint16
+		var pPtr, dPtr uintptr
+		if params != "" {
+			p, err = windows.UTF16PtrFromString(params)
+			if err != nil {
+				return
+			}
+			pPtr = uintptr(unsafe.Pointer(p))
+		}
+		if dir != "" {
+			d, err = windows.UTF16PtrFromString(dir)
+			if err != nil {
+				return
+			}
+			dPtr = uintptr(unsafe.Pointer(d))
+		}
+		_, _, _ = winapi.ShellExecuteW.Call(
+			0,
+			uintptr(unsafe.Pointer(v)),
+			uintptr(unsafe.Pointer(t)),
+			pPtr,
+			dPtr,
+			uintptr(show),
+		)
+		runtime.KeepAlive(v)
+		runtime.KeepAlive(t)
+		runtime.KeepAlive(p)
+		runtime.KeepAlive(d)
+	})
 }
 
 // IsURLLikeTarget reports whether s is a URL or shell URI scheme rather than a filesystem path.
@@ -127,11 +147,41 @@ func formatWTDirArg(dir string) string {
 }
 
 func ShellOpenTerminalAt(dir string) {
-	if wt, err := exec.LookPath("wt.exe"); err == nil && wt != "" {
-		shellExecVerb("open", wt, formatWTDirArg(dir), dir, 1)
-		return
-	}
-	shellExecVerb("open", "powershell.exe", "", dir, 1)
+	goShellRun(func() {
+		if wt, err := exec.LookPath("wt.exe"); err == nil && wt != "" {
+			v, _ := windows.UTF16PtrFromString("open")
+			t, _ := windows.UTF16PtrFromString(wt)
+			p, _ := windows.UTF16PtrFromString(formatWTDirArg(dir))
+			var d *uint16
+			var dPtr uintptr
+			if dir != "" {
+				d, _ = windows.UTF16PtrFromString(dir)
+				if d != nil {
+					dPtr = uintptr(unsafe.Pointer(d))
+				}
+			}
+			_, _, _ = winapi.ShellExecuteW.Call(0, uintptr(unsafe.Pointer(v)), uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(p)), dPtr, 1)
+			runtime.KeepAlive(v)
+			runtime.KeepAlive(t)
+			runtime.KeepAlive(p)
+			runtime.KeepAlive(d)
+			return
+		}
+		v, _ := windows.UTF16PtrFromString("open")
+		t, _ := windows.UTF16PtrFromString("powershell.exe")
+		var d *uint16
+		var dPtr uintptr
+		if dir != "" {
+			d, _ = windows.UTF16PtrFromString(dir)
+			if d != nil {
+				dPtr = uintptr(unsafe.Pointer(d))
+			}
+		}
+		_, _, _ = winapi.ShellExecuteW.Call(0, uintptr(unsafe.Pointer(v)), uintptr(unsafe.Pointer(t)), 0, dPtr, 1)
+		runtime.KeepAlive(v)
+		runtime.KeepAlive(t)
+		runtime.KeepAlive(d)
+	})
 }
 
 func LockWorkstation() {
@@ -143,8 +193,10 @@ func SleepComputer() {
 }
 
 func EmptyRecycleBin() {
-	const sherbNoConfirmation = 0x00000001
-	_, _, _ = procSHEmptyRecycle.Call(0, 0, sherbNoConfirmation)
+	goShellRun(func() {
+		const sherbNoConfirmation = 0x00000001
+		_, _, _ = procSHEmptyRecycle.Call(0, 0, sherbNoConfirmation)
+	})
 }
 
 func RestartExplorer() {

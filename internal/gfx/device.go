@@ -176,6 +176,13 @@ func (d *Device) init() error {
 // every GPU device reset so callers can drop stale device-dependent bitmaps.
 func (d *Device) Epoch() uint64 { return d.epoch.Load() }
 
+// Trim asks DXGI to release idle GPU memory allocations (safe no-op if device is nil).
+func (d *Device) Trim() {
+	if d != nil && d.DXGI != nil {
+		d.DXGI.Trim()
+	}
+}
+
 // Reset tears down and recreates all GPU objects after a DXGI device-lost event.
 func (d *Device) Reset() error {
 	d.releaseAll()

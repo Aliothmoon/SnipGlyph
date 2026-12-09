@@ -2,6 +2,7 @@
 package config
 
 import (
+	"sync"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,11 +193,11 @@ func (c *Config) secrets() []*Secret {
 }
 
 // Save writes c to path atomically, creating the directory if needed.
-func Save(path string, c Config) error {
-	data, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
+var saveFileMu sync.Mutex
+
+func writeConfigBytes(path string, data []byte) error {
+	saveFileMu.Lock()
+	defer saveFileMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -213,4 +214,28 @@ func Save(path string, c Config) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+func Save(path string, c Config) error {
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeConfigBytes(path, data)
+}
+
+// SaveAsync marshals c synchronously on the caller's thread (avoiding any slice/map
+// data races) and performs the atomic disk write on a serialized background goroutine.
+func SaveAsync(path string, c Config, onDone func(error)) error {
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	go func() {
+		err := writeConfigBytes(path, data)
+		if onDone != nil {
+			onDone(err)
+		}
+	}()
+	return nil
 }

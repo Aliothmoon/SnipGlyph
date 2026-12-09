@@ -3,12 +3,7 @@ package app
 import (
 	"context"
 	"errors"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,6 +17,7 @@ import (
 	"SnipGlyph/internal/filesearch"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgcodec"
 	"SnipGlyph/internal/input"
 	"SnipGlyph/internal/launcher"
 	"SnipGlyph/internal/toast"
@@ -271,7 +267,11 @@ func (a *App) saveLauncherShortcut(sc launcher.CustomShortcut) error {
 	if !updated {
 		a.cfg.Launcher.Shortcuts = append(a.cfg.Launcher.Shortcuts, cfgSc)
 	}
-	if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+	if err := config.SaveAsync(a.opts.ConfigPath, a.cfg, func(err error) {
+		if err != nil {
+			slog.Warn("save launcher shortcut failed", "err", err)
+		}
+	}); err != nil {
 		return err
 	}
 	if a.launcherEng != nil {
@@ -282,14 +282,18 @@ func (a *App) saveLauncherShortcut(sc launcher.CustomShortcut) error {
 }
 
 func (a *App) deleteLauncherShortcut(id string) error {
-	filtered := a.cfg.Launcher.Shortcuts[:0]
+	filtered := make([]config.LauncherShortcut, 0, len(a.cfg.Launcher.Shortcuts))
 	for _, s := range a.cfg.Launcher.Shortcuts {
 		if s.ID != id {
 			filtered = append(filtered, s)
 		}
 	}
 	a.cfg.Launcher.Shortcuts = filtered
-	if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+	if err := config.SaveAsync(a.opts.ConfigPath, a.cfg, func(err error) {
+		if err != nil {
+			slog.Warn("save launcher shortcut delete failed", "err", err)
+		}
+	}); err != nil {
 		return err
 	}
 	if a.launcherEng != nil {
@@ -514,26 +518,11 @@ func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 }
 
 func (a *App) pinLocalImageFile(path string) {
-	f, err := os.Open(path)
-	if err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	nrgba, _, err := imgcodec.DecodeFileNRGBA(ctx, path)
+	if err != nil || nrgba == nil || nrgba.Bounds().Empty() {
 		return
-	}
-	defer f.Close()
-	src, _, err := image.Decode(f)
-	if err != nil || src == nil {
-		return
-	}
-	b := src.Bounds()
-	nrgba := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	for y := range b.Dy() {
-		for x := range b.Dx() {
-			r, g, bl, al := src.At(b.Min.X+x, b.Min.Y+y).RGBA()
-			off := y*nrgba.Stride + x*4
-			nrgba.Pix[off] = uint8(r >> 8)
-			nrgba.Pix[off+1] = uint8(g >> 8)
-			nrgba.Pix[off+2] = uint8(bl >> 8)
-			nrgba.Pix[off+3] = uint8(al >> 8)
-		}
 	}
 	ui.Post(func() { a.pinImageSimple(nrgba) })
 }
