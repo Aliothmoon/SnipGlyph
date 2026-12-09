@@ -175,6 +175,9 @@ type Workspace struct {
 	navR    gfx.Rect
 	pageR   gfx.Rect
 	statusR gfx.Rect
+
+	recChipR   gfx.Rect // recording chip in the status bar; empty on pages without one
+	recChipHot bool
 }
 
 // NewWorkspace creates the unified hidden SnipGlyph GPU workspace. UI thread only.
@@ -1028,6 +1031,10 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		}
 	}
 
+	if ws.handleRecChip(ev, now) {
+		return
+	}
+
 	dirty := false
 	// 4. Titlebar buttons
 	for _, bt := range []*widget.Button{&ws.navToggleBt, &ws.pinBt, &ws.minBt, &ws.maxBt, &ws.closeBt} {
@@ -1202,11 +1209,17 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 
 	rightEdge := bounds.W - 14
 	if count != "" {
+		countSt := gfx.TextStyle{Family: th.FontSans, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true}
 		cw := float32(104)
-		c.DrawText(count, gfx.Rect{X: rightEdge - cw, Y: ws.statusR.Y, W: cw, H: ws.statusR.H}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
-		}, pal.Ink2)
+		if dev := host.Device(); dev != nil {
+			w, _ := dev.MeasureText(count, countSt, 400, ws.statusR.H)
+			cw = ceilf(w) + 2
+		}
+		c.DrawText(count, gfx.Rect{X: rightEdge - cw, Y: ws.statusR.Y, W: cw, H: ws.statusR.H}, countSt, pal.Ink2)
 		rightEdge -= cw + 12
+	}
+	if left := ws.drawRecChip(c, th, rightEdge+4); left < rightEdge {
+		rightEdge = left - 8
 	}
 	if hint != "" && rightEdge > 36 {
 		hc := pal.Ink3

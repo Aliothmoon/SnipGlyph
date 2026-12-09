@@ -14,6 +14,7 @@ import (
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
@@ -453,6 +454,20 @@ func TestSettingsAutosaveGPU(t *testing.T) {
 	})
 	if page != PageClipboard {
 		t.Fatalf("Ctrl+Tab from Settings = page %d, want Clipboard", page)
+	}
+
+	// 6. The status bar chip pauses and resumes clipboard recording.
+	Do(func() { ws.invalidate() })
+	time.Sleep(200 * time.Millisecond)
+	var recBefore, recAfter, cfgAfter bool
+	var chip gfx.Rect
+	Do(func() {
+		recBefore, chip = ws.opts.ClipRecording, ws.recChipR
+		ws.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: chip.X + chip.W/2, Y: chip.Y + chip.H/2})
+		recAfter, cfgAfter = ws.opts.ClipRecording, cfg.Clipboard.Enabled
+	})
+	if chip.Empty() || recAfter == recBefore || cfgAfter != recAfter {
+		t.Fatalf("chip %v: recording %v -> %v, saved %v; want it flipped and saved", chip, recBefore, recAfter, cfgAfter)
 	}
 }
 

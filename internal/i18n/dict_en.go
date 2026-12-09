@@ -1673,4 +1673,10 @@ var enDict = map[string]string{
 	"也可以按 %s 截图翻译，或选中文字后按 %s 划词翻译": "You can also press %s to translate a screenshot, or select text and press %s",
 	"也可以按 %s 截图翻译": "You can also press %s to translate a screenshot",
 	"也可以选中文字后按 %s 划词翻译": "You can also select text and press %s to translate it",
+	"点击暂停剪贴板记录": "Click to pause clipboard recording",
+	"点击恢复剪贴板记录": "Click to resume clipboard recording",
+	"点击暂停历史记录": "Click to pause history",
+	"点击恢复历史记录": "Click to resume history",
+	"记录中": "Recording",
+	"已暂停": "Paused",
 }
