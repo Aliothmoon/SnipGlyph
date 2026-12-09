@@ -265,6 +265,7 @@ type Item struct {
 
 	// Arrow
 	ArrowShape    ArrowShape
+	ArrowOutline  bool
 	HasBend       bool
 	BendPt        Pt
 	Comment       string

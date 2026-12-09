@@ -4,6 +4,7 @@
 package capture
 
 import (
+	"math"
 	"slices"
 )
 
@@ -111,4 +112,60 @@ func (l layout) chainAt(x, y int) []Rect {
 	}
 	slices.SortStableFunc(out, func(a, b Rect) int { return a.area() - b.area() })
 	return slices.Compact(out)
+}
+
+// StandardAspectRatio represents a canonical photography / presentation aspect ratio.
+type StandardAspectRatio struct {
+	Label string
+	Ratio float64
+}
+
+// StandardAspectRatios are the presets snapped to by pressing Q during selection.
+var StandardAspectRatios = []StandardAspectRatio{
+	{Label: "1:1", Ratio: 1.0},
+	{Label: "3:2", Ratio: 3.0 / 2.0},
+	{Label: "4:3", Ratio: 4.0 / 3.0},
+	{Label: "16:9", Ratio: 16.0 / 9.0},
+	{Label: "9:16", Ratio: 9.0 / 16.0},
+}
+
+// SnapStandardAspect returns the closest standard aspect ratio (by log-ratio distance) for w x h.
+func SnapStandardAspect(w, h int) (float64, string) {
+	if w <= 0 || h <= 0 {
+		return 1.0, "1:1"
+	}
+	cur := math.Log(float64(w) / float64(h))
+	best := StandardAspectRatios[0]
+	bestDist := math.Abs(cur - math.Log(best.Ratio))
+	for _, cand := range StandardAspectRatios[1:] {
+		if d := math.Abs(cur - math.Log(cand.Ratio)); d < bestDist {
+			best = cand
+			bestDist = d
+		}
+	}
+	return best.Ratio, best.Label
+}
+
+// SnapRectToAspect adjusts r to match ratio (w/h) while staying clamped inside bounds.
+func SnapRectToAspect(r Rect, ratio float64, bounds Rect) Rect {
+	if r.Empty() || ratio <= 0 {
+		return r
+	}
+	w := max(4, r.Dx())
+	h := max(4, int(math.Round(float64(w)/ratio)))
+	out := Rect{Left: r.Left, Top: r.Top, Right: r.Left + w, Bottom: r.Top + h}
+	if !bounds.Empty() {
+		if out.Bottom > bounds.Bottom {
+			availH := max(4, bounds.Bottom-out.Top)
+			out.Bottom = out.Top + availH
+			out.Right = out.Left + max(4, int(math.Round(float64(availH)*ratio)))
+		}
+		if out.Right > bounds.Right {
+			availW := max(4, bounds.Right-out.Left)
+			out.Right = out.Left + availW
+			out.Bottom = out.Top + max(4, int(math.Round(float64(availW)/ratio)))
+		}
+		out = out.Intersect(bounds)
+	}
+	return out
 }

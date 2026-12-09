@@ -4,7 +4,7 @@ package annotate
 
 import (
 	"context"
-
+	"fmt"
 	"image"
 	"math"
 	"strings"
@@ -81,7 +81,10 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		textEdit       TextEditBuffer
 		draft          *Item
 		movingItem     bool
+		rMovingItem    bool
 		moveLastPt     Pt
+		hoverCanvasPt  Pt
+		hoverInCanvas  bool
 		pressPt        Pt
 		wasSelected    bool
 		textPressInBox bool
@@ -747,8 +750,26 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					win.Invalidate()
 					return
 				}
+				if !drawing {
+					if pt, ok := toCanvasPt(ev.X, ev.Y); ok {
+						if hit := doc.HitTest(pt.X, pt.Y, ToolNone, HighlighterLine, true, true); hit != nil {
+							doc.SelectedID = hit.ID
+							doc.SaveUndo()
+							rMovingItem = true
+							moveLastPt = pt
+							win.SetCapture()
+							win.Invalidate()
+							return
+						}
+					}
+				}
 				if doc.SelectedID != 0 {
 					doc.SelectedID = 0
+					win.Invalidate()
+					return
+				}
+				if activeTool == ToolSerial && serialNext > 1 {
+					serialNext = 1
 					win.Invalidate()
 					return
 				}
@@ -756,6 +777,13 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					selectToolByKind(activeTool)
 					return
 				}
+			}
+			if ev.Kind == host.EventMouseUp && ev.Button == host.ButtonRight && rMovingItem {
+				rMovingItem = false
+				win.ReleaseCapture()
+				bmpDirty = true
+				win.Invalidate()
+				return
 			}
 
 			if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
@@ -863,6 +891,20 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 				if pt, ok := toCanvasPt(ev.X, ev.Y); ok {
 					// 2. HitTest existing annotation for select & drag-move!
 					if hit := doc.HitTest(pt.X, pt.Y, activeTool, HighlighterLine, activeTool == ToolAutoMosaic, false); hit != nil {
+						if ev.Mods.Shift && hit.Tool == ToolSerial {
+							arr := &Item{
+								Tool: ToolArrow, Color: hit.Color, Opacity: 1,
+								Start: hit.Start, End: pt, StrokeWidth: strokeW,
+								ArrowShape: ArrowSolid, ArrowOutline: true, RoundJoin: true, RoundCap: true,
+							}
+							doc.Add(arr)
+							draft = arr
+							drawing = true
+							win.SetCapture()
+							bmpDirty = true
+							win.Invalidate()
+							return
+						}
 						if ev.Mods.Alt {
 							if dup := doc.DuplicateAltDrag(hit.ID, 12, 12); dup != nil {
 								doc.SelectedID = dup.ID
@@ -913,7 +955,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 						Tool: activeTool, Color: col, Opacity: 1, Start: pt, End: pt,
 						Rect: RectF{X: pt.X, Y: pt.Y}, StrokeWidth: strokeW,
 						GeoShape: geoShape, Filled: geoFilled,
-						ArrowShape: ArrowSolid, RoundJoin: true, RoundCap: true, SmoothStroke: true,
+						ArrowShape: ArrowSolid, ArrowOutline: activeTool == ToolArrow, RoundJoin: true, RoundCap: true, SmoothStroke: true,
 						HighlighterMode: HighlighterLine, Blend: BlendMultiply,
 						SerialFormat: SerialArabic, SerialStyle: SerialSolidCircle, SerialNumber: serialNext, SerialSize: 28,
 						MosaicMode: MosaicPixelate, MosaicBrush: activeTool != ToolAutoMosaic, MosaicStrength: 16,
@@ -949,6 +991,16 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 
 			if ev.Kind == host.EventMouseMove {
 				pt := toCanvasUnclamped(ev.X, ev.Y)
+				hoverCanvasPt, hoverInCanvas = toCanvasPt(ev.X, ev.Y)
+				if rMovingItem {
+					if sel := doc.Selected(); sel != nil {
+						sel.Translate(pt.X-moveLastPt.X, pt.Y-moveLastPt.Y)
+						moveLastPt = pt
+						bmpDirty = true
+						win.Invalidate()
+					}
+					return
+				}
 				if resizingPart.IsCorner() && resizeOrigItem != nil {
 					var target *Item
 					if typing && draft != nil {
@@ -1096,10 +1148,23 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					return
 				}
 				if drawing {
+					finished := draft
 					drawing = false
 					draft = nil
 					doc.SelectedID = 0
 					win.ReleaseCapture()
+					if finished != nil && finished.Tool == ToolSerial && finished.HasArrow {
+						tw, tht := MeasureTextBounds("", fontSize, false, false, 4)
+						capIt := &Item{
+							Tool: ToolText, Color: finished.Color, Opacity: 1,
+							Rect: RectF{X: finished.ArrowTip.X + 4, Y: finished.ArrowTip.Y - tht*0.5, W: tw, H: tht},
+							FontName: "Microsoft YaHei UI", FontSize: fontSize, Wrap: WrapWordOrAnywhere,
+						}
+						doc.Add(capIt)
+						bmpDirty = true
+						startTextEdit(capIt)
+						return
+					}
 					bmpDirty = true
 					win.Invalidate()
 				}
@@ -1153,6 +1218,16 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 				} else if sel := doc.Selected(); sel != nil && !drawing {
 					boxR := toDIPBox(ItemGizmoBounds(sel), 4.0)
 					DrawSelectionGizmo(c, boxR, 1.0, hotGizmo, sel.Tool == ToolText)
+				}
+				if activeTool == ToolSerial && hoverInCanvas && !drawing && !typing {
+					cx := imgRect.X + hoverCanvasPt.X*zoom
+					cy := imgRect.Y + hoverCanvasPt.Y*zoom
+					r := max(float32(10), 14*zoom)
+					c.FillCircle(cx, cy, r, gfx.RGBA(toolColor.R, toolColor.G, toolColor.B, 0.52))
+					c.StrokeCircle(cx, cy, r, gfx.RGBA(255, 255, 255, 0.72), 1.5)
+					c.DrawText(fmt.Sprintf("%d", max(1, serialNext)), gfx.Rect{X: cx - r, Y: cy - r, W: r * 2, H: r * 2},
+						gfx.TextStyle{Family: curTh.FontSans, Size: max(10, r*0.95), Weight: theme.LabelWeight, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true},
+						gfx.RGBA(255, 255, 255, 0.88))
 				}
 				c.PopClip()
 			}

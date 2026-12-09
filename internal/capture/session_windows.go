@@ -139,6 +139,10 @@ type interactiveSession struct {
 	useDP           bool
 	lockAspect      bool
 	aspectVal       float64
+	aspectLabel     string
+	rMovingAnn      bool
+	rMoveLastX      float32
+	rMoveLastY      float32
 	relCoords       bool
 	showGrid        bool
 	quickPadApplied bool
@@ -833,8 +837,30 @@ func sessWndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 				return 0
 			}
 		}
+		// Idle right-click on an annotation while in a drawing tool selects & drags it without leaving the tool!
+		if s.stage == stageAnnotating && s.activeTool != annotate.ToolNone && !s.drawingAnn && !s.typingText && !s.typingWatermark && s.sel.Contains(x, y) {
+			lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
+			if hit := s.doc.HitTest(lx, ly, annotate.ToolNone, s.hlMode, true, true); hit != nil {
+				s.doc.SelectedID = hit.ID
+				s.doc.SaveUndo()
+				s.rMovingAnn = true
+				s.rMoveLastX, s.rMoveLastY = lx, ly
+				win.SetCapture(s.hwnd)
+				s.invalidateAll()
+				return 0
+			}
+		}
 		return 0
 	case win.WM_RBUTTONUP:
+		if s.rMovingAnn {
+			s.rMovingAnn = false
+			s.rPressed = false
+			win.ReleaseCapture()
+			s.annDirty = true
+			s.invalidateAll()
+			s.applyLiveCursor()
+			return 0
+		}
 		if s.rPressed || s.stage == stagePreSelect {
 			s.rPressed = false
 			s.onRButtonUp(x, y)
@@ -1436,6 +1462,12 @@ func (s *interactiveSession) onRButtonUp(x, y int) {
 			s.invalidateAll()
 			return
 		}
+		if s.activeTool == annotate.ToolSerial && s.serialNext > 1 {
+			s.serialNext = 1
+			s.showToast(i18n.Tr("序号已重置为 1"))
+			s.invalidateAll()
+			return
+		}
 		s.activeTool = annotate.ToolNone
 		s.stage = stageAdjusting
 		s.invalidateAll()
@@ -1543,6 +1575,16 @@ func (s *interactiveSession) mouseMove(x, y int) {
 		return
 	}
 
+	if s.rMovingAnn {
+		if sel := s.doc.Selected(); sel != nil {
+			lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
+			sel.Translate(lx-s.rMoveLastX, ly-s.rMoveLastY)
+			s.rMoveLastX, s.rMoveLastY = lx, ly
+			s.annDirty = true
+			s.invalidateAll()
+		}
+		return
+	}
 	if s.movingAnnItem {
 		if sel := s.doc.Selected(); sel != nil {
 			lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
@@ -1587,6 +1629,8 @@ func (s *interactiveSession) mouseMove(x, y int) {
 				side := max(r.Dx(), r.Dy())
 				r.Right = r.Left + side
 				r.Bottom = r.Top + side
+			} else if s.lockAspect && s.aspectVal > 0 {
+				r = SnapRectToAspect(r, s.aspectVal, Rect{0, 0, s.f.w, s.f.h})
 			}
 			s.setSel(r.Intersect(Rect{0, 0, s.f.w, s.f.h}), false)
 			return
@@ -2389,7 +2433,24 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 			return true
 		}
 	case 'Q':
-		if !ctrl && !shift && !alt {
+		if !ctrl && !alt {
+			if !shift && !s.sel.Empty() && (s.dragging || s.stage == stageAdjusting) {
+				if s.lockAspect {
+					s.lockAspect = false
+					s.aspectLabel = ""
+					s.showToast(i18n.Tr("已解除比例锁定"))
+				} else {
+					ratio, lbl := SnapStandardAspect(s.sel.Dx(), s.sel.Dy())
+					s.lockAspect = true
+					s.aspectVal = ratio
+					s.aspectLabel = lbl
+					snapped := SnapRectToAspect(s.sel, ratio, Rect{0, 0, s.f.w, s.f.h})
+					s.setSel(snapped, false)
+					s.showToast(i18n.Tr("锁定比例 ") + lbl)
+				}
+				s.invalidateAll()
+				return true
+			}
 			s.qrEnabled = !s.qrEnabled
 			if s.qrEnabled {
 				s.triggerAsyncQR()
@@ -2552,6 +2613,28 @@ func (s *interactiveSession) onAnnotateDown(x, y int) {
 	// and dragging immediately moves it (or Alt+Drag duplicates it!). Double-click or 2nd click on selected
 	// ToolText re-opens inline text editing!
 	if hit := s.doc.HitTest(lx, ly, s.activeTool, s.hlMode, !s.mosaicBrush, !s.eraserBrush); hit != nil {
+		// Holding Shift while dragging out from an existing Serial badge spawns a linked Arrow!
+		if keyDown(win.VK_SHIFT) && hit.Tool == annotate.ToolSerial {
+			arr := &annotate.Item{
+				Tool:         annotate.ToolArrow,
+				Color:        hit.Color,
+				Opacity:      1,
+				Start:        hit.Start,
+				End:          annotate.Pt{X: lx, Y: ly},
+				StrokeWidth:  s.strokeWidth,
+				ArrowShape:   s.arrowShape,
+				ArrowOutline: true,
+				RoundJoin:    true,
+				RoundCap:     true,
+			}
+			s.doc.Add(arr)
+			s.draftItem = arr
+			s.drawingAnn = true
+			win.SetCapture(s.hwnd)
+			s.annDirty = true
+			s.invalidateAll()
+			return
+		}
 		if keyDown(win.VK_MENU) {
 			if dup := s.doc.DuplicateAltDrag(hit.ID, 12, 12); dup != nil {
 				s.doc.SelectedID = dup.ID
@@ -2633,6 +2716,7 @@ func (s *interactiveSession) onAnnotateDown(x, y int) {
 		GeoShape:        s.geoShape,
 		Filled:          s.geoFilled,
 		ArrowShape:      s.arrowShape,
+		ArrowOutline:    s.activeTool == annotate.ToolArrow,
 		RoundJoin:       true,
 		RoundCap:        true,
 		SmoothStroke:    true,
@@ -2787,10 +2871,41 @@ func (s *interactiveSession) onAnnotateMove(x, y int) {
 }
 
 func (s *interactiveSession) onAnnotateUp(_, _ int) {
+	finished := s.draftItem
 	s.drawingAnn = false
 	s.draftItem = nil
 	s.doc.SelectedID = 0
 	win.ReleaseCapture()
+	// Dragging a Serial badge >16px pulls out a caption text box right at the dragged endpoint!
+	if finished != nil && finished.Tool == annotate.ToolSerial && finished.HasArrow {
+		bgCol := annotate.Color{R: 255, G: 255, B: 255, A: 255}
+		if s.toolColor.R > 220 && s.toolColor.G > 220 && s.toolColor.B > 220 {
+			bgCol = annotate.Color{R: 24, G: 26, B: 32, A: 255}
+		}
+		tw, th := annotate.MeasureTextBounds("", s.textFontSize, s.textBold, s.textBgCard, 4)
+		capIt := &annotate.Item{
+			Tool:          annotate.ToolText,
+			Rect:          annotate.RectF{X: finished.ArrowTip.X + 4, Y: finished.ArrowTip.Y - th*0.5, W: tw, H: th},
+			Color:         finished.Color,
+			Opacity:       1,
+			FontName:      "Microsoft YaHei UI",
+			FontSize:      s.textFontSize,
+			Bold:          s.textBold,
+			TextStroke:    s.textOutline,
+			TextStrokeCol: annotate.Color{R: 0, G: 0, B: 0, A: 255},
+			TextStrokeW:   2,
+			TextBg:        s.textBgCard,
+			TextBgCol:     bgCol,
+			TextBgOpacity: 0.88,
+			TextBgRadius:  4,
+			TextBgPad:     4,
+			Wrap:          annotate.WrapWordOrAnywhere,
+		}
+		s.doc.Add(capIt)
+		s.annDirty = true
+		s.startTextEditing(capIt)
+		return
+	}
 	s.annDirty = true
 	s.invalidateAll()
 }
@@ -3530,6 +3645,7 @@ func (s *interactiveSession) paint() {
 					s.drawRuleOfThirds(dispSel.Add(ox, oy))
 				}
 				s.drawSelectedAnnotationGizmo(cv, dispSel, ox, oy)
+		s.drawSerialCursorPreview(cv, dispSel, ox, oy)
 				s.drawActiveTextCaretBox(cv, dispSel, ox, oy)
 			}
 			s.drawPolyPreviews(ox, oy)
@@ -3730,6 +3846,23 @@ func (s *interactiveSession) drawSelectedAnnotationGizmo(cv *gfx.Canvas, sel Rec
 		H: b.H + pad*2,
 	}
 	annotate.DrawSelectionGizmo(cv, boxR, s.scale, s.hotGizmoPart, it.Tool == annotate.ToolText)
+}
+
+func (s *interactiveSession) drawSerialCursorPreview(cv *gfx.Canvas, sel Rect, ox, oy int) {
+	if s.stage != stageAnnotating || s.activeTool != annotate.ToolSerial || s.drawingAnn || s.typingText || !s.hasMouse || !sel.Contains(s.mouseX, s.mouseY) {
+		return
+	}
+	diam := max(26*s.scale, s.strokeWidth*5.2*s.scale)
+	r := diam * 0.5
+	cx := float32(s.mouseX + ox)
+	cy := float32(s.mouseY + oy)
+	col := gfx.RGBA(s.toolColor.R, s.toolColor.G, s.toolColor.B, 0.52)
+	cv.FillCircle(cx, cy, r, col)
+	cv.StrokeCircle(cx, cy, r, gfx.RGBA(255, 255, 255, 0.72), max(1, 1.5*s.scale))
+	lbl := fmt.Sprintf("%d", max(1, s.serialNext))
+	cv.DrawText(lbl, gfx.Rect{X: cx - r, Y: cy - r, W: diam, H: diam},
+		gfx.TextStyle{Family: theme.Current().FontSans, Size: max(11, r*0.95), Weight: theme.LabelWeight, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true},
+		gfx.RGBA(255, 255, 255, 0.88))
 }
 
 func (s *interactiveSession) drawActiveTextCaretBox(cv *gfx.Canvas, sel Rect, ox, oy int) {

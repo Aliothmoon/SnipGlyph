@@ -1712,4 +1712,7 @@ var enDict = map[string]string{
 	"停靠在屏幕边缘，可快速截图或拖入文件处理": "Docks to the screen edge for quick capture or file drop routing",
 	"悬浮球拖放动作": "Floating ball drop action",
 	"拖入图片或文件到悬浮球时执行的默认动作": "Default action when dropping images or files onto the floating ball",
+	"锁定比例 ": "Aspect locked ",
+	"已解除比例锁定": "Aspect ratio unlocked",
+	"序号已重置为 1": "Sequence reset to 1",
 }

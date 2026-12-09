@@ -428,6 +428,9 @@ func (s *interactiveSession) drawInfoBar(cv *gfx.Canvas, sel, mon Rect, ox, oy i
 		unit = "dp"
 	}
 	dimLabel := fmt.Sprintf("%d × %d %s", wVal, hVal, unit)
+	if s.lockAspect && s.aspectLabel != "" {
+		dimLabel += " · " + s.aspectLabel
+	}
 	dimW := max(int(92*sc), int(s.measureTextWidth(dimLabel, s.tfMono))+int(18*sc))
 
 	type infoIconSpec struct {
@@ -1230,6 +1233,9 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		s.lockAspect = !s.lockAspect
 		if s.lockAspect && s.sel.Dy() > 0 {
 			s.aspectVal = float64(s.sel.Dx()) / float64(s.sel.Dy())
+			s.aspectLabel = ""
+		} else {
+			s.aspectLabel = ""
 		}
 	case "info:round":
 		switch {

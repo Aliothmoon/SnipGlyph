@@ -225,3 +225,40 @@ func TestTextGizmoCornerScalingHitTestAndIMEBuffer(t *testing.T) {
 		t.Fatalf("unexpected mid-string insertion: %q", got)
 	}
 }
+
+func TestArrowContrastOutlineRendering(t *testing.T) {
+	if got := ContrastOutlineColor(Color{R: 250, G: 235, B: 60, A: 255}); got.R > 40 {
+		t.Fatalf("expected dark outline for bright yellow, got %+v", got)
+	}
+	if got := ContrastOutlineColor(Color{R: 220, G: 38, B: 38, A: 255}); got.R < 240 {
+		t.Fatalf("expected white outline for red, got %+v", got)
+	}
+
+	base := image.NewNRGBA(image.Rect(0, 0, 160, 80))
+	for i := 0; i < len(base.Pix); i += 4 {
+		base.Pix[i], base.Pix[i+1], base.Pix[i+2], base.Pix[i+3] = 20, 20, 24, 255
+	}
+	d := NewDocument()
+	d.Add(&Item{
+		Tool:         ToolArrow,
+		Start:        Pt{X: 20, Y: 40},
+		End:          Pt{X: 130, Y: 40},
+		StrokeWidth:  3,
+		ArrowShape:   ArrowSolid,
+		ArrowOutline: true,
+		Color:        Color{R: 220, G: 38, B: 38, A: 255},
+		Opacity:      1,
+	})
+	out := Composite(base, d, RenderOptions{})
+	haloFound := false
+	for dy := -5; dy <= -2; dy++ {
+		px := out.NRGBAAt(70, 40+dy)
+		if px.R > 120 && px.G > 120 && px.B > 120 {
+			haloFound = true
+			break
+		}
+	}
+	if !haloFound {
+		t.Fatalf("expected bright contrast outline pixels beside red arrow shaft")
+	}
+}

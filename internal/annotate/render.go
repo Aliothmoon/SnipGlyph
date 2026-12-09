@@ -875,41 +875,46 @@ func drawArrow(img *image.NRGBA, it *Item) {
 		shaft = []Pt{it.Start, it.End}
 	}
 
-	// Tapered filled/contour arrow shapes
-	if it.ArrowShape == ArrowFilled || it.ArrowShape == ArrowContour {
-		drawTaperedArrow(img, it.Start, it.End, sw, it.ArrowShape == ArrowFilled, it.Dash, it.Color, op)
-	} else {
-		drawDashedPolyline(img, shaft, sw, it.Dash, it.Color, op, true)
-		// Compute end tangent and start tangent.
+	drawArrowPass := func(passCol Color, passSW, headExtra float32, passOp float32) {
+		if it.ArrowShape == ArrowFilled || it.ArrowShape == ArrowContour {
+			drawTaperedArrow(img, it.Start, it.End, passSW, it.ArrowShape == ArrowFilled, it.Dash, passCol, passOp)
+			return
+		}
+		drawDashedPolyline(img, shaft, passSW, it.Dash, passCol, passOp, true)
 		endPrev := shaft[len(shaft)-2]
 		startNext := shaft[1]
-		headLen := max(10, sw*3.6)
+		headLen := max(10, sw*3.6) + headExtra
 		switch it.ArrowShape {
 		case ArrowStraight:
-			drawArrowHead(img, endPrev, it.End, headLen, true, true, it.Color, op, sw)
+			drawArrowHead(img, endPrev, it.End, headLen, true, true, passCol, passOp, passSW)
 		case ArrowStraightBoth:
-			drawArrowHead(img, endPrev, it.End, headLen, true, true, it.Color, op, sw)
-			drawArrowHead(img, startNext, it.Start, headLen, true, true, it.Color, op, sw)
+			drawArrowHead(img, endPrev, it.End, headLen, true, true, passCol, passOp, passSW)
+			drawArrowHead(img, startNext, it.Start, headLen, true, true, passCol, passOp, passSW)
 		case ArrowLine:
-			drawArrowHead(img, endPrev, it.End, headLen, false, false, it.Color, op, sw)
+			drawArrowHead(img, endPrev, it.End, headLen, false, false, passCol, passOp, passSW)
 		case ArrowLineBoth:
-			drawArrowHead(img, endPrev, it.End, headLen, false, false, it.Color, op, sw)
-			drawArrowHead(img, startNext, it.Start, headLen, false, false, it.Color, op, sw)
+			drawArrowHead(img, endPrev, it.End, headLen, false, false, passCol, passOp, passSW)
+			drawArrowHead(img, startNext, it.Start, headLen, false, false, passCol, passOp, passSW)
 		case ArrowSolid:
-			drawArrowHead(img, endPrev, it.End, headLen, true, false, it.Color, op, sw)
+			drawArrowHead(img, endPrev, it.End, headLen, true, false, passCol, passOp, passSW)
 		case ArrowSolidBoth:
-			drawArrowHead(img, endPrev, it.End, headLen, true, false, it.Color, op, sw)
-			drawArrowHead(img, startNext, it.Start, headLen, true, false, it.Color, op, sw)
+			drawArrowHead(img, endPrev, it.End, headLen, true, false, passCol, passOp, passSW)
+			drawArrowHead(img, startNext, it.Start, headLen, true, false, passCol, passOp, passSW)
 		case ArrowDimLine:
-			drawPerpTick(img, it.Start, startNext, headLen*0.7, sw, it.Color, op)
-			drawPerpTick(img, it.End, endPrev, headLen*0.7, sw, it.Color, op)
+			drawPerpTick(img, it.Start, startNext, headLen*0.7, passSW, passCol, passOp)
+			drawPerpTick(img, it.End, endPrev, headLen*0.7, passSW, passCol, passOp)
 		case ArrowDimArrow:
-			drawPerpTick(img, it.Start, startNext, headLen*0.7, sw, it.Color, op)
-			drawPerpTick(img, it.End, endPrev, headLen*0.7, sw, it.Color, op)
-			drawArrowHead(img, endPrev, it.End, headLen*0.8, true, false, it.Color, op, sw)
-			drawArrowHead(img, startNext, it.Start, headLen*0.8, true, false, it.Color, op, sw)
+			drawPerpTick(img, it.Start, startNext, headLen*0.7, passSW, passCol, passOp)
+			drawPerpTick(img, it.End, endPrev, headLen*0.7, passSW, passCol, passOp)
+			drawArrowHead(img, endPrev, it.End, headLen*0.8, true, false, passCol, passOp, passSW)
+			drawArrowHead(img, startNext, it.Start, headLen*0.8, true, false, passCol, passOp, passSW)
 		}
 	}
+	if it.ArrowOutline {
+		halo := ContrastOutlineColor(it.Color)
+		drawArrowPass(halo, sw+3.0, 2.5, op*0.90)
+	}
+	drawArrowPass(it.Color, sw, 0, op)
 
 	// Arrow midpoint comment text (double-click arrow).
 	if strings.TrimSpace(it.Comment) != "" {
@@ -2704,4 +2709,14 @@ func clampI(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+// ContrastOutlineColor picks a crisp light or dark contrasting outline color for c
+// so arrows remain legible across both bright and dark screenshots.
+func ContrastOutlineColor(c Color) Color {
+	luma := 0.2126*float64(c.R) + 0.7152*float64(c.G) + 0.0722*float64(c.B)
+	if luma >= 150 {
+		return Color{R: 18, G: 20, B: 26, A: 240}
+	}
+	return Color{R: 255, G: 255, B: 255, A: 245}
 }
