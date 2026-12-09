@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -226,6 +228,12 @@ func Formats(it Item, plain bool) ([]winclip.Item, error) {
 			add(winclip.CFUnicodeText, winclip.UTF16(strings.Join(paths, "\r\n")))
 			return out, nil
 		}
+		if it.IsImageSet() {
+			var err error
+			if paths, err = setPastePaths(it); err != nil {
+				return nil, err
+			}
+		}
 		if gifRaw := ResolveGIFBytes(it); len(gifRaw) > 0 {
 			existing := ""
 			if len(paths) == 1 && strings.EqualFold(filepath.Ext(paths[0]), ".gif") {
@@ -237,6 +245,40 @@ func Formats(it Item, plain bool) ([]winclip.Item, error) {
 		}
 		add(winclip.CFHDrop, winclip.EncodeDrop(paths))
 		add(cfDropEffect, []byte{1, 0, 0, 0}) // DROPEFFECT_COPY
+	}
+	return out, nil
+}
+
+// setPastePaths returns the files that paste an image set: each copied file where it still
+// exists, else its kept bytes written back to a temporary folder.
+func setPastePaths(it Item) ([]string, error) {
+	imgs := it.SetImages()
+	paths := make([]string, len(imgs))
+	var gone []int
+	for i, si := range imgs {
+		if fi, err := os.Stat(si.Path); err == nil && fi.Mode().IsRegular() {
+			paths[i] = si.Path
+		} else if len(si.Data) > 0 {
+			gone = append(gone, i)
+		}
+	}
+	if len(gone) > 0 {
+		names := make([]string, len(gone))
+		data := make([][]byte, len(gone))
+		for k, i := range gone {
+			names[k], data[k] = filepath.Base(imgs[i].Path), imgs[i].Data
+		}
+		written, err := winclip.WriteTempClipFiles(names, data)
+		if err != nil {
+			return nil, err
+		}
+		for k, i := range gone {
+			paths[i] = written[k]
+		}
+	}
+	out := slices.DeleteFunc(paths, func(p string) bool { return p == "" })
+	if len(out) == 0 {
+		return nil, errors.New("the pictures no longer exist")
 	}
 	return out, nil
 }

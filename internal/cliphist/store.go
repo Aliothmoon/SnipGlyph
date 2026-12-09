@@ -541,6 +541,9 @@ func buildFilterWhere(tab int64, query string, f Filter) (string, []any) {
 	}
 	if f.LinkOnly {
 		conds = append(conds, `kind = 'text' AND (lower(text) LIKE '%http://%' OR lower(text) LIKE '%https://%')`)
+	} else if f.Kind == Image {
+		// Image sets are file lists with a thumbnail strip.
+		conds = append(conds, `(kind = 'image' OR (kind = 'files' AND has_thumb <> 0))`)
 	} else if f.Kind != "" {
 		conds = append(conds, `kind = ?`)
 		args = append(args, string(f.Kind))

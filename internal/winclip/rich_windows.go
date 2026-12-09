@@ -146,6 +146,56 @@ func WriteTempClipGIF(gifBytes []byte) (string, error) {
 	return path, nil
 }
 
+// WriteTempClipFiles writes files back under %TEMP%\SnipGlyph\clip\set-<hash>, keeping their
+// names, so they can be pasted as a file copy after their originals were deleted. Folders
+// written over an hour ago are removed.
+func WriteTempClipFiles(names []string, data [][]byte) ([]string, error) {
+	if len(names) != len(data) {
+		return nil, errors.New("names and data differ in length")
+	}
+	sum := sha256.New()
+	for i := range data {
+		sum.Write([]byte(names[i]))
+		sum.Write(data[i])
+	}
+	tempClipMu.Lock()
+	defer tempClipMu.Unlock()
+	root := tempClipDir()
+	setName := "set-" + hex.EncodeToString(sum.Sum(nil)[:8])
+	if entries, err := os.ReadDir(root); err == nil {
+		cutoff := time.Now().Add(-time.Hour)
+		for _, e := range entries {
+			if fi, err := e.Info(); err == nil && e.IsDir() && strings.HasPrefix(e.Name(), "set-") &&
+				e.Name() != setName && fi.ModTime().Before(cutoff) {
+				_ = os.RemoveAll(filepath.Join(root, e.Name()))
+			}
+		}
+	}
+	dir := filepath.Join(root, setName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	_ = os.Chtimes(dir, now, now)
+	used := make(map[string]bool, len(names))
+	out := make([]string, len(names))
+	for i, name := range names {
+		name = filepath.Base(name)
+		if name == "." || name == string(filepath.Separator) || used[strings.ToLower(name)] {
+			name = fmt.Sprintf("%d-%s", i+1, name)
+		}
+		used[strings.ToLower(name)] = true
+		path := filepath.Join(dir, name)
+		if fi, err := os.Stat(path); err != nil || fi.Size() != int64(len(data[i])) {
+			if err := os.WriteFile(path, data[i], 0o644); err != nil {
+				return nil, err
+			}
+		}
+		out[i] = path
+	}
+	return out, nil
+}
+
 // GIFClipboardItems builds the ordered clipboard format slice for an animated GIF:
 // 1. CF_HDROP (.gif file) + Preferred DropEffect (DROPEFFECT_COPY) — preferred by NTQQ, WeChat, Telegram, Feishu, Explorer, Chromium
 // 2. "GIF" & "image/gif" — preferred by rich web/native GIF stream consumers

@@ -83,9 +83,16 @@ const MaxPixels = 64 << 20
 const thumbW, thumbH = 320, 200
 
 // Item turns a snapshot into an item. Text wins over an image (Excel and
-// Word offer a picture of every copy), an animated GIF wins over a 1-frame
-// static fallback bitmap, and an image wins over a chat app's temp file list.
+// Word offer a picture of every copy), several pictures win over the one
+// bitmap offered with them, an animated GIF wins over a 1-frame static
+// fallback bitmap, and an image wins over a chat app's temp file list.
 func (s Snapshot) Item() (Item, error) {
+	if !s.Private && strings.TrimSpace(s.Text) == "" {
+		if it, ok := imageSetItem(s.Files); ok {
+			it.Source = s.Source
+			return it, nil
+		}
+	}
 	switch {
 	case s.Private:
 		return Item{}, ErrSkip
