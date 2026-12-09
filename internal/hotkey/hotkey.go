@@ -127,7 +127,6 @@ var (
 // reserved lists combinations that must keep their usual meaning.
 var reserved = map[Hotkey]bool{
 	{ModAlt, vkF1 + 3}:                     true, // Alt+F4 closes windows
-	{ModAlt, 0x20}:                         true, // Alt+Space opens the window menu
 	{ModCtrl | ModAlt, keyNames["Delete"]}: true,
 	{ModCtrl, 'A'}:                         true,
 	{ModCtrl, 'C'}:                         true,

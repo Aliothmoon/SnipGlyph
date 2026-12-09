@@ -55,7 +55,6 @@ func TestPropertyHotkeyRoundTripAndSafety(t *testing.T) {
 	rng := rand.New(rand.NewPCG(20261208, 1))
 	reservedSpecs := [][]string{
 		{"Alt", "F4"},
-		{"Alt", "Space"},
 		{"Ctrl", "Alt", "Delete"},
 		{"Ctrl", "A"}, {"Ctrl", "C"}, {"Ctrl", "S"}, {"Ctrl", "V"},
 		{"Ctrl", "X"}, {"Ctrl", "Y"}, {"Ctrl", "Z"},

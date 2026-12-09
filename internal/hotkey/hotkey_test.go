@@ -16,6 +16,7 @@ func TestParse(t *testing.T) {
 		{"Shift+F3", Hotkey{ModShift, 0x72}, "Shift+F3"},
 		{"printscreen", Hotkey{0, 0x2C}, "PrintScreen"},
 		{"Alt+`", Hotkey{ModAlt, 0xC0}, "Alt+`"},
+		{"Alt+Space", Hotkey{ModAlt, 0x20}, "Alt+Space"},
 		{"Win+Alt+Space", Hotkey{ModWin | ModAlt, 0x20}, "Win+Alt+Space"},
 	}
 	for _, tt := range tests {
@@ -38,9 +39,8 @@ func TestParseErrors(t *testing.T) {
 		"",
 		"C",         // bare ordinary key
 		"Shift+A",   // just a capital A
-		"Alt+F4",    // reserved: closes windows
-		"Alt+Space", // reserved: window menu
-		"Ctrl+C",    // reserved: copy
+		"Alt+F4", // reserved: closes windows
+		"Ctrl+C", // reserved: copy
 		"Win+",      // missing key
 		"Win+Alt",   // modifier as key
 		"Hyper+C",   // unknown modifier
