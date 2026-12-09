@@ -801,13 +801,12 @@ func (p *formulaPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dir
 		if bt.Bounds.Empty() {
 			continue
 		}
-		if c, d := bt.HandleEvent(win, ev, th); c {
+		c, d := bt.HandleEvent(win, ev, th)
+		p.ws.buttonTip(bt, now)
+		if c {
 			return true, true
 		} else if d {
 			dirty = true
-		}
-		if bt.Hovered() && bt.Tooltip != "" {
-			p.ws.tooltip.SetTarget(bt.Tooltip, bt.Bounds, now)
 		}
 	}
 

@@ -3,6 +3,7 @@
 package widget
 
 import (
+	"math"
 	"time"
 
 	"SnipGlyph/internal/fluent/motion"
@@ -23,17 +24,47 @@ type Tooltip struct {
 	gen        uint64
 	fade       motion.FloatTween
 	OnWake     func() // optional invalidation callback; falls back to global frame request
+
+	beside  bool // placed right of the anchor instead of below it
+	tracked bool // inside BeginMove..EndMove
+	touched bool // a target was set since BeginMove
 }
+
+// BeginMove and EndMove bracket the handling of a pointer move: when nothing under the
+// pointer set a target in between, the pointer has left the tooltip's control and the
+// tooltip goes away.
+func (t *Tooltip) BeginMove() { t.tracked, t.touched = true, false }
+
+func (t *Tooltip) EndMove() {
+	if t.tracked && !t.touched && t.text != "" {
+		t.Dismiss()
+	}
+	t.tracked = false
+}
+
+// Text is the text of the current target, shown or still waiting out its delay.
+func (t *Tooltip) Text() string { return t.text }
 
 func (t *Tooltip) SetTarget(text string, anchor gfx.Rect, now time.Time) {
 	t.SetTargetWithShortcut(text, "", anchor, now)
 }
 
+// SetTargetBeside shows the tooltip to the right of anchor, for items in a narrow rail.
+func (t *Tooltip) SetTargetBeside(text, shortcut string, anchor gfx.Rect, now time.Time) {
+	t.setTarget(text, shortcut, anchor, true, now)
+}
+
 func (t *Tooltip) SetTargetWithShortcut(text, shortcut string, anchor gfx.Rect, now time.Time) {
+	t.setTarget(text, shortcut, anchor, false, now)
+}
+
+func (t *Tooltip) setTarget(text, shortcut string, anchor gfx.Rect, beside bool, now time.Time) {
+	t.touched = true
 	if text == "" {
 		t.Dismiss()
 		return
 	}
+	t.beside = beside
 	if text == t.text && shortcut == t.shortcut && anchor == t.anchor {
 		return
 	}
@@ -94,8 +125,9 @@ func (t *Tooltip) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	}
 
 	pal := th.Palette
-	st := gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter}
-	tw, tht := c.Device().MeasureText(t.text, st, 260, 40)
+	st := gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Wrap: true}
+	tw, tht := c.Device().MeasureText(t.text, st, 320, 400) // long text wraps, as WinUI does
+	tw = float32(math.Ceil(float64(tw))) + 1
 	var kw float32
 	stKey := gfx.TextStyle{Family: th.FontSans, Size: 10.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
 	if t.shortcut != "" {
@@ -109,6 +141,10 @@ func (t *Tooltip) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 	bx := t.anchor.X + (t.anchor.W-bw)*0.5
 	by := t.anchor.Bottom() + 6
+	if t.beside {
+		bx = t.anchor.Right() + 8
+		by = t.anchor.Y + (t.anchor.H-bh)*0.5
+	}
 	if bx < 8 {
 		bx = 8
 	}

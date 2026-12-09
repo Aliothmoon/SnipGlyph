@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"strings"
 	"time"
@@ -367,6 +368,14 @@ func (ws *Workspace) Invalidate() { ws.invalidate() }
 func (ws *Workspace) invalidate() {
 	if !ws.disposed && ws.win != nil {
 		ws.win.Invalidate()
+	}
+}
+
+// buttonTip shows bt's tooltip while the pointer rests on it. Call it straight after
+// bt.HandleEvent: a hovered button consumes the move, so a later call would never run.
+func (ws *Workspace) buttonTip(bt *widget.Button, now time.Time) {
+	if bt.Hovered() && bt.Tooltip != "" {
+		ws.tooltip.SetTarget(bt.Tooltip, bt.Bounds, now)
 	}
 }
 
@@ -946,6 +955,8 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 	}
 	if ev.Kind == host.EventMouseMove {
 		ws.win.SetCursor(host.CursorArrow)
+		ws.tooltip.BeginMove()
+		defer ws.tooltip.EndMove()
 	}
 
 	// 1. Modal confirm dialog intercepts everything
@@ -1053,14 +1064,13 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 	dirty := false
 	// 4. Titlebar buttons
 	for _, bt := range []*widget.Button{&ws.navToggleBt, &ws.pinBt, &ws.minBt, &ws.maxBt, &ws.closeBt} {
-		if c, d := bt.HandleEvent(ws.win, ev, th); c {
+		c, d := bt.HandleEvent(ws.win, ev, th)
+		ws.buttonTip(bt, now)
+		if c {
 			ws.invalidate()
 			return
 		} else if d {
 			dirty = true
-		}
-		if bt.Hovered() && bt.Tooltip != "" {
-			ws.tooltip.SetTarget(bt.Tooltip, bt.Bounds, now)
 		}
 	}
 
@@ -1077,8 +1087,12 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		}
 	}
 
-	// 6. Left navigation rail
-	if c, d := ws.nav.HandleEvent(ws.win, ev, th); c {
+	// 6. Left navigation rail; collapsed to icons, it names the hovered page in a tooltip.
+	navC, navD := ws.nav.HandleEvent(ws.win, ev, th)
+	if i, label, r, ok := ws.nav.HotHidden(); ok && ev.Kind == host.EventMouseMove {
+		ws.tooltip.SetTargetBeside(label, fmt.Sprintf("Ctrl+%d", i+1), r, now)
+	}
+	if c, d := navC, navD; c {
 		ws.invalidate()
 		return
 	} else if d {

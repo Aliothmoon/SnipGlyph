@@ -489,7 +489,9 @@ func (h *historyPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dir
 	}
 
 	for _, bt := range []*widget.Button{&h.exportBt, &h.clearBt, &h.copySrcBt, &h.copyResBt, &h.openTrBt, &h.openPopBt, &h.delBt} {
-		if c, d := bt.HandleEvent(win, ev, th); c {
+		c, d := bt.HandleEvent(win, ev, th)
+		h.ws.buttonTip(bt, now)
+		if c {
 			return true, true
 		} else if d {
 			dirty = true

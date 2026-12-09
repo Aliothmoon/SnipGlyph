@@ -689,3 +689,82 @@ func TestDeleteUndoGPU(t *testing.T) {
 		t.Fatal("switching pages must withdraw the undo offer")
 	}
 }
+
+func TestTooltipsFollowPointerGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			ClipRecording: true,
+			SearchHistory: func(context.Context, string, int) ([]history.Entry, int, error) { return nil, 0, nil },
+			Engines:       func() ([]string, int) { return []string{"百度翻译"}, 0 },
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageHistory)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(350 * time.Millisecond)
+	move := func(x, y float32) host.Event { return host.Event{Kind: host.EventMouseMove, X: x, Y: y} }
+
+	// A titlebar button shows its tooltip, and the tooltip goes once the pointer leaves it.
+	var tip, want string
+	Do(func() {
+		r := ws.pinBt.Bounds
+		want = ws.pinBt.Tooltip
+		ws.handleEvent(move(r.X+r.W*0.5, r.Y+r.H*0.5))
+		tip = ws.tooltip.Text()
+	})
+	if want == "" || tip != want {
+		t.Fatalf("hovering the pin button: tooltip %q, want %q", tip, want)
+	}
+	Do(func() {
+		ws.handleEvent(move(ws.pageR.X+ws.pageR.W*0.5, ws.pageR.Y+ws.pageR.H*0.5))
+		tip = ws.tooltip.Text()
+	})
+	if tip != "" {
+		t.Fatalf("tooltip %q stayed after the pointer left its button", tip)
+	}
+
+	// A page button (clipboard export) shows its tooltip too.
+	Do(func() { ws.OpenPage(PageClipboard) })
+	time.Sleep(350 * time.Millisecond)
+	Do(func() {
+		r := ws.clipP.exportBt.Bounds
+		want = ws.clipP.exportBt.Tooltip
+		ws.handleEvent(move(r.X+r.W*0.5, r.Y+r.H*0.5))
+		tip = ws.tooltip.Text()
+	})
+	if tip != want {
+		t.Fatalf("hovering the export button: tooltip %q, want %q", tip, want)
+	}
+
+	// Collapsed to icons, the rail names the hovered page beside it, with its shortcut.
+	Do(func() { ws.toggleNavCollapse() })
+	time.Sleep(350 * time.Millisecond)
+	Do(func() {
+		ws.handleEvent(move(ws.navR.X+28, ws.navR.Y+4+40+18)) // the second item: history
+		tip = ws.tooltip.Text()
+	})
+	if want := ws.nav.Items[PageHistory].Label; tip != want {
+		t.Fatalf("collapsed rail tooltip %q, want %q", tip, want)
+	}
+	time.Sleep(650 * time.Millisecond)
+	Do(func() {
+		ws.invalidate()
+	})
+	time.Sleep(100 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, ws.win, "workspace_nav_tooltip.png")
+		ws.toggleNavCollapse()
+	})
+}

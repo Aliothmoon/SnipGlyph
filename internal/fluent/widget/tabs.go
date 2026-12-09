@@ -373,6 +373,19 @@ func (n *NavRail) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) 
 	return false, dirty
 }
 
+// HotHidden returns the item under the pointer when the rail is too narrow to show its
+// label, so the caller can show the label as a tooltip.
+func (n *NavRail) HotHidden() (idx int, label string, r gfx.Rect, ok bool) {
+	if n.hot < 0 || n.hot >= len(n.Items) {
+		return -1, "", gfx.Rect{}, false
+	}
+	r = n.itemRect(n.hot)
+	if r.W > 56 { // Draw shows the label
+		return -1, "", gfx.Rect{}, false
+	}
+	return n.hot, n.Items[n.hot].Label, r, true
+}
+
 func (n *NavRail) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	if n.Bounds.Empty() || len(n.Items) == 0 {
 		return false

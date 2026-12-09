@@ -2059,13 +2059,12 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 			dirty = true
 		}
 	}
-	if c, d := p.exportBt.HandleEvent(win, ev, th); c {
+	c, d := p.exportBt.HandleEvent(win, ev, th)
+	p.ws.buttonTip(&p.exportBt, now)
+	if c {
 		return true, true
 	} else if d {
 		dirty = true
-	}
-	if p.exportBt.Hovered() && p.exportBt.Tooltip != "" {
-		p.ws.tooltip.SetTarget(p.exportBt.Tooltip, p.exportBt.Bounds, now)
 	}
 	if ev.Kind == host.EventMouseMove {
 		hf := -1
@@ -2107,13 +2106,12 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 	}
 
 	for _, bt := range []*widget.Button{&p.copyBt, &p.translateBt, &p.copyTrBt, &p.openTrBt, &p.closeTrBt, &p.pasteBt, &p.pastePlainBt, &p.editBt, &p.viewImgBt, &p.pinItemBt} {
-		if c, d := bt.HandleEvent(win, ev, th); c {
+		c, d := bt.HandleEvent(win, ev, th)
+		p.ws.buttonTip(bt, now)
+		if c {
 			return true, true
 		} else if d {
 			dirty = true
-		}
-		if bt.Hovered() && bt.Tooltip != "" {
-			p.ws.tooltip.SetTarget(bt.Tooltip, bt.Bounds, now)
 		}
 	}
 
