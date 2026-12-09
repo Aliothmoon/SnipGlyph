@@ -229,6 +229,7 @@ func (h *historyPage) showEntries(entries []history.Entry, total int, err error)
 		}
 	}
 	h.clearBt.Disabled = total == 0
+	h.exportBt.Disabled = len(h.entries) == 0
 	h.selBarInit = false
 	h.syncDetail()
 	h.ws.invalidate()
@@ -593,13 +594,14 @@ func (h *historyPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	}
 
 	if len(h.entries) == 0 {
-		msg := tr.ClipEmptyDefault
-		if strings.TrimSpace(h.query) != "" {
-			msg = tr.ClipEmptySearch
+		icon, title, hint := icons.History, i18n.Tr("暂无历史记录"), i18n.Tr("截图识字与翻译的结果会保存在这里")
+		switch {
+		case strings.TrimSpace(h.query) != "":
+			icon, title, hint = icons.Search, tr.ClipEmptySearch, i18n.Tr("换个关键词试试")
+		case !h.ws.opts.HistRecording:
+			icon, title, hint = icons.Pause, i18n.Tr("历史记录已关闭"), i18n.Tr("在「设置 › 常规」中开启后，新的结果会保存在这里")
 		}
-		c.DrawText(msg, h.listViewR.Inset(20, 0), gfx.TextStyle{
-			Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
-		}, pal.Ink3)
+		drawEmptyState(c, th, h.listViewR, icon, title, hint)
 	} else {
 		c.PushClip(h.listViewR)
 		stride := historyRowH + 4

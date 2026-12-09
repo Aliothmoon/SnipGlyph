@@ -739,19 +739,17 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	c.DrawFluentSurface(p.listCardR, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
 	c.PushClip(p.listViewR)
 	if len(p.items) == 0 {
-		msg := i18n.Tr("暂无收纳窗口")
 		if strings.TrimSpace(p.query) != "" {
-			msg = i18n.Tr("无匹配窗口")
-		}
-		if tr.Lang == i18n.En {
-			msg = "No hidden windows"
-			if strings.TrimSpace(p.query) != "" {
-				msg = "No matching windows"
+			drawEmptyState(c, th, p.listViewR, icons.Search, i18n.Tr("无匹配窗口"), i18n.Tr("换个关键词试试"))
+		} else {
+			hint := i18n.Tr("收纳的窗口会隐藏到托盘，并出现在这里")
+			if p.ws.opts.CurrentConfig != nil {
+				if k := p.ws.opts.CurrentConfig().Hotkeys.MinimizeToTray; k != "" {
+					hint = i18n.Trf("按 %s 把当前窗口收进托盘，它会出现在这里", keyNoBreak(k))
+				}
 			}
+			drawEmptyState(c, th, p.listViewR, icons.WindowPin, i18n.Tr("暂无收纳窗口"), hint)
 		}
-		c.DrawText(msg, p.listViewR.Inset(20, 0), gfx.TextStyle{
-			Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
-		}, pal.Ink3)
 	} else {
 		off := p.scroller.Offset()
 		first := max(0, int((off-8)/(trayRowH+4)))

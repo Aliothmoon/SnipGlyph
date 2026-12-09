@@ -562,11 +562,33 @@ func (p *translatePage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 		keep = true
 	}
 	c.Line(p.resCardR.X+12, p.resCardR.Y+35, p.resCardR.Right()-12, p.resCardR.Y+35, pal.Stroke, 1, false)
-	if p.result.Draw(c, th, now) {
+	if p.result.Text() == "" && !p.translating && !p.resultErr {
+		p.drawEmptyResult(c, th)
+	} else if p.result.Draw(c, th, now) {
 		keep = true
 	}
 
 	return keep
+}
+
+// drawEmptyResult fills the empty result card with where the translation will appear and
+// the other ways to start one.
+func (p *translatePage) drawEmptyResult(c *gfx.Canvas, th *theme.Theme) {
+	// The source placeholder already says how to translate typed text.
+	hint := ""
+	if p.ws.opts.CurrentConfig != nil {
+		hk := p.ws.opts.CurrentConfig().Hotkeys
+		hk.ScreenshotTranslate, hk.SelectionTranslate = keyNoBreak(hk.ScreenshotTranslate), keyNoBreak(hk.SelectionTranslate)
+		switch {
+		case hk.ScreenshotTranslate != "" && hk.SelectionTranslate != "":
+			hint = i18n.Trf("也可以按 %s 截图翻译，或选中文字后按 %s 划词翻译", hk.ScreenshotTranslate, hk.SelectionTranslate)
+		case hk.ScreenshotTranslate != "":
+			hint = i18n.Trf("也可以按 %s 截图翻译", hk.ScreenshotTranslate)
+		case hk.SelectionTranslate != "":
+			hint = i18n.Trf("也可以选中文字后按 %s 划词翻译", hk.SelectionTranslate)
+		}
+	}
+	drawEmptyState(c, th, p.result.Bounds(), icons.Translate, i18n.Tr("译文会显示在这里"), hint)
 }
 
 func (p *translatePage) drawOverlay(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {

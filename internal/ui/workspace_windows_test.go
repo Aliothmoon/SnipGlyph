@@ -290,6 +290,44 @@ func TestWorkspaceUnifiedAllPagesGPU(t *testing.T) {
 	}
 }
 
+func TestWorkspaceEmptyStatesGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, err := cliphist.Open(filepath.Join(t.TempDir(), "c.db"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clipStore.Close()
+	cfg := config.Default()
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			ClipRecording: true,
+			HistRecording: true,
+			SearchHistory: func(context.Context, string, int) ([]history.Entry, int, error) { return nil, 0, nil },
+			Engines:       func() ([]string, int) { return []string{"百度翻译"}, 0 },
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageClipboard)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	for _, pg := range []struct {
+		page Page
+		name string
+	}{{PageClipboard, "clip"}, {PageHistory, "history"}, {PageTranslate, "translate"}, {PageTrayWindows, "tray"}} {
+		Do(func() { ws.OpenPage(pg.page) })
+		time.Sleep(350 * time.Millisecond)
+		Do(func() { snapWindowIfRequested(t, ws.win, "workspace_empty_"+pg.name+".png") })
+	}
+}
+
 func TestSettingsAutosaveGPU(t *testing.T) {
 	requireUITests(t)
 	clipStore, _ := clipFixture(t)

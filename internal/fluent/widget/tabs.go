@@ -219,9 +219,10 @@ func (t *TabStrip) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 // NavItem represents one entry in the Argus-style left sidebar rail.
 type NavItem struct {
-	Icon   icons.ID
-	Label  string
-	Bottom bool // pin to the bottom of the rail (e.g. Settings)
+	Icon    icons.ID
+	Label   string
+	Bottom  bool   // pin to the bottom of the rail (e.g. Settings)
+	Section string // starts a group: a small label above this item, or a divider when compact
 }
 
 // NavRail is a vertical Fluent navigation sidebar with a 250ms sliding left
@@ -263,18 +264,48 @@ func (n *NavRail) itemRect(i int) gfx.Rect {
 			H: itemH,
 		}
 	}
-	topIdx := 0
-	for j := 0; j < i; j++ {
-		if !n.Items[j].Bottom {
-			topIdx++
+	y := n.Bounds.Y + 4
+	secGap := n.sectionGap()
+	for j := 0; j <= i; j++ {
+		if n.Items[j].Bottom {
+			continue
+		}
+		if j > 0 && n.Items[j].Section != "" {
+			y += secGap
+		}
+		if j < i {
+			y += itemH + gap
 		}
 	}
 	return gfx.Rect{
 		X: n.Bounds.X + 8,
-		Y: n.Bounds.Y + 4 + float32(topIdx)*(itemH+gap),
+		Y: y,
 		W: max(1, n.Bounds.W-16),
 		H: itemH,
 	}
+}
+
+// navSectionLabelH is the room a section label takes above its first item.
+const navSectionLabelH float32 = 26
+
+// sectionGap is the extra space before an item that starts a section: room for its label,
+// or just for a divider when the rail is compact or too short to fit the labels.
+func (n *NavRail) sectionGap() float32 {
+	const divider float32 = 12
+	if n.Bounds.W < 86 {
+		return divider
+	}
+	var need float32 = 4 + 8 + 12
+	for j, it := range n.Items {
+		need += 40
+		if !it.Bottom && j > 0 && it.Section != "" {
+			need += navSectionLabelH
+		}
+	}
+	if need > n.Bounds.H {
+		return divider
+	}
+	return navSectionLabelH
 }
 
 func (n *NavRail) SyncIndicatorBounds() {
@@ -386,6 +417,22 @@ func (n *NavRail) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			}
 		}
 	}
+	// Section starts: a small label when there is room for it, otherwise a divider.
+	labels := n.sectionGap() == navSectionLabelH
+	for i, it := range n.Items {
+		if it.Bottom || i == 0 || it.Section == "" {
+			continue
+		}
+		ir := n.itemRect(i)
+		if labels {
+			c.DrawText(it.Section, gfx.Rect{X: ir.X + 12, Y: ir.Y - navSectionLabelH, W: max(1, ir.W-12), H: navSectionLabelH - 4}, gfx.TextStyle{
+				Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignFar, Ellipsis: true,
+			}, pal.Ink3)
+		} else {
+			c.Line(n.Bounds.X+12, ir.Y-8, n.Bounds.Right()-12, ir.Y-8, pal.Stroke, 1, false)
+		}
+	}
+
 	// Draw subtle divider above bottom-pinned items.
 	for i, it := range n.Items {
 		if it.Bottom {

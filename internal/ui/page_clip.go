@@ -488,6 +488,7 @@ func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 			}
 			p.statusErr = ""
 			p.items = items
+			p.exportBt.Disabled = len(items) == 0
 			p.rowMeta = meta
 			p.hasMore = hasMore
 			p.loadingMore = false
@@ -2322,18 +2323,19 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	}
 
 	if len(p.items) == 0 {
-		msg := tr.ClipEmptyDefault
-		if p.tabID() != cliphist.DefaultTab {
-			msg = tr.ClipEmptyTab
+		icon, title, hint := icons.Clipboard, tr.ClipEmptyDefault, i18n.Tr("复制的文本、图片和文件会出现在这里")
+		switch {
+		case strings.TrimSpace(p.query) != "":
+			icon, title, hint = icons.Search, tr.ClipEmptySearch, i18n.Tr("换个关键词试试")
+			if !p.allTabs {
+				hint = i18n.Tr("换个关键词，或改为搜索「所有标签」")
+			}
+		case !p.ws.opts.ClipRecording:
+			icon, title, hint = icons.Pause, i18n.Tr("剪贴板记录已关闭"), i18n.Tr("在「设置 › 常规」中开启后，复制的内容会出现在这里")
+		case p.tabID() != cliphist.DefaultTab:
+			title, hint = tr.ClipEmptyTab, i18n.Trf("右键条目，选择「%s」即可放进这个标签", tr.ClipMenuMoveTo)
 		}
-		if !p.ws.opts.ClipRecording && strings.TrimSpace(p.query) == "" {
-			msg = tr.ClipEmptyPaused
-		} else if strings.TrimSpace(p.query) != "" {
-			msg = tr.ClipEmptySearch
-		}
-		c.DrawText(msg, p.listView.Inset(24, 0), gfx.TextStyle{
-			Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
-		}, pal.Ink3)
+		drawEmptyState(c, th, p.listView, icon, title, hint)
 	} else {
 		c.PushClip(p.listView)
 		first := sort.Search(len(p.items), func(i int) bool { return p.rowTop[i+1] > scrollY })
