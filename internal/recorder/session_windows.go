@@ -272,6 +272,10 @@ func (s *LiveSession) recordLoop() {
 	if grabber != nil {
 		defer grabber.Close()
 	}
+	var follower *FollowMouseTracker
+	if s.cfg.FollowMouse {
+		follower = NewFollowMouseTracker(s.rect, capture.VirtualScreen())
+	}
 	var camStream *WebcamStream
 	if s.cfg.Webcam.Enabled {
 		if cs, err := OpenWebcamStream(s.cfg.Webcam.DeviceIndex, nil); err == nil {
@@ -373,11 +377,30 @@ func (s *LiveSession) recordLoop() {
 				img *image.NRGBA
 				err error
 			)
+			curRect := s.rect
+			if follower != nil {
+				cur := host.CursorPos()
+				curRect = follower.Step(cur.X, cur.Y, interval.Seconds())
+				if grabber != nil {
+					grabber.SetOrigin(curRect.Left, curRect.Top)
+				}
+				s.mu.Lock()
+				s.rect = curRect
+				s.mu.Unlock()
+				if s.inputRec != nil {
+					s.inputRec.SetOrigin(curRect.Left, curRect.Top)
+				}
+				host.Post(func() {
+					if s.maskWin != nil && !s.maskWin.Closed() {
+						s.maskWin.Invalidate()
+					}
+				})
+			}
 			if grabber != nil {
 				img, err = grabber.GrabInto(buf, s.cfg.Mode == ModeQuickMP4, captureLayered)
 			} else {
 				var fresh *image.NRGBA
-				fresh, _, err = capture.DirectGrab(s.rect, s.cfg.Mode == ModeQuickMP4)
+				fresh, _, err = capture.DirectGrab(curRect, s.cfg.Mode == ModeQuickMP4)
 				if err == nil && fresh != nil {
 					copy(buf.Pix, fresh.Pix)
 					img = buf
@@ -1259,6 +1282,8 @@ func (pe *PlaybackEditor) invokeAction(id string, clickX float32, r gfx.Rect) {
 		pe.edit.SystemMuted = !pe.edit.SystemMuted
 	case "mic_mute":
 		pe.edit.MicMuted = !pe.edit.MicMuted
+	case "sep_tracks":
+		pe.edit.SeparateAudioTracks = !pe.edit.SeparateAudioTracks
 	case "quality":
 		pe.edit.Quality = (pe.edit.Quality + 1) % 3
 	case "hw_test":
@@ -1521,6 +1546,11 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	}
 	addBtn("sys_mute", sysLbl, icons.None, gfx.Rect{X: rx, Y: ry, W: bw2, H: 28}, !ed.SystemMuted, false, false)
 	addBtn("mic_mute", micLbl, icons.None, gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 28}, !ed.MicMuted, false, false)
+	if pe.archive.Manifest.HasSysAudio && pe.archive.Manifest.HasMicAudio {
+		ry += 32
+		canDual := !ed.SystemMuted && !ed.MicMuted
+		addBtn("sep_tracks", i18n.Tr("MP4 保留独立双音轨"), icons.None, gfx.Rect{X: rx, Y: ry, W: rw, H: 26}, ed.SeparateAudioTracks && canDual, false, !canDual)
+	}
 	ry += 38
 
 	c.DrawText(i18n.Tr("编码画质与硬件加速"), gfx.Rect{X: rx, Y: ry, W: rw, H: 18},

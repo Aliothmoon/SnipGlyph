@@ -371,3 +371,16 @@ func ClassifyKey(vk uint32, ctrl, shift, alt, win bool) (string, KeyCategory) {
 	}
 	return base, baseCat
 }
+
+// SetOrigin updates the live recording viewport origin so cursor & click coordinates
+// stay accurately aligned during follow-mouse panning.
+func (r *InputRecorder) SetOrigin(left, top int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	w := r.rect.Dx()
+	h := r.rect.Dy()
+	r.rect = capture.Rect{Left: left, Top: top, Right: left + w, Bottom: top + h}
+	r.mu.Unlock()
+}

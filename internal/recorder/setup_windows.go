@@ -58,7 +58,7 @@ type Setup struct {
 	done       bool
 
 	fpsIdx, qualIdx, delayIdx, modeIdx int
-	sysAudio, mic, input               bool
+	sysAudio, mic, input, followMouse  bool
 	sysGain, micGain                   float64
 	sysGainChanged, micGainChanged     bool
 	webcam                             WebcamConfig
@@ -149,7 +149,8 @@ func newSetup(rect capture.Rect, cfg Config, cb SetupCallbacks) *Setup {
 		modeIdx:  indexOf(setupModes, cfg.Mode, 0),
 		sysAudio: cfg.RecordSystemAudio,
 		mic:      cfg.RecordMic,
-		input:    cfg.RecordInputEvents,
+		input:       cfg.RecordInputEvents,
+		followMouse: cfg.FollowMouse,
 		sysGain:  EffectiveGain(cfg.SystemGain),
 		micGain:  EffectiveGain(cfg.MicGain),
 		webcam:   wc,
@@ -185,6 +186,7 @@ func (s *Setup) Chosen() Config {
 	cfg.RecordSystemAudio = s.sysAudio
 	cfg.RecordMic = s.mic
 	cfg.RecordInputEvents = s.input
+	cfg.FollowMouse = s.followMouse
 	if s.sysGainChanged || s.cfg.SystemGain > 0 {
 		cfg.SystemGain = s.sysGain
 	}
@@ -265,7 +267,7 @@ func (s *Setup) layout(measure func(string, gfx.TextStyle) float32) {
 		x += w + 2
 	}
 	x += 9 // divider
-	for _, id := range []string{"sys", "mic", "cam", "input"} {
+	for _, id := range []string{"sys", "mic", "cam", "follow", "input"} {
 		s.parts = append(s.parts, setupPart{id: id, x: x, w: setupIconBtW})
 		x += setupIconBtW + 2
 	}
@@ -304,6 +306,8 @@ func (s *Setup) tooltip(id string) (tip, hk string) {
 		return i18n.Tr("麦克风") + " · " + onOff(s.mic), ""
 	case "cam":
 		return i18n.Tr("摄像头画中画") + " · " + onOff(s.webcam.Enabled), ""
+	case "follow":
+		return i18n.Tr("跟随鼠标平移动画") + " · " + onOff(s.followMouse), ""
 	case "input":
 		return i18n.Tr("记录键盘与鼠标") + " · " + onOff(s.input), ""
 	case "start":
@@ -393,6 +397,8 @@ func (s *Setup) handleEvent(ev host.Event) {
 			}
 		case "cam":
 			s.toggleWebcam(p)
+		case "follow":
+			s.followMouse = !s.followMouse
 		case "input":
 			s.input = !s.input
 		case "start":
@@ -463,7 +469,7 @@ func (s *Setup) render(c *gfx.Canvas, _ time.Time) bool {
 		r := partRect(p)
 		hot := s.hot == p.id
 		switch p.id {
-		case "sys", "mic", "cam", "input":
+		case "sys", "mic", "cam", "follow", "input":
 			var on bool
 			var ic icons.ID
 			switch p.id {
@@ -479,6 +485,8 @@ func (s *Setup) render(c *gfx.Canvas, _ time.Time) bool {
 				}
 			case "cam":
 				on, ic = s.webcam.Enabled, icons.Camera
+			case "follow":
+				on, ic = s.followMouse, icons.Cursor
 			default:
 				on, ic = s.input, icons.Keyboard
 			}

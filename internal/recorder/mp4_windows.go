@@ -165,6 +165,8 @@ type MP4Writer struct {
 	writerPtr        unsafe.Pointer
 	videoStream      uint32
 	audioStream      uint32
+	audioStreams     []uint32
+	audioCursors     []int64
 	hasAudio         bool
 	width            int
 	height           int
@@ -175,9 +177,19 @@ type MP4Writer struct {
 	mfInit           bool
 }
 
-// NewMP4Writer creates a Windows Media Foundation H.264/AAC sink writer.
-// Note: H.264 requires even dimensions; odd dimensions are automatically padded by 1 px.
+// NewMP4Writer creates a Windows Media Foundation H.264/AAC sink writer (0 or 1 AAC track).
 func NewMP4Writer(outPath string, width, height, fps int, bitrate uint32, withAudio bool, hwAccel bool) (*MP4Writer, error) {
+	n := 0
+	if withAudio {
+		n = 1
+	}
+	return NewMP4WriterTracks(outPath, width, height, fps, bitrate, n, hwAccel)
+}
+
+// NewMP4WriterTracks creates a Media Foundation H.264/AAC sink writer with audioTrackCount
+// independent stereo 48kHz AAC audio streams (e.g., 2 tracks for System Audio + Microphone).
+func NewMP4WriterTracks(outPath string, width, height, fps int, bitrate uint32, audioTrackCount int, hwAccel bool) (*MP4Writer, error) {
+	withAudio := audioTrackCount > 0
 	if width <= 0 || height <= 0 {
 		return nil, errors.New("mp4: invalid dimensions")
 	}
@@ -307,20 +319,27 @@ func NewMP4Writer(outPath string, width, height, fps int, bitrate uint32, withAu
 			_ = mfSetUINT32(inAud, &mfMTAudioBlockAlignment, AudioChannels*(AudioBits/8))
 			_ = mfSetUINT32(inAud, &mfMTAudioAvgBytesPerSecond, AudioSampleRate*AudioChannels*(AudioBits/8))
 
-			hrAdd, _, _ := syscall.SyscallN(vtblMethod(w.writerPtr, 3), uintptr(w.writerPtr), uintptr(outAud), uintptr(unsafe.Pointer(&w.audioStream)))
-			if int32(hrAdd) < 0 {
-				comRelease(outAud)
-				comRelease(inAud)
-				w.Abort()
-				return nil, fmt.Errorf("IMFSinkWriter::AddStream(AAC) failed: 0x%08x", uint32(hrAdd))
+			w.audioStreams = make([]uint32, 0, audioTrackCount)
+			w.audioCursors = make([]int64, audioTrackCount)
+			for ti := 0; ti < audioTrackCount; ti++ {
+				var stIdx uint32
+				hrAdd, _, _ := syscall.SyscallN(vtblMethod(w.writerPtr, 3), uintptr(w.writerPtr), uintptr(outAud), uintptr(unsafe.Pointer(&stIdx)))
+				if int32(hrAdd) < 0 {
+					comRelease(outAud)
+					comRelease(inAud)
+					w.Abort()
+					return nil, fmt.Errorf("IMFSinkWriter::AddStream(AAC #%d) failed: 0x%08x", ti, uint32(hrAdd))
+				}
+				hrSet, _, _ := syscall.SyscallN(vtblMethod(w.writerPtr, 4), uintptr(w.writerPtr), uintptr(stIdx), uintptr(inAud), 0)
+				if int32(hrSet) < 0 {
+					comRelease(outAud)
+					comRelease(inAud)
+					w.Abort()
+					return nil, fmt.Errorf("IMFSinkWriter::SetInputMediaType(PCM #%d) failed: 0x%08x", ti, uint32(hrSet))
+				}
+				w.audioStreams = append(w.audioStreams, stIdx)
 			}
-			hrSet, _, _ := syscall.SyscallN(vtblMethod(w.writerPtr, 4), uintptr(w.writerPtr), uintptr(w.audioStream), uintptr(inAud), 0)
-			if int32(hrSet) < 0 {
-				comRelease(outAud)
-				comRelease(inAud)
-				w.Abort()
-				return nil, fmt.Errorf("IMFSinkWriter::SetInputMediaType(PCM) failed: 0x%08x", uint32(hrSet))
-			}
+			w.audioStream = w.audioStreams[0]
 		} else {
 			comRelease(outAud)
 			comRelease(inAud)
@@ -400,9 +419,18 @@ func (w *MP4Writer) writeVideoSample(tsHns, durHns int64, fill func(dst []byte))
 
 // WriteAudioChunk appends a streaming chunk of 48kHz stereo S16LE PCM samples at the current audio cursor.
 func (w *MP4Writer) WriteAudioChunk(samples []int16) error {
-	if !w.started || !w.hasAudio || len(samples) < AudioChannels {
+	return w.WriteAudioChunkOnTrack(0, samples)
+}
+
+// WriteAudioChunkOnTrack writes stereo S16LE PCM samples to the specified AAC stream index (0..N-1).
+func (w *MP4Writer) WriteAudioChunkOnTrack(trackIdx int, samples []int16) error {
+	if !w.started || !w.hasAudio || len(samples) < AudioChannels || trackIdx < 0 || trackIdx >= len(w.audioStreams) {
 		return nil
 	}
+	return w.writeAudioChunkStream(w.audioStreams[trackIdx], &w.audioCursors[trackIdx], samples)
+}
+
+func (w *MP4Writer) writeAudioChunkStream(streamID uint32, cursor *int64, samples []int16) error {
 	nSamples := len(samples) &^ 1
 	nFrames := int64(nSamples / AudioChannels)
 	nBytes := uint32(nSamples * 2)
@@ -433,17 +461,18 @@ func (w *MP4Writer) WriteAudioChunk(samples []int16) error {
 	}
 	defer comRelease(samplePtr)
 
-	tsHns := (w.audioFrameCursor * 10_000_000) / AudioSampleRate
+	tsHns := ((*cursor) * 10_000_000) / AudioSampleRate
 	durHns := (nFrames * 10_000_000) / AudioSampleRate
 	syscall.SyscallN(vtblMethod(samplePtr, 42), uintptr(samplePtr), uintptr(bufPtr))
 	syscall.SyscallN(vtblMethod(samplePtr, 36), uintptr(samplePtr), uintptr(tsHns))
 	syscall.SyscallN(vtblMethod(samplePtr, 38), uintptr(samplePtr), uintptr(durHns))
 
-	hr, _, _ = syscall.SyscallN(vtblMethod(w.writerPtr, 6), uintptr(w.writerPtr), uintptr(w.audioStream), uintptr(samplePtr))
+	hr, _, _ = syscall.SyscallN(vtblMethod(w.writerPtr, 6), uintptr(w.writerPtr), uintptr(streamID), uintptr(samplePtr))
 	if int32(hr) < 0 {
 		return fmt.Errorf("WriteSample(audio) failed: 0x%08x", uint32(hr))
 	}
-	w.audioFrameCursor += nFrames
+	*cursor += nFrames
+	w.audioFrameCursor = *cursor
 	return nil
 }
 
@@ -711,20 +740,56 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 
-		audioMix, err := OpenAudioStreamMixer(archive.SystemAudioPath(), archive.MicAudioPath(), trimStart, trimEnd, edit)
-		if err != nil {
-			return i18n.Errorf("打开音轨混音器失败: %w", err)
+		var audioMixers []*AudioStreamMixer
+		if edit.SeparateAudioTracks && archive.Manifest.HasSysAudio && archive.Manifest.HasMicAudio && !edit.SystemMuted && !edit.MicMuted {
+			sysEdit := edit
+			sysEdit.MicMuted = true
+			micEdit := edit
+			micEdit.SystemMuted = true
+			sm, err1 := OpenAudioStreamMixer(archive.SystemAudioPath(), "", trimStart, trimEnd, sysEdit)
+			if err1 != nil {
+				return i18n.Errorf("打开系统音轨失败: %w", err1)
+			}
+			mm, err2 := OpenAudioStreamMixer("", archive.MicAudioPath(), trimStart, trimEnd, micEdit)
+			if err2 != nil {
+				if sm != nil {
+					sm.Close()
+				}
+				return i18n.Errorf("打开麦克风音轨失败: %w", err2)
+			}
+			if sm != nil && sm.HasAudio() {
+				audioMixers = append(audioMixers, sm)
+			} else if sm != nil {
+				sm.Close()
+			}
+			if mm != nil && mm.HasAudio() {
+				audioMixers = append(audioMixers, mm)
+			} else if mm != nil {
+				mm.Close()
+			}
+		} else {
+			am, err := OpenAudioStreamMixer(archive.SystemAudioPath(), archive.MicAudioPath(), trimStart, trimEnd, edit)
+			if err != nil {
+				return i18n.Errorf("打开音轨混音器失败: %w", err)
+			}
+			if am != nil && am.HasAudio() {
+				audioMixers = append(audioMixers, am)
+			} else if am != nil {
+				am.Close()
+			}
 		}
-		if audioMix != nil {
-			defer audioMix.Close()
-		}
-		hasAudio := audioMix.HasAudio()
+		defer func() {
+			for _, am := range audioMixers {
+				am.Close()
+			}
+		}()
+		hasAudio := len(audioMixers) > 0
 
 		bitrate := edit.Quality.BitrateBps(outW, outH, fps)
 		hw := edit.UseHardwareAccel
-		w, err := NewMP4Writer(outPath, outW, outH, fps, bitrate, hasAudio, hw)
+		w, err := NewMP4WriterTracks(outPath, outW, outH, fps, bitrate, len(audioMixers), hw)
 		if err != nil && hw && !errors.Is(err, ErrMediaFoundationUnavailable) {
-			w, err = NewMP4Writer(outPath, outW, outH, fps, bitrate, hasAudio, false)
+			w, err = NewMP4WriterTracks(outPath, outW, outH, fps, bitrate, len(audioMixers), false)
 		}
 		if err != nil {
 			return err
@@ -807,14 +872,16 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 			// Interleave streaming WSOLA-mixed audio up to the end of this video frame.
 			if hasAudio && w.hasAudio {
 				targetHns := job.outHns + job.durHns
-				for !audioMix.Done() && audioMix.EmittedHns() < targetHns {
-					chunk, ok := audioMix.NextChunk(audioChunkStereoFrames)
-					if !ok {
-						break
-					}
-					if err := w.WriteAudioChunk(chunk); err != nil {
-						w.Abort()
-						return err
+				for ti, am := range audioMixers {
+					for !am.Done() && am.EmittedHns() < targetHns {
+						chunk, ok := am.NextChunk(audioChunkStereoFrames)
+						if !ok {
+							break
+						}
+						if err := w.WriteAudioChunkOnTrack(ti, chunk); err != nil {
+							w.Abort()
+							return err
+						}
 					}
 				}
 			}
@@ -825,20 +892,24 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 
 		// Drain any remaining tail audio chunks before finalizing the MP4 container.
 		if hasAudio && w.hasAudio {
-			for !audioMix.Done() {
-				chunk, ok := audioMix.NextChunk(audioChunkStereoFrames)
-				if !ok {
-					break
-				}
-				if err := w.WriteAudioChunk(chunk); err != nil {
-					w.Abort()
-					return err
+			for ti, am := range audioMixers {
+				for !am.Done() {
+					chunk, ok := am.NextChunk(audioChunkStereoFrames)
+					if !ok {
+						break
+					}
+					if err := w.WriteAudioChunkOnTrack(ti, chunk); err != nil {
+						w.Abort()
+						return err
+					}
 				}
 			}
 		}
-		if err := audioMix.Err(); err != nil {
-			w.Abort()
-			return err
+		for _, am := range audioMixers {
+			if err := am.Err(); err != nil {
+				w.Abort()
+				return err
+			}
 		}
 		if onProgress != nil {
 			onProgress(1.0)

@@ -96,6 +96,7 @@ type Config struct {
 	Webcam             WebcamConfig
 	SystemGain         float64 // 0 means default 1.0 (0 dB); range 0.063..15.85 (-24..+24 dB)
 	MicGain            float64 // 0 means default 1.0 (0 dB); range 0.063..15.85 (-24..+24 dB)
+	FollowMouse        bool    // smooth dead-zone camera tracking for small recording regions
 }
 
 // DefaultConfig returns recording defaults.
@@ -303,9 +304,10 @@ type EditParams struct {
 	Speed            float64 // 0.2.. 2.0 (default 1.0)
 	SystemGain       float64 // 0.0.. 2.0 (default 1.0)
 	SystemMuted      bool
-	MicGain          float64 // 0.0.. 2.0 (default 1.0)
-	MicMuted         bool
-	Quality          QualityPreset
+	MicGain             float64 // 0.0.. 2.0 (default 1.0)
+	MicMuted            bool
+	SeparateAudioTracks bool // export System Audio and Mic as 2 independent MP4 AAC streams
+	Quality             QualityPreset
 	UseHardwareAccel bool
 	Overlay          OverlayStyle
 }
@@ -328,6 +330,8 @@ type FrameIndexEntry struct {
 	TimestampMs int64 `json:"ts_ms"`
 	Offset      int64 `json:"offset"`
 	Length      int64 `json:"length"`
+	OriginX     int   `json:"ox,omitempty"`
+	OriginY     int   `json:"oy,omitempty"`
 }
 
 // SessionManifest is written incrementally so crashed recordings can be recovered on next launch.

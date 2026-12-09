@@ -163,6 +163,16 @@ func NewRegionGrabber(screenRect Rect) (*RegionGrabber, error) {
 // Rect returns the clamped physical screen rectangle captured by g.
 func (g *RegionGrabber) Rect() Rect { return g.rect }
 
+// SetOrigin moves the capture viewport to (left, top) without reallocating the backing DIB,
+// preserving exact width and height for smooth follow-mouse screen recording.
+func (g *RegionGrabber) SetOrigin(left, top int) {
+	if g == nil {
+		return
+	}
+	w, h := g.rect.Dx(), g.rect.Dy()
+	g.rect = Rect{Left: left, Top: top, Right: left + w, Bottom: top + h}
+}
+
 // Grab captures the region directly into g's reusable *image.NRGBA buffer.
 // If captureLayered is true, win.CAPTUREBLT is included.
 func (g *RegionGrabber) Grab(includeCursor, captureLayered bool) (*image.NRGBA, error) {

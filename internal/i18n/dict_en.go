@@ -1801,4 +1801,6 @@ var enDict = map[string]string{
 	"波浪线": "Wavy underline",
 	"删除线": "Strikethrough",
 	"已复制选中文字": "Copied selected text",
+	"跟随鼠标平移动画": "Follow mouse smooth pan",
+	"MP4 保留独立双音轨": "Keep dual MP4 audio tracks",
 }
