@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"image"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -146,12 +147,12 @@ func (a *App) ensureFileSearchUI() *ui.FileSearchWindow {
 			l := a.ensureLauncherUI()
 			l.ShowRegisterShortcut(draft)
 		},
-		OnReturnToLauncher: func(returnQuery string) {
+		OnReturnToLauncher: func(returnQuery string, from image.Rectangle) {
 			if !a.cfg.Launcher.Enabled || a.launcherEng == nil {
 				return
 			}
 			l := a.ensureLauncherUI()
-			l.Show(returnQuery)
+			l.ShowFrom(returnQuery, from)
 		},
 		OnViewImage: func(path string) {
 			a.openViewerFiles([]string{path}, viewer.OpenOptions{})
@@ -182,7 +183,11 @@ func (a *App) openFileSearchWindow(initialQuery string, fromLauncher bool, retur
 	}
 	w := a.ensureFileSearchUI()
 	if fromLauncher {
-		w.OpenFromLauncher(initialQuery, returnQuery)
+		var from image.Rectangle
+		if a.launcherUI != nil {
+			from = a.launcherUI.BoundsPx()
+		}
+		w.OpenFromLauncher(initialQuery, returnQuery, from)
 	} else {
 		w.Open(initialQuery)
 	}
@@ -439,7 +444,9 @@ func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 		{
 			ID: "file_search", Title: i18n.Tr("本地文件搜索"), Icon: launcher.IconSearch,
 			Aliases: []string{"files", "everything", "wenjian", "wj", "sousuo", "ss", "local", "search"},
-			Run:     func() { ui.Post(func() { a.openFileSearchWindow("", true, "") }) },
+			Action: func() launcher.ActionResult {
+				return launcher.ActionResult{Hide: true, OpenFileSearchEmpty: true}
+			},
 		},
 		{
 			ID: "interactive_capture", Title: i18n.Tr("交互截图"), Icon: launcher.IconSnip,

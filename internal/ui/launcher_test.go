@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"image"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,7 +84,7 @@ func TestFileSearchWindowCloseOrReturn(t *testing.T) {
 	var returned []string
 	w := &FileSearchWindow{
 		opts: FileSearchWindowOptions{
-			OnReturnToLauncher: func(q string) {
+			OnReturnToLauncher: func(q string, _ image.Rectangle) {
 				returned = append(returned, q)
 			},
 		},
@@ -104,7 +105,7 @@ func TestFileSearchWindowCloseOrReturn(t *testing.T) {
 	// Standalone open (from tray) must never return to launcher.
 	w2 := &FileSearchWindow{
 		opts: FileSearchWindowOptions{
-			OnReturnToLauncher: func(q string) {
+			OnReturnToLauncher: func(q string, _ image.Rectangle) {
 				returned = append(returned, q)
 			},
 		},

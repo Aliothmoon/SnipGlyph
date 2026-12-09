@@ -14,6 +14,8 @@ type SnipGlyphCmd struct {
 	Icon     IconKind
 	Aliases  []string
 	Run      func()
+	// Action, when set, replaces Run and decides the launcher's response itself.
+	Action func() ActionResult
 }
 
 // SnipGlyphProvider lets users trigger SnipGlyph's screenshot, OCR, translation,
@@ -97,6 +99,9 @@ func (p *SnipGlyphProvider) toItem(c SnipGlyphCmd, score int, idx []int) Item {
 		MatchIndices: idx,
 		Score:        score,
 		Primary: func() ActionResult {
+			if cmd.Action != nil {
+				return cmd.Action()
+			}
 			if cmd.Run != nil {
 				cmd.Run()
 			}

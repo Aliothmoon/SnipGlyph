@@ -147,8 +147,12 @@ type Launcher struct {
 	anchorWork   image.Rectangle
 	anchorTopPx  int
 	anchorDPI    int
+	// anchorMidXPx centers the launcher on this x (0 = center of the work area).
+	anchorMidXPx int
 	suppressHide bool
 	shownAt      time.Time
+	// handingOff is set while the launcher fades out under the file search window.
+	handingOff bool
 	watchStop    chan struct{}
 	disposed     bool
 }
@@ -272,6 +276,14 @@ func (l *Launcher) Visible() bool {
 	return l.win != nil && !l.win.Closed() && l.win.Visible()
 }
 
+// BoundsPx is the launcher's screen rect (the last one while hidden).
+func (l *Launcher) BoundsPx() image.Rectangle {
+	if l.win == nil || l.win.Closed() {
+		return image.Rectangle{}
+	}
+	return l.win.BoundsPx()
+}
+
 // HWND returns the underlying window handle (or 0 if not yet created).
 func (l *Launcher) HWND() win.HWND {
 	if l.win == nil {
@@ -308,9 +320,20 @@ func (l *Launcher) ShowRegisterShortcut(draft *launcher.ShortcutDraft) {
 
 // Show displays the launcher centered near the top of the cursor monitor with optional initial query.
 func (l *Launcher) Show(initialQuery string) {
+	l.show(initialQuery, image.Rectangle{})
+}
+
+// ShowFrom fades the launcher in where the file search window `from` (screen pixels)
+// is handing back to it, keeping both search boxes on the same line.
+func (l *Launcher) ShowFrom(initialQuery string, from image.Rectangle) {
+	l.show(initialQuery, from)
+}
+
+func (l *Launcher) show(initialQuery string, from image.Rectangle) {
 	if l.disposed {
 		return
 	}
+	l.handingOff = false
 	if l.opts.OnWillShow != nil {
 		l.opts.OnWillShow()
 	}
@@ -340,14 +363,26 @@ func (l *Launcher) Show(initialQuery string) {
 	// Run initial query synchronously so the first frame is populated immediately
 	l.runQuery(initialQuery)
 
-	// Anchor near upper 18% of the active cursor monitor
-	work, dpi := host.WorkAreaForPoint(host.CursorPos())
+	// Anchor near upper 18% of the active cursor monitor, or in place of the window
+	// handing back to the launcher.
+	var work image.Rectangle
+	var dpi int
+	if from.Empty() {
+		work, dpi = host.WorkAreaForPoint(host.CursorPos())
+	} else {
+		work, dpi = host.WorkAreaForRect(from)
+	}
 	if dpi <= 0 {
 		dpi = 96
 	}
 	l.anchorWork = work
 	l.anchorDPI = dpi
 	l.anchorTopPx = work.Min.Y + work.Dy()/6
+	l.anchorMidXPx = 0
+	if !from.Empty() {
+		l.anchorTopPx = from.Min.Y + handoffSearchShiftPx(dpi)
+		l.anchorMidXPx = (from.Min.X + from.Max.X) / 2
+	}
 
 	l.repositionAndSize()
 	widget.DismissActiveMenu()
@@ -355,7 +390,11 @@ func (l *Launcher) Show(initialQuery string) {
 
 	l.suppressHide = true
 	l.shownAt = time.Now()
-	l.win.Show(true)
+	if from.Empty() {
+		l.win.Show(true)
+	} else {
+		l.win.FadeShowCustom(true, theme.Current().ReducedMotion, handoffFadeInDur, nil)
+	}
 	host.ForceForeground(l.win.HWND())
 	l.win.RenderNow()
 	l.suppressHide = false
@@ -386,6 +425,19 @@ func (l *Launcher) Show(initialQuery string) {
 
 // Hide dismisses the launcher cleanly and releases transient preview bitmaps.
 func (l *Launcher) Hide() {
+	if l.handingOff {
+		// Already fading out under the file search window.
+		return
+	}
+	l.hide(false)
+}
+
+// handOff fades the launcher out in place while the file search window fades in over it.
+func (l *Launcher) handOff() {
+	l.hide(true)
+}
+
+func (l *Launcher) hide(fade bool) {
 	l.stopBlurWatch()
 	if l.win == nil || l.win.Closed() {
 		return
@@ -403,11 +455,22 @@ func (l *Launcher) Hide() {
 	for _, ed := range l.regEditors() {
 		ed.Focus(l.win, false, rm)
 	}
-	l.win.Hide()
-	l.clearPreviewBitmap()
-	if dev := host.Device(); dev != nil {
-		dev.Trim()
+	release := func() {
+		l.clearPreviewBitmap()
+		if dev := host.Device(); dev != nil {
+			dev.Trim()
+		}
 	}
+	if fade {
+		l.handingOff = true
+		l.win.FadeHideCustom(rm, handoffFadeOutDur, nil, func() {
+			l.handingOff = false
+			release()
+		})
+		return
+	}
+	l.win.Hide()
+	release()
 }
 
 // Dispose permanently releases GPU resources, caches, and theme subscriptions.
@@ -635,7 +698,10 @@ func (l *Launcher) repositionAndSize() {
 		hPx = max(240, work.Dy()-48)
 	}
 	x := work.Min.X + (work.Dx()-wPx)/2
-	y := l.anchorTopPx
+	if l.anchorMidXPx != 0 {
+		x = max(work.Min.X, min(l.anchorMidXPx-wPx/2, work.Max.X-wPx))
+	}
+	y := max(work.Min.Y, l.anchorTopPx)
 	if y+hPx > work.Max.Y-16 {
 		y = max(work.Min.Y+16, work.Max.Y-hPx-16)
 	}
@@ -1182,7 +1248,11 @@ func (l *Launcher) applyActionResult(res launcher.ActionResult) {
 		return
 	}
 	if res.Hide {
-		l.Hide()
+		if res.OpenFileSearch != "" || res.OpenFileSearchEmpty {
+			l.handOff()
+		} else {
+			l.Hide()
+		}
 	}
 	if l.opts.OnActionResult != nil {
 		l.opts.OnActionResult(res)

@@ -88,10 +88,12 @@ var fileSearchFilters = []fileFilterSpec{
 
 // FileSearchWindowOptions connects the dedicated secondary File Search GPU window to the app.
 type FileSearchWindowOptions struct {
-	Engine             *launcher.Engine
-	OnActionResult     func(res launcher.ActionResult)
-	OnOpenShortcutReg  func(draft *launcher.ShortcutDraft)
-	OnReturnToLauncher func(returnQuery string)
+	Engine            *launcher.Engine
+	OnActionResult    func(res launcher.ActionResult)
+	OnOpenShortcutReg func(draft *launcher.ShortcutDraft)
+	// OnReturnToLauncher reopens the launcher in place of the window at `from` (screen
+	// pixels; empty when maximized).
+	OnReturnToLauncher func(returnQuery string, from image.Rectangle)
 	OnViewImage        func(path string)
 	OnPinImage         func(path string)
 	OnInstallService   func()
@@ -393,22 +395,26 @@ func (w *FileSearchWindow) HWND() win.HWND {
 
 // Open shows the dedicated secondary File Search window standalone (e.g. from the system tray).
 func (w *FileSearchWindow) Open(initialQuery string) {
-	w.openInternal(initialQuery, false, "")
+	w.openInternal(initialQuery, false, "", image.Rectangle{})
 }
 
 // OpenFromLauncher opens the File Search window from the built-in Quick Launcher so that
 // closing it (×, Back button, or empty Esc) returns seamlessly to the Quick Launcher.
-func (w *FileSearchWindow) OpenFromLauncher(initialQuery, returnQuery string) {
-	w.openInternal(initialQuery, true, returnQuery)
+// `from` is the launcher's screen rect: the window fades in over it with the search
+// boxes on the same line.
+func (w *FileSearchWindow) OpenFromLauncher(initialQuery, returnQuery string, from image.Rectangle) {
+	w.openInternal(initialQuery, true, returnQuery, from)
 }
 
-func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, returnQuery string) {
+func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, returnQuery string, from image.Rectangle) {
 	if w.disposed {
 		return
 	}
 	if err := w.ensureWindow(); err != nil {
 		return
 	}
+	// Shown and not on its way out: keep it where it is.
+	shown := w.win.Visible()
 
 	w.fromLauncher = fromLauncher
 	w.returnQuery = returnQuery
@@ -428,11 +434,31 @@ func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, 
 	}
 
 	w.refreshIndexStatusAsync()
-	w.win.Show(true)
+	if fromLauncher && !shown && !from.Empty() && !w.win.Maximized() {
+		w.placeOver(from)
+		w.win.FadeShowCustom(true, theme.Current().ReducedMotion, handoffFadeInDur, nil)
+	} else {
+		w.win.Show(true)
+	}
 	host.ForceForeground(w.win.HWND())
 	w.focusSearchBox(theme.Current())
 	w.runSearch()
 	w.win.RenderNow()
+}
+
+// placeOver centers the window on the launcher rect `from` with the search boxes on one line.
+func (w *FileSearchWindow) placeOver(from image.Rectangle) {
+	r := w.win.BoundsPx()
+	wPx, hPx := r.Dx(), r.Dy()
+	work, dpi := host.WorkAreaForRect(from)
+	if work.Empty() || wPx <= 0 || hPx <= 0 {
+		return
+	}
+	x := (from.Min.X+from.Max.X)/2 - wPx/2
+	y := from.Min.Y - handoffSearchShiftPx(dpi)
+	x = max(work.Min.X, min(x, work.Max.X-wPx))
+	y = max(work.Min.Y, min(y, work.Max.Y-hPx))
+	w.win.SetPosition(x, y)
 }
 
 // takeReturnToLauncher consumes and resets the pending return-to-launcher state.
@@ -445,20 +471,31 @@ func (w *FileSearchWindow) takeReturnToLauncher() (bool, string) {
 }
 
 // closeOrReturn hides the File Search window and, when opened from the built-in
-// Quick Launcher, immediately returns focus back to the Quick Launcher.
+// Quick Launcher, cross-fades back to the Quick Launcher in its place.
 func (w *FileSearchWindow) closeOrReturn() {
 	shouldReturn, retQ := w.takeReturnToLauncher()
-	w.Hide()
-	if shouldReturn {
-		cb := w.opts.OnReturnToLauncher
-		Post(func() {
-			cb(retQ)
-		})
+	if !shouldReturn {
+		w.Hide()
+		return
 	}
+	var from image.Rectangle
+	if w.win != nil && !w.win.Closed() && !w.win.Maximized() && !w.win.Minimized() {
+		from = w.win.BoundsPx()
+	}
+	w.hide(true)
+	cb := w.opts.OnReturnToLauncher
+	Post(func() {
+		cb(retQ, from)
+	})
 }
 
 // Hide hides the secondary window while keeping resources warm for fast re-open.
 func (w *FileSearchWindow) Hide() {
+	w.hide(false)
+}
+
+// hide hides the window, fading it out when the launcher takes its place.
+func (w *FileSearchWindow) hide(fade bool) {
 	w.fromLauncher = false
 	w.returnQuery = ""
 	if w.searchTimer != nil {
@@ -492,11 +529,35 @@ func (w *FileSearchWindow) Hide() {
 		w.previewEd.Focus(w.win, false, rm)
 		w.previewEd.ClearSelection()
 	}
-	w.win.Hide()
-	w.clearPreviewBitmap()
-	if dev := host.Device(); dev != nil {
-		dev.Trim()
+	release := func() {
+		w.clearPreviewBitmap()
+		if dev := host.Device(); dev != nil {
+			dev.Trim()
+		}
 	}
+	if fade {
+		w.win.FadeHideCustom(rm, handoffFadeOutDur, nil, release)
+		return
+	}
+	w.win.Hide()
+	release()
+}
+
+// Launcher <-> file search hand-off: the leaving window fades out in place while the
+// other fades in over it, with both search boxes on the same screen line.
+const (
+	handoffFadeInDur  = 170 * time.Millisecond
+	handoffFadeOutDur = 120 * time.Millisecond
+	// handoffSearchShiftDIP is how much lower the file search box sits in its window than
+	// the launcher's: the centers of fsTitleBarH+fsSearchBarH/2 and launcherSearchBarH/2.
+	handoffSearchShiftDIP = fsTitleBarH + fsSearchBarH/2 - launcherSearchBarH/2
+)
+
+func handoffSearchShiftPx(dpi int) int {
+	if dpi <= 0 {
+		dpi = 96
+	}
+	return (handoffSearchShiftDIP*dpi + 48) / 96
 }
 
 // Dispose permanently releases GPU resources and background caches.
