@@ -37,10 +37,18 @@ func NewFilesProvider(engine *filesearch.Engine, hooks FileActionHooks) *FilesPr
 func (p *FilesProvider) Engine() *filesearch.Engine { return p.engine }
 
 func (p *FilesProvider) Search(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, limit uint32) ([]Item, filesearch.SearchResult, error) {
-	return p.SearchOffset(ctx, query, sortField, sortAsc, 0, limit, 0)
+	return p.SearchOffset(ctx, query, sortField, sortAsc, 0, limit, 0, 0)
 }
 
-func (p *FilesProvider) SearchOffset(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, offset, limit, listID uint32) ([]Item, filesearch.SearchResult, error) {
+// Watch waits until an entry matching the query's results changes after since.
+func (p *FilesProvider) Watch(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, since uint64, timeout time.Duration) (filesearch.WatchResp, error) {
+	if p.engine == nil {
+		return filesearch.WatchResp{}, filesearch.ErrWatchUnsupported
+	}
+	return p.engine.Watch(ctx, filesearch.SearchReq{Query: query, SortField: sortField, SortAsc: sortAsc}, since, timeout)
+}
+
+func (p *FilesProvider) SearchOffset(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, offset, limit, listID uint32, minSeq uint64) ([]Item, filesearch.SearchResult, error) {
 	if p.engine == nil {
 		return nil, filesearch.SearchResult{}, nil
 	}
@@ -51,6 +59,7 @@ func (p *FilesProvider) SearchOffset(ctx context.Context, query string, sortFiel
 		Offset:    offset,
 		Limit:     limit,
 		ListID:    listID,
+		MinSeq:    minSeq,
 	})
 	if err != nil {
 		return nil, res, err

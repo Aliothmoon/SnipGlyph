@@ -7,28 +7,28 @@ use crate::access::{self, ClientToken, SdCache, Visibility};
 use crate::mft::{self, NtfsVolumeInfo};
 use crate::protocol::{
     SEARCH_HIDE_HIDDEN, SEARCH_HIDE_SYSTEM, SEARCH_PINYIN, SearchHit, SearchReq, SearchResp, SortField, StatusResp,
-    SyncState, VolumeStatus,
+    SyncState, VolumeStatus, WatchReq, WatchResp,
 };
 use crate::query::{
     DeepItem, ParsedQuery, Predicate, QueryAtom, SearchOptions, VisFn, VolRef, collect_matches, entry_hit,
-    entry_names, parse_query_with, search_volume, sort_deep, sort_hits,
+    entry_names, parse_query_with, search_volume, sort_deep, sort_hits, state_matches, uses_paths,
 };
 use crate::snapshot::{
-    DeltaOverlay, EntrySource, MergedSource, SnapshotView, WalRecord, read_current_generation,
-    snap_path, wal_path, write_current_generation, write_snapshot, write_wal_records,
+    DeltaOverlay, EntrySource, FLAG_IS_DIR, MergedSource, OverlayEntry, SnapshotView, WalRecord,
+    read_current_generation, snap_path, wal_path, write_current_generation, write_snapshot, write_wal_records,
 };
-use crate::usn::{self, UsnAction, UsnError};
+use crate::usn::{self, UsnAction, UsnError, UsnEvent};
 use crate::walk::{self, ChangeWatcher, WalkInfo};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::collections::hash_map::Entry;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const COMPACT_DELTA_THRESHOLD: usize = 50_000;
 /// Large, churn-heavy volumes (build output, caches) compact once the overlay reaches this
@@ -48,10 +48,168 @@ const VISIBILITY_TTL: Duration = Duration::from_secs(60);
 const PAGE_CACHE_TTL: Duration = Duration::from_secs(60);
 /// After a USN batch, wait this long before reading again so bursts (builds, installs,
 /// browser caches) are applied as one batch instead of one wakeup + lock per file.
-const USN_BATCH_WINDOW: Duration = Duration::from_millis(300);
+const USN_BATCH_WINDOW: Duration = Duration::from_millis(100);
 /// A 64 KiB journal read holds ~500+ close records; a smaller batch means the journal tail
 /// was drained, so waiting for the batch window cannot make the index fall behind.
 const USN_DRAINED_EVENTS: usize = 256;
+/// Recent entry changes kept for watchers; one that falls further behind just refreshes.
+const CHANGE_LOG_CAP: usize = 16_384;
+/// Files still open whose creation or rename was already applied (cleared when it overflows).
+const OPEN_UPSERTS_CAP: usize = 65_536;
+/// A watcher re-checks for cancellation and shutdown at least this often.
+const WATCH_SLICE: Duration = Duration::from_millis(250);
+
+/// One entry change for live result updates. Both states None = the whole volume changed
+/// (built, rebuilt, added or removed).
+struct Change {
+    letter: u8,
+    before: Option<OverlayEntry>,
+    after: Option<OverlayEntry>,
+}
+
+/// Whether two states of an entry show the same in results.
+fn same_state(a: Option<&OverlayEntry>, b: Option<&OverlayEntry>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.parent_frn == b.parent_frn
+                && a.name == b.name
+                && a.size == b.size
+                && a.mtime == b.mtime
+                && a.flags == b.flags
+                && a.ext.attrs == b.ext.attrs
+                && a.ext.ctime == b.ext.ctime
+        }
+        _ => false,
+    }
+}
+
+/// A folder renamed or moved: every path below it changed too.
+fn moves_folder(c: &Change) -> bool {
+    matches!((&c.before, &c.after), (Some(b), Some(a))
+        if b.flags & FLAG_IS_DIR != 0 && (b.parent_frn != a.parent_frn || b.name != a.name))
+}
+
+/// Applies journal events to a volume's overlay. Collects the entries whose metadata must be
+/// re-read and the entry changes watchers see. A file still open is applied at its creation
+/// or rename (once per name, tracked in `open_upserts`) and refreshed when it is closed.
+fn apply_usn_events(
+    ov: &mut DeltaOverlay,
+    snap: &SnapshotView,
+    letter: u8,
+    events: Vec<UsnEvent>,
+    open_upserts: &mut HashMap<u64, (u64, String)>,
+    need_size_refresh: &mut Vec<u64>,
+    changes: &mut Vec<Change>,
+) {
+    for ev in events {
+        let before = ov.live_state(snap, ev.frn);
+        if ev.closed {
+            open_upserts.remove(&ev.frn);
+        }
+        match ev.action {
+            UsnAction::Upsert { parent_frn, name, flags, attrs, created } => {
+                if ev.closed {
+                    // Refresh every closed upsert: files for their size, folders for their
+                    // creation time and security id.
+                    need_size_refresh.push(ev.frn);
+                } else {
+                    if open_upserts.get(&ev.frn).is_some_and(|(p, n)| *p == parent_frn && *n == name) {
+                        continue;
+                    }
+                    if open_upserts.len() >= OPEN_UPSERTS_CAP {
+                        open_upserts.clear();
+                    }
+                    open_upserts.insert(ev.frn, (parent_frn, name.clone()));
+                }
+                let ext = crate::snapshot::ExtMeta { ctime: if created { ev.mtime } else { 0 }, atime: 0, attrs, sec_id: 0 };
+                ov.apply_record(
+                    snap,
+                    WalRecord::Upsert { frn: ev.frn, parent_frn, size: 0, mtime: ev.mtime, flags, ext, name },
+                    true,
+                );
+            }
+            UsnAction::Delete => {
+                open_upserts.remove(&ev.frn);
+                ov.apply_record(snap, WalRecord::Delete { frn: ev.frn }, true);
+            }
+            UsnAction::MetaDirty => {
+                need_size_refresh.push(ev.frn);
+                continue;
+            }
+        }
+        let after = ov.live_state(snap, ev.frn);
+        if !same_state(before.as_ref(), after.as_ref()) {
+            changes.push(Change { letter, before, after });
+        }
+    }
+}
+
+/// Entry changes in order, numbered by a sequence number that searches report and watchers
+/// wait on.
+struct ChangeFeed {
+    log: Mutex<ChangeLog>,
+    cv: Condvar,
+}
+
+struct ChangeLog {
+    /// Sequence number of the latest change.
+    seq: u64,
+    /// The most recent changes, oldest first; the last one is number `seq`.
+    items: VecDeque<Arc<Change>>,
+}
+
+impl ChangeFeed {
+    fn new() -> Self {
+        // Start past every number an earlier service run handed out, so a client holding
+        // one sees its baseline as lost (and refreshes) rather than not reached yet.
+        let start = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_micros() as u64);
+        Self { log: Mutex::new(ChangeLog { seq: start, items: VecDeque::new() }), cv: Condvar::new() }
+    }
+
+    fn seq(&self) -> u64 {
+        self.log.lock().unwrap_or_else(|e| e.into_inner()).seq
+    }
+
+    fn push(&self, changes: Vec<Change>) {
+        if changes.is_empty() {
+            return;
+        }
+        let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        for c in changes {
+            log.seq += 1;
+            if log.items.len() == CHANGE_LOG_CAP {
+                log.items.pop_front();
+            }
+            log.items.push_back(Arc::new(c));
+        }
+        drop(log);
+        self.cv.notify_all();
+    }
+
+    fn volume_changed(&self, letter: u8) {
+        self.push(vec![Change { letter, before: None, after: None }]);
+    }
+
+    /// Changes after `since`, waiting up to `timeout` for one. Returns the latest sequence
+    /// number and the changes (empty on timeout), or None when the log no longer reaches
+    /// back to `since`.
+    fn wait(&self, since: u64, timeout: Duration) -> (u64, Option<Vec<Arc<Change>>>) {
+        let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        if log.seq == since {
+            log = self.cv.wait_timeout_while(log, timeout, |l| l.seq == since).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        if since > log.seq {
+            return (log.seq, None);
+        }
+        let first = log.seq + 1 - log.items.len() as u64;
+        if since + 1 < first {
+            return (log.seq, None);
+        }
+        let skip = (since + 1 - first) as usize;
+        (log.seq, Some(log.items.iter().skip(skip).cloned().collect()))
+    }
+}
 
 /// Materializes `limit` rows of a full list starting at `offset`.
 fn deep_page(list: &DeepList, offset: usize, limit: usize) -> Vec<SearchHit> {
@@ -159,6 +317,8 @@ impl QueryKey {
 struct PageCache {
     key: QueryKey,
     at: Instant,
+    /// Change sequence number the hits reflect.
+    seq: u64,
     total_hits: u32,
     sync_state: SyncState,
     hits: Vec<SearchHit>,
@@ -168,6 +328,8 @@ struct PageCache {
 struct DeepList {
     id: u16,
     key: QueryKey,
+    /// Change sequence number the items reflect.
+    seq: u64,
     /// Last page request; the list expires `DEEP_LIST_TTL` after it.
     at: Instant,
     sync_state: SyncState,
@@ -181,6 +343,8 @@ struct DeepList {
 /// Parsed query plus the per-volume variant (options, client filter, `dupe:` names).
 struct Prepared {
     vols: Vec<(Arc<LiveVolume>, ParsedQuery)>,
+    /// Drives the query covers (0 = all).
+    mask: u32,
 }
 
 /// Handle on a volume's USN tailer thread. With `BytesToWaitFor > 0`, FSCTL_READ_USN_JOURNAL
@@ -277,6 +441,7 @@ pub struct IndexEngine {
     /// each volume once.
     managed: Mutex<HashMap<u8, u64>>,
     tailers: Mutex<HashMap<u8, Arc<TailerCtl>>>,
+    changes: ChangeFeed,
 }
 
 impl IndexEngine {
@@ -284,6 +449,11 @@ impl IndexEngine {
         let _ = fs::create_dir_all(&data_dir);
         #[cfg(windows)]
         harden_data_dir_acl(&data_dir);
+        Self::with_dir(data_dir)
+    }
+
+    /// The engine over `data_dir` as is (tests keep their scratch folder deletable).
+    fn with_dir(data_dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             data_dir,
             volumes: RwLock::new(HashMap::new()),
@@ -298,6 +468,7 @@ impl IndexEngine {
             vis_cache: Mutex::new(HashMap::new()),
             managed: Mutex::new(HashMap::new()),
             tailers: Mutex::new(HashMap::new()),
+            changes: ChangeFeed::new(),
         })
     }
 
@@ -321,7 +492,7 @@ impl IndexEngine {
             };
             self.managed.lock().unwrap().insert(letter, info.volume_serial);
             if let Some(lv) = self.try_warm_load_volume(letter, VolKind::Ntfs(info)) {
-                self.volumes.write().unwrap().insert(letter, lv.clone());
+                self.publish(letter, lv.clone());
                 loaded_warm.push(lv);
             } else {
                 need_cold.push((letter, info));
@@ -353,7 +524,7 @@ impl IndexEngine {
                         .unwrap_or(0)
                         .saturating_add(1);
                     if let Ok(lv) = eng.cold_build_volume(letter, info, next_gen) {
-                        eng.volumes.write().unwrap().insert(letter, lv.clone());
+                        eng.publish(letter, lv.clone());
                         let eng_tail = eng.clone();
                         thread::spawn(move || eng_tail.run_volume_usn_loop(lv));
                     } else {
@@ -404,7 +575,7 @@ impl IndexEngine {
                                 .or_else(|| eng.cold_build_volume(letter, info, next_gen).ok());
                             match lv {
                                 Some(lv) => {
-                                    eng.volumes.write().unwrap().insert(letter, lv.clone());
+                                    eng.publish(letter, lv.clone());
                                     eng.run_volume_usn_loop(lv);
                                 }
                                 None => {
@@ -418,10 +589,20 @@ impl IndexEngine {
         }
     }
 
+    /// Makes `lv` the live index of `letter` and tells watchers its entries changed.
+    fn publish(&self, letter: u8, lv: Arc<LiveVolume>) {
+        self.volumes.write().unwrap().insert(letter, lv);
+        self.changes.volume_changed(letter);
+    }
+
     /// Drops a volume that went away; its loop notices `removed` and exits.
     fn retire_volume(&self, letter: u8) {
         self.managed.lock().unwrap().remove(&letter);
-        if let Some(lv) = self.volumes.write().unwrap().remove(&letter) {
+        let removed = self.volumes.write().unwrap().remove(&letter);
+        if removed.is_some() {
+            self.changes.volume_changed(letter);
+        }
+        if let Some(lv) = removed {
             lv.removed.store(true, Ordering::SeqCst);
             lv.rescan_requested.store(false, Ordering::SeqCst);
             if let Some(t) = self.tailers.lock().unwrap().get(&letter) {
@@ -441,7 +622,7 @@ impl IndexEngine {
         }
         let warm = self.try_warm_load_volume(letter, VolKind::Walk(info));
         if let Some(lv) = &warm {
-            self.volumes.write().unwrap().insert(letter, lv.clone());
+            self.publish(letter, lv.clone());
         }
         let eng = self.clone();
         thread::spawn(move || eng.run_walk_loop(letter, info, warm));
@@ -509,7 +690,7 @@ impl IndexEngine {
                 let t0 = Instant::now();
                 match self.rebuild_walk_volume(letter, info, lv.as_ref()) {
                     Ok(new_lv) if self.managed.lock().unwrap().get(&letter) == Some(&info.serial) => {
-                        self.volumes.write().unwrap().insert(letter, new_lv.clone());
+                        self.publish(letter, new_lv.clone());
                         lv = Some(new_lv);
                     }
                     Ok(_) => break,
@@ -646,7 +827,7 @@ impl IndexEngine {
                 let next_gen = lv.snap.generation + 1;
                 if let Ok(new_lv) = self.cold_build_volume(letter, info, next_gen) {
                     lv.snap.mark_delete_on_drop();
-                    self.volumes.write().unwrap().insert(letter, new_lv.clone());
+                    self.publish(letter, new_lv.clone());
                     lv = new_lv;
                 } else {
                     *lv.sync_state.lock().unwrap() = SyncState::Degraded;
@@ -671,7 +852,7 @@ impl IndexEngine {
                 let next_gen = lv.snap.generation + 1;
                 if let Ok(new_lv) = self.cold_build_volume(letter, info, next_gen) {
                     lv.snap.mark_delete_on_drop();
-                    self.volumes.write().unwrap().insert(letter, new_lv.clone());
+                    self.publish(letter, new_lv.clone());
                     lv = new_lv;
                 } else {
                     *lv.sync_state.lock().unwrap() = SyncState::Degraded;
@@ -689,6 +870,8 @@ impl IndexEngine {
 
             let mut start_usn = lv.overlay.read().unwrap().last_usn;
             let mut caught_up = false;
+            // Files created or renamed but not closed yet: (parent, name) already applied.
+            let mut open_upserts: HashMap<u64, (u64, String)> = HashMap::new();
 
             while !self.shutdown.load(Ordering::Relaxed) {
                 // Publish `in_read` before re-checking the flag: either this check sees a rescan
@@ -706,46 +889,18 @@ impl IndexEngine {
                         let had_events = !events.is_empty();
                         let drained = events.len() < USN_DRAINED_EVENTS;
                         let mut need_size_refresh: Vec<u64> = Vec::new();
+                        let mut changes: Vec<Change> = Vec::new();
                         if had_events || next_usn > start_usn {
                             let mut ov = lv.overlay.write().unwrap();
-                            for ev in events {
-                                match ev.action {
-                                    UsnAction::Upsert { parent_frn, name, flags, attrs, created } => {
-                                        // Refresh every upsert: files for their size, folders for
-                                        // their creation time and security id.
-                                        need_size_refresh.push(ev.frn);
-                                        let ext = crate::snapshot::ExtMeta {
-                                            ctime: if created { ev.mtime } else { 0 },
-                                            atime: 0,
-                                            attrs,
-                                            sec_id: 0,
-                                        };
-                                        ov.apply_record(
-                                            &lv.snap,
-                                            WalRecord::Upsert {
-                                                frn: ev.frn,
-                                                parent_frn,
-                                                size: 0,
-                                                mtime: ev.mtime,
-                                                flags,
-                                                ext,
-                                                name,
-                                            },
-                                            true,
-                                        );
-                                    }
-                                    UsnAction::Delete => {
-                                        ov.apply_record(
-                                            &lv.snap,
-                                            WalRecord::Delete { frn: ev.frn },
-                                            true,
-                                        );
-                                    }
-                                    UsnAction::MetaDirty => {
-                                        need_size_refresh.push(ev.frn);
-                                    }
-                                }
-                            }
+                            apply_usn_events(
+                                &mut ov,
+                                &lv.snap,
+                                letter,
+                                events,
+                                &mut open_upserts,
+                                &mut need_size_refresh,
+                                &mut changes,
+                            );
                             if next_usn > ov.last_usn {
                                 ov.apply_record(
                                     &lv.snap,
@@ -769,6 +924,7 @@ impl IndexEngine {
                             if !updates.is_empty() {
                                 let mut ov = lv.overlay.write().unwrap();
                                 for (frn, size, mtime, flags, ext) in updates {
+                                    let before = ov.live_state(&lv.snap, frn);
                                     ov.apply_record(
                                         &lv.snap,
                                         WalRecord::MetaUpdate {
@@ -780,9 +936,16 @@ impl IndexEngine {
                                         },
                                         true,
                                     );
+                                    let after = ov.live_state(&lv.snap, frn);
+                                    if !same_state(before.as_ref(), after.as_ref()) {
+                                        changes.push(Change { letter, before, after });
+                                    }
                                 }
                             }
                         }
+                        // After the overlay took them, so a search that already sees a change
+                        // never reports a sequence number before it.
+                        self.changes.push(changes);
 
                         if !caught_up && !had_events && next_usn >= journal.next_usn {
                             caught_up = true;
@@ -792,7 +955,7 @@ impl IndexEngine {
                         self.maybe_flush_or_compact(&mut lv);
 
                         if caught_up && !had_events {
-                            thread::sleep(Duration::from_millis(250));
+                            thread::sleep(USN_BATCH_WINDOW);
                         } else if caught_up && drained {
                             thread::sleep(USN_BATCH_WINDOW);
                         }
@@ -803,7 +966,7 @@ impl IndexEngine {
                         let next_gen = lv.snap.generation + 1;
                         if let Ok(new_lv) = self.cold_build_volume(letter, info, next_gen) {
                             lv.snap.mark_delete_on_drop();
-                            self.volumes.write().unwrap().insert(letter, new_lv.clone());
+                            self.publish(letter, new_lv.clone());
                             lv = new_lv;
                         }
                         break;
@@ -953,25 +1116,27 @@ impl IndexEngine {
 
     pub fn search(&self, req: &SearchReq, client: &Client, cancel: &AtomicBool) -> SearchResp {
         let t0 = Instant::now();
+        // Read before the volumes: the results reflect at least this change.
+        let seq = self.changes.seq();
         let key = QueryKey::new(req, client);
         let offset = req.offset as usize;
         let limit = req.limit as usize;
-        if let Some(resp) = self.page_from_deep(&key, req.list_id, offset, limit, t0) {
+        if let Some(resp) = self.page_from_deep(&key, req.list_id, req.min_seq, offset, limit, t0) {
             return resp;
         }
         let want = offset.saturating_add(limit);
         if want > MAX_TOP_K {
-            return self.search_deep(req, key, client, cancel, t0);
+            return self.search_deep(req, key, client, cancel, t0, seq);
         }
         if offset > 0 {
-            if let Some(resp) = self.page_from_cache(&key, offset, limit, t0) {
+            if let Some(resp) = self.page_from_cache(&key, req.min_seq, offset, limit, t0) {
                 return resp;
             }
         }
         // The first page only ranks what it shows; a request for a later page ranks the whole
         // window once and caches it, so the remaining pages are slices instead of full rescans.
         let target_k = if offset > 0 { MAX_TOP_K } else { want.max(1) };
-        let prep = self.prepare(req, client, cancel);
+        let prep = self.prepare(req, client, cancel, true);
         let (total_hits, overall_state, mut all_hits) = self.search_top_k(&prep, req, target_k, cancel);
         all_hits.truncate(target_k);
         let start = offset.min(all_hits.len());
@@ -981,6 +1146,7 @@ impl IndexEngine {
             *self.page_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PageCache {
                 key,
                 at: Instant::now(),
+                seq,
                 total_hits,
                 sync_state: overall_state,
                 hits: all_hits,
@@ -992,13 +1158,14 @@ impl IndexEngine {
             elapsed_us: t0.elapsed().as_micros() as u32,
             list_id: 0,
             items,
+            change_seq: seq,
         }
     }
 
-    fn page_from_cache(&self, key: &QueryKey, offset: usize, limit: usize, t0: Instant) -> Option<SearchResp> {
+    fn page_from_cache(&self, key: &QueryKey, min_seq: u64, offset: usize, limit: usize, t0: Instant) -> Option<SearchResp> {
         let cache = self.page_cache.lock().unwrap_or_else(|e| e.into_inner());
         let c = cache.as_ref()?;
-        if c.key != *key || c.at.elapsed() > PAGE_CACHE_TTL {
+        if c.key != *key || c.seq < min_seq || c.at.elapsed() > PAGE_CACHE_TTL {
             return None;
         }
         // The cached window must cover the requested page (or already hold every hit).
@@ -1014,17 +1181,26 @@ impl IndexEngine {
             elapsed_us: t0.elapsed().as_micros() as u32,
             list_id: 0,
             items: c.hits[start..end].to_vec(),
+            change_seq: c.seq,
         })
     }
 
     /// Page of the full list the client is paging through, if it is still cached.
-    fn page_from_deep(&self, key: &QueryKey, list_id: u32, offset: usize, limit: usize, t0: Instant) -> Option<SearchResp> {
+    fn page_from_deep(
+        &self,
+        key: &QueryKey,
+        list_id: u32,
+        min_seq: u64,
+        offset: usize,
+        limit: usize,
+        t0: Instant,
+    ) -> Option<SearchResp> {
         let mut guard = self.deep_list.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().is_some_and(|l| l.at.elapsed() > DEEP_LIST_TTL) {
             *guard = None; // release the list and the snapshots it pins
         }
         let list = guard.as_mut()?;
-        if list_id == 0 || list.id as u32 != list_id || list.key != *key {
+        if list_id == 0 || list.id as u32 != list_id || list.key != *key || list.seq < min_seq {
             return None;
         }
         list.at = Instant::now();
@@ -1034,12 +1210,21 @@ impl IndexEngine {
             elapsed_us: t0.elapsed().as_micros() as u32,
             list_id: list.id,
             items: deep_page(list, offset, limit),
+            change_seq: list.seq,
         })
     }
 
     /// Collects and sorts every hit, caches the list and returns the requested page of it.
-    fn search_deep(&self, req: &SearchReq, key: QueryKey, client: &Client, cancel: &AtomicBool, t0: Instant) -> SearchResp {
-        let prep = self.prepare(req, client, cancel);
+    fn search_deep(
+        &self,
+        req: &SearchReq,
+        key: QueryKey,
+        client: &Client,
+        cancel: &AtomicBool,
+        t0: Instant,
+        seq: u64,
+    ) -> SearchResp {
+        let prep = self.prepare(req, client, cancel, true);
         let vols: Vec<Arc<LiveVolume>> = prep.vols.iter().map(|(lv, _)| lv.clone()).collect();
         let q = prep.vols.first().map(|v| v.1.clone()).unwrap_or_else(|| parse_query_with("", false));
         let mut state = SyncState::InSync;
@@ -1061,7 +1246,14 @@ impl IndexEngine {
             }
         }
         if cancel.load(Ordering::Relaxed) {
-            return SearchResp { total_hits: 0, sync_state: state, elapsed_us: 0, list_id: 0, items: Vec::new() };
+            return SearchResp {
+                total_hits: 0,
+                sync_state: state,
+                elapsed_us: 0,
+                list_id: 0,
+                items: Vec::new(),
+                change_seq: 0,
+            };
         }
         let id = loop {
             let n = (self.next_list_id.fetch_add(1, Ordering::Relaxed) + 1) as u16;
@@ -1069,7 +1261,7 @@ impl IndexEngine {
                 break n;
             }
         };
-        let list = DeepList { id, key, at: Instant::now(), sync_state: state, vols, q, items };
+        let list = DeepList { id, key, seq, at: Instant::now(), sync_state: state, vols, q, items };
         let page = deep_page(&list, req.offset as usize, req.limit as usize);
         let total_hits = list.items.len() as u32;
         *self.deep_list.lock().unwrap_or_else(|e| e.into_inner()) = Some(list);
@@ -1079,12 +1271,65 @@ impl IndexEngine {
             elapsed_us: t0.elapsed().as_micros() as u32,
             list_id: id,
             items: page,
+            change_seq: seq,
         }
+    }
+
+    /// Waits until an entry matching the watched query changes after `req.since` (its state
+    /// before or after the change matches, the client's folder access and options included),
+    /// or until the timeout.
+    pub fn watch(&self, req: &WatchReq, client: &Client, cancel: &AtomicBool) -> WatchResp {
+        let deadline = Instant::now() + Duration::from_millis(req.timeout_ms as u64);
+        // `dupe:` would need a full pass per wakeup; any change to a matching name counts.
+        let prep = self.prepare(&req.search, client, cancel, false);
+        let mut since = req.since;
+        loop {
+            let now = Instant::now();
+            if now >= deadline || cancel.load(Ordering::Relaxed) || self.shutdown.load(Ordering::Relaxed) {
+                return WatchResp { seq: since, changed: false };
+            }
+            let (seq, changes) = self.changes.wait(since, (deadline - now).min(WATCH_SLICE));
+            match changes {
+                None => return WatchResp { seq, changed: true },
+                Some(cs) if self.any_relevant(&prep, &cs) => return WatchResp { seq, changed: true },
+                Some(_) => since = seq,
+            }
+        }
+    }
+
+    fn any_relevant(&self, prep: &Prepared, changes: &[Arc<Change>]) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        let live: HashMap<u8, Arc<LiveVolume>> = self.volumes.read().unwrap().clone();
+        for c in changes {
+            let whole_volume = c.before.is_none() && c.after.is_none();
+            let Some((_, q)) = prep.vols.iter().find(|(lv, _)| lv.letter == c.letter) else {
+                // A drive the query did not cover yet: it counts once it appears.
+                let bit = 1u32 << c.letter.to_ascii_uppercase().saturating_sub(b'A');
+                if whole_volume && (prep.mask == 0 || prep.mask & bit != 0) {
+                    return true;
+                }
+                continue;
+            };
+            if whole_volume {
+                return true;
+            }
+            let Some(lv) = live.get(&c.letter) else {
+                return true;
+            };
+            let ov = lv.overlay.read().unwrap();
+            let hit = |s: &Option<OverlayEntry>| s.as_ref().is_some_and(|e| state_matches(&lv.snap, &ov, q, e));
+            if hit(&c.before) || hit(&c.after) || (moves_folder(c) && uses_paths(q)) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Resolves the target volumes and builds each one's query: the parsed request plus the
     /// option filters, the client's visibility filter and the `dupe:` name set.
-    fn prepare(&self, req: &SearchReq, client: &Client, cancel: &AtomicBool) -> Prepared {
+    fn prepare(&self, req: &SearchReq, client: &Client, cancel: &AtomicBool, dupe: bool) -> Prepared {
         let parsed = parse_query_with(&req.query, req.flags & SEARCH_PINYIN != 0);
         let effective_mask = match (req.volume_mask, parsed.volume_filter) {
             (0, None) => 0,
@@ -1114,10 +1359,10 @@ impl IndexEngine {
                 (lv, vq)
             })
             .collect();
-        if parsed.dupe {
+        if parsed.dupe && dupe {
             restrict_to_duplicate_names(&mut per, cancel);
         }
-        Prepared { vols: per }
+        Prepared { vols: per, mask: effective_mask }
     }
 
     /// Visibility filter of a client on a volume: entries in folders it may not list are
@@ -1308,6 +1553,210 @@ fn harden_data_dir_acl(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::snapshot::{RawEntry, write_snapshot};
+
+    fn entry(frn: u64, parent_frn: u64, name: &str, flags: u8) -> RawEntry {
+        RawEntry { frn, parent_frn, name: name.into(), size: 10, mtime: 1_000, flags, ext: Default::default() }
+    }
+
+    /// F: holding Work\notes.txt and Work\photo.jpg, indexed like a walked volume.
+    fn fixture_volume(tag: &str) -> (PathBuf, Arc<LiveVolume>) {
+        let dir = std::env::temp_dir().join(format!("sg_eng_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let sp = dir.join("vol_F.1.snap");
+        let entries = [entry(10, 0, "Work", FLAG_IS_DIR), entry(20, 10, "notes.txt", 0), entry(30, 10, "photo.jpg", 0)];
+        write_snapshot(&sp, b'F', 1, 1, 100, entries.as_slice()).unwrap();
+        let snap = Arc::new(SnapshotView::open(sp, 1).unwrap());
+        let lv = Arc::new(LiveVolume {
+            letter: b'F',
+            kind: VolKind::Walk(WalkInfo { serial: 1, acls: false, removable: false }),
+            overlay: RwLock::new(DeltaOverlay::new(snap.entry_count(), 100)),
+            snap,
+            sync_state: Mutex::new(SyncState::InSync),
+            last_wal_flush: Mutex::new(Instant::now()),
+            rescan_requested: AtomicBool::new(false),
+            removed: AtomicBool::new(false),
+        });
+        (dir, lv)
+    }
+
+    fn upsert(frn: u64, parent_frn: u64, name: &str, closed: bool) -> UsnEvent {
+        UsnEvent {
+            frn,
+            mtime: 2_000,
+            action: UsnAction::Upsert { parent_frn, name: name.into(), flags: 0, attrs: 0x20, created: true },
+            closed,
+        }
+    }
+
+    /// Applies events the way the journal loop does and publishes their changes.
+    fn journal(eng: &IndexEngine, lv: &LiveVolume, events: Vec<UsnEvent>) -> Vec<u64> {
+        let mut refresh = Vec::new();
+        let mut changes = Vec::new();
+        {
+            let mut ov = lv.overlay.write().unwrap();
+            apply_usn_events(&mut ov, &lv.snap, lv.letter, events, &mut HashMap::new(), &mut refresh, &mut changes);
+        }
+        eng.changes.push(changes);
+        refresh
+    }
+
+    fn search_req(query: &str, offset: u32, min_seq: u64) -> SearchReq {
+        SearchReq {
+            query: query.into(),
+            sort_field: SortField::Name,
+            sort_asc: true,
+            offset,
+            limit: 1,
+            volume_mask: 0,
+            flags: 0,
+            list_id: 0,
+            exclude: Vec::new(),
+            min_seq,
+        }
+    }
+
+    #[test]
+    fn change_feed_waits_and_reports_lost_baselines() {
+        let feed = Arc::new(ChangeFeed::new());
+        let s0 = feed.seq();
+        let (seq, got) = feed.wait(s0, Duration::from_millis(10));
+        assert_eq!((seq, got.unwrap().len()), (s0, 0), "times out without changes");
+
+        let f2 = feed.clone();
+        let h = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            f2.volume_changed(b'C');
+        });
+        let (seq, got) = feed.wait(s0, Duration::from_secs(10));
+        h.join().unwrap();
+        let got = got.unwrap();
+        assert_eq!((seq, got.len(), got[0].letter), (s0 + 1, 1, b'C'), "a push wakes the waiter");
+
+        feed.push(vec![
+            Change { letter: b'D', before: None, after: None },
+            Change { letter: b'E', before: None, after: None },
+        ]);
+        let (seq, got) = feed.wait(s0 + 1, Duration::ZERO);
+        let letters: Vec<u8> = got.unwrap().iter().map(|c| c.letter).collect();
+        assert_eq!((seq, letters), (s0 + 3, vec![b'D', b'E']), "only changes after the baseline");
+
+        for _ in 0..CHANGE_LOG_CAP {
+            feed.volume_changed(b'F');
+        }
+        assert!(feed.wait(s0, Duration::ZERO).1.is_none(), "baseline fell out of the log");
+        assert!(feed.wait(feed.seq() + 5, Duration::ZERO).1.is_none(), "baseline from another run");
+        assert_eq!(feed.wait(feed.seq() - 1, Duration::ZERO).1.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn journal_events_show_open_files_once_and_record_changes() {
+        let (dir, lv) = fixture_volume("journal");
+        let eng = IndexEngine::with_dir(dir.clone());
+        let s0 = eng.changes.seq();
+        // A download: created, written while open, then closed.
+        let refresh = journal(
+            &eng,
+            &lv,
+            vec![
+                upsert(40, 10, "big.iso.part", false),
+                upsert(40, 10, "big.iso.part", false),
+                upsert(40, 10, "big.iso", false),
+                upsert(40, 10, "big.iso", true),
+                UsnEvent { frn: 30, mtime: 3_000, action: UsnAction::MetaDirty, closed: true },
+                UsnEvent { frn: 20, mtime: 3_000, action: UsnAction::Delete, closed: true },
+            ],
+        );
+        // Metadata is re-read for the closed file and the written one, not for open records.
+        assert_eq!(refresh, vec![40, 30]);
+        let (_, got) = eng.changes.wait(s0, Duration::ZERO);
+        let got = got.unwrap();
+        let names = |c: &Change| {
+            (c.before.as_ref().map(|e| e.name.clone()), c.after.as_ref().map(|e| e.name.clone()))
+        };
+        let seen: Vec<_> = got.iter().map(|c| names(c)).collect();
+        assert_eq!(
+            seen,
+            vec![
+                (None, Some("big.iso.part".into())),
+                (Some("big.iso.part".into()), Some("big.iso".into())),
+                (Some("notes.txt".into()), None),
+            ],
+            "the repeated open record and the unchanged close record are not changes"
+        );
+        let ov = lv.overlay.read().unwrap();
+        assert_eq!(ov.live_state(&lv.snap, 40).unwrap().name, "big.iso");
+        assert!(ov.live_state(&lv.snap, 20).is_none());
+        drop(ov);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn watch_wakes_for_matching_changes_only() {
+        let (dir, lv) = fixture_volume("watch");
+        let eng = IndexEngine::with_dir(dir.clone());
+        eng.publish(b'F', lv.clone());
+        let client = Client { key: 1, token: None };
+        let cancel = AtomicBool::new(false);
+        let first = eng.search(&search_req("notes", 0, 0), &client, &cancel);
+        assert_eq!(first.total_hits, 1);
+        let watch = |since: u64, ms: u32| {
+            let req = WatchReq { since, timeout_ms: ms, search: search_req("notes", 0, 0) };
+            eng.watch(&req, &client, &cancel)
+        };
+
+        // Unrelated files come and go: the watch times out, past them.
+        journal(&eng, &lv, vec![upsert(50, 10, "clip.mp4", true)]);
+        let w = watch(first.change_seq, 50);
+        assert!(!w.changed);
+        assert_eq!(w.seq, eng.changes.seq());
+
+        // A new match wakes it, as does a match renamed away (its old state matched).
+        journal(&eng, &lv, vec![upsert(60, 10, "more notes.md", false)]);
+        let w2 = watch(w.seq, 5_000);
+        assert!(w2.changed);
+        journal(&eng, &lv, vec![upsert(20, 10, "plans.txt", true)]);
+        let w3 = watch(w2.seq, 5_000);
+        assert!(w3.changed);
+        // Moving a folder only matters to queries that look at paths.
+        journal(&eng, &lv, vec![UsnEvent {
+            frn: 10,
+            mtime: 4_000,
+            action: UsnAction::Upsert { parent_frn: 0, name: "Job".into(), flags: FLAG_IS_DIR, attrs: 0x10, created: false },
+            closed: true,
+        }]);
+        assert!(!watch(w3.seq, 50).changed);
+        let req = WatchReq { since: w3.seq, timeout_ms: 5_000, search: search_req(r"job\ md", 0, 0) };
+        assert!(eng.watch(&req, &client, &cancel).changed);
+        // A drive the query covers appearing or being rebuilt always counts.
+        let s = eng.changes.seq();
+        eng.changes.volume_changed(b'G');
+        assert!(watch(s, 5_000).changed);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cached_pages_honor_min_seq() {
+        let (dir, lv) = fixture_volume("minseq");
+        let eng = IndexEngine::with_dir(dir.clone());
+        eng.publish(b'F', lv.clone());
+        let client = Client { key: 1, token: None };
+        let cancel = AtomicBool::new(false);
+        // Page 2 of "o" (notes.txt, photo.jpg, Work by name) fills the window cache.
+        let p = eng.search(&search_req("o", 1, 0), &client, &cancel);
+        assert_eq!(p.items[0].name, "photo.jpg");
+        journal(&eng, &lv, vec![upsert(70, 10, "alpha.doc", true)]);
+        // A client still on the old results keeps paging them ...
+        let old = eng.search(&search_req("o", 1, p.change_seq), &client, &cancel);
+        assert_eq!((old.items[0].name.as_str(), old.change_seq), ("photo.jpg", p.change_seq));
+        // ... one that saw the change gets fresh rows.
+        let fresh = eng.search(&search_req("o", 1, eng.changes.seq()), &client, &cancel);
+        assert_eq!(fresh.items[0].name, "notes.txt");
+        assert!(fresh.change_seq > p.change_seq);
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn sync_state_degraded_outranks_insync() {

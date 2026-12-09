@@ -225,7 +225,7 @@ func (c *Client) roundTrip(ctx context.Context, msgType uint16, payload []byte) 
 		// When ctx cancels mid-request: (1) signal the Rust global (pid, req_id) cancel
 		// registry on a separate pipe, and (2) CancelIoEx on this pipe to unblock ReadFile immediately.
 		stopCancel := context.AfterFunc(ctx, func() {
-			if msgType == MsgSearchReq {
+			if msgType == MsgSearchReq || msgType == MsgWatchReq {
 				go c.sendCancelAsync(id)
 			}
 			conn.CancelIO()
@@ -300,6 +300,19 @@ func (c *Client) Search(ctx context.Context, req SearchReq) (SearchResp, error) 
 		return SearchResp{}, fmt.Errorf("unexpected search reply 0x%x", hdr.MsgType)
 	}
 	return DecodeSearchResp(payload)
+}
+
+// Watch waits on the service until an entry matching req.Search changes after req.Since,
+// or req.TimeoutMs passes. It holds a pipe connection for that long.
+func (c *Client) Watch(ctx context.Context, req WatchReq) (WatchResp, error) {
+	hdr, payload, err := c.roundTrip(ctx, MsgWatchReq, req.Encode())
+	if err != nil {
+		return WatchResp{}, err
+	}
+	if hdr.MsgType != MsgWatchResp {
+		return WatchResp{}, fmt.Errorf("unexpected watch reply 0x%x", hdr.MsgType)
+	}
+	return DecodeWatchResp(payload)
 }
 
 func (c *Client) Rescan(ctx context.Context) error {

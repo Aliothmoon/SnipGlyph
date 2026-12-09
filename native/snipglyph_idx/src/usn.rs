@@ -50,6 +50,8 @@ pub struct UsnEvent {
     pub frn: u64,
     pub mtime: u32,
     pub action: UsnAction,
+    /// The record closes the file's change session (its reasons are final).
+    pub closed: bool,
 }
 
 #[cfg(windows)]
@@ -276,7 +278,8 @@ pub fn read_usn_batch(
         FSCTL_READ_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_REASON_BASIC_INFO_CHANGE,
         USN_REASON_CLOSE, USN_REASON_DATA_EXTEND, USN_REASON_DATA_OVERWRITE,
         USN_REASON_DATA_TRUNCATION, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,
-        USN_REASON_HARD_LINK_CHANGE, USN_REASON_RENAME_NEW_NAME, USN_REASON_SECURITY_CHANGE,
+        USN_REASON_HARD_LINK_CHANGE, USN_REASON_RENAME_NEW_NAME,
+        USN_REASON_SECURITY_CHANGE,
     };
 
     let reason_mask = USN_REASON_FILE_CREATE
@@ -293,9 +296,10 @@ pub fn read_usn_batch(
     let input = READ_USN_JOURNAL_DATA_V0 {
         StartUsn: start_usn,
         ReasonMask: reason_mask,
-        // ReturnOnlyOnClose=1 coalesces multi-write bursts into a single close record,
-        // cutting OpenFileById syscalls and WAL bloat by 5-10x.
-        ReturnOnlyOnClose: 1,
+        // Every record, not just close records: a new or renamed file shows up while it is
+        // still open (downloads, editors). Writes before the close are skipped below, so
+        // metadata refreshes still happen once per close.
+        ReturnOnlyOnClose: 0,
         // Seconds between internal re-checks; the read itself stays pending until a record
         // arrives or the I/O is cancelled (see TailerCtl in engine.rs).
         Timeout: if bytes_to_wait > 0 { 1 } else { 0 },
@@ -329,13 +333,25 @@ pub fn read_usn_batch(
         return Err(UsnError::Io(err));
     }
 
-    if (ret as usize) < 8 {
-        return Ok((start_usn, Vec::new()));
+    Ok(parse_usn_buffer(&buf[..(ret as usize).min(buf.len())], start_usn))
+}
+
+/// Events of a `FSCTL_READ_USN_JOURNAL` output buffer (next USN, then V2/V3 records).
+#[cfg(windows)]
+fn parse_usn_buffer(buf: &[u8], start_usn: i64) -> (i64, Vec<UsnEvent>) {
+    use windows_sys::Win32::System::Ioctl::{
+        USN_REASON_BASIC_INFO_CHANGE, USN_REASON_CLOSE, USN_REASON_DATA_EXTEND, USN_REASON_DATA_OVERWRITE,
+        USN_REASON_DATA_TRUNCATION, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE, USN_REASON_RENAME_NEW_NAME,
+        USN_REASON_RENAME_OLD_NAME, USN_REASON_SECURITY_CHANGE,
+    };
+
+    if buf.len() < 8 {
+        return (start_usn, Vec::new());
     }
     let next_usn = i64::from_le_bytes(buf[0..8].try_into().unwrap());
     let mut events = Vec::new();
     let mut pos = 8usize;
-    let total = ret as usize;
+    let total = buf.len();
 
     while pos + 8 <= total {
         let rlen = u32::from_le_bytes(buf[pos..pos + 4].try_into().unwrap()) as usize;
@@ -367,12 +383,16 @@ pub fn read_usn_batch(
         };
 
         let mtime = filetime_to_unix_secs(ts);
+        let closed = (reason & USN_REASON_CLOSE) != 0;
         if (reason & USN_REASON_FILE_DELETE) != 0 {
             events.push(UsnEvent {
                 frn,
                 mtime,
                 action: UsnAction::Delete,
+                closed,
             });
+        } else if (reason & USN_REASON_RENAME_OLD_NAME) != 0 && (reason & USN_REASON_RENAME_NEW_NAME) == 0 {
+            // The record of a rename in progress carries the old name.
         } else if (reason & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME)) != 0 {
             if name_off + name_len <= rlen && name_len >= 2 {
                 let u16_cnt = name_len / 2;
@@ -404,27 +424,31 @@ pub fn read_usn_batch(
                         attrs,
                         created: (reason & USN_REASON_FILE_CREATE) != 0,
                     },
+                    closed,
                 });
             }
-        } else if (reason
-            & (USN_REASON_DATA_OVERWRITE
-                | USN_REASON_DATA_EXTEND
-                | USN_REASON_DATA_TRUNCATION
-                | USN_REASON_BASIC_INFO_CHANGE
-                | USN_REASON_SECURITY_CHANGE))
-            != 0
+        } else if closed
+            && (reason
+                & (USN_REASON_DATA_OVERWRITE
+                    | USN_REASON_DATA_EXTEND
+                    | USN_REASON_DATA_TRUNCATION
+                    | USN_REASON_BASIC_INFO_CHANGE
+                    | USN_REASON_SECURITY_CHANGE))
+                != 0
         {
+            // Writes are picked up once, when the file is closed.
             events.push(UsnEvent {
                 frn,
                 mtime,
                 action: UsnAction::MetaDirty,
+                closed,
             });
         }
 
         pos += rlen;
     }
 
-    Ok((next_usn, events))
+    (next_usn, events)
 }
 
 #[cfg(not(windows))]
@@ -558,4 +582,75 @@ pub fn query_security_id(vol_handle: VolHandle, frn: u64) -> Option<u32> {
 #[cfg(not(windows))]
 pub fn query_security_id(_vol_handle: VolHandle, _frn: u64) -> Option<u32> {
     None
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Ioctl::{
+        USN_REASON_CLOSE, USN_REASON_DATA_EXTEND, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,
+        USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME,
+    };
+
+    /// A USN_RECORD_V2.
+    fn rec(frn: u64, parent: u64, reason: u32, name: &str) -> Vec<u8> {
+        let n: Vec<u16> = name.encode_utf16().collect();
+        let len = (60 + n.len() * 2 + 7) & !7;
+        let mut r = vec![0u8; len];
+        r[0..4].copy_from_slice(&(len as u32).to_le_bytes());
+        r[4..6].copy_from_slice(&2u16.to_le_bytes());
+        r[8..16].copy_from_slice(&frn.to_le_bytes());
+        r[16..24].copy_from_slice(&parent.to_le_bytes());
+        r[32..40].copy_from_slice(&133_800_000_000_000_000i64.to_le_bytes());
+        r[40..44].copy_from_slice(&reason.to_le_bytes());
+        r[52..56].copy_from_slice(&0x20u32.to_le_bytes());
+        r[56..58].copy_from_slice(&((n.len() * 2) as u16).to_le_bytes());
+        r[58..60].copy_from_slice(&60u16.to_le_bytes());
+        for (i, c) in n.iter().enumerate() {
+            r[60 + i * 2..62 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        r
+    }
+
+    #[test]
+    fn records_of_open_files_and_renames() {
+        let root = 0x0005_0000_0000_0005u64;
+        let (create, extend, close) = (USN_REASON_FILE_CREATE, USN_REASON_DATA_EXTEND, USN_REASON_CLOSE);
+        let (old, new) = (USN_REASON_RENAME_OLD_NAME, USN_REASON_RENAME_NEW_NAME);
+        let mut buf = 777i64.to_le_bytes().to_vec();
+        for r in [
+            rec(100, root, create, "a.part"),
+            rec(100, root, create | extend, "a.part"),
+            rec(100, root, create | extend | close, "a.part"),
+            rec(200, 42, extend, "log.txt"),
+            rec(200, 42, extend | close, "log.txt"),
+            rec(300, 42, old, "old.txt"),
+            rec(300, 42, old | new, "new.txt"),
+            rec(400, 42, USN_REASON_FILE_DELETE | close, "gone.txt"),
+        ] {
+            buf.extend_from_slice(&r);
+        }
+        let (next, events) = parse_usn_buffer(&buf, 1);
+        assert_eq!(next, 777);
+        let got: Vec<(u64, String, bool)> = events
+            .iter()
+            .map(|e| {
+                let what = match &e.action {
+                    UsnAction::Upsert { name, parent_frn, .. } => format!("upsert {name} in {parent_frn}"),
+                    UsnAction::Delete => "delete".into(),
+                    UsnAction::MetaDirty => "meta".into(),
+                };
+                (e.frn, what, e.closed)
+            })
+            .collect();
+        let want: Vec<(u64, String, bool)> = vec![
+            (100, "upsert a.part in 0".into(), false),
+            (100, "upsert a.part in 0".into(), false),
+            (100, "upsert a.part in 0".into(), true),
+            (200, "meta".into(), true),
+            (300, "upsert new.txt in 42".into(), false),
+            (400, "delete".into(), true),
+        ];
+        assert_eq!(got, want);
+    }
 }

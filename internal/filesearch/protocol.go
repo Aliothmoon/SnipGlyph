@@ -25,7 +25,10 @@ const (
 	MsgRescanReq    uint16 = 0x0006
 	MsgPing         uint16 = 0x0007
 	MsgPong         uint16 = 0x0008
-	MsgError        uint16 = 0x00FF
+	// MsgWatchReq waits until an entry matching a query changes (long poll).
+	MsgWatchReq  uint16 = 0x0009
+	MsgWatchResp uint16 = 0x000A
+	MsgError     uint16 = 0x00FF
 
 	FlagIsDir     uint8 = 1 << 0
 	FlagHidden    uint8 = 1 << 1
@@ -123,6 +126,9 @@ type SearchReq struct {
 	ListID uint32
 	// Exclude lists folders whose contents are left out (full paths).
 	Exclude []string
+	// MinSeq keeps the service from answering with cached results older than this change
+	// sequence number (SearchResp.ChangeSeq; 0 = any).
+	MinSeq uint64
 }
 
 func (r SearchReq) Encode() []byte {
@@ -152,7 +158,36 @@ func (r SearchReq) Encode() []byte {
 		out = binary.LittleEndian.AppendUint16(out, uint16(len(b)))
 		out = append(out, b...)
 	}
-	return out
+	return binary.LittleEndian.AppendUint64(out, r.MinSeq)
+}
+
+// WatchReq asks the service to answer once an entry matching Search changes after Since.
+type WatchReq struct {
+	// Since is the SearchResp.ChangeSeq the shown results reflect.
+	Since     uint64
+	TimeoutMs uint32
+	Search    SearchReq
+}
+
+func (r WatchReq) Encode() []byte {
+	out := binary.LittleEndian.AppendUint64(nil, r.Since)
+	out = binary.LittleEndian.AppendUint32(out, r.TimeoutMs)
+	return append(out, r.Search.Encode()...)
+}
+
+// WatchResp answers a WatchReq.
+type WatchResp struct {
+	// Seq is the latest change sequence number; the next watch passes it as Since.
+	Seq uint64
+	// Changed reports a change to a matching entry (false = timed out).
+	Changed bool
+}
+
+func DecodeWatchResp(data []byte) (WatchResp, error) {
+	if len(data) < 9 {
+		return WatchResp{}, errors.New("WatchResp truncated")
+	}
+	return WatchResp{Seq: binary.LittleEndian.Uint64(data[0:8]), Changed: data[8] != 0}, nil
 }
 
 type SearchHit struct {
@@ -186,6 +221,9 @@ type SearchResp struct {
 	// pages of the previous list when it changes.
 	ListID uint16
 	Items  []SearchHit
+	// ChangeSeq is the change sequence number the results reflect at least (0 = unknown,
+	// e.g. an older service or the fallback index).
+	ChangeSeq uint64
 }
 
 func DecodeSearchResp(data []byte) (SearchResp, error) {
@@ -229,6 +267,9 @@ func DecodeSearchResp(data []byte) (SearchResp, error) {
 			Name:    name,
 			DirPath: dirPath,
 		})
+	}
+	if pos+8 <= len(data) {
+		resp.ChangeSeq = binary.LittleEndian.Uint64(data[pos : pos+8])
 	}
 	return resp, nil
 }

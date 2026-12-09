@@ -12,7 +12,8 @@ use crate::engine::{Client, IndexEngine};
 use crate::protocol::{
     MAX_REQ_BYTES, MAX_RESP_BYTES, MSG_ERROR, MSG_PING, MSG_PONG, MSG_RESCAN_REQ,
     MSG_SEARCH_CANCEL, MSG_SEARCH_REQ, MSG_SEARCH_RESP, MSG_STATUS_REQ, MSG_STATUS_RESP,
-    PIPE_NAME, SearchReq, SearchResp, SortField, StatusResp, read_frame, write_frame,
+    MSG_WATCH_REQ, MSG_WATCH_RESP, PIPE_NAME, SearchReq, SearchResp, SortField, StatusResp,
+    WatchReq, WatchResp, read_frame, write_frame,
 };
 use std::collections::HashMap;
 use std::io;
@@ -350,6 +351,32 @@ fn handle_client_stream<S>(
                     let _ = write_frame(&mut stream, MSG_ERROR, 0, hdr.req_id, msg.as_bytes());
                 }
             },
+            // Holds this connection until a relevant change or the timeout; clients watch on
+            // a connection of its own and cancel like a search.
+            MSG_WATCH_REQ => match WatchReq::decode(&payload) {
+                Ok(req) => {
+                    if client.is_none() {
+                        match identify() {
+                            Ok(c) => client = Some(c),
+                            Err(e) => {
+                                let msg = format!("cannot identify client: {e}");
+                                let _ = write_frame(&mut stream, MSG_ERROR, 0, hdr.req_id, msg.as_bytes());
+                                break;
+                            }
+                        }
+                    }
+                    let tok = cancels.register(client_pid, hdr.req_id);
+                    let resp = engine.watch(&req, client.as_ref().unwrap(), &tok);
+                    cancels.unregister(client_pid, hdr.req_id);
+                    if write_frame(&mut stream, MSG_WATCH_RESP, 0, hdr.req_id, &resp.encode()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let _ = write_frame(&mut stream, MSG_ERROR, 0, hdr.req_id, msg.as_bytes());
+                }
+            },
             _ => {
                 let _ = write_frame(&mut stream, MSG_ERROR, 0, hdr.req_id, b"unknown msg_type");
             }
@@ -436,6 +463,7 @@ pub fn client_query(
         flags: crate::protocol::SEARCH_PINYIN,
         list_id: 0,
         exclude: Vec::new(),
+        min_seq: 0,
     };
     write_frame(&mut f, MSG_SEARCH_REQ, 0, 3, &req.encode())?;
     let (hdr, body) = read_frame(&mut f, MAX_RESP_BYTES)?;
@@ -457,6 +485,42 @@ pub fn client_query(
     Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
 }
 
+/// Runs `query`, then waits up to `timeout_ms` for a change to its results (CLI `--watch`).
+#[cfg(windows)]
+pub fn client_watch(query: &str, timeout_ms: u32) -> io::Result<(SearchResp, WatchResp)> {
+    let mut f = win_pipe::open_client_pipe()?;
+    let search = SearchReq {
+        query: query.to_string(),
+        limit: 5,
+        offset: 0,
+        volume_mask: 0,
+        sort_field: SortField::Relevance,
+        sort_asc: false,
+        flags: crate::protocol::SEARCH_PINYIN,
+        list_id: 0,
+        exclude: Vec::new(),
+        min_seq: 0,
+    };
+    write_frame(&mut f, MSG_SEARCH_REQ, 0, 1, &search.encode())?;
+    let (hdr, body) = read_frame(&mut f, MAX_RESP_BYTES)?;
+    if hdr.msg_type != MSG_SEARCH_RESP {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected search reply"));
+    }
+    let first = SearchResp::decode(&body)?;
+    let req = WatchReq { since: first.change_seq, timeout_ms, search };
+    write_frame(&mut f, MSG_WATCH_REQ, 0, 2, &req.encode())?;
+    let (hdr, body) = read_frame(&mut f, MAX_RESP_BYTES)?;
+    if hdr.msg_type != MSG_WATCH_RESP {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected watch reply"));
+    }
+    Ok((first, WatchResp::decode(&body)?))
+}
+
+#[cfg(not(windows))]
+pub fn client_watch(_query: &str, _timeout_ms: u32) -> io::Result<(SearchResp, WatchResp)> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
+}
+
 #[cfg(windows)]
 #[allow(dead_code)]
 pub fn client_search(query: &str, limit: u32) -> io::Result<SearchResp> {
@@ -471,6 +535,7 @@ pub fn client_search(query: &str, limit: u32) -> io::Result<SearchResp> {
         flags: crate::protocol::SEARCH_PINYIN,
         list_id: 0,
         exclude: Vec::new(),
+        min_seq: 0,
     };
     write_frame(&mut f, MSG_SEARCH_REQ, 0, 3, &req.encode())?;
     let (hdr, body) = read_frame(&mut f, MAX_RESP_BYTES)?;

@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -48,6 +49,13 @@ const (
 	fsMaxCachedPages = 40
 	// Concurrent page fetches (a jump deep into a huge list must not flood the service).
 	fsMaxPageFetches = 2
+
+	// Live updates: a watch waits this long on the service before asking again.
+	fsWatchTimeout = 25 * time.Second
+	// Refreshes after changes are at least fsLiveMinGap apart, more for slow queries
+	// (three times the refresh time), up to fsLiveMaxGap.
+	fsLiveMinGap = 300 * time.Millisecond
+	fsLiveMaxGap = 5 * time.Second
 )
 
 // fsQuery is the search the loaded pages belong to.
@@ -140,10 +148,15 @@ type FileSearchWindow struct {
 	rowsTotal int
 	useTick   uint64
 	pageErrAt time.Time
-	totalHits uint32
-	elapsedUs uint32
-	syncState filesearch.SyncState
-	usingFB   bool
+	// listSeq is the index change sequence number the loaded pages reflect (0 = unknown);
+	// pageGen changes whenever the loaded pages are replaced, so late pages are dropped.
+	listSeq     uint64
+	pageGen     uint64
+	watchCancel context.CancelFunc
+	totalHits   uint32
+	elapsedUs   uint32
+	syncState   filesearch.SyncState
+	usingFB     bool
 
 	// Live index status
 	idxStatus        filesearch.StatusResp
@@ -496,6 +509,7 @@ func (w *FileSearchWindow) Hide() {
 
 // hide hides the window, fading it out when the launcher takes its place.
 func (w *FileSearchWindow) hide(fade bool) {
+	w.stopWatch()
 	w.fromLauncher = false
 	w.returnQuery = ""
 	if w.searchTimer != nil {
@@ -566,6 +580,7 @@ func (w *FileSearchWindow) Dispose() {
 		return
 	}
 	w.disposed = true
+	w.stopWatch()
 	if w.searchTimer != nil {
 		w.searchTimer.Stop()
 		w.searchTimer = nil
@@ -752,15 +767,15 @@ func (w *FileSearchWindow) ensurePages(first, last int) {
 
 func (w *FileSearchWindow) fetchPage(p int) {
 	w.pending[p] = true
-	seq, cur, listID := w.searchSeq, w.cur, w.listID
+	seq, gen, cur, listID, minSeq := w.searchSeq, w.pageGen, w.cur, w.listID, w.listSeq
 	go func() {
 		// Pages past the first window come from a full sorted list the service builds once,
 		// which takes a few seconds on multi-million-hit queries.
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		items, meta, err := w.opts.Engine.SearchFilesPage(ctx, cur.q, cur.sf, cur.sa, uint32(p*fsPageSize), fsPageSize, uint32(listID))
+		items, meta, err := w.opts.Engine.SearchFilesPage(ctx, cur.q, cur.sf, cur.sa, uint32(p*fsPageSize), fsPageSize, uint32(listID), minSeq)
 		Post(func() {
-			if w.disposed || w.searchSeq != seq {
+			if w.disposed || w.searchSeq != seq || w.pageGen != gen {
 				return
 			}
 			delete(w.pending, p)
@@ -778,6 +793,7 @@ func (w *FileSearchWindow) storePage(p int, items []launcher.Item, meta filesear
 		// Another list may order equal-ranked rows differently: refetch the rest from it.
 		clear(w.pages)
 		w.listID = meta.ListID
+		w.listSeq = max(w.listSeq, meta.ChangeSeq)
 	}
 	w.useTick++
 	w.pages[p] = &fsPage{items: items, disp: buildRowDisplay(items, w.cur.raw, !meta.UsingFallback), used: w.useTick}
@@ -813,6 +829,7 @@ func (w *FileSearchWindow) runSearch() {
 		w.cancelSearch()
 		w.cancelSearch = nil
 	}
+	w.stopWatch()
 	rawQ := w.ed.Text()
 	q := w.effectiveQuery()
 	w.searchSeq++
@@ -863,6 +880,8 @@ func (w *FileSearchWindow) runSearch() {
 			w.pages = map[int]*fsPage{0: {items: items, disp: buildRowDisplay(items, rawQ, !meta.UsingFallback)}}
 			w.pending = map[int]bool{}
 			w.listID = meta.ListID
+			w.listSeq = meta.ChangeSeq
+			w.pageGen++
 			w.rowsTotal = max(int(meta.TotalHits), len(items))
 			w.totalHits = meta.TotalHits
 			w.elapsedUs = meta.ElapsedUs
@@ -892,6 +911,7 @@ func (w *FileSearchWindow) runSearch() {
 			if w.showPreview {
 				w.refreshPreview()
 			}
+			w.startWatch()
 			if w.win != nil {
 				w.win.Invalidate()
 			}
@@ -899,6 +919,160 @@ func (w *FileSearchWindow) runSearch() {
 	}()
 
 	if w.win != nil {
+		w.win.Invalidate()
+	}
+}
+
+// fsRefreshDone reports a live refresh to the watch loop: the sequence number the new
+// pages reflect (0 = skipped) and how long fetching them took.
+type fsRefreshDone struct {
+	seq  uint64
+	took time.Duration
+}
+
+// startWatch follows the shown results like Everything: when the service reports a change
+// to an entry matching the query, the visible pages are re-fetched in place.
+func (w *FileSearchWindow) startWatch() {
+	w.stopWatch()
+	if w.opts.Engine == nil || w.usingFB || w.listSeq == 0 || w.win == nil || !w.win.Visible() {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	w.watchCancel = cancel
+	seq, cur, since := w.searchSeq, w.cur, w.listSeq
+	go func() {
+		backoff := time.Second
+		for ctx.Err() == nil {
+			res, err := w.opts.Engine.WatchFiles(ctx, cur.q, cur.sf, cur.sa, since, fsWatchTimeout)
+			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, filesearch.ErrWatchUnsupported) {
+					return
+				}
+				// The service restarted or is updating: try again later.
+				if !sleepCtx(ctx, backoff) {
+					return
+				}
+				backoff = min(2*backoff, 30*time.Second)
+				continue
+			}
+			backoff = time.Second
+			since = res.Seq
+			if !res.Changed {
+				continue
+			}
+			done := make(chan fsRefreshDone, 1)
+			Post(func() { w.liveRefresh(seq, res.Seq, done) })
+			select {
+			case r := <-done:
+				since = max(since, r.seq)
+				if !sleepCtx(ctx, min(max(fsLiveMinGap, 3*r.took), fsLiveMaxGap)) {
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+}
+
+func (w *FileSearchWindow) stopWatch() {
+	if w.watchCancel != nil {
+		w.watchCancel()
+		w.watchCancel = nil
+	}
+}
+
+// sleepCtx waits d unless ctx ends first (false).
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// liveRefresh re-fetches the visible pages reflecting at least change minSeq and swaps them
+// in at once, keeping the scroll position and the selected item. Always reports to done.
+func (w *FileSearchWindow) liveRefresh(seq, minSeq uint64, done chan<- fsRefreshDone) {
+	if w.disposed || w.searchSeq != seq || w.loading || w.opts.Engine == nil {
+		done <- fsRefreshDone{}
+		return
+	}
+	top := max(0, int(w.scroller.Offset()/fsRowH))
+	bottom := max(top, int((w.scroller.Offset()+w.listRect.H)/fsRowH))
+	first, last := top/fsPageSize, bottom/fsPageSize
+	gen, cur, listID := w.pageGen, w.cur, uint32(w.listID)
+	go func() {
+		t0 := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		pages := map[int][]launcher.Item{}
+		var meta filesearch.SearchResult
+		for p := first; p <= last; p++ {
+			items, m, err := w.opts.Engine.SearchFilesPage(ctx, cur.q, cur.sf, cur.sa, uint32(p*fsPageSize), fsPageSize, listID, minSeq)
+			if err != nil {
+				done <- fsRefreshDone{took: time.Since(t0)}
+				return
+			}
+			if p > first && m.ListID != meta.ListID {
+				clear(pages) // pages of different lists don't mix
+			}
+			meta, pages[p] = m, items
+			// Later pages come from the same list (or cache) as this one.
+			listID, minSeq = uint32(m.ListID), max(minSeq, m.ChangeSeq)
+			if p*fsPageSize+len(items) >= int(m.TotalHits) {
+				break
+			}
+		}
+		took := time.Since(t0)
+		Post(func() {
+			w.applyLiveRefresh(seq, gen, cur, pages, meta)
+			done <- fsRefreshDone{seq: meta.ChangeSeq, took: took}
+		})
+	}()
+}
+
+func (w *FileSearchWindow) applyLiveRefresh(seq, gen uint64, cur fsQuery, pages map[int][]launcher.Item, meta filesearch.SearchResult) {
+	if w.disposed || w.searchSeq != seq || w.pageGen != gen || w.cur != cur || w.loading {
+		return
+	}
+	prevKey := ""
+	if it, ok := w.itemAt(w.selected); ok {
+		prevKey = it.Key
+	}
+	w.pageGen++
+	w.pages = make(map[int]*fsPage, len(pages))
+	rows := 0
+	for p, items := range pages {
+		w.useTick++
+		w.pages[p] = &fsPage{items: items, disp: buildRowDisplay(items, cur.raw, !meta.UsingFallback), used: w.useTick}
+		rows = max(rows, p*fsPageSize+len(items))
+	}
+	w.pending = map[int]bool{}
+	w.listID = meta.ListID
+	w.listSeq = meta.ChangeSeq
+	w.rowsTotal = max(int(meta.TotalHits), rows)
+	w.totalHits = meta.TotalHits
+	w.syncState = meta.SyncState
+	// Keep the selected item selected where it moved to; a removed one hands its row over.
+	if prevKey != "" {
+		for p, pg := range w.pages {
+			for j, it := range pg.items {
+				if it.Key == prevKey {
+					w.selected = p*fsPageSize + j
+				}
+			}
+		}
+	}
+	w.selected = min(w.selected, max(0, w.rowsTotal-1))
+	w.scroller.SetBounds(float32(w.rowsTotal)*fsRowH, w.listRect.H)
+	if it, ok := w.itemAt(w.selected); w.showPreview && (!ok || it.Key != prevKey) {
+		w.refreshPreview()
+	}
+	if w.win != nil && w.win.Visible() {
 		w.win.Invalidate()
 	}
 }

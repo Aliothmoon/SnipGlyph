@@ -17,6 +17,9 @@ pub const MSG_STATUS_RESP: u16 = 0x0005;
 pub const MSG_RESCAN_REQ: u16 = 0x0006;
 pub const MSG_PING: u16 = 0x0007;
 pub const MSG_PONG: u16 = 0x0008;
+/// Long poll: answers once an entry matching the query changes, or at the timeout.
+pub const MSG_WATCH_REQ: u16 = 0x0009;
+pub const MSG_WATCH_RESP: u16 = 0x000A;
 pub const MSG_ERROR: u16 = 0x00FF;
 
 /// `SearchReq::flags`: drop entries with the hidden attribute or inside hidden folders.
@@ -27,6 +30,8 @@ pub const SEARCH_HIDE_SYSTEM: u32 = 1 << 1;
 pub const SEARCH_PINYIN: u32 = 1 << 2;
 /// Most excluded folders one request may carry.
 pub const MAX_EXCLUDE_PATHS: usize = 256;
+/// Longest a watch request may wait.
+pub const MAX_WATCH_TIMEOUT_MS: u32 = 30_000;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +161,8 @@ pub struct SearchReq {
     pub list_id: u32,
     /// Excluded folders (full paths).
     pub exclude: Vec<String>,
+    /// Cached results older than this change sequence number are not reused (0 = any).
+    pub min_seq: u64,
 }
 
 impl SearchReq {
@@ -178,6 +185,7 @@ impl SearchReq {
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
             out.extend_from_slice(b);
         }
+        out.extend_from_slice(&self.min_seq.to_le_bytes());
         out
     }
 
@@ -199,7 +207,7 @@ impl SearchReq {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         // Options trail the query; requests from older clients end at the query.
         let mut pos = 18 + qlen;
-        let (mut flags, mut list_id, mut exclude) = (SEARCH_PINYIN, 0, Vec::new());
+        let (mut flags, mut list_id, mut exclude, mut min_seq) = (SEARCH_PINYIN, 0, Vec::new(), 0);
         if data.len() >= pos + 10 {
             flags = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
             list_id = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap());
@@ -220,6 +228,9 @@ impl SearchReq {
                 exclude.push(String::from_utf8_lossy(&data[pos..pos + l]).into_owned());
                 pos += l;
             }
+            if data.len() >= pos + 8 {
+                min_seq = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
+            }
         }
         Ok(Self {
             query,
@@ -231,7 +242,63 @@ impl SearchReq {
             flags,
             list_id,
             exclude,
+            min_seq,
         })
+    }
+}
+
+/// Waits for a change relevant to a query (`MSG_WATCH_REQ`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchReq {
+    /// Change sequence number the client's results reflect (`SearchResp::change_seq`).
+    pub since: u64,
+    pub timeout_ms: u32,
+    /// The query whose results the client shows (offset, limit and list id are ignored).
+    pub search: SearchReq,
+}
+
+impl WatchReq {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&self.since.to_le_bytes());
+        out.extend_from_slice(&self.timeout_ms.to_le_bytes());
+        out.extend_from_slice(&self.search.encode());
+        out
+    }
+
+    pub fn decode(data: &[u8]) -> io::Result<Self> {
+        if data.len() < 12 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "WatchReq truncated"));
+        }
+        Ok(Self {
+            since: u64::from_le_bytes(data[0..8].try_into().unwrap()),
+            timeout_ms: u32::from_le_bytes(data[8..12].try_into().unwrap()).min(MAX_WATCH_TIMEOUT_MS),
+            search: SearchReq::decode(&data[12..])?,
+        })
+    }
+}
+
+/// Answer to `MSG_WATCH_REQ`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WatchResp {
+    /// Latest change sequence number; the next watch passes it as `since`.
+    pub seq: u64,
+    /// An entry matching the query changed after `since` (false = timed out).
+    pub changed: bool,
+}
+
+impl WatchResp {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = self.seq.to_le_bytes().to_vec();
+        out.extend_from_slice(&[u8::from(self.changed), 0, 0, 0]);
+        out
+    }
+
+    pub fn decode(data: &[u8]) -> io::Result<Self> {
+        if data.len() < 9 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "WatchResp truncated"));
+        }
+        Ok(Self { seq: u64::from_le_bytes(data[0..8].try_into().unwrap()), changed: data[8] != 0 })
     }
 }
 
@@ -255,6 +322,8 @@ pub struct SearchResp {
     /// pages the client fetched from another list.
     pub list_id: u16,
     pub items: Vec<SearchHit>,
+    /// Change sequence number the results reflect at least (trails the items).
+    pub change_seq: u64,
 }
 
 impl SearchResp {
@@ -280,6 +349,7 @@ impl SearchResp {
             out.extend_from_slice(&nb[..nb.len().min(u16::MAX as usize)]);
             out.extend_from_slice(&db[..db.len().min(u16::MAX as usize)]);
         }
+        out.extend_from_slice(&self.change_seq.to_le_bytes());
         out
     }
 
@@ -323,12 +393,14 @@ impl SearchResp {
                 dir_path,
             });
         }
+        let change_seq = data.get(pos..pos + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
         Ok(Self {
             total_hits,
             sync_state,
             elapsed_us,
             list_id,
             items,
+            change_seq,
         })
     }
 }
@@ -427,6 +499,7 @@ mod tests {
             flags: SEARCH_HIDE_HIDDEN | SEARCH_PINYIN,
             list_id: 7,
             exclude: vec![r"C:\Windows\WinSxS".into(), "D:\\".into()],
+            min_seq: 1_765_000_000_000_123,
         };
         let mut buf = Vec::new();
         write_frame(&mut buf, MSG_SEARCH_REQ, 0, 42, &req.encode()).unwrap();
@@ -437,7 +510,15 @@ mod tests {
         // A request without the option tail decodes with defaults.
         let old = &payload[..18 + req.query.len()];
         let d = SearchReq::decode(old).unwrap();
-        assert_eq!((d.flags, d.list_id, d.exclude.len()), (SEARCH_PINYIN, 0, 0));
+        assert_eq!((d.flags, d.list_id, d.exclude.len(), d.min_seq), (SEARCH_PINYIN, 0, 0, 0));
+        // ... and one from before `min_seq` with it zeroed.
+        let d = SearchReq::decode(&payload[..payload.len() - 8]).unwrap();
+        assert_eq!((d.exclude.len(), d.min_seq), (2, 0));
+
+        let watch = WatchReq { since: 99, timeout_ms: 25_000, search: req.clone() };
+        assert_eq!(WatchReq::decode(&watch.encode()).unwrap(), watch);
+        let wr = WatchResp { seq: 1_765_000_000_000_456, changed: true };
+        assert_eq!(WatchResp::decode(&wr.encode()).unwrap(), wr);
 
         let resp = SearchResp {
             total_hits: 321,
@@ -453,12 +534,16 @@ mod tests {
                 name: "main.rs".into(),
                 dir_path: r"F:\Project\Golang\SnipGlyph\native\snipglyph_idx\src".into(),
             }],
+            change_seq: 77,
         };
         let mut rbuf = Vec::new();
         write_frame(&mut rbuf, MSG_SEARCH_RESP, 0, 42, &resp.encode()).unwrap();
         let (rhdr, rpay) = read_frame(&mut Cursor::new(&rbuf), MAX_RESP_BYTES).unwrap();
         assert_eq!(rhdr.msg_type, MSG_SEARCH_RESP);
         assert_eq!(SearchResp::decode(&rpay).unwrap(), resp);
+        // A response without the trailing sequence number decodes with 0.
+        let old = SearchResp::decode(&rpay[..rpay.len() - 8]).unwrap();
+        assert_eq!(old.change_seq, 0);
     }
 
     #[test]

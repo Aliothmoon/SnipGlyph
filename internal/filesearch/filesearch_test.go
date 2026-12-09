@@ -21,6 +21,7 @@ func TestProtocolWireRoundtrip(t *testing.T) {
 		Flags:      SearchHideHidden | SearchPinyin,
 		ListID:     3,
 		Exclude:    []string{`C:\Windows\WinSxS`},
+		MinSeq:     1_765_000_000_000_123,
 	}
 	var buf bytes.Buffer
 	if err := WriteFrame(&buf, MsgSearchReq, 0, 77, req.Encode()); err != nil {
@@ -36,13 +37,24 @@ func TestProtocolWireRoundtrip(t *testing.T) {
 	if binary.LittleEndian.Uint32(payload[6:10]) != 50 {
 		t.Fatalf("limit mismatch")
 	}
-	// Option tail: flags u32, list id u32, exclude count u16, then (u16 len, bytes) each.
+	// Option tail: flags u32, list id u32, exclude count u16, (u16 len, bytes) each, min seq u64.
 	tail := payload[18+len(req.Query):]
+	ex := `C:\Windows\WinSxS`
 	if binary.LittleEndian.Uint32(tail[0:4]) != SearchHideHidden|SearchPinyin ||
 		binary.LittleEndian.Uint32(tail[4:8]) != 3 ||
 		binary.LittleEndian.Uint16(tail[8:10]) != 1 ||
-		string(tail[12:]) != `C:\Windows\WinSxS` {
+		string(tail[12:12+len(ex)]) != ex ||
+		binary.LittleEndian.Uint64(tail[12+len(ex):]) != req.MinSeq {
 		t.Fatalf("option tail mismatch: %v", tail)
+	}
+	watch := WatchReq{Since: 41, TimeoutMs: 25000, Search: req}.Encode()
+	if binary.LittleEndian.Uint64(watch[0:8]) != 41 || binary.LittleEndian.Uint32(watch[8:12]) != 25000 ||
+		!bytes.Equal(watch[12:], req.Encode()) {
+		t.Fatalf("watch request mismatch: %v", watch[:12])
+	}
+	wr, err := DecodeWatchResp(append(binary.LittleEndian.AppendUint64(nil, 42), 1, 0, 0, 0))
+	if err != nil || wr != (WatchResp{Seq: 42, Changed: true}) {
+		t.Fatalf("DecodeWatchResp = %+v, %v", wr, err)
 	}
 
 	// Build a binary SearchResp payload matching Rust SearchResp::encode byte-for-byte.
@@ -63,11 +75,17 @@ func TestProtocolWireRoundtrip(t *testing.T) {
 	rpay.WriteString(name)
 	rpay.WriteString(dir)
 
+	// Responses of older services end at the items.
+	if old, err := DecodeSearchResp(rpay.Bytes()); err != nil || old.ChangeSeq != 0 {
+		t.Fatalf("old response: %+v, %v", old, err)
+	}
+	_ = binary.Write(&rpay, binary.LittleEndian, uint64(777)) // change_seq
 	resp, err := DecodeSearchResp(rpay.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.TotalHits != 12 || resp.SyncState != SyncInSync || resp.ListID != 9 || len(resp.Items) != 1 {
+	if resp.TotalHits != 12 || resp.SyncState != SyncInSync || resp.ListID != 9 || len(resp.Items) != 1 ||
+		resp.ChangeSeq != 777 {
 		t.Fatalf("unexpected resp: %+v", resp)
 	}
 	if got := resp.Items[0].FullPath(); got != `F:\Project\SnipGlyph\main.go` {

@@ -128,15 +128,25 @@ func (e *Engine) SearchFiles(ctx context.Context, query string, sortField filese
 
 // SearchFilesOffset executes a paginated direct file search starting at offset.
 func (e *Engine) SearchFilesOffset(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, offset, limit uint32) ([]Item, filesearch.SearchResult, error) {
-	return e.SearchFilesPage(ctx, query, sortField, sortAsc, offset, limit, 0)
+	return e.SearchFilesPage(ctx, query, sortField, sortAsc, offset, limit, 0, 0)
 }
 
-// SearchFilesPage fetches one page of the result list listID (0 = start a new list).
-func (e *Engine) SearchFilesPage(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, offset, limit, listID uint32) ([]Item, filesearch.SearchResult, error) {
+// SearchFilesPage fetches one page of the result list listID (0 = start a new list),
+// reflecting at least change minSeq (0 = cached results of any age).
+func (e *Engine) SearchFilesPage(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, offset, limit, listID uint32, minSeq uint64) ([]Item, filesearch.SearchResult, error) {
 	if e == nil || e.files == nil {
 		return nil, filesearch.SearchResult{}, nil
 	}
-	return e.files.SearchOffset(ctx, query, sortField, sortAsc, offset, limit, listID)
+	return e.files.SearchOffset(ctx, query, sortField, sortAsc, offset, limit, listID, minSeq)
+}
+
+// WatchFiles waits until an entry matching the query's results changes after since
+// (a SearchResult.ChangeSeq), or the timeout passes.
+func (e *Engine) WatchFiles(ctx context.Context, query string, sortField filesearch.SortField, sortAsc bool, since uint64, timeout time.Duration) (filesearch.WatchResp, error) {
+	if e == nil || e.files == nil {
+		return filesearch.WatchResp{}, filesearch.ErrWatchUnsupported
+	}
+	return e.files.Watch(ctx, query, sortField, sortAsc, since, timeout)
 }
 
 func (e *Engine) UpdateSnipCmds(cmds []SnipGlyphCmd) {

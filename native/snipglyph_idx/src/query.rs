@@ -2805,6 +2805,25 @@ fn overlay_entry_matches(
     all(path_groups, Some((&fold_name(&d), &d)))
 }
 
+/// Whether an entry in state `oe` matches `q` on this volume. The state need not be stored
+/// in the overlay: live result updates match an entry's states before and after a change.
+pub fn state_matches(base: &SnapshotView, overlay: &DeltaOverlay, q: &ParsedQuery, oe: &OverlayEntry) -> bool {
+    let cx = Cx::new(base, overlay);
+    let name_groups: Vec<&Vec<QueryAtom>> =
+        q.groups.iter().filter(|g| g.iter().all(|a| a.pred.is_name_only())).collect();
+    let (path_groups, cheap_groups): (Vec<&Vec<QueryAtom>>, Vec<&Vec<QueryAtom>>) = q
+        .groups
+        .iter()
+        .filter(|g| g.iter().any(|a| !a.pred.is_name_only()))
+        .partition(|g| group_needs_path(g));
+    overlay_entry_matches(&cx, oe, &name_groups, &cheap_groups, &path_groups)
+}
+
+/// Whether `q` looks at folder paths, so renaming or moving a folder can change its results.
+pub fn uses_paths(q: &ParsedQuery) -> bool {
+    q.groups.iter().any(|g| group_needs_path(g))
+}
+
 /// Every live entry of the volume matching `q`, unordered (full-list paging and `dupe:`).
 pub fn collect_matches(base: &SnapshotView, overlay: &DeltaOverlay, q: &ParsedQuery, cancel: &AtomicBool) -> Vec<EntryId> {
     const CHUNK: usize = 65_536;

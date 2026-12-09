@@ -108,6 +108,29 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "--watch" => {
+            attach_parent_console();
+            let q = args.get(2).map(|s| s.as_str()).unwrap_or("");
+            let timeout: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(30_000);
+            let t0 = std::time::Instant::now();
+            match pipe::client_watch(q, timeout) {
+                Ok((first, w)) => {
+                    println!(
+                        "hits={} seq={} -> changed={} seq={} after {} ms",
+                        first.total_hits,
+                        first.change_seq,
+                        w.changed,
+                        w.seq,
+                        t0.elapsed().as_millis()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("watch failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "--status" => {
             attach_parent_console();
             match pipe::client_status() {

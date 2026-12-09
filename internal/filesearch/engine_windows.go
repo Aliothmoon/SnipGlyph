@@ -4,6 +4,7 @@ package filesearch
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -227,6 +228,25 @@ func (e *Engine) Search(ctx context.Context, req SearchReq) (SearchResult, error
 		return e.searchContent(ctx, req, needles)
 	}
 	return e.searchNames(ctx, req)
+}
+
+// ErrWatchUnsupported reports results that cannot follow changes: the fallback index,
+// content: queries, or results without a change sequence number.
+var ErrWatchUnsupported = errors.New("live updates need the index service")
+
+// Watch waits until an entry matching req's results changes after since (a
+// SearchResp.ChangeSeq), or the timeout passes.
+func (e *Engine) Watch(ctx context.Context, req SearchReq, since uint64, timeout time.Duration) (WatchResp, error) {
+	e.applyOptions(&req)
+	if _, needles := splitContentTerms(req.Query); len(needles) > 0 || since == 0 {
+		return WatchResp{}, ErrWatchUnsupported
+	}
+	if !e.ServiceOnline() {
+		return WatchResp{}, ErrServiceUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
+	defer cancel()
+	return e.client.Watch(ctx, WatchReq{Since: since, TimeoutMs: uint32(timeout.Milliseconds()), Search: req})
 }
 
 // searchNames runs a name query on the index service, or the fallback index without it.

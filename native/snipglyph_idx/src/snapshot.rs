@@ -1518,6 +1518,32 @@ impl DeltaOverlay {
         if p == ROOT_PARENT { 0 } else { base.frn()[p as usize] }
     }
 
+    /// Current state of `frn` as an overlay entry (None = not live), so the states of an
+    /// entry before and after a change can be matched against queries.
+    pub fn live_state(&self, base: &SnapshotView, frn: u64) -> Option<OverlayEntry> {
+        if let Some(&ai) = self.frn_to_added.get(&frn) {
+            let e = &self.added[ai as usize];
+            return (!e.deleted).then(|| e.clone());
+        }
+        let bi = base.lookup_frn(frn)?;
+        if self.is_tombstoned(bi) {
+            return None;
+        }
+        let (size, mtime, flags) = self.base_triple(base, bi);
+        let nid = base.name_id()[bi as usize];
+        Some(OverlayEntry {
+            frn,
+            parent_frn: Self::base_parent_frn(base, bi),
+            name: base.orig_name_str(nid).to_string(),
+            folded: base.folded_name_str(nid).to_string(),
+            size,
+            mtime,
+            flags,
+            ext: self.ext_override(bi).unwrap_or_else(|| base.ext_meta(bi)),
+            deleted: false,
+        })
+    }
+
     /// Live location of `frn` before a record is applied: (parent frn, size, flags).
     fn live_entry(&self, base: &SnapshotView, frn: u64) -> Option<(u64, u64, u8)> {
         if let Some(&ai) = self.frn_to_added.get(&frn) {
