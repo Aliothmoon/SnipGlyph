@@ -117,6 +117,43 @@ type AISettings struct {
 	FallbackLang string `json:"fallback_lang"`
 }
 
+// CloudProfile holds one S3-compatible object storage target (R2, OSS, COS, MinIO, AWS S3).
+// SecretKey and SessionToken use config.Secret so they are DPAPI-encrypted on disk and stripped on export.
+type CloudProfile struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Endpoint     string `json:"endpoint"`
+	Region       string `json:"region"`
+	Bucket       string `json:"bucket"`
+	AccessKey    string `json:"access_key"`
+	SecretKey    Secret `json:"secret_key"`
+	SessionToken Secret `json:"session_token,omitempty"`
+	KeyPrefix    string `json:"key_prefix,omitempty"`
+	CDNBaseURL   string `json:"cdn_base_url,omitempty"`
+	PathStyle    bool   `json:"path_style,omitempty"`
+	CopyFormat   string `json:"copy_format,omitempty"` // "url" (default) or "markdown"
+}
+
+// CloudSettings holds S3-compatible upload profiles and default selection.
+type CloudSettings struct {
+	DefaultProfileID string         `json:"default_profile_id,omitempty"`
+	Profiles         []CloudProfile `json:"profiles,omitempty"`
+	Proxy            string         `json:"proxy,omitempty"`
+}
+
+// ActiveProfile returns the selected default CloudProfile (or the first configured profile).
+func (c CloudSettings) ActiveProfile() (CloudProfile, bool) {
+	if len(c.Profiles) == 0 {
+		return CloudProfile{}, false
+	}
+	for _, p := range c.Profiles {
+		if p.ID != "" && p.ID == c.DefaultProfileID {
+			return p, true
+		}
+	}
+	return c.Profiles[0], true
+}
+
 // MCPSettings controls the zero-port local stdio MCP integration (forwarded over Named Pipe IPC).
 type MCPSettings struct {
 	Enabled bool `json:"enabled"`
@@ -189,6 +226,7 @@ type SuiteConfig struct {
 	GlobalMouse           hook.Config       `json:"global_mouse"`
 	AI                    AISettings        `json:"ai"`
 	MCP                   MCPSettings       `json:"mcp"`
+	Cloud                 CloudSettings     `json:"cloud"`
 	MixNumpad             bool              `json:"mix_numpad"`
 	BuiltInShortcuts      []BuiltInShortcut `json:"builtin_shortcuts"`
 	CustomActions         []CustomAction    `json:"custom_actions"`

@@ -150,6 +150,28 @@ type settingsPage struct {
 	mcpTog      *widget.Toggle
 	mcpCopyBt   widget.Button
 
+	// S3-compatible cloud image upload
+	s3Profiles   []config.CloudProfile
+	s3Idx        int
+	s3ProfDD     *widget.Dropdown
+	s3AddBt      widget.Button
+	s3CloneBt    widget.Button
+	s3DelBt      widget.Button
+	s3NameEd     *text.Editor
+	s3EndpointEd *text.Editor
+	s3RegionEd   *text.Editor
+	s3BucketEd   *text.Editor
+	s3AKEd       *text.Editor
+	s3SKEd       *text.Editor
+	s3PrefixEd   *text.Editor
+	s3CDNEd      *text.Editor
+	s3PathTog    *widget.Toggle
+	s3FmtSeg     *widget.SegmentedControl
+	s3TestBt     widget.Button
+	s3TestMsg    string
+	s3TestErr    bool
+	s3Testing    bool
+
 	// Image viewer and file associations
 	viewerMultiTog     *widget.Toggle
 	viewerFreePanTog   *widget.Toggle
@@ -449,6 +471,101 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.aiAppID = newEd(text.Config{Placeholder: i18n.Tr("应用 App ID（有道智云 / 百度）")})
 	p.aiAppSecret = newEd(text.Config{Placeholder: i18n.Tr("应用密钥 App Secret"), Password: true, PasswordEye: true})
 	p.mcpTog = newTog(false)
+	p.s3ProfDD = widget.NewDropdown(nil, 0)
+	p.s3ProfDD.OnChange = func(idx int) {
+		p.syncS3EditorsToProfile()
+		if idx >= 0 && idx < len(p.s3Profiles) {
+			p.s3Idx = idx
+			p.loadS3EditorsFromProfile()
+			soon()
+		}
+	}
+	p.s3AddBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Plus, Text: i18n.Tr("新增"), OnClick: func() {
+		p.syncS3EditorsToProfile()
+		np := config.CloudProfile{
+			ID:         fmt.Sprintf("s3-%d", time.Now().UnixNano()),
+			Name:       i18n.Trf("图床 %d", len(p.s3Profiles)+1),
+			Region:     "auto",
+			CopyFormat: "url",
+		}
+		p.s3Profiles = append(p.s3Profiles, np)
+		p.s3Idx = len(p.s3Profiles) - 1
+		p.rebuildS3Dropdown()
+		p.loadS3EditorsFromProfile()
+		soon()
+	}}
+	p.s3CloneBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Copy, Text: i18n.Tr("克隆"), OnClick: func() {
+		p.syncS3EditorsToProfile()
+		if p.s3Idx < 0 || p.s3Idx >= len(p.s3Profiles) {
+			return
+		}
+		cp := p.s3Profiles[p.s3Idx]
+		cp.ID = fmt.Sprintf("s3-%d", time.Now().UnixNano())
+		cp.Name = cp.Name + " " + i18n.Tr("副本")
+		p.s3Profiles = append(p.s3Profiles, cp)
+		p.s3Idx = len(p.s3Profiles) - 1
+		p.rebuildS3Dropdown()
+		p.loadS3EditorsFromProfile()
+		soon()
+	}}
+	p.s3DelBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Trash, Danger: true, Text: i18n.Tr("删除"), OnClick: func() {
+		if p.s3Idx < 0 || p.s3Idx >= len(p.s3Profiles) {
+			return
+		}
+		p.s3Profiles = append(p.s3Profiles[:p.s3Idx], p.s3Profiles[p.s3Idx+1:]...)
+		if p.s3Idx >= len(p.s3Profiles) {
+			p.s3Idx = max(0, len(p.s3Profiles)-1)
+		}
+		p.rebuildS3Dropdown()
+		p.loadS3EditorsFromProfile()
+		soon()
+	}}
+	p.s3NameEd = newEd(text.Config{Placeholder: "Cloudflare R2 / OSS / MinIO"})
+	p.s3EndpointEd = newEd(text.Config{Placeholder: "https://<account>.r2.cloudflarestorage.com"})
+	p.s3RegionEd = newEd(text.Config{Placeholder: "auto / us-east-1"})
+	p.s3BucketEd = newEd(text.Config{Placeholder: "screenshots"})
+	p.s3AKEd = newEd(text.Config{Placeholder: "Access Key ID"})
+	p.s3SKEd = newEd(text.Config{Placeholder: "Secret Access Key", Password: true, PasswordEye: true})
+	p.s3PrefixEd = newEd(text.Config{Placeholder: "snipglyph/"})
+	p.s3CDNEd = newEd(text.Config{Placeholder: "https://cdn.example.com"})
+	p.s3PathTog = newTog(false)
+	p.s3FmtSeg = newSeg([]string{"URL", "Markdown"})
+	p.s3TestBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Check, Text: i18n.Tr("测试上传"), OnClick: func() {
+		p.syncS3EditorsToProfile()
+		if p.ws.opts.TestCloudProfile == nil || p.s3Idx < 0 || p.s3Idx >= len(p.s3Profiles) {
+			return
+		}
+		prof := p.s3Profiles[p.s3Idx]
+		proxy := ""
+		if p.ws.opts.CurrentConfig != nil {
+			proxy = p.ws.opts.CurrentConfig().Translate.Baidu.Proxy
+		}
+		p.s3Testing = true
+		p.s3TestErr = false
+		p.s3TestMsg = i18n.Tr("正在测试上传探针…")
+		p.s3TestBt.Disabled = true
+		p.ws.invalidate()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			err := p.ws.opts.TestCloudProfile(ctx, prof, proxy)
+			Post(func() {
+				if p.ws.disposed {
+					return
+				}
+				p.s3Testing = false
+				p.s3TestBt.Disabled = false
+				if err != nil {
+					p.s3TestErr = true
+					p.s3TestMsg = err.Error()
+				} else {
+					p.s3TestErr = false
+					p.s3TestMsg = i18n.Tr("连接正常 · 已完成上传与清理探针")
+				}
+				p.ws.invalidate()
+			})
+		}()
+	}}
 	p.mcpCopyBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Copy, Text: i18n.Tr("复制 MCP 配置")}
 	p.mcpCopyBt.OnClick = func() {
 		exe, _ := os.Executable()
@@ -686,6 +803,16 @@ func (p *settingsPage) reloadFromConfig() {
 	p.aiAppID.SetText(cfg.Suite.AI.AppID)
 	p.aiAppSecret.SetText(string(cfg.Suite.AI.AppSecret))
 	p.mcpTog.SetChecked(cfg.Suite.MCP.Enabled, instant)
+	p.s3Profiles = append([]config.CloudProfile(nil), cfg.Suite.Cloud.Profiles...)
+	p.s3Idx = 0
+	for i, pr := range p.s3Profiles {
+		if pr.ID != "" && pr.ID == cfg.Suite.Cloud.DefaultProfileID {
+			p.s3Idx = i
+			break
+		}
+	}
+	p.rebuildS3Dropdown()
+	p.loadS3EditorsFromProfile()
 
 	p.viewerMultiTog.SetChecked(cfg.Suite.Viewer.MultiWindow, instant)
 	p.viewerFreePanTog.SetChecked(cfg.Suite.Viewer.FreePan, instant)
@@ -739,6 +866,10 @@ func (p *settingsPage) reloadLabels() {
 	p.hwTestBt.Text = i18n.Tr("立即检测")
 	p.aiProvDD.Items = []string{i18n.Tr("OpenAI 兼容接口"), i18n.Tr("百度翻译"), i18n.Tr("有道智云")}
 	p.mcpCopyBt.Text = i18n.Tr("复制 MCP 配置")
+	p.s3AddBt.Text = i18n.Tr("新增")
+	p.s3CloneBt.Text = i18n.Tr("克隆")
+	p.s3DelBt.Text = i18n.Tr("删除")
+	p.s3TestBt.Text = i18n.Tr("测试上传")
 	p.expConfBt.Text = i18n.Tr("导出 .sgconf")
 	p.impConfBt.Text = i18n.Tr("导入 .sgconf")
 	p.viewerZoomDD.Items = []string{
@@ -857,6 +988,13 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.AI.AppID = strings.TrimSpace(p.aiAppID.Text())
 	cfg.Suite.AI.AppSecret = config.Secret(strings.TrimSpace(p.aiAppSecret.Text()))
 	cfg.Suite.MCP.Enabled = p.mcpTog.Checked
+	p.syncS3EditorsToProfile()
+	cfg.Suite.Cloud.Profiles = append([]config.CloudProfile(nil), p.s3Profiles...)
+	if p.s3Idx >= 0 && p.s3Idx < len(p.s3Profiles) {
+		cfg.Suite.Cloud.DefaultProfileID = p.s3Profiles[p.s3Idx].ID
+	} else {
+		cfg.Suite.Cloud.DefaultProfileID = ""
+	}
 	cfg.Suite.Viewer.MultiWindow = p.viewerMultiTog.Checked
 	cfg.Suite.Viewer.FreePan = p.viewerFreePanTog.Checked
 	cfg.Suite.Viewer.ShowFilmstrip = p.viewerFilmstripTog.Checked
@@ -1009,7 +1147,7 @@ func (p *settingsPage) runTestBaidu() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.aiProvDD, p.viewerZoomDD, p.viewerCacheDD}
+	return []*widget.Dropdown{p.langDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.aiProvDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
 }
 
 // parseFolderList splits a `;`-separated folder list, dropping blanks and trailing
@@ -1352,6 +1490,36 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("启用本机 MCP 服务"), desc: mcpDesc, dot: mcpDot, tog: p.mcpTog})
 		add(settingRow{icon: icons.Copy, title: i18n.Tr("客户端配置片段"), desc: i18n.Tr("复制含当前可执行路径的 JSON 配置到 AI 客户端"), btns: btns(&p.mcpCopyBt)})
 
+		header(i18n.Tr("S3 兼容云图床"))
+		if len(p.s3Profiles) == 0 {
+			add(settingRow{icon: icons.Globe, title: i18n.Tr("添加 S3 图床配置"), desc: i18n.Tr("支持 Cloudflare R2、阿里云 OSS、腾讯云 COS 与 MinIO，密钥由 Windows DPAPI 加密"), btns: btns(&p.s3AddBt)})
+		} else {
+			add(settingRow{icon: icons.Globe, title: i18n.Tr("默认图床配置"), desc: i18n.Tr("用于截图、贴图一键上传并自动复制外链"), dd: p.s3ProfDD, btns: btns(&p.s3AddBt, &p.s3CloneBt, &p.s3DelBt)})
+			add(settingRow{icon: icons.Edit, title: i18n.Tr("配置名称"), ed: p.s3NameEd, ctrlW: 260})
+			add(settingRow{icon: icons.Globe, title: "Endpoint", desc: i18n.Tr("对象存储服务地址，例如 https://<account>.r2.cloudflarestorage.com"), ed: p.s3EndpointEd, ctrlW: 280})
+			add(settingRow{icon: icons.Globe, title: "Region", desc: i18n.Tr("区域标识，R2 可填 auto"), ed: p.s3RegionEd, ctrlW: 200})
+			add(settingRow{icon: icons.Database, title: "Bucket", ed: p.s3BucketEd, ctrlW: 240})
+			add(settingRow{icon: icons.Key, title: "Access Key", ed: p.s3AKEd, ctrlW: 260})
+			add(settingRow{icon: icons.Key, title: "Secret Key", ed: p.s3SKEd, ctrlW: 260})
+			add(settingRow{icon: icons.Folder, title: i18n.Tr("对象路径前缀"), desc: i18n.Tr("可选，例如 screenshots/"), ed: p.s3PrefixEd, ctrlW: 240})
+			add(settingRow{icon: icons.Globe, title: i18n.Tr("CDN 自定义域名"), desc: i18n.Tr("可选，留空则直接使用存储桶地址"), ed: p.s3CDNEd, ctrlW: 280})
+			add(settingRow{icon: icons.Settings, title: i18n.Tr("Path-Style 寻址"), desc: i18n.Tr("MinIO 或部分兼容接口建议开启"), tog: p.s3PathTog})
+			add(settingRow{icon: icons.Copy, title: i18n.Tr("复制链接格式"), seg: p.s3FmtSeg})
+			s3TestRow := settingRow{icon: icons.Check, title: i18n.Tr("图床连接测试"), desc: i18n.Tr("上传并立即清理一个极小探针文件，验证密钥与写入权限"), btns: btns(&p.s3TestBt)}
+			if p.s3TestMsg != "" {
+				s3TestRow.desc = p.s3TestMsg
+				switch {
+				case p.s3Testing:
+					s3TestRow.dot = pal.Ink3
+				case p.s3TestErr:
+					s3TestRow.dot = pal.Danger
+				default:
+					s3TestRow.dot = pal.Success
+				}
+			}
+			add(s3TestRow)
+		}
+
 		header(i18n.Tr("配置迁移"))
 		add(settingRow{icon: icons.File, title: i18n.Tr("导入与导出配置"), desc: i18n.Trf("已修改 %d 项设置（导出不包含密钥）", p.nonDefaultCount), btns: btns(&p.impConfBt, &p.expConfBt)})
 
@@ -1565,4 +1733,63 @@ func (p *settingsPage) drawOverlay(c *gfx.Canvas, th *theme.Theme, now time.Time
 		}
 	}
 	return keep
+}
+
+func (p *settingsPage) rebuildS3Dropdown() {
+	names := make([]string, len(p.s3Profiles))
+	for i, pr := range p.s3Profiles {
+		n := strings.TrimSpace(pr.Name)
+		if n == "" {
+			n = i18n.Trf("图床 %d", i+1)
+		}
+		names[i] = n
+	}
+	p.s3ProfDD.Items = names
+	if p.s3Idx < 0 || p.s3Idx >= len(p.s3Profiles) {
+		p.s3Idx = 0
+	}
+	p.s3ProfDD.Selected = p.s3Idx
+}
+
+func (p *settingsPage) loadS3EditorsFromProfile() {
+	if p.s3Idx < 0 || p.s3Idx >= len(p.s3Profiles) {
+		return
+	}
+	pr := p.s3Profiles[p.s3Idx]
+	p.s3NameEd.SetText(pr.Name)
+	p.s3EndpointEd.SetText(pr.Endpoint)
+	p.s3RegionEd.SetText(pr.Region)
+	p.s3BucketEd.SetText(pr.Bucket)
+	p.s3AKEd.SetText(pr.AccessKey)
+	p.s3SKEd.SetText(string(pr.SecretKey))
+	p.s3PrefixEd.SetText(pr.KeyPrefix)
+	p.s3CDNEd.SetText(pr.CDNBaseURL)
+	p.s3PathTog.SetChecked(pr.PathStyle, theme.Current())
+	fmtIdx := 0
+	if strings.EqualFold(pr.CopyFormat, "markdown") {
+		fmtIdx = 1
+	}
+	p.s3FmtSeg.SetSelected(fmtIdx, theme.Current())
+}
+
+func (p *settingsPage) syncS3EditorsToProfile() {
+	if p.s3Idx < 0 || p.s3Idx >= len(p.s3Profiles) {
+		return
+	}
+	pr := &p.s3Profiles[p.s3Idx]
+	pr.Name = strings.TrimSpace(p.s3NameEd.Text())
+	pr.Endpoint = strings.TrimSpace(p.s3EndpointEd.Text())
+	pr.Region = strings.TrimSpace(p.s3RegionEd.Text())
+	pr.Bucket = strings.TrimSpace(p.s3BucketEd.Text())
+	pr.AccessKey = strings.TrimSpace(p.s3AKEd.Text())
+	pr.SecretKey = config.Secret(strings.TrimSpace(p.s3SKEd.Text()))
+	pr.KeyPrefix = strings.TrimSpace(p.s3PrefixEd.Text())
+	pr.CDNBaseURL = strings.TrimSpace(p.s3CDNEd.Text())
+	pr.PathStyle = p.s3PathTog.Checked
+	if p.s3FmtSeg.Selected == 1 {
+		pr.CopyFormat = "markdown"
+	} else {
+		pr.CopyFormat = "url"
+	}
+	p.rebuildS3Dropdown()
 }

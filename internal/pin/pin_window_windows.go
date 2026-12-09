@@ -2709,6 +2709,11 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 					go p.mgr.opts.OnOpenSave(p.ExportImage(true))
 				}
 			})
+			if p.mgr.opts.OnCloudUpload != nil {
+				add(i18n.Tr("上传云图床并复制链接"), "", icons.Globe, func() {
+					go p.mgr.opts.OnCloudUpload(p.ExportImage(true))
+				})
+			}
 			addCheck(p.annotating, i18n.Tr("贴图标注工具栏"), "Space", icons.Pencil, func() { p.setAnnotating(!p.annotating) })
 			add(i18n.Tr("打开独立标注编辑器..."), "", icons.ImageEditor, func() {
 				_, _ = annotate.OpenImageEditor(annotate.EditorOptions{

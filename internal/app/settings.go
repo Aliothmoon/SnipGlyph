@@ -125,6 +125,7 @@ func (a *App) ensureWorkspace() error {
 		},
 		OnTestHWAccel:     recorder.TestHardwareAccel,
 		MCPCallCount:      func() int64 { return a.mcpCalls.Load() },
+		TestCloudProfile:  testCloudProfile,
 		OnPrtScTakeover:   hook.SetPrtScTakeover,
 		OnExplorerMenu:    func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },
 		OnOpenViewer:      a.openViewerMemory,

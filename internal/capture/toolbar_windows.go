@@ -880,6 +880,7 @@ func (s *interactiveSession) drawMoreActionsMenu(cv *gfx.Canvas, anchor Rect, pr
 		{id: "m:sti", label: i18n.Tr("拼图工作台"), hk: "Alt+D", icon: icons.Stitch, action: ActionStitch},
 		{id: "m:edt", label: i18n.Tr("独立标注编辑器"), hk: "E", icon: icons.ImageEditor, action: ActionEdit},
 		{id: "m:qsv", label: i18n.Tr("快速保存图像"), hk: "Ctrl+Shift+S", icon: icons.QuickSave, action: ActionQuickSave},
+		{id: "m:cld", label: i18n.Tr("上传云图床并复制链接"), hk: "", icon: icons.Globe, action: ActionCloudUpload},
 	}
 	rowH := int(32 * sc)
 	pad := int(5 * sc)

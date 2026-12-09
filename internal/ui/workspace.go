@@ -96,6 +96,7 @@ type WorkspaceOptions struct {
 	OnOpenBBox              func(img *image.NRGBA, name string)
 	OnTestHWAccel           func() error
 	MCPCallCount            func() int64
+	TestCloudProfile        func(ctx context.Context, p config.CloudProfile, proxy string) error
 	OnPrtScTakeover         func(enable bool) error
 	OnExplorerMenu          func(enable bool) error
 	OnOpenViewer            func(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int)

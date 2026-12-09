@@ -65,6 +65,7 @@ const (
 	ActionCoordsCopy
 	ActionQRCopy
 	ActionEdit
+	ActionCloudUpload
 )
 
 // SessionOptions configures a two-phase interactive capture session.

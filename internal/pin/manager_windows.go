@@ -53,6 +53,7 @@ type ManagerOptions struct {
 	OnDocOCR               func(img *image.NRGBA)
 	OnOpenStitch           func(imgs []*image.NRGBA)
 	OnOpenSave             func(img *image.NRGBA)
+	OnCloudUpload          func(img *image.NRGBA)
 	OnToast                func(msg string)
 }
 

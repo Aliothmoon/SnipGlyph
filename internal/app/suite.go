@@ -95,7 +95,8 @@ func (a *App) initSuite() {
 			ui.Do(func() { _, _ = recog.OpenDocumentWindow(img, a.buildAIClient(), a.recogCallbacks()) })
 		},
 		OnOpenStitch: func(imgs []*image.NRGBA) { ui.Do(func() { a.openStitchImages(imgs...) }) },
-		OnOpenSave:   func(img *image.NRGBA) { ui.Do(func() { a.openModernSave(img) }) },
+		OnOpenSave:    func(img *image.NRGBA) { ui.Do(func() { a.openModernSave(img) }) },
+		OnCloudUpload: func(img *image.NRGBA) { a.uploadImageToCloud(img) },
 		OnToast:      func(msg string) { toast.Show(msg, image.Rectangle{}) },
 	})
 	if err != nil {
@@ -589,6 +590,10 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 		if res.Image != nil {
 			editImg, editDoc := resolveBaseAndDoc(res.Image, res.BaseImage, res.Doc)
 			ui.Do(func() { a.openImageEditor(editImg, editDoc) })
+		}
+	case capture.ActionCloudUpload:
+		if res.Image != nil {
+			go a.uploadImageToCloud(res.Image)
 		}
 	case capture.ActionColorCopy:
 		if res.ColorText != "" {
