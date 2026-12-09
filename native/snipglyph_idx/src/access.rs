@@ -106,13 +106,26 @@ pub struct SdCache {
     map: Mutex<HashMap<(u8, u32), Sd>>,
 }
 
-/// Computes which folders `token` may list on a volume.
+impl SdCache {
+    /// Replaces a walked volume's descriptors (its synthetic ids are renumbered per walk).
+    pub fn replace_volume(&self, letter: u8, sds: Vec<(u32, Vec<u8>)>) {
+        let mut m = self.map.lock().unwrap();
+        m.retain(|k, _| k.0 != letter);
+        for (id, sd) in sds {
+            m.insert((letter, id), Arc::new(sd));
+        }
+    }
+}
+
+/// Computes which folders `token` may list on a volume. `by_file_id` reads descriptors not
+/// cached yet from the folders themselves (NTFS ids); walked volumes register theirs instead.
 pub fn compute_visibility(
     letter: u8,
     base: &SnapshotView,
     overlay: &DeltaOverlay,
     token: &ClientToken,
     sds: &SdCache,
+    by_file_id: bool,
 ) -> Visibility {
     let ids = folder_sec_ids(base, overlay);
     let root = win::open_root(letter);
@@ -121,12 +134,12 @@ pub fn compute_visibility(
         ids.keys().filter_map(|&s| m.get(&(letter, s)).map(|sd| (s, sd.clone()))).collect()
     };
     let fetched: Vec<(u32, Sd)> = match &root {
-        Some(root) => ids
+        Some(root) if by_file_id => ids
             .par_iter()
             .filter(|(s, _)| !known.contains_key(s))
             .filter_map(|(&s, &frn)| win::sd_by_file_id(root, frn).map(|sd| (s, Arc::new(sd))))
             .collect(),
-        None => Vec::new(),
+        _ => Vec::new(),
     };
     if !fetched.is_empty() {
         let mut m = sds.map.lock().unwrap();
@@ -154,7 +167,7 @@ pub fn compute_visibility(
     Visibility { allowed, root_ok, all }
 }
 
-pub use win::{ClientToken, enable_backup_privilege};
+pub use win::{ClientToken, enable_backup_privilege, sd_of_path};
 
 #[cfg(windows)]
 mod win {
@@ -334,6 +347,22 @@ mod win {
         Some(bytes)
     }
 
+    pub fn sd_of_path(path: &str) -> Option<Vec<u8>> {
+        let w: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let h = valid(unsafe {
+            CreateFileW(
+                w.as_ptr(),
+                READ_CONTROL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        })?;
+        sd_of_handle(&h)
+    }
+
     pub fn sd_by_file_id(root: &Handle, frn: u64) -> Option<Vec<u8>> {
         let id = FILE_ID_DESCRIPTOR {
             dwSize: std::mem::size_of::<FILE_ID_DESCRIPTOR>() as u32,
@@ -399,6 +428,10 @@ mod win {
     }
 
     pub fn sd_by_file_id(_root: &Handle, _frn: u64) -> Option<Vec<u8>> {
+        None
+    }
+
+    pub fn sd_of_path(_path: &str) -> Option<Vec<u8>> {
         None
     }
 

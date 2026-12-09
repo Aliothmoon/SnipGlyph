@@ -11,6 +11,7 @@ mod query;
 mod service;
 mod snapshot;
 mod usn;
+mod walk;
 
 use engine::IndexEngine;
 use protocol::{SortField, SyncState};

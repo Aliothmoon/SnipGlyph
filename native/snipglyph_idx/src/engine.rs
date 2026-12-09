@@ -18,8 +18,10 @@ use crate::snapshot::{
     snap_path, wal_path, write_current_generation, write_snapshot, write_wal_records,
 };
 use crate::usn::{self, UsnAction, UsnError};
+use crate::walk::{self, ChangeWatcher, WalkInfo};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::Entry;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -78,6 +80,21 @@ fn restrict_to_duplicate_names(per: &mut [(Arc<LiveVolume>, ParsedQuery)], cance
     let dupes: Arc<HashSet<u64>> = Arc::new(counts.into_iter().filter(|&(_, c)| c > 1).map(|(h, _)| h).collect());
     for (_, vq) in per.iter_mut() {
         vq.groups.push(vec![QueryAtom { negated: false, pred: Predicate::NameHashIn(dupes.clone()) }]);
+    }
+}
+
+/// A drive found by the poller, before it is started.
+enum VolKindProbe {
+    Ntfs(NtfsVolumeInfo),
+    Walk(WalkInfo),
+}
+
+impl VolKindProbe {
+    fn serial(&self) -> u64 {
+        match self {
+            VolKindProbe::Ntfs(i) => i.volume_serial,
+            VolKindProbe::Walk(w) => w.serial,
+        }
     }
 }
 
@@ -206,13 +223,40 @@ impl TailerCtl {
 
 struct LiveVolume {
     letter: u8,
-    info: NtfsVolumeInfo,
+    kind: VolKind,
     snap: Arc<SnapshotView>,
     overlay: RwLock<DeltaOverlay>,
     sync_state: Mutex<SyncState>,
     last_wal_flush: Mutex<Instant>,
     rescan_requested: AtomicBool,
+    /// The drive went away; its loop exits and searches no longer see it.
+    removed: AtomicBool,
 }
+
+/// How a volume is indexed and kept current.
+#[derive(Clone, Copy, Debug)]
+enum VolKind {
+    /// Master file table scan plus change journal.
+    Ntfs(NtfsVolumeInfo),
+    /// Directory walk, repeated when the volume changes.
+    Walk(WalkInfo),
+}
+
+impl VolKind {
+    fn serial(&self) -> u64 {
+        match self {
+            VolKind::Ntfs(i) => i.volume_serial,
+            VolKind::Walk(w) => w.serial,
+        }
+    }
+}
+
+/// Drive letters are re-enumerated this often to pick up mounted and removed drives.
+const DRIVE_POLL: Duration = Duration::from_secs(5);
+/// A watched walk volume is re-walked once changes have been quiet this long...
+const WALK_QUIET: Duration = Duration::from_secs(3);
+/// ...or once it has been dirty this long despite ongoing changes.
+const WALK_MAX_DIRTY: Duration = Duration::from_secs(60);
 
 pub struct IndexEngine {
     data_dir: PathBuf,
@@ -229,6 +273,9 @@ pub struct IndexEngine {
     next_list_id: AtomicU32,
     sd_cache: SdCache,
     vis_cache: Mutex<HashMap<(u64, u8), VisEntry>>,
+    /// Letters with a running loop (or a pending cold build), so the drive poller starts
+    /// each volume once.
+    managed: Mutex<HashMap<u8, u64>>,
     tailers: Mutex<HashMap<u8, Arc<TailerCtl>>>,
 }
 
@@ -249,6 +296,7 @@ impl IndexEngine {
             next_list_id: AtomicU32::new(0),
             sd_cache: SdCache::default(),
             vis_cache: Mutex::new(HashMap::new()),
+            managed: Mutex::new(HashMap::new()),
             tailers: Mutex::new(HashMap::new()),
         })
     }
@@ -256,9 +304,11 @@ impl IndexEngine {
     pub fn start(self: &Arc<Self>) {
         let t0 = Instant::now();
         let drives = mft::enumerate_fixed_ntfs_drives();
+        let walked = walk::enumerate_walk_volumes();
 
         // Sweep any stale snapshot/WAL files from interrupted prior runs before loading.
-        self.sweep_stale_generations(&drives);
+        let all: Vec<u8> = drives.iter().copied().chain(walked.iter().map(|w| w.0)).collect();
+        self.sweep_stale_generations(&all);
 
         // Phase 1 (Synchronous fast path): warm-load every existing generational mmap snapshot
         // so queries become available immediately (~25-60 ms total on NVMe).
@@ -269,12 +319,17 @@ impl IndexEngine {
             let Ok(info) = mft::query_ntfs_volume_info(letter) else {
                 continue;
             };
-            if let Some(lv) = self.try_warm_load_volume(letter, info) {
+            self.managed.lock().unwrap().insert(letter, info.volume_serial);
+            if let Some(lv) = self.try_warm_load_volume(letter, VolKind::Ntfs(info)) {
                 self.volumes.write().unwrap().insert(letter, lv.clone());
                 loaded_warm.push(lv);
             } else {
                 need_cold.push((letter, info));
             }
+        }
+        // Walked volumes serve their last snapshot (if any) until the first walk finishes.
+        for (letter, info) in walked {
+            self.start_walk_volume(letter, info);
         }
         self.boot_ready_ms
             .store(t0.elapsed().as_millis() as u32, Ordering::Relaxed);
@@ -301,9 +356,186 @@ impl IndexEngine {
                         eng.volumes.write().unwrap().insert(letter, lv.clone());
                         let eng_tail = eng.clone();
                         thread::spawn(move || eng_tail.run_volume_usn_loop(lv));
+                    } else {
+                        eng.managed.lock().unwrap().remove(&letter);
                     }
                 }
             });
+        }
+
+        let eng = self.clone();
+        thread::spawn(move || eng.poll_drives());
+    }
+
+    /// Starts volumes that appear (USB drives, mounted VHDs) and retires ones that disappear
+    /// or change media.
+    fn poll_drives(self: Arc<Self>) {
+        while !self.shutdown.load(Ordering::Relaxed) {
+            thread::sleep(DRIVE_POLL);
+            let mut present: HashMap<u8, VolKindProbe> = HashMap::new();
+            for letter in mft::enumerate_fixed_ntfs_drives() {
+                if let Ok(info) = mft::query_ntfs_volume_info(letter) {
+                    present.insert(letter, VolKindProbe::Ntfs(info));
+                }
+            }
+            for (letter, info) in walk::enumerate_walk_volumes() {
+                present.insert(letter, VolKindProbe::Walk(info));
+            }
+            let managed: Vec<(u8, u64)> = self.managed.lock().unwrap().iter().map(|(&l, &s)| (l, s)).collect();
+            for (letter, serial) in managed {
+                let same = present.get(&letter).is_some_and(|p| p.serial() == serial);
+                if !same {
+                    self.retire_volume(letter);
+                }
+            }
+            for (letter, probe) in present {
+                if self.managed.lock().unwrap().contains_key(&letter) {
+                    continue;
+                }
+                match probe {
+                    VolKindProbe::Walk(info) => self.start_walk_volume(letter, info),
+                    VolKindProbe::Ntfs(info) => {
+                        self.managed.lock().unwrap().insert(letter, info.volume_serial);
+                        let eng = self.clone();
+                        thread::spawn(move || {
+                            let next_gen = read_current_generation(&eng.data_dir, letter).unwrap_or(0).saturating_add(1);
+                            let lv = eng
+                                .try_warm_load_volume(letter, VolKind::Ntfs(info))
+                                .or_else(|| eng.cold_build_volume(letter, info, next_gen).ok());
+                            match lv {
+                                Some(lv) => {
+                                    eng.volumes.write().unwrap().insert(letter, lv.clone());
+                                    eng.run_volume_usn_loop(lv);
+                                }
+                                None => {
+                                    eng.managed.lock().unwrap().remove(&letter);
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drops a volume that went away; its loop notices `removed` and exits.
+    fn retire_volume(&self, letter: u8) {
+        self.managed.lock().unwrap().remove(&letter);
+        if let Some(lv) = self.volumes.write().unwrap().remove(&letter) {
+            lv.removed.store(true, Ordering::SeqCst);
+            lv.rescan_requested.store(false, Ordering::SeqCst);
+            if let Some(t) = self.tailers.lock().unwrap().get(&letter) {
+                t.interrupt_read();
+            }
+        }
+        self.vis_cache.lock().unwrap().retain(|k, _| k.1 != letter);
+    }
+
+    /// Registers a walked volume and runs its loop on a new thread.
+    fn start_walk_volume(self: &Arc<Self>, letter: u8, info: WalkInfo) {
+        match self.managed.lock().unwrap().entry(letter) {
+            Entry::Occupied(_) => return,
+            Entry::Vacant(v) => {
+                v.insert(info.serial);
+            }
+        }
+        let warm = self.try_warm_load_volume(letter, VolKind::Walk(info));
+        if let Some(lv) = &warm {
+            self.volumes.write().unwrap().insert(letter, lv.clone());
+        }
+        let eng = self.clone();
+        thread::spawn(move || eng.run_walk_loop(letter, info, warm));
+    }
+
+    /// Walks the volume into a new snapshot generation and publishes it.
+    fn rebuild_walk_volume(&self, letter: u8, info: WalkInfo, prev: Option<&Arc<LiveVolume>>) -> io::Result<Arc<LiveVolume>> {
+        let _build = self.build_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let walked = walk::walk_volume(letter, info.acls, &self.shutdown)?;
+        let generation = prev
+            .map(|p| p.snap.generation)
+            .or_else(|| read_current_generation(&self.data_dir, letter))
+            .unwrap_or(0)
+            + 1;
+        let sp = snap_path(&self.data_dir, letter, generation);
+        write_snapshot(&sp, letter, info.serial, 0, 0, walked.entries.as_slice())?;
+        let n = walked.entries.len();
+        drop(walked.entries);
+        write_current_generation(&self.data_dir, letter, generation)?;
+        let snap = Arc::new(SnapshotView::open(sp, generation)?);
+        self.sd_cache.replace_volume(letter, walked.sds);
+        let lv = Arc::new(LiveVolume {
+            letter,
+            kind: VolKind::Walk(info),
+            snap,
+            overlay: RwLock::new(DeltaOverlay::new(n, 0)),
+            sync_state: Mutex::new(SyncState::InSync),
+            last_wal_flush: Mutex::new(Instant::now()),
+            rescan_requested: AtomicBool::new(false),
+            removed: AtomicBool::new(false),
+        });
+        if let Some(p) = prev {
+            p.snap.mark_delete_on_drop();
+        }
+        Ok(lv)
+    }
+
+    /// Keeps a walked volume current: fixed volumes are watched and re-walked once changes
+    /// settle; removable ones are re-walked periodically so no open handle blocks ejection.
+    fn run_walk_loop(self: Arc<Self>, letter: u8, info: WalkInfo, mut lv: Option<Arc<LiveVolume>>) {
+        let watcher = if info.removable { None } else { ChangeWatcher::new(letter) };
+        let mut dirty_since: Option<Instant> = Some(Instant::now());
+        let mut last_change = Instant::now() - WALK_QUIET;
+        let mut last_build: Option<(Instant, Duration)> = None;
+        loop {
+            if self.shutdown.load(Ordering::Relaxed)
+                || lv.as_ref().is_some_and(|l| l.removed.load(Ordering::SeqCst))
+                || self.managed.lock().unwrap().get(&letter) != Some(&info.serial)
+            {
+                break;
+            }
+            if lv.as_ref().is_some_and(|l| l.rescan_requested.swap(false, Ordering::AcqRel)) {
+                dirty_since.get_or_insert(Instant::now());
+                last_build = None;
+            }
+            // Never spend more than ~10% of the time walking.
+            let gap = last_build.map_or(Duration::ZERO, |(_, d)| (d * 10).max(Duration::from_secs(10)));
+            let since_build = last_build.map_or(Duration::MAX, |(t, _)| t.elapsed());
+            let periodic = info.removable && since_build >= gap.max(Duration::from_secs(60));
+            let settled = dirty_since.is_some_and(|t| last_change.elapsed() >= WALK_QUIET || t.elapsed() >= WALK_MAX_DIRTY);
+            if (settled || periodic) && since_build >= gap {
+                if let Some(l) = &lv {
+                    *l.sync_state.lock().unwrap() = SyncState::Building;
+                }
+                let t0 = Instant::now();
+                match self.rebuild_walk_volume(letter, info, lv.as_ref()) {
+                    Ok(new_lv) if self.managed.lock().unwrap().get(&letter) == Some(&info.serial) => {
+                        self.volumes.write().unwrap().insert(letter, new_lv.clone());
+                        lv = Some(new_lv);
+                    }
+                    Ok(_) => break,
+                    Err(_) => {
+                        if let Some(l) = &lv {
+                            *l.sync_state.lock().unwrap() = SyncState::Degraded;
+                        }
+                    }
+                }
+                last_build = Some((Instant::now(), t0.elapsed()));
+                dirty_since = None;
+            }
+            let changed = match &watcher {
+                Some(w) => w.wait(1000),
+                None => {
+                    thread::sleep(Duration::from_secs(1));
+                    false
+                }
+            };
+            if changed {
+                last_change = Instant::now();
+                dirty_since.get_or_insert(last_change);
+                if let Some(l) = &lv {
+                    *l.sync_state.lock().unwrap() = SyncState::CatchingUp;
+                }
+            }
         }
     }
 
@@ -342,11 +574,11 @@ impl IndexEngine {
         }
     }
 
-    fn try_warm_load_volume(&self, letter: u8, info: NtfsVolumeInfo) -> Option<Arc<LiveVolume>> {
+    fn try_warm_load_volume(&self, letter: u8, kind: VolKind) -> Option<Arc<LiveVolume>> {
         let generation = read_current_generation(&self.data_dir, letter)?;
         let sp = snap_path(&self.data_dir, letter, generation);
         let snap = Arc::new(SnapshotView::open(sp, generation).ok()?);
-        if snap.header.volume_serial != info.volume_serial {
+        if snap.header.volume_serial != kind.serial() {
             return None;
         }
         let mut ov = DeltaOverlay::new(snap.entry_count(), snap.header.base_usn);
@@ -355,12 +587,13 @@ impl IndexEngine {
 
         Some(Arc::new(LiveVolume {
             letter,
-            info,
+            kind,
             snap,
             overlay: RwLock::new(ov),
             sync_state: Mutex::new(SyncState::CatchingUp),
             last_wal_flush: Mutex::new(Instant::now()),
             rescan_requested: AtomicBool::new(false),
+            removed: AtomicBool::new(false),
         }))
     }
 
@@ -389,25 +622,29 @@ impl IndexEngine {
         let ov = DeltaOverlay::new(snap.entry_count(), journal.next_usn);
         Ok(Arc::new(LiveVolume {
             letter,
-            info,
+            kind: VolKind::Ntfs(info),
             snap,
             overlay: RwLock::new(ov),
             sync_state: Mutex::new(SyncState::CatchingUp),
             last_wal_flush: Mutex::new(Instant::now()),
             rescan_requested: AtomicBool::new(false),
+            removed: AtomicBool::new(false),
         }))
     }
 
     fn run_volume_usn_loop(self: Arc<Self>, mut lv: Arc<LiveVolume>) {
         let letter = lv.letter;
+        let VolKind::Ntfs(info) = lv.kind else {
+            return;
+        };
         let tailer = Arc::new(TailerCtl::default());
         tailer.bind_current_thread();
         self.tailers.lock().unwrap().insert(letter, tailer.clone());
-        while !self.shutdown.load(Ordering::Relaxed) {
+        while !self.shutdown.load(Ordering::Relaxed) && !lv.removed.load(Ordering::SeqCst) {
             if lv.rescan_requested.swap(false, Ordering::AcqRel) {
                 *lv.sync_state.lock().unwrap() = SyncState::Building;
                 let next_gen = lv.snap.generation + 1;
-                if let Ok(new_lv) = self.cold_build_volume(letter, lv.info, next_gen) {
+                if let Ok(new_lv) = self.cold_build_volume(letter, info, next_gen) {
                     lv.snap.mark_delete_on_drop();
                     self.volumes.write().unwrap().insert(letter, new_lv.clone());
                     lv = new_lv;
@@ -432,7 +669,7 @@ impl IndexEngine {
             if journal_mismatch || wrapped {
                 *lv.sync_state.lock().unwrap() = SyncState::Building;
                 let next_gen = lv.snap.generation + 1;
-                if let Ok(new_lv) = self.cold_build_volume(letter, lv.info, next_gen) {
+                if let Ok(new_lv) = self.cold_build_volume(letter, info, next_gen) {
                     lv.snap.mark_delete_on_drop();
                     self.volumes.write().unwrap().insert(letter, new_lv.clone());
                     lv = new_lv;
@@ -564,7 +801,7 @@ impl IndexEngine {
                         drop(vol_handle);
                         *lv.sync_state.lock().unwrap() = SyncState::Building;
                         let next_gen = lv.snap.generation + 1;
-                        if let Ok(new_lv) = self.cold_build_volume(letter, lv.info, next_gen) {
+                        if let Ok(new_lv) = self.cold_build_volume(letter, info, next_gen) {
                             lv.snap.mark_delete_on_drop();
                             self.volumes.write().unwrap().insert(letter, new_lv.clone());
                             lv = new_lv;
@@ -630,7 +867,7 @@ impl IndexEngine {
                 let res = write_snapshot(
                     &sp,
                     lv.letter,
-                    lv.info.volume_serial,
+                    lv.kind.serial(),
                     lv.snap.header.usn_journal_id,
                     ov.last_usn,
                     &merged,
@@ -644,12 +881,13 @@ impl IndexEngine {
                         lv.snap.mark_delete_on_drop();
                         let new_lv = Arc::new(LiveVolume {
                             letter: lv.letter,
-                            info: lv.info,
+                            kind: lv.kind,
                             snap: Arc::new(new_snap),
                             overlay: RwLock::new(DeltaOverlay::new(merged_len, last_usn)),
                             sync_state: Mutex::new(SyncState::InSync),
                             last_wal_flush: Mutex::new(Instant::now()),
                             rescan_requested: AtomicBool::new(false),
+                            removed: AtomicBool::new(false),
                         });
                         self.volumes
                             .write()
@@ -901,7 +1139,8 @@ impl IndexEngine {
             None => {
                 let v = {
                     let ov = lv.overlay.read().unwrap();
-                    Arc::new(access::compute_visibility(lv.letter, &lv.snap, &ov, token, &self.sd_cache))
+                    let by_id = matches!(lv.kind, VolKind::Ntfs(_));
+                    Arc::new(access::compute_visibility(lv.letter, &lv.snap, &ov, token, &self.sd_cache, by_id))
                 };
                 let mut m = self.vis_cache.lock().unwrap();
                 m.retain(|_, c| c.at.elapsed() < VISIBILITY_TTL);
