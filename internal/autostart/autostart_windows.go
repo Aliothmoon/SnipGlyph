@@ -517,8 +517,8 @@ func Command(exe string, args ...string) string {
 	return joinCommand(exe, formatArgs(args))
 }
 
-// Points reports whether command runs exe with the exact args
-// (comparing exe case-insensitively, as Windows paths are).
+// Points reports whether command runs exe with the exact args. The executables are
+// compared as files, so case and 8.3 short names (RUNNER~1) don't matter.
 func Points(command, exe string, args ...string) bool {
 	s := strings.TrimSpace(command)
 	var cmdExe, rest string
@@ -530,15 +530,29 @@ func Points(command, exe string, args ...string) bool {
 		cmdExe = s[1 : 1+end]
 		rest = strings.TrimSpace(s[2+end:])
 	} else if len(args) == 0 {
-		return strings.EqualFold(s, exe)
+		return samePath(s, exe)
 	} else {
 		cmdExe, rest, _ = strings.Cut(s, " ")
 		rest = strings.TrimSpace(rest)
 	}
-	if !strings.EqualFold(cmdExe, exe) {
+	if !samePath(cmdExe, exe) {
 		return false
 	}
 	return rest == formatArgs(args)
+}
+
+// samePath reports whether a and b name the same file: equal ignoring case, or both
+// existing and resolving to one file.
+func samePath(a, b string) bool {
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
 }
 
 func formatArgs(args []string) string {

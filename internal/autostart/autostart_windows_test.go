@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -287,5 +288,27 @@ func TestUnicodePathAndCorruptedLinkRepair(t *testing.T) {
 	}
 	if on, cmd, err := Status(name); err != nil || !on || !Points(cmd, exe, "--background") {
 		t.Fatalf("after repair: on=%v cmd=%q err=%v", on, cmd, err)
+	}
+}
+
+func TestPointsMatchesShortPath(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "Snip Glyph Long Folder", "snipglyph.exe")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetShortPathName(windows.StringToUTF16Ptr(exe), &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 {
+		t.Skipf("GetShortPathName: %v", err)
+	}
+	short := windows.UTF16ToString(buf[:n])
+	if !Points(`"`+short+`" --background`, exe, "--background") || !Points(Command(exe), short) {
+		t.Fatalf("short path %q should point at %q", short, exe)
+	}
+	if Points(`"`+short+`"`, filepath.Join(filepath.Dir(exe), "other.exe")) {
+		t.Fatal("different exe matched")
 	}
 }
