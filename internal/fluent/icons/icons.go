@@ -125,6 +125,7 @@ const (
 	Frameless
 	Filmstrip
 	BBox
+	Compress
 )
 
 // Draw paints icon id centered inside dst with color col at standard 1.38 DIP stroke.
@@ -708,6 +709,15 @@ func DrawWeighted(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color, strokeScale
 		rrect(11.4, 11.4, 2.8, 2.8, 0.6, true)
 		line(8.0, 6.0, 8.0, 10.0)
 		line(6.0, 8.0, 10.0, 8.0)
+	case Compress:
+		// Two arrows squeezing onto a centre line.
+		line(2.6, 8.0, 13.4, 8.0)
+		line(8.0, 1.8, 8.0, 5.8)
+		line(5.8, 3.8, 8.0, 5.8)
+		line(10.2, 3.8, 8.0, 5.8)
+		line(8.0, 14.2, 8.0, 10.2)
+		line(5.8, 12.2, 8.0, 10.2)
+		line(10.2, 12.2, 8.0, 10.2)
 	}
 }
 

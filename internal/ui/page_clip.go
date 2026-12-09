@@ -1789,7 +1789,7 @@ func (p *clipPage) layout(area gfx.Rect) {
 		p.filterPillR[i] = gfx.Rect{X: px, Y: p.filterBarR.Y + 2, W: pillW, H: 24}
 		px += pillW + pillGap
 	}
-	px += 4
+	px += 12 // room for the hairline before the scope chip
 	const allTabsW float32 = 66
 	p.allTabsR = gfx.Rect{X: px, Y: p.filterBarR.Y + 2, W: allTabsW, H: 24}
 	px += allTabsW + 8
@@ -2280,52 +2280,14 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		if r.Empty() {
 			continue
 		}
-		active := i == p.filterMode
-		hot := i == p.hotFilter
-		bg := gfx.Color{}
-		border := gfx.Color{}
-		fg := pal.Ink2
-		wt := com.DWRITE_FONT_WEIGHT_REGULAR
-		if active {
-			bg = pal.Accent.WithAlpha(0.15)
-			border = pal.Accent.WithAlpha(0.42)
-			fg = pal.Accent
-			wt = com.DWRITE_FONT_WEIGHT_MEDIUM
-		} else if hot {
-			bg = pal.Hover
-			fg = pal.Ink
-		}
-		if bg.A > 0 {
-			c.FillRoundedRect(r, 6, bg)
-		}
-		if border.A > 0 {
-			c.StrokeRoundedRect(r, 6, border, 1)
-		}
-		c.DrawText(lbl, r, gfx.TextStyle{
-			Family: th.FontSans, Size: 12, Weight: wt, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
-		}, fg)
+		widget.DrawChip(c, th, r, lbl, i == p.filterMode, i == p.hotFilter, 12)
 	}
 	if !p.allTabsR.Empty() {
-		bg := gfx.Color{}
-		border := pal.Stroke
-		fg := pal.Ink2
-		wt := com.DWRITE_FONT_WEIGHT_REGULAR
-		if p.allTabs {
-			bg = pal.Accent.WithAlpha(0.15)
-			border = pal.Accent.WithAlpha(0.45)
-			fg = pal.Accent
-			wt = com.DWRITE_FONT_WEIGHT_MEDIUM
-		} else if p.hotAllTabs {
-			bg = pal.Hover
-			fg = pal.Ink
-		}
-		if bg.A > 0 {
-			c.FillRoundedRect(p.allTabsR, 6, bg)
-		}
-		c.StrokeRoundedRect(p.allTabsR, 6, border, 1)
-		c.DrawText(i18n.Tr("所有标签"), p.allTabsR, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, Weight: wt, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
-		}, fg)
+		// "Search every tab" widens the scope instead of filtering the type, so a hairline
+		// sets it apart from the type chips.
+		dx := p.allTabsR.X - 6
+		c.Line(dx, p.allTabsR.Y+5, dx, p.allTabsR.Bottom()-5, pal.StrokeStrong, 1, false)
+		widget.DrawChip(c, th, p.allTabsR, i18n.Tr("所有标签"), p.allTabs, p.hotAllTabs, 12)
 	}
 	if p.sourceDD != nil && p.sourceDD.Draw(c, th, now) {
 		keep = true
@@ -2712,7 +2674,7 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 		}
 
 	case it.Kind == cliphist.Files:
-		icons.Draw(c, icons.File, gfx.Rect{X: contentX, Y: r.Y + 12, W: 16, H: 16}, pal.Accent)
+		icons.Draw(c, icons.File, gfx.Rect{X: contentX, Y: r.Y + 12, W: 16, H: 16}, pal.Ink2)
 		tx := contentX + 24
 		tw := max(1, rightLimit-tx)
 		c.DrawText(meta.fileTitle, gfx.Rect{X: tx, Y: r.Y + 9, W: tw, H: 19}, gfx.TextStyle{

@@ -3570,7 +3570,7 @@ func (v *Window) showContextMenu() {
 	}
 	items = append(items, []widget.MenuItem{
 		{Text: i18n.Tr("另存为…"), Shortcut: "Ctrl+S", Icon: icons.Save, Disabled: !hasImg, OnClick: func() { v.actionSave() }},
-		{Text: i18n.Tr("批量压缩当前文件夹…"), Icon: icons.Sparkles, Disabled: !hasDisk || v.cb.OnOpenBatch == nil, OnClick: func() {
+		{Text: i18n.Tr("批量压缩当前文件夹…"), Icon: icons.Compress, Disabled: !hasDisk || v.cb.OnOpenBatch == nil, OnClick: func() {
 			if v.cb.OnOpenBatch != nil {
 				dir := v.col.Dir()
 				if dir == "" && v.curEntry.Path != "" {

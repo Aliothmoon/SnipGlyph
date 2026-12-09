@@ -390,7 +390,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		OnChange:    func(string) { markDirty() },
 	})
 	p.applyKeyBt = widget.Button{
-		Kind:    widget.ButtonLink,
+		Kind:    widget.ButtonHyperlink,
 		Text:    tr.BaiduApplyKey,
 		OnClick: func() { openURL(baiduSignupURL) },
 	}

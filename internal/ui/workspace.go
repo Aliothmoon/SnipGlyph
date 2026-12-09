@@ -226,9 +226,10 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	ws.closeBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Close, Danger: true, OnClick: ws.Hide}
 
 	ws.search = text.New(text.Config{
-		Placeholder: tr.ClipSearchCue,
-		LeadingIcon: icons.Search,
-		ClearButton: true,
+		Placeholder:  tr.ClipSearchCue,
+		LeadingIcon:  icons.Search,
+		ClearButton:  true,
+		ShortcutHint: "Ctrl+F",
 		OnChange: func(s string) {
 			switch ws.page {
 			case PageClipboard:
@@ -247,8 +248,8 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		{Icon: icons.Translate, Label: tr.NavTranslate},
 		{Icon: icons.Image, Label: tr.NavWorkbench},
 		{Icon: icons.Formula, Label: tr.NavFormula},
-		{Icon: icons.Crop, Label: tr.NavBBox},
-		{Icon: icons.Sparkles, Label: tr.NavCompress},
+		{Icon: icons.BBox, Label: tr.NavBBox},
+		{Icon: icons.Compress, Label: tr.NavCompress},
 		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	})
@@ -446,9 +447,9 @@ func (ws *Workspace) syncSearchForPage() {
 		ws.search.SetText(ws.histP.query)
 	case PageTrayWindows:
 		if tr.Lang == i18n.En {
-			ws.search.SetPlaceholder("Search tray windows or process… (Ctrl+F)")
+			ws.search.SetPlaceholder("Search trayed windows or processes…")
 		} else {
-			ws.search.SetPlaceholder(i18n.Tr("搜索已收纳窗口或进程… (Ctrl+F)"))
+			ws.search.SetPlaceholder(i18n.Tr("搜索已收纳窗口或进程…"))
 		}
 		ws.search.SetText(ws.trayP.query)
 	default:
@@ -748,8 +749,8 @@ func (ws *Workspace) ReloadLabels() {
 		{Icon: icons.Translate, Label: tr.NavTranslate},
 		{Icon: icons.Image, Label: tr.NavWorkbench},
 		{Icon: icons.Formula, Label: tr.NavFormula},
-		{Icon: icons.Crop, Label: tr.NavBBox},
-		{Icon: icons.Sparkles, Label: tr.NavCompress},
+		{Icon: icons.BBox, Label: tr.NavBBox},
+		{Icon: icons.Compress, Label: tr.NavCompress},
 		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	}

@@ -214,3 +214,37 @@ func (s *SegmentedControl) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 	}
 	return keep
 }
+
+// DrawChip draws one filter chip of a chip row. The selected chip is a raised neutral pill
+// (like the selected segment of a SegmentedControl), not an accent fill: the accent stays
+// reserved for selection indicators, focus and the primary action.
+func DrawChip(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, label string, selected, hot bool, fontSize float32) {
+	if r.Empty() {
+		return
+	}
+	pal := th.Palette
+	fg := pal.Ink2
+	switch {
+	case selected:
+		bg := pal.ControlChecked
+		if hot {
+			bg = bg.Lerp(pal.ControlHover, 0.3)
+		}
+		c.FillRoundedRect(r, theme.RadiusControl, bg)
+		c.StrokeRoundedRect(r, theme.RadiusControl, pal.StrokeStrong.MulAlpha(0.7), 1)
+		fg = pal.Ink
+	case hot:
+		c.FillRoundedRect(r, theme.RadiusControl, pal.Hover)
+		fg = pal.Ink
+	}
+	if fontSize <= 0 {
+		fontSize = 12
+	}
+	weight := uint32(com.DWRITE_FONT_WEIGHT_REGULAR)
+	if selected {
+		weight = theme.LabelWeight
+	}
+	c.DrawText(label, r, gfx.TextStyle{
+		Family: th.FontSans, Size: fontSize, Weight: weight, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true,
+	}, fg)
+}

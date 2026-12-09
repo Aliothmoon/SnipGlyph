@@ -367,7 +367,7 @@ func (h *historyPage) statusSummary() (hint, count string, isErr bool) {
 	} else {
 		count = fmt.Sprintf(tr.HistoryTotalCount, h.total)
 	}
-	return i18n.Tr("Enter 在翻译页打开 · Del 删除 · Ctrl+F 搜索"), count, false
+	return i18n.Tr("Enter 在翻译页打开 · Del 删除"), count, false
 }
 
 func (h *historyPage) layout(area gfx.Rect) {
@@ -387,7 +387,14 @@ func (h *historyPage) layout(area gfx.Rect) {
 
 	actionH := float32(40)
 	cardsH := max(120, bodyH-actionH)
-	srcH := (cardsH - 10) * 0.5
+	// Recognition-only entries have no translation: the source then takes the whole
+	// height instead of sitting above an empty card.
+	e, hasSel := h.current()
+	withResult := !hasSel || e.Translation != ""
+	srcH := cardsH
+	if withResult {
+		srcH = (cardsH - 10) * 0.5
+	}
 	resH := cardsH - 10 - srcH
 
 	h.srcCardR = gfx.Rect{X: rightX, Y: y, W: rightW, H: srcH}
@@ -395,12 +402,18 @@ func (h *historyPage) layout(area gfx.Rect) {
 	h.copySrcBt.Bounds = gfx.Rect{X: h.srcCardR.Right() - 10 - wCopySrc, Y: h.srcCardR.Y + 8, W: wCopySrc, H: 24}
 	h.srcView.SetBounds(gfx.Rect{X: h.srcCardR.X + 12, Y: h.srcCardR.Y + 34, W: max(40, rightW-14), H: max(20, srcH-42)})
 
-	h.resCardR = gfx.Rect{X: rightX, Y: h.srcCardR.Bottom() + 10, W: rightW, H: resH}
-	wCopyRes := uiLinkBtnWidth(&h.copyResBt)
-	h.copyResBt.Bounds = gfx.Rect{X: h.resCardR.Right() - 10 - wCopyRes, Y: h.resCardR.Y + 8, W: wCopyRes, H: 24}
-	h.resView.SetBounds(gfx.Rect{X: h.resCardR.X + 12, Y: h.resCardR.Y + 34, W: max(40, rightW-14), H: max(20, resH-42)})
+	if withResult {
+		h.resCardR = gfx.Rect{X: rightX, Y: h.srcCardR.Bottom() + 10, W: rightW, H: resH}
+		wCopyRes := uiLinkBtnWidth(&h.copyResBt)
+		h.copyResBt.Bounds = gfx.Rect{X: h.resCardR.Right() - 10 - wCopyRes, Y: h.resCardR.Y + 8, W: wCopyRes, H: 24}
+		h.resView.SetBounds(gfx.Rect{X: h.resCardR.X + 12, Y: h.resCardR.Y + 34, W: max(40, rightW-14), H: max(20, resH-42)})
+	} else {
+		h.resCardR = gfx.Rect{}
+		h.copyResBt.Bounds = gfx.Rect{}
+		h.resView.SetBounds(gfx.Rect{})
+	}
 
-	h.detailFoot = gfx.Rect{X: rightX, Y: h.resCardR.Bottom() + 8, W: rightW, H: 32}
+	h.detailFoot = gfx.Rect{X: rightX, Y: y + cardsH + 8, W: rightW, H: 32}
 	h.openTrBt.Bounds = gfx.Rect{X: h.detailFoot.Right() - 104, Y: h.detailFoot.Y, W: 104, H: 30}
 	h.openPopBt.Bounds = gfx.Rect{X: h.openTrBt.Bounds.X - 116, Y: h.detailFoot.Y, W: 110, H: 30}
 	h.delBt.Bounds = gfx.Rect{X: h.detailFoot.X, Y: h.detailFoot.Y, W: 84, H: 30}
@@ -621,6 +634,9 @@ func (h *historyPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	}
 
 	drawDetail := func(r gfx.Rect, heading string, bt *widget.Button, v *text.Editor) {
+		if r.Empty() {
+			return
+		}
 		c.DrawFluentSurface(r, theme.RadiusCard, pal.LayerStrong, pal.Stroke, pal.Bevel, th.Dark)
 		c.DrawText(heading, gfx.Rect{X: r.X + 14, Y: r.Y + 8, W: r.W - 100, H: 22}, gfx.TextStyle{
 			Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
@@ -655,17 +671,19 @@ func (h *historyPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect,
 	kindLabel := e.Kind.String()
 	kw, _ := c.Device().MeasureText(kindLabel, gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM}, 120, 18)
 	badgeR := gfx.Rect{X: r.X + 12, Y: r.Y + 8, W: kw + 12, H: 18}
-	c.FillRoundedRect(badgeR, 4, pal.Accent.WithAlpha(0.14))
+	hue := th.Hue(historyKindHue(e.Kind))
+	c.FillRoundedRect(badgeR, 4, hue.WithAlpha(0.14))
 	c.DrawText(kindLabel, badgeR, gfx.TextStyle{
 		Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
-	}, pal.Accent)
+	}, hue)
 
 	c.DrawText(shortTime(e.Time, now), gfx.Rect{X: badgeR.Right() + 8, Y: r.Y + 8, W: max(1, r.Right()-badgeR.Right()-18), H: 18}, gfx.TextStyle{
 		Family: th.FontSans, Size: 11, Align: gfx.AlignTrailing, VAlign: gfx.VAlignCenter, Tabular: true,
 	}, pal.Ink3)
 
+	// Regular weight: Medium would render the Latin words of mixed text heavier than the Chinese ones.
 	c.DrawText(preview(e.Source), gfx.Rect{X: r.X + 12, Y: r.Y + 29, W: r.W - 24, H: 16}, gfx.TextStyle{
-		Family: th.FontSans, Size: 12.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink)
 
 	if e.Translation != "" {
@@ -673,6 +691,21 @@ func (h *historyPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect,
 			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink2)
 	}
+}
+
+// historyKindHue gives each kind of entry its own category colour.
+func historyKindHue(k history.Kind) int {
+	switch k {
+	case history.OCR:
+		return 0 // teal
+	case history.Screenshot:
+		return 1 // indigo
+	case history.Selection:
+		return 2 // pink
+	case history.Input:
+		return 3 // amber
+	}
+	return 5 // slate
 }
 
 // preview collapses runs of whitespace and truncates at 120 runes in a single bounded pass

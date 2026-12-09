@@ -144,6 +144,24 @@ const (
 	Gap6 float32 = 24
 )
 
+// Category colours (Argus's group palette) tell kinds apart in tags and badges. The
+// accent is deliberately not among them: it means "selected" or "focused".
+var (
+	hueLight = [...]gfx.Color{gfx.Hex(0x0B8273, 1), gfx.Hex(0x4361D8, 1), gfx.Hex(0xC2407A, 1), gfx.Hex(0xC27A00, 1), gfx.Hex(0x5C8700, 1), gfx.Hex(0x5C6E82, 1)}
+	hueDark  = [...]gfx.Color{gfx.Hex(0x45C8B4, 1), gfx.Hex(0x9FB4FF, 1), gfx.Hex(0xF28CB8, 1), gfx.Hex(0xF4B446, 1), gfx.Hex(0xB5D64C, 1), gfx.Hex(0x9AABBF, 1)}
+)
+
+// Hue returns category colour i (teal, indigo, pink, amber, lime, slate, then repeating).
+func (t *Theme) Hue(i int) gfx.Color {
+	if i < 0 {
+		i = -i
+	}
+	if t.Dark {
+		return hueDark[i%len(hueDark)]
+	}
+	return hueLight[i%len(hueLight)]
+}
+
 // CaptionClose is the hover fill of a window's close button, the same red Windows uses
 // in both themes; its glyph turns white.
 var CaptionClose = gfx.Hex(0xC42B1C, 1)

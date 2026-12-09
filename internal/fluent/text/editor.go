@@ -66,6 +66,10 @@ type Config struct {
 	OnSubmit    func(text string)
 	OnEscape    func()
 	OnCopy      func(text string)
+
+	// ShortcutHint is a keycap (e.g. "Ctrl+F") shown at the trailing edge while the
+	// field is empty and unfocused, the way Argus labels its search box.
+	ShortcutHint string
 }
 
 // Editor is a pure Direct2D/DirectWrite text input & viewer widget.
@@ -1170,6 +1174,20 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	vp := e.textViewport()
 	tl := e.ensureLayout(c.Device(), th)
 
+	// Keycap hint for the field's shortcut, kept clear of the placeholder.
+	placeholderW := vp.W
+	if e.cfg.ShortcutHint != "" && !e.focused && len(e.runes) == 0 && len(e.imeComp) == 0 && !e.cfg.Multiline {
+		st := gfx.TextStyle{Family: th.FontSans, Size: 10.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
+		tw, _ := c.Device().MeasureText(e.cfg.ShortcutHint, st, 200, 18)
+		kw := float32(math.Ceil(float64(tw))) + 12
+		kr := gfx.Rect{X: e.bounds.Right() - 8 - kw, Y: e.bounds.Y + (e.bounds.H-18)*0.5, W: kw, H: 18}
+		if kr.X > vp.X+60 {
+			c.StrokeRoundedRect(kr, 4, pal.StrokeStrong, 1)
+			c.DrawText(e.cfg.ShortcutHint, kr, st, pal.Ink3)
+			placeholderW = max(1, kr.X-8-vp.X)
+		}
+	}
+
 	c.PushClip(vp)
 	originY := vp.Y - scrollY
 	if !e.cfg.Multiline {
@@ -1179,7 +1197,7 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 
 	// Placeholder
 	if len(e.runes) == 0 && len(e.imeComp) == 0 && e.cfg.Placeholder != "" {
-		c.DrawText(e.cfg.Placeholder, gfx.Rect{X: vp.X, Y: originY, W: vp.W, H: max(e.lineH, vp.H)}, gfx.TextStyle{
+		c.DrawText(e.cfg.Placeholder, gfx.Rect{X: vp.X, Y: originY, W: placeholderW, H: max(e.lineH, vp.H)}, gfx.TextStyle{
 			Family:      th.FontSans,
 			Size:        e.cfg.FontSize,
 			Wrap:        e.cfg.Multiline,

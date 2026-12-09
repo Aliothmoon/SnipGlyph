@@ -23,8 +23,13 @@ const (
 	ButtonPrimary
 	ButtonSubtle
 	ButtonDanger
+	// ButtonLink is a compact inline action in a panel header (复制, 编辑, 翻译…): neutral
+	// text that brightens on hover, accent only while Active. The accent is kept for
+	// selection, focus and the one primary action of a view.
 	ButtonLink
 	ButtonIcon
+	// ButtonHyperlink opens a web page and keeps the accent-coloured link text.
+	ButtonHyperlink
 )
 
 type Button struct {
@@ -132,6 +137,21 @@ func (b *Button) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		b.drawContent(c, th, r, pal.OnDanger.MulAlpha(alpha), com.DWRITE_FONT_WEIGHT_MEDIUM)
 
 	case ButtonLink:
+		fg := pal.Ink2.Lerp(pal.Ink, hp)
+		bg := pal.HoverStrong.MulAlpha(hp).Lerp(pal.Press, pp)
+		if b.Active {
+			fg = pal.Accent
+			bg = pal.SelectedBg.Lerp(pal.HoverStrong, hp*0.5)
+		}
+		if b.Disabled {
+			fg, bg = pal.Ink3, gfx.Color{}
+		}
+		if bg.A > 0.005 {
+			c.FillRoundedRect(r, rad, bg)
+		}
+		b.drawContent(c, th, r, fg.MulAlpha(alpha), com.DWRITE_FONT_WEIGHT_REGULAR)
+
+	case ButtonHyperlink:
 		fg := pal.Accent.Lerp(pal.AccentHover, hp).MulAlpha(alpha)
 		if b.Disabled {
 			fg = pal.Ink3
@@ -139,7 +159,7 @@ func (b *Button) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		if hp > 0.01 && !b.Disabled {
 			c.FillRoundedRect(r, 4, pal.Hover.MulAlpha(hp))
 		}
-		b.drawContent(c, th, r, fg, com.DWRITE_FONT_WEIGHT_MEDIUM)
+		b.drawContent(c, th, r, fg, com.DWRITE_FONT_WEIGHT_REGULAR)
 
 	case ButtonSubtle, ButtonIcon:
 		var bg gfx.Color
@@ -156,7 +176,7 @@ func (b *Button) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		case b.Danger:
 			// Destructive text actions only tint on hover; a solid red fill is kept for
 			// the confirm button of the dialog that follows.
-			bg = pal.Danger.WithAlpha(0.12 * hp).Lerp(pal.Danger.WithAlpha(0.2), pp)
+			bg = pal.Danger.WithAlpha(0.12*hp).Lerp(pal.Danger.WithAlpha(0.2), pp)
 			fg = fg.Lerp(pal.Danger, hp)
 		default:
 			base := gfx.Color{}
