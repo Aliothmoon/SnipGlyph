@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"log/slog"
 	"math"
@@ -30,6 +31,7 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgcodec"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winclip"
 )
@@ -384,6 +386,10 @@ func makeClipRowMeta(it cliphist.Summary, tr *i18n.Catalog) clipRowMeta {
 			m.imgOCR = ocrLines[0]
 		}
 	case cliphist.Files:
+		if it.IsImageSet() {
+			m.imgMeta = i18n.Trf("%d 张图片", it.Count)
+			break
+		}
 		firstPath, _, _ := strings.Cut(it.Preview, "\n")
 		title := filepath.Base(firstPath)
 		if it.Count > 1 {
@@ -621,7 +627,10 @@ func (p *clipPage) loadSelectedDetail() {
 				p.previewEd.SetText(lf(it.Text))
 			case cliphist.Files:
 				paths := it.Paths()
-				if len(paths) == 1 && IsImageFilePath(paths[0]) {
+				if it.IsImageSet() {
+					p.previewEd.SetText("")
+					p.decodeDetailSetAsync(it.ID, it.SetImages())
+				} else if len(paths) == 1 && IsImageFilePath(paths[0]) {
 					p.previewEd.SetText("")
 					p.decodeDetailFileImageAsync(it.ID, paths[0])
 				} else {
@@ -757,7 +766,7 @@ func (p *clipPage) decodeDetailImageAsync(id int64, it cliphist.Item) {
 }
 
 func (p *clipPage) isItemPreviewableImage(s cliphist.Summary) bool {
-	if s.Kind == cliphist.Image {
+	if s.Kind == cliphist.Image || s.IsImageSet() {
 		return true
 	}
 	if s.Kind == cliphist.Files {
@@ -777,7 +786,7 @@ func (p *clipPage) isDetailPreviewImage() bool {
 	if p.detailItem == nil {
 		return false
 	}
-	if p.detailItem.Kind == cliphist.Image {
+	if p.detailItem.Kind == cliphist.Image || p.detailItem.IsImageSet() {
 		return true
 	}
 	if p.detailItem.Kind == cliphist.Files {
@@ -785,6 +794,120 @@ func (p *clipPage) isDetailPreviewImage() bool {
 		return len(paths) == 1 && IsImageFilePath(paths[0])
 	}
 	return false
+}
+
+// decodeSetImage decodes a picture of an image set: its kept bytes, else its file.
+func decodeSetImage(si cliphist.SetImage) (*image.NRGBA, error) {
+	if len(si.Data) > 0 {
+		return DecodeImageBytes(si.Data)
+	}
+	return DecodeImageFile(si.Path)
+}
+
+// decodeSetThumb decodes a picture of an image set no larger than maxDim pixels.
+func decodeSetThumb(ctx context.Context, si cliphist.SetImage, maxDim int) (*image.NRGBA, error) {
+	var d *imgcodec.DecodedImage
+	var err error
+	if len(si.Data) > 0 {
+		d, err = imgcodec.DecodeBytes(ctx, si.Data, filepath.Ext(si.Path), imgcodec.DecodeOptions{MaxDim: maxDim, FastPreview: true})
+	} else {
+		d, err = imgcodec.DecodeThumbFile(ctx, si.Path, maxDim)
+	}
+	if err != nil {
+		return nil, err
+	}
+	n := d.ToNRGBA()
+	if o := d.Meta.Orientation; o >= 2 && o <= 8 {
+		n = imgcodec.BakeTransformNRGBA(n, o, 0, false, false)
+	}
+	return n, nil
+}
+
+// decodeDetailSetAsync shows the pictures of an image set in the detail pane, as a contact
+// sheet of the first dozen.
+func (p *clipPage) decodeDetailSetAsync(id int64, imgs []cliphist.SetImage) {
+	if len(imgs) == 0 {
+		return
+	}
+	go func() {
+		const maxShown, cell, gap = 12, 220, 8
+		n := min(len(imgs), maxShown)
+		cols := min(n, 3)
+		if n == 4 {
+			cols = 2
+		}
+		rows := (n + cols - 1) / cols
+		sheet := image.NewNRGBA(image.Rect(0, 0, cols*cell+(cols-1)*gap, rows*cell+(rows-1)*gap))
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		for i := range n {
+			x, y := (i%cols)*(cell+gap), (i/cols)*(cell+gap)
+			src, err := decodeSetThumb(ctx, imgs[i], 2*cell)
+			if err != nil || src == nil || src.Rect.Empty() {
+				// A picture that is gone keeps its place.
+				draw.Draw(sheet, image.Rect(x, y, x+cell, y+cell), image.NewUniform(color.NRGBA{128, 128, 128, 48}), image.Point{}, draw.Src)
+				continue
+			}
+			sw, sh := src.Rect.Dx(), src.Rect.Dy()
+			scale := min(float64(cell)/float64(sw), float64(cell)/float64(sh), 1)
+			dw, dh := max(1, int(float64(sw)*scale)), max(1, int(float64(sh)*scale))
+			dst := image.Rect(0, 0, dw, dh).Add(image.Pt(x+(cell-dw)/2, y+(cell-dh)/2))
+			draw.CatmullRom.Scale(sheet, dst, src, src.Rect, draw.Src, nil)
+		}
+		p.applyDecodedDetailFrames(id, []*image.NRGBA{sheet}, nil, sheet.Rect.Dx(), sheet.Rect.Dy())
+	}()
+}
+
+// setViewerEntries lists the pictures of an image set for the image viewer. The set is
+// read from the database once, when the first of them is shown.
+func (p *clipPage) setViewerEntries(s cliphist.Summary) []ImageViewerEntry {
+	var once sync.Once
+	var imgs []cliphist.SetImage
+	var loadErr error
+	picture := func(i int) (cliphist.SetImage, error) {
+		once.Do(func() {
+			ctx, cancel := storeCtx()
+			defer cancel()
+			var it cliphist.Item
+			it, loadErr = p.ws.opts.ClipStore.Get(ctx, s.ID)
+			imgs = it.SetImages()
+		})
+		if loadErr != nil {
+			return cliphist.SetImage{}, loadErr
+		}
+		if i >= len(imgs) {
+			return cliphist.SetImage{}, fmt.Errorf("picture %d of the set is missing", i+1)
+		}
+		return imgs[i], nil
+	}
+	out := make([]ImageViewerEntry, s.Count)
+	for i := range out {
+		title := i18n.Trf("图片 %d/%d", i+1, s.Count)
+		if s.Source != "" {
+			title = s.Source + " · " + title
+		}
+		out[i] = ImageViewerEntry{
+			Title: title,
+			Load: func() (*image.NRGBA, error) {
+				si, err := picture(i)
+				if err != nil {
+					return nil, err
+				}
+				return decodeSetImage(si)
+			},
+			LoadRaw: func() ([]byte, error) {
+				si, err := picture(i)
+				if err != nil {
+					return nil, err
+				}
+				if raw, err := si.Bytes(); err == nil && winclip.IsGIFBytes(raw) {
+					return raw, nil
+				}
+				return nil, nil
+			},
+		}
+	}
+	return out
 }
 
 func (p *clipPage) decodeDetailFileImageAsync(id int64, filePath string) {
@@ -834,6 +957,10 @@ func (p *clipPage) loadFullClipImage(id int64) (*image.NRGBA, string, error) {
 		}
 		return im, title, decErr
 	}
+	if imgs := it.SetImages(); len(imgs) > 0 {
+		im, err := decodeSetImage(imgs[0])
+		return im, imgs[0].Path, err
+	}
 	if it.Kind == cliphist.Files {
 		paths := it.Paths()
 		if len(paths) == 1 && IsImageFilePath(paths[0]) {
@@ -856,6 +983,11 @@ func (p *clipPage) loadFullClipRawBytes(id int64) ([]byte, error) {
 	}
 	if raw := cliphist.ResolveGIFBytes(it); len(raw) > 0 {
 		return raw, nil
+	}
+	if imgs := it.SetImages(); len(imgs) > 0 {
+		if raw, err := imgs[0].Bytes(); err == nil && winclip.IsGIFBytes(raw) {
+			return raw, nil
+		}
 	}
 	return nil, nil
 }
@@ -896,6 +1028,13 @@ func (p *clipPage) openItemInViewer(targetID int64) {
 			continue
 		}
 		itemID := s.ID
+		if s.IsImageSet() {
+			if itemID == targetID {
+				initIdx = len(gallery)
+			}
+			gallery = append(gallery, p.setViewerEntries(s)...)
+			continue
+		}
 		label := i18n.Trf("图片 #%d", itemID)
 		if s.Kind == cliphist.Image && s.Width > 0 && s.Height > 0 {
 			label = fmt.Sprintf("%d × %d", s.Width, s.Height)
@@ -1078,11 +1217,11 @@ func (p *clipPage) rebuildRowHeights() {
 func (p *clipPage) itemHeight(idx int, it cliphist.Summary) float32 {
 	const padY float32 = 10
 	const lineH float32 = 19.5
-	switch it.Kind {
-	case cliphist.Image:
+	switch {
+	case it.Kind == cliphist.Image || it.IsImageSet():
 		_, h := thumbSizeDIP(it)
 		return padY*2 + max(h, 42)
-	case cliphist.Files:
+	case it.Kind == cliphist.Files:
 		return padY*2 + lineH*2
 	default:
 		if idx >= 0 && idx < len(p.rowMeta) && p.rowMeta[idx].lineCount > 0 {
@@ -1095,7 +1234,11 @@ func (p *clipPage) itemHeight(idx int, it cliphist.Summary) float32 {
 
 func thumbSizeDIP(it cliphist.Summary) (float32, float32) {
 	w, h := float32(max(it.Width, 1)), float32(max(it.Height, 1))
-	scale := min(100/w, 56/h, 1)
+	maxW := float32(100)
+	if it.IsImageSet() {
+		maxW = cliphist.SetStripTiles*56 + (cliphist.SetStripTiles-1)*2
+	}
+	scale := min(maxW/w, 56/h, 1)
 	return max(24, w*scale), max(24, h*scale)
 }
 
@@ -2430,6 +2573,9 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 				} else if sel.Kind == cliphist.Image {
 					meta = fmt.Sprintf("%d×%d · %s", sel.Width, sel.Height, meta)
 				}
+				if sel.IsImageSet() {
+					meta = i18n.Trf("%d 张图片", sel.Count) + " · " + meta
+				}
 				if sel.Kind == cliphist.Image && strings.TrimSpace(sel.Preview) != "" {
 					meta += i18n.Tr(" · OCR 已索引")
 				}
@@ -2531,13 +2677,21 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 		meta = makeClipRowMeta(it, i18n.Current())
 	}
 
-	switch it.Kind {
-	case cliphist.Image:
+	switch {
+	case it.Kind == cliphist.Image || it.IsImageSet():
 		tw, tht := thumbSizeDIP(it)
 		dst := gfx.Rect{X: contentX, Y: r.Y + (r.H-tht)*0.5, W: tw, H: tht}
 		if bmp := p.ensureThumb(it); bmp != nil {
 			c.DrawBitmapRounded(bmp, dst, 4, 1)
 			c.StrokeRoundedRect(dst, 4, pal.Stroke, 1)
+			if more := it.Count - cliphist.SetStripTiles; it.IsImageSet() && more > 0 {
+				// The last tile says how many pictures the strip leaves out.
+				last := gfx.Rect{X: dst.Right() - tht, Y: dst.Y, W: tht, H: tht}
+				c.FillRoundedRect(last, 4, gfx.RGBA(0, 0, 0, 0.5))
+				c.DrawText(fmt.Sprintf("+%d", more), last, gfx.TextStyle{
+					Family: th.FontSans, Size: 14, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter,
+				}, gfx.RGB(255, 255, 255))
+			}
 		} else {
 			c.FillRoundedRect(dst, 4, pal.HoverStrong)
 			icons.Draw(c, icons.Image, dst.Inset((tw-18)*0.5, (tht-18)*0.5), pal.Ink3)
@@ -2557,7 +2711,7 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 				gfx.TextStyle{Family: th.FontMono, Size: 12, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
 		}
 
-	case cliphist.Files:
+	case it.Kind == cliphist.Files:
 		icons.Draw(c, icons.File, gfx.Rect{X: contentX, Y: r.Y + 12, W: 16, H: 16}, pal.Accent)
 		tx := contentX + 24
 		tw := max(1, rightLimit-tx)

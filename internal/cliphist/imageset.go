@@ -25,7 +25,7 @@ const (
 	setMinFiles = 2
 	setMaxFiles = 200 // longer lists stay plain file lists
 	// SetStripTiles is how many pictures the thumbnail strip shows.
-	SetStripTiles = 4
+	SetStripTiles = 3
 	setTilePx     = 112 // a strip tile: 56 DIP at 200% scaling
 	setGapPx      = 4
 	// Kept pictures of a set take at most this much.
