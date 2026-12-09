@@ -83,7 +83,7 @@ func (b *Button) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 			b.pressAnim.To(0, motion.DurPress, motion.FluentDecel, th.ReducedMotion)
 			return false, true
 		}
-	case host.EventMouseDown:
+	case host.EventMouseDown, host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft && b.Bounds.Contains(ev.X, ev.Y) {
 			b.pressed = true
 			b.pressAnim.To(1, motion.DurPress, motion.FluentDecel, th.ReducedMotion)

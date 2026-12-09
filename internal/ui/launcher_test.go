@@ -217,3 +217,35 @@ func TestExtractShellIconHighResNoShortcutArrow(t *testing.T) {
 		t.Fatalf("expected 48x48 SHIL_EXTRALARGE icon, got %dx%d", b.Dx(), b.Dy())
 	}
 }
+
+func TestFileSearchWindowPreviewSplitterAndClose(t *testing.T) {
+	w := &FileSearchWindow{
+		showPreview: true,
+	}
+	// Default width ~37% clamped [320, 430]
+	if pw := w.computePreviewWidth(1080); pw < 399 || pw > 400 {
+		t.Fatalf("default computePreviewWidth(1080) = %.1f, want ~399.6", pw)
+	}
+	// Custom dragged width respected and clamped cleanly
+	w.previewWidth = 520
+	if pw := w.computePreviewWidth(1080); pw != 520 {
+		t.Fatalf("custom computePreviewWidth(1080) = %.1f, want 520", pw)
+	}
+	// Clamped so left table stays >= 320 DIP
+	w.previewWidth = 900
+	if pw := w.computePreviewWidth(1080); pw != 760 {
+		t.Fatalf("clamped max computePreviewWidth(1080) = %.1f, want 760", pw)
+	}
+	// Splitter hit-test works across 10 DIP grab rail
+	w.splitterX = 560
+	w.splitterTop = 120
+	w.splitterBottom = 600
+	if !w.hitSplitter(556, 300) || !w.hitSplitter(564, 300) || w.hitSplitter(572, 300) {
+		t.Fatalf("unexpected hitSplitter boundary behavior")
+	}
+	// Closing preview collapses width to 0 and disables splitter hit
+	w.closePreview()
+	if w.showPreview || w.computePreviewWidth(1080) != 0 || w.hitSplitter(560, 300) {
+		t.Fatalf("expected closePreview() to hide preview and disable splitter")
+	}
+}

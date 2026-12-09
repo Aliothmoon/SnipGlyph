@@ -1579,6 +1579,7 @@ var enDict = map[string]string{
 	"已复制选中文本": "Selection copied",
 	"返回启动器":   "Back to Launcher",
 	"切换预览":    "Toggle Preview",
+	"关闭预览":    "Close Preview",
 	"最小化":     "Minimize",
 	"最大化":     "Maximize",
 	"全选":      "Select All",

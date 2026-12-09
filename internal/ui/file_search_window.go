@@ -124,19 +124,26 @@ type FileSearchWindow struct {
 	hoverSort   bool
 	hoverInst   bool
 
-	// Right partial preview pane (ON by default)
-	showPreview   bool
-	previewRect   gfx.Rect
-	previewEd     *text.Editor
-	previewKey    string
-	preview       *launcher.Preview
-	previewReqSeq uint64
-	previewImgCPU *image.NRGBA
-	previewImgBmp *com.ID2D1Bitmap1
-	previewImgW   int
-	previewImgH   int
-	previewViewBt widget.Button
-	previewPinBt  widget.Button
+	// Right partial preview pane (ON by default) & draggable splitter
+	showPreview    bool
+	previewWidth   float32 // user-dragged DIP width (0 = default 37% ratio)
+	splitterX      float32
+	splitterTop    float32
+	splitterBottom float32
+	hoverSplitter  bool
+	dragSplitter   bool
+	previewRect    gfx.Rect
+	previewEd      *text.Editor
+	previewKey     string
+	preview        *launcher.Preview
+	previewReqSeq  uint64
+	previewImgCPU  *image.NRGBA
+	previewImgBmp  *com.ID2D1Bitmap1
+	previewImgW    int
+	previewImgH    int
+	previewCloseBt widget.Button
+	previewViewBt  widget.Button
+	previewPinBt   widget.Button
 
 	tooltip  widget.Tooltip
 	disposed bool
@@ -241,6 +248,14 @@ func (w *FileSearchWindow) initButtons() {
 		},
 	}
 
+	w.previewCloseBt = widget.Button{
+		Kind:     widget.ButtonIcon,
+		Icon:     icons.Close,
+		IconSize: 12,
+		OnClick: func() {
+			w.closePreview()
+		},
+	}
 	w.previewViewBt = widget.Button{
 		Kind:     widget.ButtonStandard,
 		Icon:     icons.Image,
@@ -393,6 +408,8 @@ func (w *FileSearchWindow) Hide() {
 	}
 	widget.DismissActiveMenu()
 	w.tooltip.Dismiss()
+	w.dragSplitter = false
+	w.hoverSplitter = false
 	if w.cancelSearch != nil {
 		w.cancelSearch()
 		w.cancelSearch = nil
@@ -577,19 +594,52 @@ func (w *FileSearchWindow) runSearch() {
 	}
 }
 
-func (w *FileSearchWindow) togglePreview() {
-	w.showPreview = !w.showPreview
-	if w.showPreview {
-		w.refreshPreview()
-	} else {
-		w.clearPreviewBitmap()
-		if w.previewEd != nil {
-			w.previewEd.ClearSelection()
-			if w.previewEd.Focused() {
-				w.focusSearchBox(theme.Current())
-			}
+func (w *FileSearchWindow) computePreviewWidth(winW float32) float32 {
+	if !w.showPreview || winW < 580 {
+		return 0
+	}
+	minPrev := float32(220)
+	maxPrev := max(minPrev, winW-320)
+	pw := w.previewWidth
+	if pw <= 0 {
+		pw = max(320, min(430, winW*0.37))
+	}
+	return max(minPrev, min(maxPrev, pw))
+}
+
+func (w *FileSearchWindow) hitSplitter(x, y float32) bool {
+	return w.showPreview && w.splitterX > 0 &&
+		x >= w.splitterX-5 && x <= w.splitterX+5 &&
+		y >= w.splitterTop && y <= w.splitterBottom
+}
+
+func (w *FileSearchWindow) closePreview() {
+	if !w.showPreview {
+		return
+	}
+	w.showPreview = false
+	w.hoverSplitter = false
+	w.dragSplitter = false
+	w.clearPreviewBitmap()
+	if w.previewEd != nil {
+		w.previewEd.ClearSelection()
+		if w.previewEd.Focused() {
+			w.focusSearchBox(theme.Current())
 		}
 	}
+	w.tooltip.Dismiss()
+	if w.win != nil {
+		w.win.Invalidate()
+	}
+}
+
+func (w *FileSearchWindow) togglePreview() {
+	if w.showPreview {
+		w.closePreview()
+		return
+	}
+	w.showPreview = true
+	w.refreshPreview()
 	if w.win != nil {
 		w.win.Invalidate()
 	}
@@ -961,6 +1011,38 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		return
 	}
 
+	// Handle active splitter resize drag across the entire window
+	if w.dragSplitter {
+		switch ev.Kind {
+		case host.EventMouseMove:
+			winW := w.win.WidthDIP()
+			rawW := winW - ev.X
+			if rawW < 120 {
+				// Dragged all the way to the right edge: snap preview closed cleanly.
+				w.dragSplitter = false
+				w.hoverSplitter = false
+				w.win.ReleaseCapture()
+				w.closePreview()
+				return
+			}
+			minPrev := float32(220)
+			maxPrev := max(minPrev, winW-320)
+			w.previewWidth = max(minPrev, min(maxPrev, rawW))
+			w.win.SetCursor(host.CursorSizeWE)
+			w.win.Invalidate()
+			return
+		case host.EventMouseUp:
+			if ev.Button == host.ButtonLeft {
+				w.dragSplitter = false
+				w.win.ReleaseCapture()
+				w.win.Invalidate()
+				return
+			}
+		case host.EventMouseLeave:
+			return
+		}
+	}
+
 	// Keep active drag-selection inside preview box smooth even when pointer leaves its bounds
 	if w.previewEd != nil && w.previewEd.Dragging() && (ev.Kind == host.EventMouseMove || ev.Kind == host.EventMouseUp) {
 		if _, dirty := w.previewEd.HandleEvent(w.win, ev, th); dirty {
@@ -1017,12 +1099,13 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 	case host.EventMouseLeave:
 		w.tooltip.Dismiss()
 		_, d := w.scroller.HandlePointer(2, false, ev.X, ev.Y, w.listRect, now, th.ReducedMotion, nil)
-		if d || w.hovered != -1 || w.hoverFilter != -1 || w.hoverCol != 0 || w.hoverSort || w.hoverInst {
+		if d || w.hovered != -1 || w.hoverFilter != -1 || w.hoverCol != 0 || w.hoverSort || w.hoverInst || w.hoverSplitter {
 			w.hovered = -1
 			w.hoverFilter = -1
 			w.hoverCol = 0
 			w.hoverSort = false
 			w.hoverInst = false
+			w.hoverSplitter = false
 			dirty = true
 		}
 		if w.previewEd != nil {
@@ -1036,6 +1119,14 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 
 	case host.EventMouseDown:
 		w.tooltip.Dismiss()
+		if ev.Button == host.ButtonLeft && w.hitSplitter(ev.X, ev.Y) {
+			w.dragSplitter = true
+			w.hoverSplitter = true
+			w.win.SetCapture()
+			w.win.SetCursor(host.CursorSizeWE)
+			w.win.Invalidate()
+			return
+		}
 		if consumed, d := w.scroller.HandlePointer(3, ev.Button == host.ButtonLeft, ev.X, ev.Y, w.listRect, now, th.ReducedMotion, func(cap bool) {
 			if cap {
 				w.win.SetCapture()
@@ -1131,6 +1222,11 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft {
+			if w.hitSplitter(ev.X, ev.Y) {
+				w.previewWidth = 0 // double-click divider restores balanced 37% ratio
+				w.win.Invalidate()
+				return
+			}
 			if w.showPreview && w.previewEd != nil && !w.previewEd.Bounds().Empty() && w.previewEd.Bounds().Contains(ev.X, ev.Y) {
 				w.focusPreview(th)
 				if _, d := w.previewEd.HandleEvent(w.win, ev, th); d {
@@ -1179,7 +1275,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 func (w *FileSearchWindow) allButtons() []*widget.Button {
 	return []*widget.Button{
 		&w.backBt, &w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt,
-		&w.previewViewBt, &w.previewPinBt,
+		&w.previewCloseBt, &w.previewViewBt, &w.previewPinBt,
 	}
 }
 
@@ -1218,6 +1314,8 @@ func (w *FileSearchWindow) updateChromeTooltip(x, y float32, now time.Time) {
 		w.tooltip.SetTargetWithShortcut(i18n.Tr("返回启动器"), "Alt+←", w.backBt.Bounds, now)
 	case !w.prevTogBt.Bounds.Empty() && w.prevTogBt.Bounds.Contains(x, y):
 		w.tooltip.SetTargetWithShortcut(i18n.Tr("切换预览"), "Ctrl+P", w.prevTogBt.Bounds, now)
+	case !w.previewCloseBt.Bounds.Empty() && w.previewCloseBt.Bounds.Contains(x, y):
+		w.tooltip.SetTargetWithShortcut(i18n.Tr("关闭预览"), "Ctrl+P", w.previewCloseBt.Bounds, now)
 	case !w.minBt.Bounds.Empty() && w.minBt.Bounds.Contains(x, y):
 		w.tooltip.SetTarget(i18n.Tr("最小化"), w.minBt.Bounds, now)
 	case !w.maxBt.Bounds.Empty() && w.maxBt.Bounds.Contains(x, y):
@@ -1240,7 +1338,11 @@ func (w *FileSearchWindow) updateChromeTooltip(x, y float32, now time.Time) {
 func (w *FileSearchWindow) updateHover(x, y float32, now time.Time) {
 	w.updateChromeTooltip(x, y, now)
 
+	newSplit := w.hitSplitter(x, y)
 	newRow := w.hitRow(x, y)
+	if newSplit {
+		newRow = -1
+	}
 	newFlt := -1
 	for i, r := range w.filterRects {
 		if r.Contains(x, y) {
@@ -1262,7 +1364,8 @@ func (w *FileSearchWindow) updateHover(x, y float32, now time.Time) {
 	newSort := !w.sortRect.Empty() && w.sortRect.Contains(x, y)
 	newInst := !w.installR.Empty() && w.installR.Contains(x, y)
 
-	if newRow != w.hovered || newFlt != w.hoverFilter || newCol != w.hoverCol || newSort != w.hoverSort || newInst != w.hoverInst {
+	if newSplit != w.hoverSplitter || newRow != w.hovered || newFlt != w.hoverFilter || newCol != w.hoverCol || newSort != w.hoverSort || newInst != w.hoverInst {
+		w.hoverSplitter = newSplit
 		w.hovered = newRow
 		w.hoverFilter = newFlt
 		w.hoverCol = newCol
@@ -1271,9 +1374,11 @@ func (w *FileSearchWindow) updateHover(x, y float32, now time.Time) {
 		w.win.Invalidate()
 	}
 
-	// Always update cursor accurately when moving across regions (avoids sticky IBeam/Hand cursors).
+	// Always update cursor accurately when moving across regions (avoids sticky IBeam/Hand/Resize cursors).
 	inPrevEd := w.showPreview && w.previewEd != nil && !w.previewEd.Bounds().Empty() && w.previewEd.Bounds().Contains(x, y)
-	if newRow >= 0 || newFlt >= 0 || newCol > 0 || newSort || newInst {
+	if newSplit {
+		w.win.SetCursor(host.CursorSizeWE)
+	} else if newRow >= 0 || newFlt >= 0 || newCol > 0 || newSort || newInst {
 		w.win.SetCursor(host.CursorHand)
 	} else if !inPrevEd && !w.ed.Bounds().Contains(x, y) {
 		w.win.SetCursor(host.CursorArrow)
@@ -1286,9 +1391,11 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	width, height := c.Width(), c.Height()
 	keepAnim := false
 
-	// Reset dynamic preview bounds each frame
+	// Reset dynamic preview & splitter bounds each frame
+	w.previewCloseBt.Bounds = gfx.Rect{}
 	w.previewViewBt.Bounds = gfx.Rect{}
 	w.previewPinBt.Bounds = gfx.Rect{}
+	w.splitterX = 0
 	if w.previewEd != nil {
 		w.previewEd.SetBounds(gfx.Rect{})
 	}
@@ -1303,8 +1410,9 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 
 	// 1. Custom Fluent 2 Titlebar
 	titleLeft := float32(16)
+	// Start titlebar buttons at Y=6 to stay completely clear of the top 6 DIP Win32 resize border.
 	if w.fromLauncher && w.opts.OnReturnToLauncher != nil {
-		w.backBt.Bounds = gfx.Rect{X: 8, Y: 4, W: 32, H: 32}
+		w.backBt.Bounds = gfx.Rect{X: 8, Y: 6, W: 32, H: 30}
 		if w.backBt.Draw(c, th, now) {
 			keepAnim = true
 		}
@@ -1312,8 +1420,8 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	} else {
 		w.backBt.Bounds = gfx.Rect{}
 	}
-	icons.Draw(c, icons.Search, gfx.Rect{X: titleLeft, Y: 12, W: 16, H: 16}, pal.Accent)
-	c.DrawText(i18n.Tr("本地文件搜索"), gfx.Rect{X: titleLeft + 22, Y: 0, W: 220, H: fsTitleBarH}, gfx.TextStyle{
+	icons.Draw(c, icons.Search, gfx.Rect{X: titleLeft, Y: 13, W: 16, H: 16}, pal.Accent)
+	c.DrawText(i18n.Tr("本地文件搜索"), gfx.Rect{X: titleLeft + 22, Y: 1, W: 220, H: fsTitleBarH}, gfx.TextStyle{
 		Family: th.FontSans, Size: 13.5, Weight: 600, VAlign: gfx.VAlignCenter,
 	}, pal.Ink)
 
@@ -1321,12 +1429,12 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	if w.win != nil && w.win.Maximized() {
 		w.maxBt.Icon = icons.Restore
 	}
-	w.closeBt.Bounds = gfx.Rect{X: width - 42, Y: 4, W: 36, H: 32}
-	w.maxBt.Bounds = gfx.Rect{X: width - 80, Y: 4, W: 36, H: 32}
-	w.minBt.Bounds = gfx.Rect{X: width - 118, Y: 4, W: 36, H: 32}
-	c.Line(width-124, 11, width-124, 29, pal.Stroke, 1, false)
+	w.closeBt.Bounds = gfx.Rect{X: width - 42, Y: 6, W: 36, H: 30}
+	w.maxBt.Bounds = gfx.Rect{X: width - 80, Y: 6, W: 36, H: 30}
+	w.minBt.Bounds = gfx.Rect{X: width - 118, Y: 6, W: 36, H: 30}
+	c.Line(width-124, 12, width-124, 30, pal.Stroke, 1, false)
 	w.prevTogBt.Active = w.showPreview
-	w.prevTogBt.Bounds = gfx.Rect{X: width - 166, Y: 4, W: 36, H: 32}
+	w.prevTogBt.Bounds = gfx.Rect{X: width - 166, Y: 6, W: 36, H: 30}
 	for _, bt := range []*widget.Button{&w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt} {
 		if bt.Draw(c, th, now) {
 			keepAnim = true
@@ -1349,10 +1457,7 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	bodyTop := fltY + fsFilterBarH
 	bodyH := max(0, height-bodyTop-fsFooterH)
 
-	previewW := float32(0)
-	if w.showPreview && width >= 720 {
-		previewW = max(320, min(430, width*0.37))
-	}
+	previewW := w.computePreviewWidth(width)
 	leftW := width - previewW
 	// Recessed column header bar for clear scroll-under hierarchy
 	hdrBand := gfx.Rect{X: 1, Y: bodyTop, W: leftW - 1, H: fsColHeaderH}
@@ -1372,14 +1477,27 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 
 	if previewW > 0 {
 		w.previewRect = gfx.Rect{X: leftW, Y: bodyTop, W: previewW, H: bodyH}
+		w.splitterX = leftW
+		w.splitterTop = bodyTop
+		w.splitterBottom = bodyTop + bodyH
 		// Distinct neutral inspector layer for right preview pane
 		c.FillRect(w.previewRect, pal.Layer.MulAlpha(0.42))
-		c.Line(leftW, bodyTop, leftW, bodyTop+bodyH, pal.Stroke, 1, false)
 		if w.drawPreviewPane(c, th, w.previewRect, now) {
 			keepAnim = true
 		}
+		// Draggable vertical splitter hairline with active hover/drag highlight
+		if w.dragSplitter {
+			c.FillRect(gfx.Rect{X: leftW - 1, Y: bodyTop, W: 2.5, H: bodyH}, pal.Accent.WithAlpha(0.85))
+		} else if w.hoverSplitter {
+			c.FillRect(gfx.Rect{X: leftW - 1, Y: bodyTop, W: 2, H: bodyH}, pal.Accent.WithAlpha(0.55))
+			gripY := bodyTop + (bodyH-32)*0.5
+			c.FillRoundedRect(gfx.Rect{X: leftW - 1.5, Y: gripY, W: 3, H: 32}, 1.5, pal.Accent)
+		} else {
+			c.Line(leftW, bodyTop, leftW, bodyTop+bodyH, pal.Stroke, 1, false)
+		}
 	} else {
 		w.previewRect = gfx.Rect{}
+		w.splitterX = 0
 	}
 
 	// 5. Recessed Footer Status Bar (matches Quick Launcher visual language)
@@ -1640,8 +1758,14 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	keep := false
 	pad := r.Inset(16, 14)
 
+	// Always expose a crisp top-right close button inside the preview pane itself.
+	w.previewCloseBt.Bounds = gfx.Rect{X: pad.Right() - 26, Y: pad.Y + 2, W: 26, H: 26}
+
 	p := w.preview
 	if p == nil || w.selected < 0 || w.selected >= len(w.items) {
+		if w.previewCloseBt.Draw(c, th, now) {
+			keep = true
+		}
 		cx := pad.X + pad.W*0.5
 		cy := pad.Y + pad.H*0.44
 		c.FillCircle(cx, cy-18, 20, pal.Layer)
@@ -1650,7 +1774,7 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		c.DrawText(i18n.Tr("点击左侧文件即可预览内容"), gfx.Rect{X: pad.X, Y: cy + 12, W: pad.W, H: 24}, gfx.TextStyle{
 			Family: th.FontSans, Size: 12.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
 		}, pal.Ink3)
-		return false
+		return keep
 	}
 	it := w.items[w.selected]
 
@@ -1667,16 +1791,20 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	if !hasShellBmp {
 		drawBuiltInAppBadge(c, th, iconSlot, it.IconKind)
 	}
-	c.DrawText(p.Title, gfx.Rect{X: iconSlot.Right() + 10, Y: y, W: max(40, pad.W-46), H: 20}, gfx.TextStyle{
+	hdrTextW := max(40, w.previewCloseBt.Bounds.X-iconSlot.Right()-14)
+	c.DrawText(p.Title, gfx.Rect{X: iconSlot.Right() + 10, Y: y, W: hdrTextW, H: 20}, gfx.TextStyle{
 		Family: th.FontSans, Size: 13.5, Weight: 600, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink)
 	sub := p.Subtitle
 	if p.Kind == launcher.PreviewImage && w.previewImgW > 0 && w.previewImgH > 0 {
 		sub = fmt.Sprintf("%d × %d  ·  %s", w.previewImgW, w.previewImgH, formatFileBytesShort(it.FileSize))
 	}
-	c.DrawText(sub, gfx.Rect{X: iconSlot.Right() + 10, Y: y + 21, W: max(40, pad.W-46), H: 16}, gfx.TextStyle{
+	c.DrawText(sub, gfx.Rect{X: iconSlot.Right() + 10, Y: y + 21, W: hdrTextW, H: 16}, gfx.TextStyle{
 		Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
 	}, pal.Ink2)
+	if w.previewCloseBt.Draw(c, th, now) {
+		keep = true
+	}
 	y += 46
 
 	// Maximize vertical space for preview content; file actions live cleanly in the right-click / Tab menu.
