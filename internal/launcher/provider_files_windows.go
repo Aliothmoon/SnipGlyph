@@ -135,7 +135,7 @@ func (p *FilesProvider) hitToItem(h filesearch.SearchHit) Item {
 
 	return Item{
 		Key:          "file:" + strings.ToLower(full),
-		ProviderID:   "files",
+		ProviderID:   ProviderFiles,
 		Title:        h.Name,
 		Subtitle:     sub,
 		Badge:        badge,

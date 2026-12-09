@@ -331,24 +331,6 @@ func testD2D1ViewerCapabilities(t *testing.T, preferWARP bool) {
 	dc.BeginDraw()
 	dst := D2D1_RECT_F{Left: 0, Top: 0, Right: 16, Bottom: 16}
 	dc.FillRectangleBrush(&dst, &brush.ID2D1Brush)
-	stops, err := dc.CreateGradientStopCollection([]D2D1_GRADIENT_STOP{
-		{Position: 0, Color: D2D1_COLOR_F{R: 0.25, G: 0.6, B: 1.0, A: 1.0}},
-		{Position: 1, Color: D2D1_COLOR_F{R: 0.1, G: 0.35, B: 0.9, A: 1.0}},
-	})
-	if err != nil {
-		t.Fatalf("CreateGradientStopCollection: %v", err)
-	}
-	defer Release(&stops)
-	lgb, err := dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES{
-		StartPoint: D2D1_POINT_2F{X: 0, Y: 0},
-		EndPoint:   D2D1_POINT_2F{X: 16, Y: 16},
-	}, stops)
-	if err != nil {
-		t.Fatalf("CreateLinearGradientBrush: %v", err)
-	}
-	defer Release(&lgb)
-	rr := D2D1_ROUNDED_RECT{Rect: dst, RadiusX: 4, RadiusY: 4}
-	dc.FillRoundedRectangleBrush(&rr, &lgb.ID2D1Brush)
 	dc.DrawBitmap1(bmp, &dst, 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nil, nil)
 	dc.DrawImage(outImg, nil, nil, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER)
 	if hr := dc.EndDraw(); hr.Failed() {

@@ -35,7 +35,7 @@ func NewAppsProvider() *AppsProvider {
 	return &AppsProvider{}
 }
 
-func (p *AppsProvider) ID() string { return "apps" }
+func (p *AppsProvider) ID() string { return ProviderApps }
 
 func (p *AppsProvider) StartAsync() {
 	go p.Refresh()
@@ -196,7 +196,7 @@ func (p *AppsProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 		}
 		it := Item{
 			Key:          entry.key,
-			ProviderID:   "apps",
+			ProviderID:   ProviderApps,
 			Title:        entry.name,
 			Subtitle:     entry.subtitle,
 			Badge:        badge,

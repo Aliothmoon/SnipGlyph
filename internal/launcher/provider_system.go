@@ -44,7 +44,7 @@ var builtinSysCmds = []sysCmd{
 	{key: "sys:regedit", title: "注册表编辑器", subtitle: "regedit.exe", aliases: []string{"regedit", "zhucebiao"}, run: func() { ShellOpenAdmin("regedit.exe") }},
 	{key: "sys:control", title: "控制面板", subtitle: "control.exe", aliases: []string{"control panel", "kongzhimianban"}, run: func() { ShellOpenPath("control.exe") }},
 	{key: "sys:terminal", title: "打开终端", subtitle: "Windows Terminal / PowerShell", aliases: []string{"wt", "terminal", "powershell", "cmd", "zhongduan"}, run: func() { ShellOpenTerminalAt("") }},
-	{key: "sys:env", title: "编辑系统环境变量", subtitle: "打开系统属性环境变量窗口", aliases: []string{"env", "environment", "huanjingbianliang"}, run: func() { ShellOpenPath("rundll32.exe") }},
+	{key: "sys:env", title: "编辑系统环境变量", subtitle: "打开系统属性环境变量窗口", aliases: []string{"env", "environment", "huanjingbianliang"}, run: func() { shellExecVerb("open", "rundll32.exe", "sysdm.cpl,EditEnvironmentVariables", "", 1) }},
 }
 
 // SystemProvider serves OS power/utility commands and shortcut web search engines.
@@ -70,7 +70,7 @@ func (p *SystemProvider) SetWebEngines(engines []WebEngine) {
 	p.mu.Unlock()
 }
 
-func (p *SystemProvider) ID() string { return "system" }
+func (p *SystemProvider) ID() string { return ProviderSystem }
 
 func (p *SystemProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 	if mode != ModeAll {
@@ -94,7 +94,7 @@ func (p *SystemProvider) Query(_ context.Context, raw string, mode Mode) []Item 
 					target := strings.ReplaceAll(eng.URL, "%s", url.QueryEscape(term))
 					return []Item{{
 						Key:        "web:" + eng.Keyword,
-						ProviderID: "web",
+						ProviderID: ProviderWeb,
 						Title:      eng.Name + ": " + term,
 						Subtitle:   target,
 						Badge:      "网页",
@@ -121,7 +121,7 @@ func (p *SystemProvider) Query(_ context.Context, raw string, mode Mode) []Item 
 		cmd := c
 		items = append(items, Item{
 			Key:          cmd.key,
-			ProviderID:   "system",
+			ProviderID:   ProviderSystem,
 			Title:        cmd.title,
 			Subtitle:     cmd.subtitle,
 			Badge:        "系统",
@@ -129,9 +129,7 @@ func (p *SystemProvider) Query(_ context.Context, raw string, mode Mode) []Item 
 			MatchIndices: idx,
 			Score:        sc,
 			Primary: func() ActionResult {
-				if cmd.key == "sys:env" {
-					shellExecVerb("open", "rundll32.exe", "sysdm.cpl,EditEnvironmentVariables", "", 1)
-				} else if cmd.run != nil {
+				if cmd.run != nil {
 					cmd.run()
 				}
 				return ActionResult{Hide: true}
@@ -151,7 +149,7 @@ func (p *SystemProvider) FallbackWebItem(query string) Item {
 	target := strings.ReplaceAll(eng.URL, "%s", url.QueryEscape(query))
 	return Item{
 		Key:        "web:fallback",
-		ProviderID: "web",
+		ProviderID: ProviderWeb,
 		Title:      "使用 " + eng.Name + "「" + query + "」",
 		Subtitle:   "未命中本地项 · 回车在浏览器搜索",
 		Badge:      "网页",

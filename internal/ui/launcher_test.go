@@ -141,9 +141,9 @@ func TestLauncherSearchUsesIconGridExceptInstantAnswers(t *testing.T) {
 			Mode:     launcher.ModeAll,
 			RawQuery: "qq",
 			Items: []launcher.Item{
-				{Key: "app:qq", ProviderID: "app", Title: "QQ"},
-				{Key: "app:qqmusic", ProviderID: "app", Title: "QQ音乐"},
-				{Key: "suggest:translate", ProviderID: "suggest", Title: "翻译"},
+				{Key: "app:qq", ProviderID: launcher.ProviderApps, Title: "QQ"},
+				{Key: "app:qqmusic", ProviderID: launcher.ProviderApps, Title: "QQ音乐"},
+				{Key: "suggest:translate", ProviderID: launcher.ProviderSuggest, Title: "翻译"},
 			},
 		},
 	}
@@ -155,19 +155,20 @@ func TestLauncherSearchUsesIconGridExceptInstantAnswers(t *testing.T) {
 		t.Fatalf("expected no row-list items for app search, got %d", len(list))
 	}
 
-	// Instant calc/devtool answer stays in compact banner list while matching apps stay in icon grid.
+	// Real smart/devtools instant answers stay in compact banner list while matching apps stay in icon grid.
 	l.resp.RawQuery = "1+1"
 	l.resp.Items = []launcher.Item{
-		{Key: "calc:2", ProviderID: "calc", Title: "= 2"},
-		{Key: "app:calc", ProviderID: "app", Title: "计算器"},
+		{Key: "smart:calc", ProviderID: launcher.ProviderSmart, Title: "= 2"},
+		{Key: "dev:uuid", ProviderID: launcher.ProviderDevTools, Title: "uuid-1234"},
+		{Key: "app:calc", ProviderID: launcher.ProviderApps, Title: "计算器"},
 	}
 	grid2, _, kind2 := l.gridSection()
 	list2 := l.lowerListItems()
 	if kind2 != gridKindSearch || len(grid2) != 1 || grid2[0].Key != "app:calc" {
 		t.Fatalf("expected app in icon grid, got %+v", grid2)
 	}
-	if len(list2) != 1 || list2[0].Key != "calc:2" {
-		t.Fatalf("expected calc answer in row banner, got %+v", list2)
+	if len(list2) != 2 || list2[0].Key != "smart:calc" || list2[1].Key != "dev:uuid" {
+		t.Fatalf("expected smart+devtools answers in row banner, got %+v", list2)
 	}
 }
 
@@ -243,9 +244,13 @@ func TestFileSearchWindowPreviewSplitterAndClose(t *testing.T) {
 	if !w.hitSplitter(556, 300) || !w.hitSplitter(564, 300) || w.hitSplitter(572, 300) {
 		t.Fatalf("unexpected hitSplitter boundary behavior")
 	}
-	// Closing preview collapses width to 0 and disables splitter hit
+	// Closing preview collapses width to 0, resets previewKey, and disables splitter hit
+	w.previewKey = "file:sample.png"
 	w.closePreview()
 	if w.showPreview || w.computePreviewWidth(1080) != 0 || w.hitSplitter(560, 300) {
 		t.Fatalf("expected closePreview() to hide preview and disable splitter")
+	}
+	if w.previewKey != "" {
+		t.Fatalf("expected closePreview() to clear previewKey, got %q", w.previewKey)
 	}
 }

@@ -23,7 +23,7 @@ func NewSmartProvider(openURL, openPath func(string)) *SmartProvider {
 	return &SmartProvider{OpenURL: openURL, OpenPath: openPath}
 }
 
-func (p *SmartProvider) ID() string { return "smart" }
+func (p *SmartProvider) ID() string { return ProviderSmart }
 
 var (
 	reHexColor = regexp.MustCompile(`^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
@@ -50,7 +50,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 		u := s
 		items = append(items, Item{
 			Key:        "smart:url:" + u,
-			ProviderID: "smart",
+			ProviderID: ProviderSmart,
 			Title:      "打开网址 " + u,
 			Subtitle:   "",
 			Badge:      "网址",
@@ -81,7 +81,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			target := expanded
 			items = append(items, Item{
 				Key:          "smart:path:" + strings.ToLower(target),
-				ProviderID:   "smart",
+				ProviderID:   ProviderSmart,
 				Title:        target,
 				Subtitle:     "",
 				Badge:        badge,
@@ -109,7 +109,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 		hslStr := fmt.Sprintf("hsl(%d, %d%%, %d%%)", h, sat, l)
 		items = append(items, Item{
 			Key:         "smart:color:" + hexStr,
-			ProviderID:  "smart",
+			ProviderID:  ProviderSmart,
 			Title:       fmt.Sprintf("%s   ·   %s   ·   %s", hexStr, rgbStr, hslStr),
 			Subtitle:    "HEX / RGB / HSL",
 			Badge:       "颜色",
@@ -143,7 +143,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 		items = append(items,
 			Item{
 				Key:        "smart:ts:sec",
-				ProviderID: "smart",
+				ProviderID: ProviderSmart,
 				Title:      sec + "  (" + fmtLocal + ")",
 				Subtitle:   "Unix 时间戳（秒）",
 				Badge:      "时间",
@@ -159,7 +159,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			},
 			Item{
 				Key:        "smart:ts:ms",
-				ProviderID: "smart",
+				ProviderID: ProviderSmart,
 				Title:      ms,
 				Subtitle:   "Unix 时间戳（毫秒）",
 				Badge:      "时间",
@@ -183,7 +183,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			utcStr := tm.UTC().Format(time.RFC3339)
 			items = append(items, Item{
 				Key:        "smart:ts:decode",
-				ProviderID: "smart",
+				ProviderID: ProviderSmart,
 				Title:      localStr,
 				Subtitle:   fmt.Sprintf("UTC %s", utcStr),
 				Badge:      "时间戳",
@@ -214,7 +214,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			}
 			items = append(items, Item{
 				Key:        "smart:base",
-				ProviderID: "smart",
+				ProviderID: ProviderSmart,
 				Title:      out,
 				Subtitle:   fmt.Sprintf("%s → %s", m[1], strings.ToUpper(m[2])),
 				Badge:      "进制",
@@ -233,7 +233,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			if out, ok := convertUnit(v, strings.ToLower(m[2]), strings.ToLower(m[3])); ok {
 				items = append(items, Item{
 					Key:        "smart:unit",
-					ProviderID: "smart",
+					ProviderID: ProviderSmart,
 					Title:      out,
 					Subtitle:   fmt.Sprintf("%s %s → %s", m[1], m[2], m[3]),
 					Badge:      "换算",
@@ -259,7 +259,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			}
 			items = append(items, Item{
 				Key:        "smart:calc",
-				ProviderID: "smart",
+				ProviderID: ProviderSmart,
 				Title:      formatted,
 				Subtitle:   sub,
 				Badge:      "计算",

@@ -69,9 +69,6 @@ const (
 	D2D1_EXTEND_MODE_WRAP   uint32 = 1
 	D2D1_EXTEND_MODE_MIRROR uint32 = 2
 
-	D2D1_GAMMA_2_2 uint32 = 0
-	D2D1_GAMMA_1_0 uint32 = 1
-
 	D2D1_COLOR_SPACE_CUSTOM uint32 = 0
 	D2D1_COLOR_SPACE_SRGB   uint32 = 1
 	D2D1_COLOR_SPACE_SCRGB  uint32 = 2
@@ -275,16 +272,6 @@ type D2D1_BRUSH_PROPERTIES struct {
 	Transform D2D1_MATRIX_3X2_F
 }
 
-type D2D1_GRADIENT_STOP struct {
-	Position float32
-	Color    D2D1_COLOR_F
-}
-
-type D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES struct {
-	StartPoint D2D1_POINT_2F
-	EndPoint   D2D1_POINT_2F
-}
-
 type D2D1_BITMAP_BRUSH_PROPERTIES1 struct {
 	ExtendModeX       uint32
 	ExtendModeY       uint32
@@ -342,8 +329,6 @@ type ID2D1Resource struct{ IUnknown }
 type ID2D1Image struct{ ID2D1Resource }
 type ID2D1Brush struct{ ID2D1Resource }
 type ID2D1SolidColorBrush struct{ ID2D1Brush }
-type ID2D1GradientStopCollection struct{ ID2D1Resource }
-type ID2D1LinearGradientBrush struct{ ID2D1Brush }
 type ID2D1BitmapBrush1 struct{ ID2D1Brush }
 type ID2D1ColorContext struct{ ID2D1Resource }
 type ID2D1Properties struct{ IUnknown }
@@ -522,40 +507,6 @@ func (dc *ID2D1DeviceContext) CreateSolidColorBrush(c D2D1_COLOR_F) (*ID2D1Solid
 	return b, nil
 }
 
-// ID2D1RenderTarget slot 9: CreateGradientStopCollection
-func (dc *ID2D1DeviceContext) CreateGradientStopCollection(stops []D2D1_GRADIENT_STOP) (*ID2D1GradientStopCollection, error) {
-	if len(stops) == 0 {
-		return nil, HRESULT(-2147024809).Err("CreateGradientStopCollection")
-	}
-	var col *ID2D1GradientStopCollection
-	hr := CallHR(unsafe.Pointer(dc), 9,
-		uintptr(unsafe.Pointer(&stops[0])),
-		uintptr(len(stops)),
-		uintptr(D2D1_GAMMA_2_2),
-		uintptr(D2D1_EXTEND_MODE_CLAMP),
-		uintptr(unsafe.Pointer(&col)),
-	)
-	if hr.Failed() {
-		return nil, hr.Err("CreateGradientStopCollection")
-	}
-	return col, nil
-}
-
-// ID2D1RenderTarget slot 10: CreateLinearGradientBrush
-func (dc *ID2D1DeviceContext) CreateLinearGradientBrush(props *D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, stops *ID2D1GradientStopCollection) (*ID2D1LinearGradientBrush, error) {
-	var b *ID2D1LinearGradientBrush
-	hr := CallHR(unsafe.Pointer(dc), 10,
-		uintptr(unsafe.Pointer(props)),
-		0,
-		uintptr(unsafe.Pointer(stops)),
-		uintptr(unsafe.Pointer(&b)),
-	)
-	if hr.Failed() {
-		return nil, hr.Err("CreateLinearGradientBrush")
-	}
-	return b, nil
-}
-
 func (dc *ID2D1DeviceContext) DrawLine(p0, p1 D2D1_POINT_2F, brush *ID2D1SolidColorBrush, strokeWidth float32, style *ID2D1StrokeStyle) {
 	Call(unsafe.Pointer(dc), 15,
 		Pack2F32(p0.X, p0.Y),
@@ -589,10 +540,6 @@ func (dc *ID2D1DeviceContext) DrawRoundedRectangle(rr *D2D1_ROUNDED_RECT, brush 
 }
 
 func (dc *ID2D1DeviceContext) FillRoundedRectangle(rr *D2D1_ROUNDED_RECT, brush *ID2D1SolidColorBrush) {
-	Call(unsafe.Pointer(dc), 19, uintptr(unsafe.Pointer(rr)), uintptr(unsafe.Pointer(brush)))
-}
-
-func (dc *ID2D1DeviceContext) FillRoundedRectangleBrush(rr *D2D1_ROUNDED_RECT, brush *ID2D1Brush) {
 	Call(unsafe.Pointer(dc), 19, uintptr(unsafe.Pointer(rr)), uintptr(unsafe.Pointer(brush)))
 }
 

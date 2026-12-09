@@ -34,7 +34,7 @@ func NewClipboardProvider(hooks ClipboardHooks) *ClipboardProvider {
 	return &ClipboardProvider{hooks: hooks}
 }
 
-func (p *ClipboardProvider) ID() string { return "clipboard" }
+func (p *ClipboardProvider) ID() string { return ProviderClipboard }
 
 func (p *ClipboardProvider) Query(ctx context.Context, raw string, mode Mode) []Item {
 	if p.hooks.Search == nil || mode != ModeClipboard {
@@ -79,7 +79,7 @@ func (p *ClipboardProvider) Query(ctx context.Context, raw string, mode Mode) []
 		}
 		items = append(items, Item{
 			Key:        fmt.Sprintf("clip:%d", entry.ID),
-			ProviderID: "clipboard",
+			ProviderID: ProviderClipboard,
 			Title:      title,
 			Subtitle:   sub,
 			Badge:      badge,

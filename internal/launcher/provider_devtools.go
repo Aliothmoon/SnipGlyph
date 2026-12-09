@@ -37,7 +37,7 @@ type DevToolsProvider struct{}
 
 func NewDevToolsProvider() *DevToolsProvider { return &DevToolsProvider{} }
 
-func (p *DevToolsProvider) ID() string { return "devtools" }
+func (p *DevToolsProvider) ID() string { return ProviderDevTools }
 
 func (p *DevToolsProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 	if mode != ModeAll {
@@ -138,7 +138,7 @@ func (p *DevToolsProvider) queryJSON(arg string) []Item {
 	if err := json.Unmarshal([]byte(arg), &v); err != nil {
 		return []Item{{
 			Key:        "dev:json:err",
-			ProviderID: "devtools",
+			ProviderID: ProviderDevTools,
 			Title:      "JSON 语法错误",
 			Subtitle:   err.Error(),
 			Badge:      "JSON",
@@ -339,7 +339,7 @@ func (p *DevToolsProvider) queryKill(filter string) []Item {
 		name := pr.name
 		items = append(items, Item{
 			Key:          fmt.Sprintf("dev:kill:%d", pid),
-			ProviderID:   "devtools",
+			ProviderID:   ProviderDevTools,
 			Title:        name,
 			Subtitle:     fmt.Sprintf("PID %d", pid),
 			Badge:        "结束进程",
@@ -428,7 +428,7 @@ func (p *DevToolsProvider) queryPorts(filter string) []Item {
 		pname := filepath.Base(e.proc)
 		items = append(items, Item{
 			Key:        fmt.Sprintf("dev:port:%d:%d", e.port, pid),
-			ProviderID: "devtools",
+			ProviderID: ProviderDevTools,
 			Title:      fmt.Sprintf(":%d  —  %s", e.port, pname),
 			Subtitle:   fmt.Sprintf("%s:%d · PID %d", e.addr, e.port, pid),
 			Badge:      "端口",
@@ -456,7 +456,7 @@ func copyToolItem(key, value, subtitle, badge string, score int) Item {
 	val := value
 	return Item{
 		Key:        key,
-		ProviderID: "devtools",
+		ProviderID: ProviderDevTools,
 		Title:      val,
 		Subtitle:   subtitle,
 		Badge:      badge,

@@ -279,7 +279,7 @@ func (e *Engine) QuerySync(raw string) QueryResponse {
 		}
 		openItem := Item{
 			Key:        "action:open_filesearch",
-			ProviderID: "files",
+			ProviderID: ProviderFiles,
 			Title:      title,
 			Subtitle:   "",
 			Badge:      "文件搜索",
@@ -403,27 +403,15 @@ func (e *Engine) QueryAsync(raw string, onUpdate func(QueryResponse)) QueryRespo
 	return syncResp
 }
 
-// isRecentEligibleProvider restricts "最近使用" strictly to apps, built-in tools,
-// custom shortcuts, and system entries — never disk files, clipboard snippets, or windows.
 func isRecentEligibleProvider(providerID string) bool {
-	switch providerID {
-	case "apps", "snipglyph", "shortcut", "system":
-		return true
-	default:
-		return false
-	}
+	return IsRecentEligibleProvider(providerID)
 }
 
 func (e *Engine) RecordSelection(rawQuery string, item Item) {
 	if e.frecency == nil || item.Key == "" {
 		return
 	}
-	if item.ProviderID == "files" || item.ProviderID == "suggest" ||
-		strings.HasPrefix(item.Key, "file:") || strings.HasPrefix(item.Key, "smart:") ||
-		strings.HasPrefix(item.Key, "dev:") || strings.HasPrefix(item.Key, "web:") ||
-		strings.HasPrefix(item.Key, "hint:") || strings.HasPrefix(item.Key, "clip:") ||
-		strings.HasPrefix(item.Key, "win:") || strings.HasPrefix(item.Key, "suggest:") ||
-		item.Key == "shortcut:action:register" || item.Key == "action:open_filesearch" {
+	if !IsRecentEligibleProvider(item.ProviderID) || item.Key == "shortcut:action:register" {
 		return
 	}
 	e.frecency.Record(rawQuery, item.Key)
@@ -437,10 +425,10 @@ func (e *Engine) RecordSelection(rawQuery string, item Item) {
 	if target == "" {
 		target = item.CopyFilePath
 	}
-	if target == "" && (item.ProviderID == "apps" || item.ProviderID == "shortcut") {
+	if target == "" && (item.ProviderID == ProviderApps || item.ProviderID == ProviderShortcuts) {
 		target = item.CopyText
 	}
-	if item.ProviderID == "snipglyph" || target != "" {
+	if item.ProviderID == ProviderSnipGlyph || target != "" {
 		e.frecency.RecordRecent(RecentRecord{
 			Key:        item.Key,
 			ProviderID: item.ProviderID,
@@ -494,9 +482,7 @@ func (e *Engine) recentRecordToItem(rec RecentRecord) (Item, bool) {
 	baseActions := []Action{
 		{ID: "open", Label: "打开", Shortcut: "Enter", Run: openFn},
 	}
-	if !strings.HasPrefix(strings.ToLower(target), "http://") &&
-		!strings.HasPrefix(strings.ToLower(target), "https://") &&
-		!strings.HasPrefix(strings.ToLower(target), "ms-settings:") {
+	if !IsURLLikeTarget(target) {
 		baseActions = append(baseActions,
 			Action{ID: "reveal", Label: "在资源管理器中显示", Shortcut: "Ctrl+Enter", Run: func() ActionResult {
 				ShellRevealInExplorer(target)
@@ -523,9 +509,6 @@ func (e *Engine) recentRecordToItem(rec RecentRecord) (Item, bool) {
 		CopyText:      target,
 		Primary:       openFn,
 		Actions:       e.wrapRecentActions(rec, openFn, baseActions),
-	}
-	if rec.ProviderID == "files" {
-		it.CopyFilePath = target
 	}
 	return it, true
 }
@@ -594,7 +577,7 @@ func (e *Engine) buildSmartSuggestions(raw string, existing []Item) []Item {
 		return nil
 	}
 	// Do not clutter explicit URL or math calculator results unless long multi-word text.
-	if isURLTarget(q) {
+	if IsURLLikeTarget(q) {
 		return nil
 	}
 
@@ -631,7 +614,7 @@ func (e *Engine) buildSmartSuggestions(raw string, existing []Item) []Item {
 		textFull := q
 		out = append(out, Item{
 			Key:        "suggest:translate",
-			ProviderID: "suggest",
+			ProviderID: ProviderSuggest,
 			Title:      "输入翻译",
 			Subtitle:   preview,
 			Badge:      "翻译",
@@ -661,7 +644,7 @@ func (e *Engine) buildSmartSuggestions(raw string, existing []Item) []Item {
 		fileQ := q
 		out = append(out, Item{
 			Key:        "suggest:filesearch",
-			ProviderID: "suggest",
+			ProviderID: ProviderSuggest,
 			Title:      "文件搜索",
 			Subtitle:   preview,
 			Badge:      "文件搜索",
@@ -681,12 +664,6 @@ func (e *Engine) buildSmartSuggestions(raw string, existing []Item) []Item {
 	}
 
 	return out
-}
-func hasExclusiveSmartHit(items []Item) bool {
-	if len(items) == 0 {
-		return false
-	}
-	return items[0].ProviderID == "devtools" || items[0].ProviderID == "web"
 }
 
 func (e *Engine) emptyStateItems() []Item {

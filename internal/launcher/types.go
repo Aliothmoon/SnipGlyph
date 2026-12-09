@@ -97,6 +97,32 @@ type Preview struct {
 	Meta      [][2]string
 }
 
+// Canonical ProviderID values shared across providers, engine, recent-history store, UI, and tests.
+const (
+	ProviderApps      = "apps"
+	ProviderSnipGlyph = "snipglyph"
+	ProviderShortcuts = "shortcut"
+	ProviderSystem    = "system"
+	ProviderSmart     = "smart"
+	ProviderDevTools  = "devtools"
+	ProviderClipboard = "clipboard"
+	ProviderWindows   = "windows"
+	ProviderFiles     = "files"
+	ProviderWeb       = "web"
+	ProviderSuggest   = "suggest"
+)
+
+// IsRecentEligibleProvider restricts "最近使用" strictly to apps, built-in tools,
+// custom shortcuts, and system entries — never disk files, clipboard snippets, or windows.
+func IsRecentEligibleProvider(providerID string) bool {
+	switch providerID {
+	case ProviderApps, ProviderSnipGlyph, ProviderShortcuts, ProviderSystem:
+		return true
+	default:
+		return false
+	}
+}
+
 // Item is one candidate row displayed in the launcher result list.
 type Item struct {
 	Key          string

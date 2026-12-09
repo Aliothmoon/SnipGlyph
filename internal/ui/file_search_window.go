@@ -620,6 +620,7 @@ func (w *FileSearchWindow) closePreview() {
 	w.showPreview = false
 	w.hoverSplitter = false
 	w.dragSplitter = false
+	w.previewKey = ""
 	w.clearPreviewBitmap()
 	if w.previewEd != nil {
 		w.previewEd.ClearSelection()

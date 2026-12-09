@@ -311,3 +311,55 @@ func TestRecordSelectionExcludesLocalFilesFromRecent(t *testing.T) {
 		t.Fatalf("expected only app:qq in RecentItems, got total=%d items=%+v", total, items)
 	}
 }
+
+func TestMatchTextNonASCIIUnicodeNoPanic(t *testing.T) {
+	cases := []struct {
+		query  string
+		target string
+		want   bool
+	}{
+		{"tw", "µTorrent Web", true},
+		{"pg", "Pokémon Go", true},
+		{"ut", "µTorrent", false},
+		{"abc", "日本語 ABC テスト", true},
+		{"kr", "한국어 KR App", true},
+		{"qq", "腾讯QQ音乐", true},
+	}
+	for _, tc := range cases {
+		ok, _, _ := MatchText(tc.query, tc.target)
+		if ok != tc.want {
+			t.Fatalf("MatchText(%q, %q) = %v, want %v", tc.query, tc.target, ok, tc.want)
+		}
+	}
+}
+
+func TestCutKeywordPrefixUnicodeCaseFoldingNoPanic(t *testing.T) {
+	_, _ = cutKeywordPrefix("İtest hello", "i\u0307test")
+	if arg, ok := cutKeywordPrefix("gh golang/go", "gh"); !ok || arg != "golang/go" {
+		t.Fatalf("cutKeywordPrefix ASCII failed: ok=%v arg=%q", ok, arg)
+	}
+	if arg, ok := cutKeywordPrefix("搜 天气预报", "搜"); !ok || arg != "天气预报" {
+		t.Fatalf("cutKeywordPrefix CJK failed: ok=%v arg=%q", ok, arg)
+	}
+}
+
+func TestFormatWTDirArgSafeQuoting(t *testing.T) {
+	if got := formatWTDirArg(""); got != "" {
+		t.Fatalf("empty dir = %q, want empty", got)
+	}
+	if got := formatWTDirArg(`C:\`); got != `-d "C:\."` {
+		t.Fatalf("root dir = %q, want -d \"C:\\.\"", got)
+	}
+	if got := formatWTDirArg(`D:\a;b\proj\`); got != `-d "D:\a\;b\proj"` {
+		t.Fatalf("semicolon dir = %q", got)
+	}
+}
+
+func TestEnumerateVisibleWindowsNoCallbackLeak(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		_ = enumerateVisibleWindows()
+	}
+	if enumWindowsCB == 0 {
+		t.Fatalf("expected package-level enumWindowsCB to be initialized")
+	}
+}

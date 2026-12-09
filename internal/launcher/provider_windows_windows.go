@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -25,6 +27,7 @@ var (
 	procGetWindowThreadProcessId = winapi.User32.NewProc("GetWindowThreadProcessId")
 	procShowWindow               = winapi.User32.NewProc("ShowWindow")
 	procSetForegroundWindow      = winapi.User32.NewProc("SetForegroundWindow")
+	procDwmGetWindowAttribute    = winapi.Dwmapi.NewProc("DwmGetWindowAttribute")
 )
 
 type openWin struct {
@@ -34,46 +37,65 @@ type openWin struct {
 	exePath  string
 }
 
-func enumerateVisibleWindows() []openWin {
-	selfPID := windows.GetCurrentProcessId()
-	var list []openWin
-	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
-		if vis, _, _ := procIsWindowVisible.Call(hwnd); vis == 0 {
-			return 1
-		}
-		// Skip tool windows (WS_EX_TOOLWINDOW = 0x80)
-		const gwlExStyle = ^uintptr(19) // -20
-		ex, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
-		if ex&0x80 != 0 {
-			return 1
-		}
-		tlen, _, _ := procGetWindowTextLengthW.Call(hwnd)
-		if tlen == 0 || tlen > 512 {
-			return 1
-		}
-		buf := make([]uint16, tlen+1)
-		procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		title := strings.TrimSpace(windows.UTF16ToString(buf))
-		if title == "" || title == "Program Manager" || title == "Windows Input Experience" {
-			return 1
-		}
-		var pid uint32
-		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-		if pid == 0 || pid == selfPID {
-			return 1
-		}
-		exePath := queryProcImagePath(pid)
-		procName := strings.TrimSuffix(filepath.Base(exePath), filepath.Ext(exePath))
-		list = append(list, openWin{
-			hwnd:     hwnd,
-			title:    title,
-			procName: procName,
-			exePath:  exePath,
-		})
+var (
+	enumWinMu      sync.Mutex
+	enumWinSelfPID uint32
+	enumWinResult  []openWin
+	enumWindowsCB  = syscall.NewCallback(enumWindowsProc)
+)
+
+func enumWindowsProc(hwnd uintptr, _ uintptr) uintptr {
+	if vis, _, _ := procIsWindowVisible.Call(hwnd); vis == 0 {
 		return 1
+	}
+	// Skip tool windows (WS_EX_TOOLWINDOW = 0x80)
+	const gwlExStyle = ^uintptr(19) // -20
+	ex, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+	if ex&0x80 != 0 {
+		return 1
+	}
+	// Skip DWM-cloaked windows (suspended UWP apps & windows on other virtual desktops).
+	const dwmwaCloaked = 14
+	var cloaked uint32
+	if hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked)); hr == 0 && cloaked != 0 {
+		return 1
+	}
+	tlen, _, _ := procGetWindowTextLengthW.Call(hwnd)
+	if tlen == 0 || tlen > 512 {
+		return 1
+	}
+	buf := make([]uint16, tlen+1)
+	procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	title := strings.TrimSpace(windows.UTF16ToString(buf))
+	if title == "" || title == "Program Manager" || title == "Windows Input Experience" {
+		return 1
+	}
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 || pid == enumWinSelfPID {
+		return 1
+	}
+	exePath := queryProcImagePath(pid)
+	procName := strings.TrimSuffix(filepath.Base(exePath), filepath.Ext(exePath))
+	enumWinResult = append(enumWinResult, openWin{
+		hwnd:     hwnd,
+		title:    title,
+		procName: procName,
+		exePath:  exePath,
 	})
-	_, _, _ = procEnumWindows.Call(cb, 0)
-	return list
+	return 1
+}
+
+func enumerateVisibleWindows() []openWin {
+	enumWinMu.Lock()
+	defer enumWinMu.Unlock()
+	enumWinSelfPID = windows.GetCurrentProcessId()
+	enumWinResult = enumWinResult[:0]
+	_, _, _ = procEnumWindows.Call(enumWindowsCB, 0)
+	out := make([]openWin, len(enumWinResult))
+	copy(out, enumWinResult)
+	enumWinResult = nil
+	return out
 }
 
 func queryProcImagePath(pid uint32) string {
@@ -98,11 +120,28 @@ func activateWindow(hwnd uintptr) {
 }
 
 // WindowsProvider lets users switch to any open top-level desktop window by title/process/pinyin.
-type WindowsProvider struct{}
+type WindowsProvider struct {
+	mu       sync.Mutex
+	cached   []openWin
+	cachedAt time.Time
+}
 
 func NewWindowsProvider() *WindowsProvider { return &WindowsProvider{} }
 
-func (p *WindowsProvider) ID() string { return "windows" }
+func (p *WindowsProvider) ID() string { return ProviderWindows }
+
+func (p *WindowsProvider) snapshotWindows() []openWin {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Cache open window enumeration for 400ms so rapid typing does not invoke
+	// EnumWindows + per-process OpenProcess on every keystroke.
+	if time.Since(p.cachedAt) < 400*time.Millisecond && p.cached != nil {
+		return p.cached
+	}
+	p.cached = enumerateVisibleWindows()
+	p.cachedAt = time.Now()
+	return p.cached
+}
 
 func (p *WindowsProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 	if mode != ModeAll && mode != ModeWindows {
@@ -112,7 +151,7 @@ func (p *WindowsProvider) Query(_ context.Context, raw string, mode Mode) []Item
 	if mode == ModeAll && len([]rune(q)) < 2 {
 		return nil
 	}
-	wins := enumerateVisibleWindows()
+	wins := p.snapshotWindows()
 	var items []Item
 	for i, w := range wins {
 		sc := 900 - i*5
@@ -132,7 +171,7 @@ func (p *WindowsProvider) Query(_ context.Context, raw string, mode Mode) []Item
 		sub := winEntry.procName
 		items = append(items, Item{
 			Key:          fmt.Sprintf("win:%s:%s", strings.ToLower(winEntry.procName), strings.ToLower(winEntry.title)),
-			ProviderID:   "windows",
+			ProviderID:   ProviderWindows,
 			Title:        winEntry.title,
 			Subtitle:     sub,
 			Badge:        "窗口",

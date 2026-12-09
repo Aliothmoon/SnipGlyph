@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"strings"
+	"sync"
 	"unicode"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -46,6 +47,8 @@ var commonFullPinyin = map[rune]string{
 	'钉': "ding", '飞': "fei", '书': "shu", '腾': "teng", '讯': "xun", '会': "hui", '议': "yi",
 }
 
+var gbkInitialCache sync.Map // rune -> byte
+
 // runePinyinInitial returns the ASCII Pinyin initial ('a'..'z') for a CJK rune, or 0.
 func runePinyinInitial(r rune) byte {
 	if p, ok := commonFullPinyin[r]; ok && len(p) > 0 {
@@ -54,22 +57,25 @@ func runePinyinInitial(r rune) byte {
 	if r < 0x4E00 || r > 0x9FFF {
 		return 0
 	}
+	if cached, ok := gbkInitialCache.Load(r); ok {
+		return cached.(byte)
+	}
+	var initCh byte
 	enc := simplifiedchinese.GBK.NewEncoder()
 	gb, err := enc.Bytes([]byte(string(r)))
-	if err != nil || len(gb) != 2 {
-		return 0
-	}
-	code := uint16(gb[0])<<8 | uint16(gb[1])
-	if code < 0xB0A1 || code > 0xD7F9 {
-		return 0
-	}
-	// Binary/reverse scan over 23 bounds
-	for i := len(gbkInitialBounds) - 1; i >= 0; i-- {
-		if code >= gbkInitialBounds[i].code {
-			return gbkInitialBounds[i].initial
+	if err == nil && len(gb) == 2 {
+		code := uint16(gb[0])<<8 | uint16(gb[1])
+		if code >= 0xB0A1 && code <= 0xD7F9 {
+			for i := len(gbkInitialBounds) - 1; i >= 0; i-- {
+				if code >= gbkInitialBounds[i].code {
+					initCh = gbkInitialBounds[i].initial
+					break
+				}
+			}
 		}
 	}
-	return 0
+	gbkInitialCache.Store(r, initCh)
+	return initCh
 }
 
 // buildPinyinForms returns (initials, fullPinyin) lowercase ASCII strings for target,
@@ -95,14 +101,18 @@ func buildPinyinForms(targetRunes []rune) (initials string, initMap []int, full 
 			}
 			continue
 		}
-		lr := unicode.ToLower(r)
-		if unicode.IsLetter(lr) || unicode.IsDigit(lr) {
-			if i == 0 || !unicode.IsLetter(targetRunes[i-1]) || (unicode.IsUpper(r) && unicode.IsLower(targetRunes[i-1])) {
-				ib.WriteRune(lr)
-				initMap = append(initMap, i)
+		// Project only ASCII letters/digits into the ASCII pinyin buffers so
+		// len(initials) == len(initMap) and len(full) == len(fullMap) always hold.
+		if r < 128 {
+			lr := unicode.ToLower(r)
+			if (lr >= 'a' && lr <= 'z') || (lr >= '0' && lr <= '9') {
+				if i == 0 || !unicode.IsLetter(targetRunes[i-1]) || (unicode.IsUpper(r) && unicode.IsLower(targetRunes[i-1])) {
+					ib.WriteByte(byte(lr))
+					initMap = append(initMap, i)
+				}
+				fb.WriteByte(byte(lr))
+				fullMap = append(fullMap, i)
 			}
-			fb.WriteRune(lr)
-			fullMap = append(fullMap, i)
 		}
 	}
 	return ib.String(), initMap, fb.String(), fullMap

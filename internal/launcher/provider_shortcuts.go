@@ -33,7 +33,7 @@ func NewShortcutsProvider(list []CustomShortcut) *ShortcutsProvider {
 	return p
 }
 
-func (p *ShortcutsProvider) ID() string { return "shortcut" }
+func (p *ShortcutsProvider) ID() string { return ProviderShortcuts }
 
 func (p *ShortcutsProvider) SetShortcuts(list []CustomShortcut) {
 	cp := make([]CustomShortcut, len(list))
@@ -93,13 +93,10 @@ func (p *ShortcutsProvider) Query(_ context.Context, raw string, mode Mode) []It
 				if kwL == "" {
 					continue
 				}
-				if strings.HasPrefix(qLower, kwL+" ") {
-					arg := strings.TrimSpace(q[len(kwL):])
-					if arg != "" {
-						bestScore = 1450
-						paramVal = arg
-						break
-					}
+				if arg, ok := cutKeywordPrefix(q, kwL); ok && arg != "" {
+					bestScore = 1450
+					paramVal = arg
+					break
 				}
 			}
 		}
@@ -138,7 +135,7 @@ func (p *ShortcutsProvider) Query(_ context.Context, raw string, mode Mode) []It
 	if ok, scScore, idx := MatchAny(q, "注册快捷启动项", "add", "reg", "register", "shortcut", "zhuce", "zc", "kuaijie", "kj"); ok {
 		items = append(items, Item{
 			Key:          "shortcut:action:register",
-			ProviderID:   "shortcut",
+			ProviderID:   ProviderShortcuts,
 			Title:        "注册快捷启动项…",
 			Subtitle:     "",
 			Badge:        "注册",
@@ -157,15 +154,15 @@ func (p *ShortcutsProvider) Query(_ context.Context, raw string, mode Mode) []It
 func (p *ShortcutsProvider) shortcutToItem(sc CustomShortcut, paramVal string, score int, matchIdx []int) Item {
 	target := sc.Target
 	args := sc.Args
-	isURL := isURLTarget(target)
+	isURL := IsURLLikeTarget(target)
 
 	if paramVal != "" {
 		if isURL {
 			target = strings.ReplaceAll(target, "{query}", url.QueryEscape(paramVal))
 		} else {
-			target = strings.ReplaceAll(target, "{query}", paramVal)
+			target = strings.ReplaceAll(target, "{query}", sanitizeShortcutParam(paramVal))
 		}
-		args = strings.ReplaceAll(args, "{query}", paramVal)
+		args = strings.ReplaceAll(args, "{query}", sanitizeShortcutArg(paramVal))
 	}
 
 	title := sc.Name
@@ -240,7 +237,7 @@ func (p *ShortcutsProvider) shortcutToItem(sc CustomShortcut, paramVal string, s
 
 	return Item{
 		Key:           "shortcut:" + sc.ID,
-		ProviderID:    "shortcut",
+		ProviderID:    ProviderShortcuts,
 		Title:         title,
 		Subtitle:      sub,
 		Badge:         badge,
@@ -258,11 +255,34 @@ func (p *ShortcutsProvider) shortcutToItem(sc CustomShortcut, paramVal string, s
 	}
 }
 
-func isURLTarget(s string) bool {
-	l := strings.ToLower(strings.TrimSpace(s))
-	return strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://") ||
-		strings.HasPrefix(l, "ms-settings:") || strings.HasPrefix(l, "mailto:") ||
-		strings.HasPrefix(l, "shell:")
+// cutKeywordPrefix safely strips "<kw> " from q using rune comparison so Unicode
+// case-folding length changes (e.g. 'İ') can never panic on UTF-8 byte slicing.
+func cutKeywordPrefix(q, kwLower string) (string, bool) {
+	qr := []rune(q)
+	kr := []rune(kwLower)
+	if len(qr) <= len(kr) {
+		return "", false
+	}
+	if !strings.EqualFold(string(qr[:len(kr)]), kwLower) {
+		return "", false
+	}
+	if qr[len(kr)] != ' ' && qr[len(kr)] != '	' {
+		return "", false
+	}
+	return strings.TrimSpace(string(qr[len(kr)+1:])), true
+}
+
+func sanitizeShortcutParam(v string) string {
+	v = strings.ReplaceAll(v, "\x00", "")
+	v = strings.ReplaceAll(v, "\r", "")
+	v = strings.ReplaceAll(v, "\n", "")
+	return strings.TrimSpace(v)
+}
+
+func sanitizeShortcutArg(v string) string {
+	v = sanitizeShortcutParam(v)
+	v = strings.ReplaceAll(v, `"`, "")
+	return v
 }
 
 // ParseKeywords splits user-entered keyword strings separated by spaces, commas, Chinese commas, or semicolons.

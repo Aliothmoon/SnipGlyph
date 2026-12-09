@@ -697,7 +697,7 @@ func (l *Launcher) submitRegForm() {
 // the input box is empty in ModeAll, plus whether they are real recents (vs first-run starter grid)
 // and the total count for "展开 (N)".
 func isInstantAnswerItem(it launcher.Item) bool {
-	return it.ProviderID == "calc" || it.ProviderID == "devtool"
+	return it.ProviderID == launcher.ProviderSmart || it.ProviderID == launcher.ProviderDevTools
 }
 
 func (l *Launcher) gridSection() (items []launcher.Item, total int, kind launcherGridKind) {
@@ -709,12 +709,7 @@ func (l *Launcher) gridSection() (items []launcher.Item, total int, kind launche
 		if len(l.resp.RecentItems) > 0 {
 			return l.resp.RecentItems, l.resp.RecentTotal, gridKindRecent
 		}
-		var starter []launcher.Item
-		for _, it := range l.resp.Items {
-			if it.ProviderID != "hint" {
-				starter = append(starter, it)
-			}
-		}
+		starter := l.resp.Items
 		if len(starter) > 0 {
 			return starter, len(starter), gridKindStarter
 		}
@@ -1229,7 +1224,7 @@ func (l *Launcher) refreshPreview() {
 		return
 	}
 
-	if it.ProviderID == "files" && it.CopyFilePath != "" {
+	if it.ProviderID == launcher.ProviderFiles && it.CopyFilePath != "" {
 		itemCopy := it
 		go func() {
 			p := launcher.BuildFilePreview(itemCopy.CopyFilePath, itemCopy.IsDir, itemCopy.FileSize, itemCopy.FileMtime)
@@ -1636,11 +1631,13 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				l.moveSelectionVertical(-1)
 				return
 			case win.VK_LEFT:
-				if (l.ed.Len() == 0 || (l.ed.CaretAtEnd() && l.recentSelected > 0)) && l.moveGridHorizontal(-1) {
+				if !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt &&
+					(l.ed.Len() == 0 || (l.ed.CaretAtEnd() && l.recentSelected > 0)) && l.moveGridHorizontal(-1) {
 					return
 				}
 			case win.VK_RIGHT:
-				if (l.ed.Len() == 0 || l.ed.CaretAtEnd()) && l.moveGridHorizontal(1) {
+				if !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt &&
+					(l.ed.Len() == 0 || l.ed.CaretAtEnd()) && l.moveGridHorizontal(1) {
 					return
 				}
 			case win.VK_NEXT: // PageDown
@@ -2679,7 +2676,7 @@ func (l *Launcher) drawRow(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, idx int, 
 
 	// Right metadata / badge area
 	rightEdge := r.Right() - 12
-	if l.resp.Mode == launcher.ModeFiles && it.ProviderID == "files" {
+	if l.resp.Mode == launcher.ModeFiles && it.ProviderID == launcher.ProviderFiles {
 		metaStyle := gfx.TextStyle{
 			Family:  th.FontSans,
 			Size:    11,

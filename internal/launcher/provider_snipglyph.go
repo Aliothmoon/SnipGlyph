@@ -33,7 +33,7 @@ func NewSnipGlyphProvider(cmds []SnipGlyphCmd) *SnipGlyphProvider {
 	return &SnipGlyphProvider{cmds: append([]SnipGlyphCmd(nil), cmds...)}
 }
 
-func (p *SnipGlyphProvider) ID() string { return "snipglyph" }
+func (p *SnipGlyphProvider) ID() string { return ProviderSnipGlyph }
 
 func (p *SnipGlyphProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 	if mode != ModeAll {
@@ -89,7 +89,7 @@ func (p *SnipGlyphProvider) toItem(c SnipGlyphCmd, score int, idx []int) Item {
 	}
 	return Item{
 		Key:          "snip:" + cmd.ID,
-		ProviderID:   "snipglyph",
+		ProviderID:   ProviderSnipGlyph,
 		Title:        cmd.Title,
 		Subtitle:     cmd.Subtitle,
 		Badge:        "SnipGlyph",

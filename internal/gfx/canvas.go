@@ -120,36 +120,6 @@ func (c *Canvas) FillRoundedRect(r Rect, radius float32, col Color) {
 	c.dc.FillRoundedRectangle(&rr, c.setBrush(col))
 }
 
-// FillRoundedRectGradient fills a rounded rectangle using a native GPU Direct2D
-// two-stop linear gradient brush between startPt and endPt.
-func (c *Canvas) FillRoundedRectGradient(r Rect, radius float32, startPt, endPt Point, c0, c1 Color) {
-	if r.Empty() || (c0.A <= 0 && c1.A <= 0) {
-		return
-	}
-	stops, err := c.dc.CreateGradientStopCollection([]com.D2D1_GRADIENT_STOP{
-		{Position: 0, Color: c0.D2D()},
-		{Position: 1, Color: c1.D2D()},
-	})
-	if err != nil {
-		c.FillRoundedRect(r, radius, c0.Lerp(c1, 0.5))
-		return
-	}
-	defer com.Release(&stops)
-
-	lgb, err := c.dc.CreateLinearGradientBrush(&com.D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES{
-		StartPoint: com.D2D1_POINT_2F{X: startPt.X, Y: startPt.Y},
-		EndPoint:   com.D2D1_POINT_2F{X: endPt.X, Y: endPt.Y},
-	}, stops)
-	if err != nil {
-		c.FillRoundedRect(r, radius, c0.Lerp(c1, 0.5))
-		return
-	}
-	defer com.Release(&lgb)
-
-	rr := r.Rounded(radius)
-	c.dc.FillRoundedRectangleBrush(&rr, &lgb.ID2D1Brush)
-}
-
 func (c *Canvas) StrokeRoundedRect(r Rect, radius float32, col Color, width float32) {
 	if col.A <= 0 || r.Empty() || width <= 0 {
 		return
