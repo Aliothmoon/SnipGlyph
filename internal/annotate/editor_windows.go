@@ -82,6 +82,11 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		draft          *Item
 		movingItem     bool
 		rMovingItem    bool
+		stripMode      bool
+		stripDragging  bool
+		stripVertical  bool
+		stripStartPx   float32
+		stripEndPx     float32
 		moveLastPt     Pt
 		hoverCanvasPt  Pt
 		hoverInCanvas  bool
@@ -227,8 +232,11 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	})
 	wmEd.SetText(wmInitText)
 
+	btnStrip := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Crop, Tooltip: i18n.Tr("条带删减裁剪 (拖选删除中间行，按住 Shift 删除列)")}
 	origSelectTool := selectToolByKind
 	selectToolByKind = func(tKind ToolKind) {
+		stripMode = false
+		btnStrip.Active = false
 		origSelectTool(tKind)
 		if activeTool == ToolWatermark && doc.Watermark != nil {
 			if wmEd.Text() != doc.Watermark.Text {
@@ -306,6 +314,28 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	btnCopy := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Copy, Text: i18n.Tr("复制")}
 
 	var compBuf *image.NRGBA
+	type baseDocSnap struct {
+		base *image.NRGBA
+		doc  *Document
+	}
+	var baseUndo []baseDocSnap
+	var baseRedo []baseDocSnap
+	var undoIsBase []bool
+	var redoIsBase []bool
+	btnStrip.OnClick = func() {
+		commitText()
+		stripMode = !stripMode
+		btnStrip.Active = stripMode
+		if stripMode {
+			activeTool = ToolNone
+			for _, ob := range toolBtns {
+				ob.Active = false
+			}
+		}
+		if win != nil && !win.Closed() {
+			win.Invalidate()
+		}
+	}
 
 	saveNormalSize := func() {
 		if win != nil && !win.Closed() && !win.Maximized() && !win.Minimized() {
@@ -329,14 +359,48 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 
 	btnUndo.OnClick = func() {
 		commitText()
+		if len(undoIsBase) > 0 && undoIsBase[len(undoIsBase)-1] && len(baseUndo) > 0 {
+			undoIsBase = undoIsBase[:len(undoIsBase)-1]
+			snap := baseUndo[len(baseUndo)-1]
+			baseUndo = baseUndo[:len(baseUndo)-1]
+			baseRedo = append(baseRedo, baseDocSnap{base: opts.Base, doc: doc.Clone()})
+			redoIsBase = append(redoIsBase, true)
+			opts.Base = snap.base
+			doc = snap.doc
+			com.Release(&bmp)
+			bmpDirty = true
+			win.Invalidate()
+			return
+		}
 		if doc.Undo() {
+			if len(undoIsBase) > 0 {
+				undoIsBase = undoIsBase[:len(undoIsBase)-1]
+			}
+			redoIsBase = append(redoIsBase, false)
 			bmpDirty = true
 			win.Invalidate()
 		}
 	}
 	btnRedo.OnClick = func() {
 		commitText()
+		if len(redoIsBase) > 0 && redoIsBase[len(redoIsBase)-1] && len(baseRedo) > 0 {
+			redoIsBase = redoIsBase[:len(redoIsBase)-1]
+			snap := baseRedo[len(baseRedo)-1]
+			baseRedo = baseRedo[:len(baseRedo)-1]
+			baseUndo = append(baseUndo, baseDocSnap{base: opts.Base, doc: doc.Clone()})
+			undoIsBase = append(undoIsBase, true)
+			opts.Base = snap.base
+			doc = snap.doc
+			com.Release(&bmp)
+			bmpDirty = true
+			win.Invalidate()
+			return
+		}
 		if doc.Redo() {
+			if len(redoIsBase) > 0 {
+				redoIsBase = redoIsBase[:len(redoIsBase)-1]
+			}
+			undoIsBase = append(undoIsBase, false)
 			bmpDirty = true
 			win.Invalidate()
 		}
@@ -382,7 +446,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 		}
 	}
 
-	styleBtns := []*widget.Button{&btnShape, &btnFill, &btnWSmall, &btnWMed, &btnWLarge}
+	styleBtns := []*widget.Button{&btnStrip, &btnShape, &btnFill, &btnWSmall, &btnWMed, &btnWLarge}
 	actionBtns := []*widget.Button{&btnUndo, &btnRedo, &btnClear, &btnDocOCR, &btnPin, &btnSave, &btnCopy}
 
 	toCanvasPt := func(x, y float32) (Pt, bool) {
@@ -888,6 +952,20 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					win.Invalidate()
 					return
 				}
+				if stripMode {
+					if pt, ok := toCanvasPt(ev.X, ev.Y); ok {
+						stripDragging = true
+						stripVertical = ev.Mods.Shift
+						if stripVertical {
+							stripStartPx, stripEndPx = pt.X, pt.X
+						} else {
+							stripStartPx, stripEndPx = pt.Y, pt.Y
+						}
+						win.SetCapture()
+						win.Invalidate()
+						return
+					}
+				}
 				if pt, ok := toCanvasPt(ev.X, ev.Y); ok {
 					// 2. HitTest existing annotation for select & drag-move!
 					if hit := doc.HitTest(pt.X, pt.Y, activeTool, HighlighterLine, activeTool == ToolAutoMosaic, false); hit != nil {
@@ -992,6 +1070,16 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 			if ev.Kind == host.EventMouseMove {
 				pt := toCanvasUnclamped(ev.X, ev.Y)
 				hoverCanvasPt, hoverInCanvas = toCanvasPt(ev.X, ev.Y)
+				if stripDragging {
+					stripVertical = ev.Mods.Shift
+					if stripVertical {
+						stripEndPx = pt.X
+					} else {
+						stripEndPx = pt.Y
+					}
+					win.Invalidate()
+					return
+				}
 				if rMovingItem {
 					if sel := doc.Selected(); sel != nil {
 						sel.Translate(pt.X-moveLastPt.X, pt.Y-moveLastPt.Y)
@@ -1115,6 +1203,27 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 
 			if ev.Kind == host.EventMouseUp && ev.Button == host.ButtonLeft {
 				pt := toCanvasUnclamped(ev.X, ev.Y)
+				if stripDragging {
+					stripDragging = false
+					win.ReleaseCapture()
+					s0 := int(math.Round(float64(min(stripStartPx, stripEndPx))))
+					s1 := int(math.Round(float64(max(stripStartPx, stripEndPx))))
+					if s1-s0 >= 2 {
+						cropped := StripCropNRGBA(opts.Base, stripVertical, s0, s1)
+						if cropped != nil {
+							baseUndo = append(baseUndo, baseDocSnap{base: opts.Base, doc: doc.Clone()})
+							undoIsBase = append(undoIsBase, true)
+							baseRedo = nil
+							redoIsBase = nil
+							opts.Base = cropped
+							doc.ApplyStripCrop(stripVertical, s0, s1)
+							com.Release(&bmp)
+							bmpDirty = true
+						}
+					}
+					win.Invalidate()
+					return
+				}
 				if resizingPart != GizmoNone {
 					resizingPart = GizmoNone
 					resizeOrigItem = nil
@@ -1228,6 +1337,24 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					c.DrawText(fmt.Sprintf("%d", max(1, serialNext)), gfx.Rect{X: cx - r, Y: cy - r, W: r * 2, H: r * 2},
 						gfx.TextStyle{Family: curTh.FontSans, Size: max(10, r*0.95), Weight: theme.LabelWeight, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true},
 						gfx.RGBA(255, 255, 255, 0.88))
+				}
+				if stripDragging {
+					a0 := min(stripStartPx, stripEndPx)
+					a1 := max(stripStartPx, stripEndPx)
+					delPx := int(math.Round(float64(a1 - a0)))
+					var bandR gfx.Rect
+					if stripVertical {
+						bandR = gfx.Rect{X: imgRect.X + a0*zoom, Y: imgRect.Y, W: max(2, (a1-a0)*zoom), H: imgRect.H}
+					} else {
+						bandR = gfx.Rect{X: imgRect.X, Y: imgRect.Y + a0*zoom, W: imgRect.W, H: max(2, (a1-a0)*zoom)}
+					}
+					c.FillRect(bandR, pal.Danger.WithAlpha(0.32))
+					c.StrokeRect(bandR, pal.Danger, 1.5)
+					badge := gfx.Rect{X: bandR.X + (bandR.W-92)*0.5, Y: bandR.Y + (bandR.H-22)*0.5, W: 92, H: 22}
+					c.FillRoundedRect(badge, 5, pal.Danger)
+					c.DrawText(i18n.Trf("删除 %d px", delPx), badge,
+						gfx.TextStyle{Family: curTh.FontSans, Size: 11.5, Weight: theme.LabelWeight, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true},
+						pal.OnDanger)
 				}
 				c.PopClip()
 			}

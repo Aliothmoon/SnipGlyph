@@ -1715,4 +1715,6 @@ var enDict = map[string]string{
 	"锁定比例 ": "Aspect locked ",
 	"已解除比例锁定": "Aspect ratio unlocked",
 	"序号已重置为 1": "Sequence reset to 1",
+	"条带删减裁剪 (拖选删除中间行，按住 Shift 删除列)": "Strip crop (drag to remove middle rows; hold Shift for columns)",
+	"删除 %d px": "Remove %d px",
 }
