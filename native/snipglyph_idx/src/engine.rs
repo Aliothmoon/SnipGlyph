@@ -3,14 +3,15 @@
 //! - Async USN catch-up (Stale-While-Revalidating) + live blocking tailing
 //! - Out-of-lock periodic WAL flush + background compaction + idempotent PRESHUTDOWN flush.
 
+use crate::access::{self, ClientToken, SdCache, Visibility};
 use crate::mft::{self, NtfsVolumeInfo};
 use crate::protocol::{
     SEARCH_HIDE_HIDDEN, SEARCH_HIDE_SYSTEM, SEARCH_PINYIN, SearchHit, SearchReq, SearchResp, SortField, StatusResp,
     SyncState, VolumeStatus,
 };
 use crate::query::{
-    DeepItem, ParsedQuery, Predicate, QueryAtom, SearchOptions, VolRef, collect_matches, entry_hit, entry_names,
-    parse_query_with, search_volume, sort_deep, sort_hits,
+    DeepItem, ParsedQuery, Predicate, QueryAtom, SearchOptions, VisFn, VolRef, collect_matches, entry_hit,
+    entry_names, parse_query_with, search_volume, sort_deep, sort_hits,
 };
 use crate::snapshot::{
     DeltaOverlay, EntrySource, MergedSource, SnapshotView, WalRecord, read_current_generation,
@@ -37,6 +38,9 @@ const WAL_FLUSH_INTERVAL: Duration = Duration::from_secs(300);
 const MAX_TOP_K: usize = 5_000;
 /// A full result list is dropped after this long without a page request.
 const DEEP_LIST_TTL: Duration = Duration::from_secs(120);
+/// A client's folder access per volume is recomputed after this long, picking up folders
+/// created with new ACLs in the meantime (hidden until then).
+const VISIBILITY_TTL: Duration = Duration::from_secs(60);
 /// Follow-up pages of the same query are served from the cached Top-K window for this long,
 /// which also keeps pagination stable while the index changes underneath.
 const PAGE_CACHE_TTL: Duration = Duration::from_secs(60);
@@ -87,10 +91,25 @@ fn sync_state_rank(st: SyncState) -> u8 {
 }
 
 /// Requesting client. Cached pages are only served to requests with the same key, since
-/// clients with different access see different rows.
-#[derive(Clone, Debug, Default)]
+/// clients with different access see different rows. Without a token (in-process callers)
+/// every entry is visible.
+#[derive(Clone, Default)]
 pub struct Client {
     pub key: u64,
+    pub token: Option<Arc<ClientToken>>,
+}
+
+impl Client {
+    pub fn with_token(token: ClientToken) -> Self {
+        Self { key: token.key(), token: Some(Arc::new(token)) }
+    }
+}
+
+/// Cached folder access of one client on one volume snapshot.
+struct VisEntry {
+    generation: u64,
+    at: Instant,
+    vis: Arc<Visibility>,
 }
 
 /// Everything about a request that decides its rows, apart from the page.
@@ -208,6 +227,8 @@ pub struct IndexEngine {
     page_cache: Mutex<Option<PageCache>>,
     deep_list: Mutex<Option<DeepList>>,
     next_list_id: AtomicU32,
+    sd_cache: SdCache,
+    vis_cache: Mutex<HashMap<(u64, u8), VisEntry>>,
     tailers: Mutex<HashMap<u8, Arc<TailerCtl>>>,
 }
 
@@ -226,6 +247,8 @@ impl IndexEngine {
             page_cache: Mutex::new(None),
             deep_list: Mutex::new(None),
             next_list_id: AtomicU32::new(0),
+            sd_cache: SdCache::default(),
+            vis_cache: Mutex::new(HashMap::new()),
             tailers: Mutex::new(HashMap::new()),
         })
     }
@@ -859,9 +882,38 @@ impl IndexEngine {
         Prepared { vols: per }
     }
 
-    /// Per-client filter groups for a volume (none yet).
-    fn client_groups(&self, _lv: &LiveVolume, _client: &Client) -> Vec<Vec<QueryAtom>> {
-        Vec::new()
+    /// Visibility filter of a client on a volume: entries in folders it may not list are
+    /// dropped. No filter when the client may list every folder.
+    fn client_groups(&self, lv: &LiveVolume, client: &Client) -> Vec<Vec<QueryAtom>> {
+        let Some(token) = &client.token else {
+            return Vec::new();
+        };
+        let key = (client.key, lv.letter);
+        let cached = self
+            .vis_cache
+            .lock()
+            .unwrap()
+            .get(&key)
+            .filter(|c| c.generation == lv.snap.generation && c.at.elapsed() < VISIBILITY_TTL)
+            .map(|c| c.vis.clone());
+        let vis = match cached {
+            Some(v) => v,
+            None => {
+                let v = {
+                    let ov = lv.overlay.read().unwrap();
+                    Arc::new(access::compute_visibility(lv.letter, &lv.snap, &ov, token, &self.sd_cache))
+                };
+                let mut m = self.vis_cache.lock().unwrap();
+                m.retain(|_, c| c.at.elapsed() < VISIBILITY_TTL);
+                m.insert(key, VisEntry { generation: lv.snap.generation, at: Instant::now(), vis: v.clone() });
+                v
+            }
+        };
+        if vis.all {
+            return Vec::new();
+        }
+        let pred = Predicate::Visible(VisFn(Arc::new(move |cx, x| vis.visible(cx, x))));
+        vec![vec![QueryAtom { negated: false, pred }]]
     }
 
     /// Globally sorted Top-K hits across volumes plus the total hit count and overall state.

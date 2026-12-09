@@ -4,9 +4,11 @@
 //! - Explicit non-NULL SDDL DACL: `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012019B;;;IU)`
 //!   (Interactive Users get read + write-data + write-attributes ONLY, explicitly excluding `FILE_CREATE_PIPE_INSTANCE`)
 //! - Client PID & executable image verification + bounded concurrency
+//! - Clients connect at `SECURITY_IDENTIFICATION`; each search only returns entries in folders
+//!   the client's own token may list (see `access`)
 //! - Global `(client_pid, req_id)` cancellation registry so `MSG_SEARCH_CANCEL` works across connections.
 
-use crate::engine::IndexEngine;
+use crate::engine::{Client, IndexEngine};
 use crate::protocol::{
     MAX_REQ_BYTES, MAX_RESP_BYTES, MSG_ERROR, MSG_PING, MSG_PONG, MSG_RESCAN_REQ,
     MSG_SEARCH_CANCEL, MSG_SEARCH_REQ, MSG_SEARCH_RESP, MSG_STATUS_REQ, MSG_STATUS_RESP,
@@ -84,7 +86,7 @@ mod win_pipe {
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
+        OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
@@ -162,6 +164,7 @@ mod win_pipe {
     }
 
     pub fn serve_named_pipe(engine: Arc<IndexEngine>, shutdown: Arc<AtomicBool>) {
+        crate::access::enable_backup_privilege();
         let pipe_wide = wide_nul(PIPE_NAME);
         let sddl_wide = wide_nul(PIPE_SDDL);
 
@@ -249,7 +252,10 @@ mod win_pipe {
                     return;
                 };
                 let file = unsafe { File::from_raw_handle(raw_addr as *mut std::ffi::c_void) };
-                handle_client_stream(file, client_pid, eng, reg);
+                let identify = || {
+                    crate::access::ClientToken::from_pipe(raw_addr as HANDLE).map(Client::with_token)
+                };
+                handle_client_stream(file, client_pid, eng, reg, &identify);
             });
         }
 
@@ -267,7 +273,7 @@ mod win_pipe {
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 std::ptr::null(),
                 OPEN_EXISTING,
-                SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                 std::ptr::null_mut(),
             )
         };
@@ -283,9 +289,12 @@ fn handle_client_stream<S>(
     client_pid: u32,
     engine: Arc<IndexEngine>,
     cancels: Arc<CancelRegistry>,
+    identify: &dyn Fn() -> io::Result<Client>,
 ) where
     S: io::Read + io::Write,
 {
+    // Identified on the first search: impersonation needs a request read from the client.
+    let mut client: Option<Client> = None;
     loop {
         let (hdr, payload) = match read_frame(&mut stream, MAX_REQ_BYTES) {
             Ok(v) => v,
@@ -317,8 +326,18 @@ fn handle_client_stream<S>(
             }
             MSG_SEARCH_REQ => match SearchReq::decode(&payload) {
                 Ok(req) => {
+                    if client.is_none() {
+                        match identify() {
+                            Ok(c) => client = Some(c),
+                            Err(e) => {
+                                let msg = format!("cannot identify client: {e}");
+                                let _ = write_frame(&mut stream, MSG_ERROR, 0, hdr.req_id, msg.as_bytes());
+                                break;
+                            }
+                        }
+                    }
                     let tok = cancels.register(client_pid, hdr.req_id);
-                    let resp = engine.search(&req, &crate::engine::Client::default(), &tok);
+                    let resp = engine.search(&req, client.as_ref().unwrap(), &tok);
                     cancels.unregister(client_pid, hdr.req_id);
                     if write_frame(&mut stream, MSG_SEARCH_RESP, 0, hdr.req_id, &resp.encode())
                         .is_err()

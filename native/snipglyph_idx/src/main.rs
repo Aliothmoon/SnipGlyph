@@ -1,5 +1,6 @@
 #![cfg_attr(all(not(test), windows), windows_subsystem = "windows")]
 
+mod access;
 mod engine;
 mod mft;
 #[allow(dead_code)] // the free functions and span API are exercised by its tests only
