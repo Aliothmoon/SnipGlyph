@@ -845,10 +845,10 @@ func (a *App) startRecorder(r capture.Rect) {
 			a.recSetup.Close()
 		}
 		a.recSetup, _ = recorder.OpenSetup(r, rc, recorder.SetupCallbacks{
-			OnStart: func(chosen recorder.Config) {
+			OnStart: func(rect capture.Rect, chosen recorder.Config) {
 				a.recSetup = nil
 				a.rememberRecorderConfig(chosen)
-				a.beginRecording(r, chosen)
+				a.beginRecording(rect, chosen)
 			},
 		})
 	})

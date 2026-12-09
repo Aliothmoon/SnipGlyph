@@ -136,7 +136,7 @@ func (s *LiveSession) openHUD() error {
 	th := theme.Current()
 
 	// 0. Fullscreen click-through dimmed mask + live recording frame (WDA-excluded from capture).
-	s.maskWin, s.maskOrigin = openRegionMask(s.renderMaskOverlay)
+	s.maskWin, s.maskOrigin = openRegionMask(s.renderMaskOverlay, nil)
 	barW, barH := 356, 42
 	var err error
 	s.hudWin, err = host.NewWindow(host.WindowConfig{
@@ -1580,9 +1580,10 @@ func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 // regionAccentBlue frames the region before recording starts (setup and countdown).
 var regionAccentBlue = gfx.RGBA(4, 133, 247, 1)
 
-// openRegionMask opens the fullscreen click-through mask that dims everything but the
-// recorded region; it is excluded from capture so it never shows up in the video.
-func openRegionMask(render func(c *gfx.Canvas, now time.Time) bool) (*host.Window, image.Point) {
+// openRegionMask opens the fullscreen mask that dims everything but the recorded region;
+// it is excluded from capture so it never shows up in the video. With onEvent nil the mask
+// is click-through; otherwise it takes the mouse (without activating) and reports to onEvent.
+func openRegionMask(render func(c *gfx.Canvas, now time.Time) bool, onEvent func(host.Event)) (*host.Window, image.Point) {
 	vs := capture.VirtualScreen()
 	origin := image.Pt(vs.Left, vs.Top)
 	w, err := host.NewWindow(host.WindowConfig{
@@ -1596,12 +1597,13 @@ func openRegionMask(render func(c *gfx.Canvas, now time.Time) bool) (*host.Windo
 		OwnedHidden:        true,
 		TopMost:            true,
 		NoActivate:         true,
-		ClickThrough:       true,
+		ClickThrough:       onEvent == nil,
 		DisableTransitions: true,
 		Backdrop:           host.BackdropTransparent,
 		Dark:               true,
 		Round:              host.RoundNone,
 		OnRender:           render,
+		OnEvent:            onEvent,
 	})
 	if err != nil || w == nil {
 		return nil, origin
@@ -1615,14 +1617,8 @@ func openRegionMask(render func(c *gfx.Canvas, now time.Time) bool) (*host.Windo
 // above it, and returns the region in mask DIPs.
 func drawRegionMask(c *gfx.Canvas, dpi int, rect capture.Rect, origin image.Point, accent gfx.Color, badge string) gfx.Rect {
 	w, h := c.Width(), c.Height()
-	scale := float32(dpi) / 96.0
-	if scale <= 0 {
-		scale = 1
-	}
-	hx := float32(rect.Left-origin.X) / scale
-	hy := float32(rect.Top-origin.Y) / scale
-	hw := float32(rect.Right-rect.Left) / scale
-	hh := float32(rect.Bottom-rect.Top) / scale
+	hole := regionHoleDIP(rect, origin, dpi)
+	hx, hy, hw, hh := hole.X, hole.Y, hole.W, hole.H
 
 	// 4 outer dimmed shadow quadrants around the recorded region.
 	dim := gfx.RGBA(0, 0, 0, 0.44)
@@ -1640,7 +1636,6 @@ func drawRegionMask(c *gfx.Canvas, dpi int, rect capture.Rect, origin image.Poin
 	}
 
 	// Outer halo + crisp 2 DIP border + 4 bold L-corner brackets strictly OUTSIDE rect.
-	hole := gfx.Rect{X: hx, Y: hy, W: hw, H: hh}
 	c.StrokeRect(hole.Inset(-2.5, -2.5), accent.WithAlpha(0.28), 3.0)
 	c.StrokeRect(hole.Inset(-1.0, -1.0), accent, 2.0)
 
@@ -1674,6 +1669,20 @@ func drawRegionMask(c *gfx.Canvas, dpi int, rect capture.Rect, origin image.Poin
 			gfx.RGBA(248, 250, 252, 1))
 	}
 	return hole
+}
+
+// regionHoleDIP returns rect (screen px) in the DIPs of a mask whose top-left is origin.
+func regionHoleDIP(rect capture.Rect, origin image.Point, dpi int) gfx.Rect {
+	scale := float32(dpi) / 96.0
+	if scale <= 0 {
+		scale = 1
+	}
+	return gfx.Rect{
+		X: float32(rect.Left-origin.X) / scale,
+		Y: float32(rect.Top-origin.Y) / scale,
+		W: float32(rect.Right-rect.Left) / scale,
+		H: float32(rect.Bottom-rect.Top) / scale,
+	}
 }
 
 // boundsNearRegion places a wDIP x hDIP window centered under rect, above it when

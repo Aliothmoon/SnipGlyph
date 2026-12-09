@@ -18,8 +18,9 @@ import (
 
 // SetupCallbacks connects the pre-recording bar to the app.
 type SetupCallbacks struct {
-	// OnStart runs on the UI thread with the chosen settings and should start recording.
-	OnStart func(cfg Config)
+	// OnStart runs on the UI thread with the region (screen px, possibly adjusted by the
+	// user) and the chosen settings, and should start recording.
+	OnStart func(rect capture.Rect, cfg Config)
 }
 
 // Choices offered by the setup bar, in menu order.
@@ -42,10 +43,12 @@ type setupPart struct {
 	x, w float32
 }
 
-// Setup is the compact bar shown before recording: it frames the region and lets the
-// user pick the frame rate, quality, countdown, output and audio, then start or cancel.
+// Setup is the compact bar shown before recording: it frames the region, which can still
+// be moved, resized or redrawn on the mask, and lets the user pick the frame rate, quality,
+// countdown, output and audio, then start or cancel.
 type Setup struct {
 	rect       capture.Rect
+	bounds     capture.Rect // the region stays inside the virtual screen
 	cfg        Config
 	cb         SetupCallbacks
 	maskWin    *host.Window
@@ -59,6 +62,11 @@ type Setup struct {
 	parts []setupPart
 	width float32
 	hot   string
+
+	drag         regionDrag // what the mask drag in progress changes, 0 when idle
+	dragFrom     capture.Rect
+	dragX, dragY int // press point, screen px
+	dragStarted  bool
 }
 
 // OpenSetup shows the setup bar for rect, preselecting cfg. UI thread.
@@ -73,7 +81,7 @@ func OpenSetup(rect capture.Rect, cfg Config, cb SetupCallbacks) (*Setup, error)
 			return w
 		})
 	}
-	s.maskWin, s.maskOrigin = openRegionMask(s.renderMask)
+	s.maskWin, s.maskOrigin = openRegionMask(s.renderMask, s.handleMaskEvent)
 	th := theme.Current()
 	barW := int(s.width + 0.5)
 	w, err := host.NewWindow(host.WindowConfig{
@@ -104,8 +112,7 @@ func OpenSetup(rect capture.Rect, cfg Config, cb SetupCallbacks) (*Setup, error)
 		return nil, err
 	}
 	s.win = w
-	b := boundsNearRegion(rect, barW, setupBarH, w.DPI())
-	w.SetBoundsPx(b.Min.X, b.Min.Y, b.Dx(), b.Dy())
+	s.placeBar()
 	if s.maskWin != nil {
 		s.maskWin.Show(false)
 	}
@@ -118,6 +125,7 @@ func OpenSetup(rect capture.Rect, cfg Config, cb SetupCallbacks) (*Setup, error)
 func newSetup(rect capture.Rect, cfg Config, cb SetupCallbacks) *Setup {
 	s := &Setup{
 		rect:     rect,
+		bounds:   capture.VirtualScreen(),
 		cfg:      cfg,
 		cb:       cb,
 		fpsIdx:   nearestIndex(setupFPS, cfg.FPS),
@@ -168,7 +176,7 @@ func (s *Setup) start() {
 	widget.DismissActiveMenu()
 	// Recording opens its own mask and toolbar before this bar goes, so the frame never blinks.
 	if s.cb.OnStart != nil {
-		s.cb.OnStart(s.Chosen())
+		s.cb.OnStart(s.rect, s.Chosen())
 	}
 	host.Post(s.Close)
 }
@@ -467,9 +475,180 @@ func (s *Setup) renderMask(c *gfx.Canvas, _ time.Time) bool {
 	if s.maskWin == nil {
 		return false
 	}
-	drawRegionMask(c, s.maskWin.DPI(), s.rect, s.maskOrigin, regionAccentBlue,
+	hole := drawRegionMask(c, s.maskWin.DPI(), s.rect, s.maskOrigin, regionAccentBlue,
 		i18n.Trf("录屏区域  %d×%d", s.rect.Dx(), s.rect.Dy()))
+	// Handles on the corners and long edges show the frame can be resized.
+	f := hole.Inset(-1, -1)
+	xs := []float32{f.X, f.X + f.W*0.5, f.Right()}
+	ys := []float32{f.Y, f.Y + f.H*0.5, f.Bottom()}
+	for j, y := range ys {
+		for i, x := range xs {
+			if i == 1 && j == 1 || i == 1 && f.W < 60 || j == 1 && f.H < 60 {
+				continue
+			}
+			r := gfx.Rect{X: x - 4, Y: y - 4, W: 8, H: 8}
+			c.FillRoundedRect(r, 2, gfx.RGBA(255, 255, 255, 1))
+			c.StrokeRoundedRect(r, 2, regionAccentBlue, 1.5)
+		}
+	}
 	return false
+}
+
+// regionDrag says what dragging on the mask changes: some edges of the region, its
+// position, or a whole new region.
+type regionDrag uint8
+
+const (
+	dragEdgeL regionDrag = 1 << iota
+	dragEdgeT
+	dragEdgeR
+	dragEdgeB
+	dragMove
+	dragNew
+)
+
+const (
+	regionGrabDIP = 7  // how close to the frame a press grabs an edge
+	regionMinPx   = 16 // smallest region the recorder accepts
+)
+
+// regionDragAt returns what a press at (x, y) on the mask drags, given the region in mask DIPs.
+func regionDragAt(hole gfx.Rect, x, y float32) regionDrag {
+	g := float32(regionGrabDIP)
+	if x < hole.X-g || x > hole.Right()+g || y < hole.Y-g || y > hole.Bottom()+g {
+		return dragNew
+	}
+	var d regionDrag
+	if x <= hole.X+g {
+		d |= dragEdgeL
+	} else if x >= hole.Right()-g {
+		d |= dragEdgeR
+	}
+	if y <= hole.Y+g {
+		d |= dragEdgeT
+	} else if y >= hole.Bottom()-g {
+		d |= dragEdgeB
+	}
+	if d == 0 {
+		return dragMove
+	}
+	return d
+}
+
+// dragRegion returns start with the dragged edges, or the whole region for dragMove,
+// shifted by (dx, dy) px, kept inside bounds and at least regionMinPx on each side.
+func dragRegion(start capture.Rect, d regionDrag, dx, dy int, bounds capture.Rect) capture.Rect {
+	if d == dragMove {
+		dx = max(bounds.Left-start.Left, min(dx, bounds.Right-start.Right))
+		dy = max(bounds.Top-start.Top, min(dy, bounds.Bottom-start.Bottom))
+		return capture.Rect{Left: start.Left + dx, Top: start.Top + dy, Right: start.Right + dx, Bottom: start.Bottom + dy}
+	}
+	r := start
+	if d&dragEdgeL != 0 {
+		r.Left = max(bounds.Left, min(start.Left+dx, r.Right-regionMinPx))
+	}
+	if d&dragEdgeR != 0 {
+		r.Right = min(bounds.Right, max(start.Right+dx, r.Left+regionMinPx))
+	}
+	if d&dragEdgeT != 0 {
+		r.Top = max(bounds.Top, min(start.Top+dy, r.Bottom-regionMinPx))
+	}
+	if d&dragEdgeB != 0 {
+		r.Bottom = min(bounds.Bottom, max(start.Bottom+dy, r.Top+regionMinPx))
+	}
+	return r
+}
+
+// spanRegion returns the region spanned by two screen points, clipped to bounds.
+func spanRegion(ax, ay, bx, by int, bounds capture.Rect) capture.Rect {
+	return capture.Rect{
+		Left:   max(bounds.Left, min(ax, bx)),
+		Top:    max(bounds.Top, min(ay, by)),
+		Right:  min(bounds.Right, max(ax, bx)),
+		Bottom: min(bounds.Bottom, max(ay, by)),
+	}
+}
+
+func regionCursor(d regionDrag) host.CursorKind {
+	switch d {
+	case dragEdgeL | dragEdgeT, dragEdgeR | dragEdgeB:
+		return host.CursorSizeNWSE
+	case dragEdgeR | dragEdgeT, dragEdgeL | dragEdgeB:
+		return host.CursorSizeNESW
+	case dragEdgeL, dragEdgeR:
+		return host.CursorSizeWE
+	case dragEdgeT, dragEdgeB:
+		return host.CursorSizeNS
+	case dragMove:
+		return host.CursorSizeAll
+	}
+	return host.CursorCross
+}
+
+// handleMaskEvent lets the user move or resize the region by dragging inside it or its
+// frame, or draw a new one by dragging outside it.
+func (s *Setup) handleMaskEvent(ev host.Event) {
+	if s.done || s.maskWin == nil {
+		return
+	}
+	sc := float32(s.maskWin.DPI()) / 96.0
+	toPx := func(x, y float32) (int, int) {
+		return s.maskOrigin.X + int(x*sc+0.5), s.maskOrigin.Y + int(y*sc+0.5)
+	}
+	switch ev.Kind {
+	case host.EventMouseDown:
+		if ev.Button != host.ButtonLeft {
+			return
+		}
+		widget.DismissActiveMenu()
+		widget.HidePopupTooltip()
+		s.drag = regionDragAt(regionHoleDIP(s.rect, s.maskOrigin, s.maskWin.DPI()), ev.X, ev.Y)
+		s.dragFrom = s.rect
+		s.dragX, s.dragY = toPx(ev.X, ev.Y)
+		s.dragStarted = s.drag != dragNew
+		s.maskWin.SetCapture()
+		s.maskWin.SetCursor(regionCursor(s.drag))
+	case host.EventMouseMove:
+		if s.drag == 0 {
+			s.maskWin.SetCursor(regionCursor(regionDragAt(regionHoleDIP(s.rect, s.maskOrigin, s.maskWin.DPI()), ev.X, ev.Y)))
+			return
+		}
+		x, y := toPx(ev.X, ev.Y)
+		if s.drag == dragNew {
+			// A click outside the region must not throw it away; wait for a real drag.
+			if !s.dragStarted && abs(x-s.dragX) < 4 && abs(y-s.dragY) < 4 {
+				return
+			}
+			s.dragStarted = true
+			s.rect = spanRegion(s.dragX, s.dragY, x, y, s.bounds)
+		} else {
+			s.rect = dragRegion(s.dragFrom, s.drag, x-s.dragX, y-s.dragY, s.bounds)
+		}
+		s.maskWin.Invalidate()
+	case host.EventMouseUp:
+		if s.drag == 0 || ev.Button != host.ButtonLeft {
+			return
+		}
+		if s.rect.Dx() < regionMinPx || s.rect.Dy() < regionMinPx {
+			s.rect = s.dragFrom
+		}
+		moved := s.rect != s.dragFrom
+		s.drag = 0
+		s.maskWin.ReleaseCapture()
+		s.maskWin.Invalidate()
+		if moved {
+			s.placeBar()
+		}
+	}
+}
+
+// placeBar moves the bar next to the region.
+func (s *Setup) placeBar() {
+	if s.win == nil {
+		return
+	}
+	b := boundsNearRegion(s.rect, int(s.width+0.5), setupBarH, s.win.DPI())
+	s.win.SetBoundsPx(b.Min.X, b.Min.Y, b.Dx(), b.Dy())
 }
 
 // nearestIndex returns the index of the value in vals closest to v.
