@@ -75,8 +75,10 @@ type Overlay struct {
 	drawing    bool
 	draftItem  *annotate.Item
 	barHovered bool
-	barHits    []barHit
-	hotID      string
+	barHits     []barHit
+	hotID       string
+	renderItems []*annotate.Item
+	laserSegs   []LaserSegment
 
 	// Toolbar drag state
 	barDragging bool
@@ -414,13 +416,14 @@ func (o *Overlay) invalidateBoth() {
 
 func (o *Overlay) renderCanvas(c *gfx.Canvas, now time.Time) bool {
 	o.mu.Lock()
-	items := make([]*annotate.Item, 0, len(o.doc.Items)+1)
-	items = append(items, o.doc.Items...)
+	o.renderItems = append(o.renderItems[:0], o.doc.Items...)
 	if o.draftItem != nil {
-		items = append(items, o.draftItem)
+		o.renderItems = append(o.renderItems, o.draftItem)
 	}
+	items := o.renderItems
 	laserAlive := o.laser.Prune(now)
-	segs := o.laser.Segments(now)
+	o.laserSegs = o.laser.AppendSegments(o.laserSegs, now)
+	segs := o.laserSegs
 	hx, hy, ha, headOK := o.laser.Head(now)
 	o.mu.Unlock()
 

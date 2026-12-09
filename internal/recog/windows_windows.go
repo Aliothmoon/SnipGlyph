@@ -622,6 +622,8 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		errMsg         string
 		transGen       uint64
 		transCancel    context.CancelFunc
+		editGen        uint64
+		editTimer      *time.Timer
 		origBmp        *com.ID2D1Bitmap1
 		trBmp          *com.ID2D1Bitmap1
 		trDirty        bool
@@ -646,18 +648,50 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			return
 		}
 		mu.Lock()
-		if editBlkIdx >= 0 && editBlkIdx < len(blocks) {
-			blocks[editBlkIdx].Translated = val
-			var lines []string
-			for _, b := range blocks {
-				lines = append(lines, b.Translated)
-			}
-			translatedText = strings.Join(lines, "\n")
-			if img != nil {
-				translatedImg = RenderTranslatedImage(img, blocks)
-				trDirty = true
-			}
+		if editBlkIdx < 0 || editBlkIdx >= len(blocks) {
+			mu.Unlock()
+			return
 		}
+		blocks[editBlkIdx].Translated = val
+		blkSnap := blocks[editBlkIdx]
+		lines := make([]string, len(blocks))
+		for i, b := range blocks {
+			lines[i] = b.Translated
+		}
+		translatedText = strings.Join(lines, "\n")
+		if img == nil {
+			mu.Unlock()
+			return
+		}
+		editGen++
+		gen := editGen
+		if editTimer != nil {
+			editTimer.Stop()
+		}
+		editTimer = time.AfterFunc(100*time.Millisecond, func() {
+			patch, padR := renderBlockPatch(img, blkSnap)
+			if patch == nil || padR.Empty() {
+				return
+			}
+			host.Post(func() {
+				if win == nil || win.Closed() {
+					return
+				}
+				mu.Lock()
+				if editGen != gen {
+					mu.Unlock()
+					return
+				}
+				if translatedImg == nil || translatedImg.Bounds() != img.Bounds() {
+					translatedImg = RenderTranslatedImage(img, blocks)
+				} else {
+					blitNRGBARect(translatedImg, patch, padR.Min.X, padR.Min.Y)
+				}
+				trDirty = true
+				mu.Unlock()
+				win.Invalidate()
+			})
+		})
 		mu.Unlock()
 	}
 	if rawText == "" {
@@ -838,10 +872,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 					}
 				}
 				if trImg != nil && (trBmp == nil || dirty) {
-					com.Release(&trBmp)
-					if bmp, err := win.Surface().NewBitmapFromNRGBA(trImg.Bounds().Dx(), trImg.Bounds().Dy(), trImg.Pix); err == nil {
-						trBmp = bmp
-					}
+					_ = win.Surface().UpdateBitmapFromNRGBA(&trBmp, trImg.Bounds().Dx(), trImg.Bounds().Dy(), trImg.Stride, trImg.Pix)
 				}
 				trImgDrawRect = gfx.Rect{}
 				drawFitBmp := func(bmp *com.ID2D1Bitmap1, iw, ih int, r gfx.Rect, isTranslated bool) {
@@ -1077,9 +1108,14 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		OnDestroy: func() {
 			mu.Lock()
 			transGen++
+			editGen++
 			if transCancel != nil {
 				transCancel()
 				transCancel = nil
+			}
+			if editTimer != nil {
+				editTimer.Stop()
+				editTimer = nil
 			}
 			mu.Unlock()
 			blockEd.Close()

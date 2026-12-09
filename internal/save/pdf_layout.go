@@ -216,6 +216,8 @@ func planPDFPages(images []*image.NRGBA, opts PDFLayoutOptions) []pdfPageSpec {
 
 // EncodeMultiPagePDF builds a self-contained PDF 1.4 document laying out images across one or
 // more pages according to opts (paper size, orientation, margin, single/grid/ID-card template).
+// Image streams are written sequentially into the output buffer while reusing encoding scratch
+// buffers and a single zlib.Writer to minimize peak heap retention.
 func EncodeMultiPagePDF(images []*image.NRGBA, opts PDFLayoutOptions) ([]byte, error) {
 	valid := make([]*image.NRGBA, 0, len(images))
 	for _, im := range images {
@@ -249,79 +251,6 @@ func EncodeMultiPagePDF(images []*image.NRGBA, opts PDFLayoutOptions) ([]byte, e
 	}
 	catID := allocID()
 	pagesID := allocID()
-
-	type imgObjInfo struct {
-		objID   int
-		smaskID int
-		dict    string
-		data    []byte
-		smask   []byte
-	}
-	imgObjs := make([]imgObjInfo, len(valid))
-	for i, img := range valid {
-		b := img.Bounds()
-		w, h := b.Dx(), b.Dy()
-		id := allocID()
-		if opts.UseJPEG {
-			var buf bytes.Buffer
-			if err := jpeg.Encode(&buf, flattenOverWhite(img), &jpeg.Options{Quality: q}); err != nil {
-				return nil, err
-			}
-			imgObjs[i] = imgObjInfo{
-				objID: id,
-				dict:  fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", w, h),
-				data:  buf.Bytes(),
-			}
-		} else {
-			rgb := make([]byte, w*h*3)
-			alpha := make([]byte, w*h)
-			hasAlpha := false
-			ri, ai := 0, 0
-			for y := b.Min.Y; y < b.Max.Y; y++ {
-				row := img.Pix[(y-img.Rect.Min.Y)*img.Stride:]
-				for x := b.Min.X; x < b.Max.X; x++ {
-					o := (x - img.Rect.Min.X) * 4
-					rgb[ri], rgb[ri+1], rgb[ri+2] = row[o], row[o+1], row[o+2]
-					a := row[o+3]
-					alpha[ai] = a
-					if a < 255 {
-						hasAlpha = true
-					}
-					ri += 3
-					ai++
-				}
-			}
-			zComp := func(raw []byte) ([]byte, error) {
-				var zb bytes.Buffer
-				zw := zlib.NewWriter(&zb)
-				if _, err := zw.Write(raw); err != nil {
-					return nil, err
-				}
-				if err := zw.Close(); err != nil {
-					return nil, err
-				}
-				return zb.Bytes(), nil
-			}
-			zRGB, err := zComp(rgb)
-			if err != nil {
-				return nil, err
-			}
-			info := imgObjInfo{objID: id, data: zRGB}
-			if hasAlpha {
-				info.smaskID = allocID()
-				zA, err := zComp(alpha)
-				if err != nil {
-					return nil, err
-				}
-				info.smask = zA
-				info.dict = fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask %d 0 R", w, h, info.smaskID)
-			} else {
-				info.dict = fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode", w, h)
-			}
-			imgObjs[i] = info
-		}
-	}
-
 	pageIDs := make([]int, len(pages))
 	contentIDs := make([]int, len(pages))
 	for i := range pages {
@@ -329,13 +258,21 @@ func EncodeMultiPagePDF(images []*image.NRGBA, opts PDFLayoutOptions) ([]byte, e
 		contentIDs[i] = allocID()
 	}
 
-	offsets := make([]int, nextID)
+	offsets := make([]int, 2+len(pages)*2+len(valid)*2+1)
+	setOffset := func(id, off int) {
+		if id >= len(offsets) {
+			grown := make([]int, id+16)
+			copy(grown, offsets)
+			offsets = grown
+		}
+		offsets[id] = off
+	}
 	writeObj := func(id int, body string) {
-		offsets[id] = pdf.Len()
+		setOffset(id, pdf.Len())
 		fmt.Fprintf(&pdf, "%d 0 obj\n%s\nendobj\n", id, body)
 	}
 	writeStreamObj := func(id int, dict string, stream []byte) {
-		offsets[id] = pdf.Len()
+		setOffset(id, pdf.Len())
 		if dict != "" {
 			fmt.Fprintf(&pdf, "%d 0 obj\n<< %s /Length %d >>\nstream\n", id, dict, len(stream))
 		} else {
@@ -357,20 +294,104 @@ func EncodeMultiPagePDF(images []*image.NRGBA, opts PDFLayoutOptions) ([]byte, e
 	kids.WriteByte(']')
 	writeObj(pagesID, fmt.Sprintf("<< /Type /Pages /Kids %s /Count %d >>", kids.String(), len(pageIDs)))
 
-	for i, info := range imgObjs {
-		writeStreamObj(info.objID, info.dict, info.data)
-		if info.smaskID > 0 {
-			b := valid[i].Bounds()
-			smDict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode", b.Dx(), b.Dy())
-			writeStreamObj(info.smaskID, smDict, info.smask)
+	imgObjIDs := make([]int, len(valid))
+	var (
+		rgbBuf   []byte
+		alphaBuf []byte
+		compBuf  bytes.Buffer
+		zw       *zlib.Writer
+	)
+	zCompressInto := func(raw []byte) ([]byte, error) {
+		compBuf.Reset()
+		if zw == nil {
+			zw = zlib.NewWriter(&compBuf)
+		} else {
+			zw.Reset(&compBuf)
+		}
+		if _, err := zw.Write(raw); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+		if err := zw.Close(); err != nil {
+			return nil, err
+		}
+		return compBuf.Bytes(), nil
+	}
+
+	for i, img := range valid {
+		b := img.Bounds()
+		w, h := b.Dx(), b.Dy()
+		id := allocID()
+		imgObjIDs[i] = id
+		if opts.UseJPEG {
+			compBuf.Reset()
+			if err := jpeg.Encode(&compBuf, flattenOverWhiteReadOnly(img), &jpeg.Options{Quality: q}); err != nil {
+				return nil, err
+			}
+			dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", w, h)
+			writeStreamObj(id, dict, compBuf.Bytes())
+			continue
+		}
+
+		needRGB := w * h * 3
+		if cap(rgbBuf) < needRGB {
+			rgbBuf = make([]byte, needRGB)
+		} else {
+			rgbBuf = rgbBuf[:needRGB]
+		}
+		needAlpha := w * h
+		if cap(alphaBuf) < needAlpha {
+			alphaBuf = make([]byte, needAlpha)
+		} else {
+			alphaBuf = alphaBuf[:needAlpha]
+		}
+		hasAlpha := false
+		ri, ai := 0, 0
+		ox := (b.Min.X - img.Rect.Min.X) * 4
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			row := img.Pix[(y-img.Rect.Min.Y)*img.Stride+ox:]
+			for x := 0; x < w; x++ {
+				o := x * 4
+				rgbBuf[ri] = row[o]
+				rgbBuf[ri+1] = row[o+1]
+				rgbBuf[ri+2] = row[o+2]
+				a := row[o+3]
+				alphaBuf[ai] = a
+				if a < 255 {
+					hasAlpha = true
+				}
+				ri += 3
+				ai++
+			}
+		}
+
+		zRGB, err := zCompressInto(rgbBuf)
+		if err != nil {
+			return nil, err
+		}
+		if hasAlpha {
+			smaskID := allocID()
+			dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask %d 0 R", w, h, smaskID)
+			writeStreamObj(id, dict, zRGB)
+			zA, err := zCompressInto(alphaBuf)
+			if err != nil {
+				return nil, err
+			}
+			smDict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode", w, h)
+			writeStreamObj(smaskID, smDict, zA)
+		} else {
+			dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode", w, h)
+			writeStreamObj(id, dict, zRGB)
 		}
 	}
 
+	var xobj bytes.Buffer
+	var content bytes.Buffer
 	for pi, pg := range pages {
-		var xobj bytes.Buffer
-		var content bytes.Buffer
+		xobj.Reset()
+		content.Reset()
 		for _, pl := range pg.placed {
-			fmt.Fprintf(&xobj, "/Im%d %d 0 R ", pl.imgIdx, imgObjs[pl.imgIdx].objID)
+			fmt.Fprintf(&xobj, "/Im%d %d 0 R ", pl.imgIdx, imgObjIDs[pl.imgIdx])
 			fmt.Fprintf(&content, "q %.2f 0 0 %.2f %.2f %.2f cm /Im%d Do Q\n", pl.w, pl.h, pl.x, pl.y, pl.imgIdx)
 		}
 		pageBody := fmt.Sprintf(
@@ -390,23 +411,47 @@ func EncodeMultiPagePDF(images []*image.NRGBA, opts PDFLayoutOptions) ([]byte, e
 	return pdf.Bytes(), nil
 }
 
+// EncodeSeparatePDFsStream encodes each valid image into a standalone single-page PDF and
+// passes it to onFile immediately so callers writing to disk avoid holding all PDFs in RAM.
+func EncodeSeparatePDFsStream(images []*image.NRGBA, opts PDFLayoutOptions, onFile func(idx int, pdf []byte) error) error {
+	if len(images) == 0 {
+		return errors.New("save: no valid images for PDF")
+	}
+	singleOpts := opts
+	singleOpts.Template = PDFSingle
+	var single [1]*image.NRGBA
+	idx := 0
+	for _, im := range images {
+		if im == nil || im.Bounds().Empty() {
+			continue
+		}
+		single[0] = im
+		b, err := EncodeMultiPagePDF(single[:], singleOpts)
+		if err != nil {
+			return err
+		}
+		if onFile != nil {
+			if err := onFile(idx, b); err != nil {
+				return err
+			}
+		}
+		idx++
+	}
+	return nil
+}
+
 // EncodeSeparatePDFs exports each valid image as its own standalone single-page PDF file.
 func EncodeSeparatePDFs(images []*image.NRGBA, opts PDFLayoutOptions) ([][]byte, error) {
 	if len(images) == 0 {
 		return nil, errors.New("save: no valid images for PDF")
 	}
 	out := make([][]byte, 0, len(images))
-	for _, im := range images {
-		if im == nil || im.Bounds().Empty() {
-			continue
-		}
-		singleOpts := opts
-		singleOpts.Template = PDFSingle
-		b, err := EncodeMultiPagePDF([]*image.NRGBA{im}, singleOpts)
-		if err != nil {
-			return nil, err
-		}
+	err := EncodeSeparatePDFsStream(images, opts, func(_ int, b []byte) error {
 		out = append(out, b)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

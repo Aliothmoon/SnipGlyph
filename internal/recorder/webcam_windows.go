@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/simd"
 	"SnipGlyph/internal/winapi"
 )
 
@@ -168,9 +169,11 @@ type WebcamStream struct {
 	doneCh      chan struct{}
 	readyCh     chan error
 
-	mu     sync.RWMutex
-	latest *image.NRGBA
-	seq    atomic.Uint64
+	mu      sync.RWMutex
+	latest  *image.NRGBA
+	seq     atomic.Uint64
+	ring    [3]*image.NRGBA
+	ringIdx int
 }
 
 var (
@@ -429,16 +432,19 @@ func (ws *WebcamStream) run() {
 		hr, _, _ = syscall.SyscallN(vtblMethod(bufPtr, 3), uintptr(bufPtr), uintptr(unsafe.Pointer(&dataPtr)), uintptr(unsafe.Pointer(&maxLen)), uintptr(unsafe.Pointer(&curLen)))
 		if int32(hr) >= 0 && dataPtr != nil && curLen > 0 {
 			raw := unsafe.Slice(dataPtr, curLen)
+			slot := ws.ring[ws.ringIdx]
 			var img *image.NRGBA
 			switch sub {
 			case mfVideoFormatYUY2:
-				img = yuy2ToNRGBA(raw, width, height, stride)
+				img = yuy2ToNRGBAInto(slot, raw, width, height, stride)
 			case mfVideoFormatNV12:
-				img = nv12ToNRGBA(raw, width, height, stride)
+				img = nv12ToNRGBAInto(slot, raw, width, height, stride)
 			default:
-				img = bgrxToNRGBA(raw, width, height, stride)
+				img = bgrxToNRGBAInto(slot, raw, width, height, stride)
 			}
 			if img != nil {
+				ws.ring[ws.ringIdx] = img
+				ws.ringIdx = (ws.ringIdx + 1) % len(ws.ring)
 				ws.mu.Lock()
 				ws.latest = img
 				ws.mu.Unlock()
@@ -455,6 +461,10 @@ func (ws *WebcamStream) run() {
 
 // bgrxToNRGBA decodes Media Foundation RGB32 (BGRX, positive top-down or negative bottom-up stride) to NRGBA.
 func bgrxToNRGBA(src []byte, w, h, stride int) *image.NRGBA {
+	return bgrxToNRGBAInto(nil, src, w, h, stride)
+}
+
+func bgrxToNRGBAInto(dst *image.NRGBA, src []byte, w, h, stride int) *image.NRGBA {
 	if w <= 0 || h <= 0 {
 		return nil
 	}
@@ -470,22 +480,18 @@ func bgrxToNRGBA(src []byte, w, h, stride int) *image.NRGBA {
 	if len(src) < absStride*h {
 		return nil
 	}
-	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	if dst == nil || dst.Rect.Dx() != w || dst.Rect.Dy() != h || dst.Rect.Min.X != 0 || dst.Rect.Min.Y != 0 {
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
+	}
+	if !bottomUp {
+		simd.SwizzleBGRADims(dst.Pix, dst.Stride, src, absStride, w, h, true)
+		return dst
+	}
+	rowBytes := w * 4
 	for y := 0; y < h; y++ {
-		sy := y
-		if bottomUp {
-			sy = h - 1 - y
-		}
-		sOff := sy * absStride
+		sOff := (h - 1 - y) * absStride
 		dOff := y * dst.Stride
-		for x := 0; x < w; x++ {
-			so := sOff + x*4
-			do := dOff + x*4
-			dst.Pix[do] = src[so+2]   // R
-			dst.Pix[do+1] = src[so+1] // G
-			dst.Pix[do+2] = src[so]   // B
-			dst.Pix[do+3] = 255       // A
-		}
+		simd.SwizzleBGRA(dst.Pix[dOff:dOff+rowBytes], src[sOff:sOff+rowBytes], true)
 	}
 	return dst
 }
@@ -515,6 +521,10 @@ func clampByte(v int) uint8 {
 
 // yuy2ToNRGBA converts packed YUY2 (Y0 U Y1 V) webcam frames into NRGBA.
 func yuy2ToNRGBA(src []byte, w, h, stride int) *image.NRGBA {
+	return yuy2ToNRGBAInto(nil, src, w, h, stride)
+}
+
+func yuy2ToNRGBAInto(dst *image.NRGBA, src []byte, w, h, stride int) *image.NRGBA {
 	if w <= 0 || h <= 0 {
 		return nil
 	}
@@ -527,7 +537,9 @@ func yuy2ToNRGBA(src []byte, w, h, stride int) *image.NRGBA {
 	if len(src) < stride*h {
 		return nil
 	}
-	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	if dst == nil || dst.Rect.Dx() != w || dst.Rect.Dy() != h || dst.Rect.Min.X != 0 || dst.Rect.Min.Y != 0 {
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
+	}
 	for y := 0; y < h; y++ {
 		sRow := y * stride
 		dRow := y * dst.Stride
@@ -546,6 +558,10 @@ func yuy2ToNRGBA(src []byte, w, h, stride int) *image.NRGBA {
 
 // nv12ToNRGBA converts semi-planar NV12 webcam frames into NRGBA.
 func nv12ToNRGBA(src []byte, w, h, stride int) *image.NRGBA {
+	return nv12ToNRGBAInto(nil, src, w, h, stride)
+}
+
+func nv12ToNRGBAInto(dst *image.NRGBA, src []byte, w, h, stride int) *image.NRGBA {
 	if w <= 0 || h <= 0 {
 		return nil
 	}
@@ -559,7 +575,9 @@ func nv12ToNRGBA(src []byte, w, h, stride int) *image.NRGBA {
 	if len(src) < uvBase+stride*((h+1)/2) {
 		return nil
 	}
-	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	if dst == nil || dst.Rect.Dx() != w || dst.Rect.Dy() != h || dst.Rect.Min.X != 0 || dst.Rect.Min.Y != 0 {
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
+	}
 	for y := 0; y < h; y++ {
 		yRow := y * stride
 		uvRow := uvBase + (y/2)*stride

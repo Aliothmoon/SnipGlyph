@@ -169,6 +169,7 @@ type Session struct {
 	seamSliceOffset int
 	seamSliceDirty  bool
 	seamSliceBmp    *com.ID2D1Bitmap1
+	lastHoverAt     time.Time
 
 	hits       []btnHit
 	hot        string
@@ -801,8 +802,15 @@ func (s *Session) handlePreviewEvent(ev host.Event) {
 		s.mu.Lock()
 		r := s.previewImgRect
 		dir := s.cfg.Direction
+		wasHovering := s.hoveringPreview
+		prevOff := s.seamSliceOffset
+		lastHover := s.lastHoverAt
 		s.mu.Unlock()
 		if r.W > 4 && r.H > 4 && r.Contains(ev.X, ev.Y) {
+			now := time.Now()
+			if wasHovering && now.Sub(lastHover) < 25*time.Millisecond {
+				return
+			}
 			var frac float64
 			var viewLen int
 			if dir == DirHorizontal {
@@ -812,8 +820,16 @@ func (s *Session) handlePreviewEvent(ev host.Event) {
 				frac = float64(ev.Y-r.Y) / float64(r.H)
 				viewLen = s.rect.Dy()
 			}
-			slice, off := s.stitcher.PreviewSliceAt(frac, viewLen)
+			queryPrev := -1
+			if wasHovering {
+				queryPrev = prevOff
+			}
+			slice, off, changed := s.stitcher.PreviewSliceAtIfChanged(frac, viewLen, queryPrev)
+			if !changed {
+				return
+			}
 			s.mu.Lock()
+			s.lastHoverAt = now
 			s.hoveringPreview = slice != nil
 			s.hoverFrac = frac
 			s.seamSliceImg = slice
@@ -1128,10 +1144,7 @@ func (s *Session) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 
 	if hovering && seamImg != nil {
 		if seamDirty || s.seamSliceBmp == nil {
-			com.Release(&s.seamSliceBmp)
-			if bmp, err := s.maskWin.Surface().NewBitmapFromNRGBA(seamImg.Bounds().Dx(), seamImg.Bounds().Dy(), seamImg.Pix); err == nil {
-				s.seamSliceBmp = bmp
-			}
+			_ = s.maskWin.Surface().UpdateBitmapFromNRGBA(&s.seamSliceBmp, seamImg.Bounds().Dx(), seamImg.Bounds().Dy(), seamImg.Stride, seamImg.Pix)
 		}
 		if s.seamSliceBmp != nil {
 			dw := float32(seamImg.Bounds().Dx()) / scale

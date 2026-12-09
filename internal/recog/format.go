@@ -1058,64 +1058,168 @@ func RenderTranslatedImage(src *image.NRGBA, blocks []ai.TranslateBlock) *image.
 	copy(out.Pix, src.Pix)
 
 	for _, blk := range blocks {
-		tr := strings.TrimSpace(blk.Translated)
-		if tr == "" || blk.Box.Empty() {
-			continue
-		}
-		r := blk.Box.Intersect(image.Rect(0, 0, w, h))
-		if r.Dx() < 8 || r.Dy() < 8 {
-			continue
-		}
-		// Sample background color along the outer border of the text box.
-		bg := sampleBoxBorderColor(src, r)
-		luma := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
-		fgHex := "#111827"
-		if luma < 128 {
-			fgHex = "#F8FAFC"
-		}
-		// Paint solid cover rectangle with slight 2px padding.
-		padR := image.Rect(max(0, r.Min.X-2), max(0, r.Min.Y-2), min(w, r.Max.X+2), min(h, r.Max.Y+2))
-		for y := padR.Min.Y; y < padR.Max.Y; y++ {
-			row := out.Pix[y*out.Stride:]
-			for x := padR.Min.X; x < padR.Max.X; x++ {
-				o := x * 4
-				row[o] = bg.R
-				row[o+1] = bg.G
-				row[o+2] = bg.B
-				row[o+3] = 255
-			}
-		}
-
-		// Render crisp single- or multi-line wrapped translated text via native resvg.
-		if native.Available() {
-			bw, bh := padR.Dx(), padR.Dy()
-			runeCount := float64(max(1, len([]rune(tr))))
-			fontSize := math.Max(10, math.Min(22, math.Sqrt(float64(bw*bh)/(runeCount*1.05))))
-			if bh < 34 {
-				fontSize = math.Max(10, math.Min(float64(bh)*0.72, float64(bw)/math.Max(1, runeCount*0.75)))
-			}
-			maxCols := max(4, int(float64(bw-6)/(fontSize*0.78)))
-			wrapped := wrapTranslatedLines(tr, maxCols)
-			lineH := fontSize * 1.25
-			if float64(len(wrapped))*lineH > float64(bh)-2 {
-				scale := (float64(bh) - 2) / (float64(len(wrapped)) * lineH)
-				fontSize = math.Max(9, fontSize*scale)
-				lineH = fontSize * 1.22
-			}
-			var sb strings.Builder
-			fmt.Fprintf(&sb, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d">`, bw, bh)
-			startY := fontSize + max(0, (float64(bh)-float64(len(wrapped))*lineH)*0.45)
-			for li, ln := range wrapped {
-				fmt.Fprintf(&sb, `<text x="3" y="%.1f" font-family="Microsoft YaHei UI, Segoe UI, Arial, sans-serif" font-size="%.1f" fill="%s">%s</text>`,
-					startY+float64(li)*lineH, fontSize, fgHex, html.EscapeString(ln))
-			}
-			sb.WriteString("</svg>")
-			if rendered, err := native.SVGToBGRA([]byte(sb.String()), uint32(bw), uint32(bh), 1.0); err == nil {
-				blitBGRAOver(out, rendered.Pix, rendered.Width, rendered.Height, padR.Min.X, padR.Min.Y)
-			}
-		}
+		renderSingleBlockInto(out, src, blk)
 	}
 	return out
+}
+
+// RenderTranslatedBlock patches ONLY the edited block's padded region on dst (restoring
+// src pixels first, then re-rendering that single block), avoiding an O(W*H) full-image
+// clone and N-1 redundant resvg renders during inline translation editing.
+func RenderTranslatedBlock(dst, src *image.NRGBA, blk ai.TranslateBlock) *image.NRGBA {
+	if src == nil {
+		return dst
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if dst == nil || dst.Bounds().Dx() != w || dst.Bounds().Dy() != h {
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
+		copy(dst.Pix, src.Pix)
+	}
+	if blk.Box.Empty() {
+		return dst
+	}
+	r := blk.Box.Intersect(image.Rect(0, 0, w, h))
+	if r.Dx() < 8 || r.Dy() < 8 {
+		return dst
+	}
+	padR := image.Rect(max(0, r.Min.X-2), max(0, r.Min.Y-2), min(w, r.Max.X+2), min(h, r.Max.Y+2))
+	// Restore original pixels in padR if the user cleared the translated text.
+	if strings.TrimSpace(blk.Translated) == "" {
+		rowBytes := padR.Dx() * 4
+		for y := padR.Min.Y; y < padR.Max.Y; y++ {
+			so := (y-b.Min.Y)*src.Stride + (padR.Min.X-b.Min.X)*4
+			do := y*dst.Stride + padR.Min.X*4
+			copy(dst.Pix[do:do+rowBytes], src.Pix[so:so+rowBytes])
+		}
+		return dst
+	}
+	renderSingleBlockInto(dst, src, blk)
+	return dst
+}
+
+// renderBlockPatch renders ONLY blk's padded box into a tiny standalone patch image so
+// background goroutines can rasterize text off the UI thread without mutating translatedImg.
+func renderBlockPatch(src *image.NRGBA, blk ai.TranslateBlock) (*image.NRGBA, image.Rectangle) {
+	if src == nil || blk.Box.Empty() {
+		return nil, image.Rectangle{}
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	r := blk.Box.Intersect(image.Rect(0, 0, w, h))
+	if r.Dx() < 8 || r.Dy() < 8 {
+		return nil, image.Rectangle{}
+	}
+	padR := image.Rect(max(0, r.Min.X-2), max(0, r.Min.Y-2), min(w, r.Max.X+2), min(h, r.Max.Y+2))
+	bw, bh := padR.Dx(), padR.Dy()
+	patch := image.NewNRGBA(image.Rect(0, 0, bw, bh))
+	tr := strings.TrimSpace(blk.Translated)
+	if tr == "" {
+		rowBytes := bw * 4
+		for y := 0; y < bh; y++ {
+			so := (padR.Min.Y+y-b.Min.Y)*src.Stride + (padR.Min.X-b.Min.X)*4
+			do := y * patch.Stride
+			copy(patch.Pix[do:do+rowBytes], src.Pix[so:so+rowBytes])
+		}
+		return patch, padR
+	}
+	bg := sampleBoxBorderColor(src, r)
+	for y := 0; y < bh; y++ {
+		row := patch.Pix[y*patch.Stride:]
+		for x := 0; x < bw; x++ {
+			o := x * 4
+			row[o] = bg.R
+			row[o+1] = bg.G
+			row[o+2] = bg.B
+			row[o+3] = 255
+		}
+	}
+	drawTranslatedBlockText(patch, bg, tr, image.Rect(0, 0, bw, bh))
+	return patch, padR
+}
+
+func blitNRGBARect(dst, patch *image.NRGBA, dstX, dstY int) {
+	if dst == nil || patch == nil {
+		return
+	}
+	pb := patch.Bounds()
+	db := dst.Bounds()
+	bw, bh := pb.Dx(), pb.Dy()
+	for y := 0; y < bh; y++ {
+		ty := dstY + y
+		if ty < db.Min.Y || ty >= db.Max.Y {
+			continue
+		}
+		x0 := max(0, db.Min.X-dstX)
+		x1 := min(bw, db.Max.X-dstX)
+		if x0 >= x1 {
+			continue
+		}
+		so := y*patch.Stride + x0*4
+		do := (ty-dst.Rect.Min.Y)*dst.Stride + (dstX+x0-dst.Rect.Min.X)*4
+		copy(dst.Pix[do:do+(x1-x0)*4], patch.Pix[so:so+(x1-x0)*4])
+	}
+}
+
+func renderSingleBlockInto(out, src *image.NRGBA, blk ai.TranslateBlock) {
+	tr := strings.TrimSpace(blk.Translated)
+	if tr == "" || blk.Box.Empty() {
+		return
+	}
+	w, h := out.Bounds().Dx(), out.Bounds().Dy()
+	r := blk.Box.Intersect(image.Rect(0, 0, w, h))
+	if r.Dx() < 8 || r.Dy() < 8 {
+		return
+	}
+	bg := sampleBoxBorderColor(src, r)
+	padR := image.Rect(max(0, r.Min.X-2), max(0, r.Min.Y-2), min(w, r.Max.X+2), min(h, r.Max.Y+2))
+	for y := padR.Min.Y; y < padR.Max.Y; y++ {
+		row := out.Pix[y*out.Stride:]
+		for x := padR.Min.X; x < padR.Max.X; x++ {
+			o := x * 4
+			row[o] = bg.R
+			row[o+1] = bg.G
+			row[o+2] = bg.B
+			row[o+3] = 255
+		}
+	}
+	drawTranslatedBlockText(out, bg, tr, padR)
+}
+
+func drawTranslatedBlockText(out *image.NRGBA, bg color.NRGBA, tr string, padR image.Rectangle) {
+	if !native.Available() {
+		return
+	}
+	luma := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
+	fgHex := "#111827"
+	if luma < 128 {
+		fgHex = "#F8FAFC"
+	}
+	bw, bh := padR.Dx(), padR.Dy()
+	runeCount := float64(max(1, len([]rune(tr))))
+	fontSize := math.Max(10, math.Min(22, math.Sqrt(float64(bw*bh)/(runeCount*1.05))))
+	if bh < 34 {
+		fontSize = math.Max(10, math.Min(float64(bh)*0.72, float64(bw)/math.Max(1, runeCount*0.75)))
+	}
+	maxCols := max(4, int(float64(bw-6)/(fontSize*0.78)))
+	wrapped := wrapTranslatedLines(tr, maxCols)
+	lineH := fontSize * 1.25
+	if float64(len(wrapped))*lineH > float64(bh)-2 {
+		scale := (float64(bh) - 2) / (float64(len(wrapped)) * lineH)
+		fontSize = math.Max(9, fontSize*scale)
+		lineH = fontSize * 1.22
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d">`, bw, bh)
+	startY := fontSize + max(0, (float64(bh)-float64(len(wrapped))*lineH)*0.45)
+	for li, ln := range wrapped {
+		fmt.Fprintf(&sb, `<text x="3" y="%.1f" font-family="Microsoft YaHei UI, Segoe UI, Arial, sans-serif" font-size="%.1f" fill="%s">%s</text>`,
+			startY+float64(li)*lineH, fontSize, fgHex, html.EscapeString(ln))
+	}
+	sb.WriteString("</svg>")
+	if rendered, err := native.SVGToBGRA([]byte(sb.String()), uint32(bw), uint32(bh), 1.0); err == nil {
+		blitBGRAOver(out, rendered.Pix, rendered.Width, rendered.Height, padR.Min.X, padR.Min.Y)
+	}
 }
 
 func sampleBoxBorderColor(img *image.NRGBA, r image.Rectangle) color.NRGBA {

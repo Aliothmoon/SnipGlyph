@@ -505,24 +505,25 @@ func (v *WorkbenchView) exportMultiPagePDF() {
 	separate := v.pdfSeparate
 	go func() {
 		if separate {
-			pdfs, err := save.EncodeSeparatePDFs(imgs, opts)
-			if err != nil {
-				if v.opts.OnToast != nil {
-					v.opts.OnToast(err.Error())
-				}
-				return
-			}
 			ext := filepath.Ext(dst)
 			if ext == "" {
 				ext = ".pdf"
 			}
 			base := dst[:len(dst)-len(ext)]
 			written := 0
-			for i, b := range pdfs {
+			err := save.EncodeSeparatePDFsStream(imgs, opts, func(i int, b []byte) error {
 				p := fmt.Sprintf("%s_%02d%s", base, i+1, ext)
-				if os.WriteFile(p, b, 0o644) == nil {
-					written++
+				if err := os.WriteFile(p, b, 0o644); err != nil {
+					return err
 				}
+				written++
+				return nil
+			})
+			if err != nil {
+				if v.opts.OnToast != nil {
+					v.opts.OnToast(err.Error())
+				}
+				return
 			}
 			if v.opts.OnToast != nil {
 				v.opts.OnToast(i18n.Trf("已导出 %d 个独立 PDF", written))

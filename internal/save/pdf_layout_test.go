@@ -61,3 +61,30 @@ func TestEncodeMultiPagePDFSingleAndGrid(t *testing.T) {
 		t.Fatalf("EncodeSeparatePDFs = (%d, %v), want 3", len(sep), err)
 	}
 }
+
+func TestEncodeMultiPagePDFAlphaSMaskAndStreamSeparate(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 32, 24))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 40, 120, 220, 128
+	}
+	opts := DefaultPDFLayoutOptions()
+	opts.UseJPEG = false
+	pdf, err := EncodeMultiPagePDF([]*image.NRGBA{img}, opts)
+	if err != nil {
+		t.Fatalf("EncodeMultiPagePDF flate alpha: %v", err)
+	}
+	if !bytes.Contains(pdf, []byte("/SMask ")) || !bytes.Contains(pdf, []byte("%%EOF")) {
+		t.Fatalf("expected /SMask in semi-transparent flate PDF")
+	}
+
+	count := 0
+	if err := EncodeSeparatePDFsStream([]*image.NRGBA{img, img}, opts, func(idx int, b []byte) error {
+		if idx != count || !bytes.HasPrefix(b, []byte("%PDF-1.4")) {
+			t.Fatalf("unexpected stream callback idx=%d len=%d", idx, len(b))
+		}
+		count++
+		return nil
+	}); err != nil || count != 2 {
+		t.Fatalf("EncodeSeparatePDFsStream = (%d, %v), want 2", count, err)
+	}
+}

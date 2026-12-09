@@ -849,11 +849,18 @@ func (s *Stitcher) PreviewThumbnail(maxW, maxH int) (*image.NRGBA, image.Rectang
 // centered around normalized fraction frac (0..1) along the main stitch axis so hovering
 // the side thumbnail lets the user inspect stitching seams at native pixel fidelity.
 func (s *Stitcher) PreviewSliceAt(frac float64, viewLen int) (*image.NRGBA, int) {
+	img, start, _ := s.PreviewSliceAtIfChanged(frac, viewLen, -1)
+	return img, start
+}
+
+// PreviewSliceAtIfChanged computes the 1:1 preview window for frac and skips disk/memory
+// copying when prevStart >= 0 matches the resulting start offset.
+func (s *Stitcher) PreviewSliceAtIfChanged(frac float64, viewLen int, prevStart int) (*image.NRGBA, int, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	total := s.logicalLenLocked()
 	if total <= 0 || s.crossLen <= 0 || viewLen <= 0 {
-		return nil, 0
+		return nil, 0, false
 	}
 	if frac < 0 {
 		frac = 0
@@ -869,21 +876,58 @@ func (s *Stitcher) PreviewSliceAt(frac float64, viewLen int) (*image.NRGBA, int)
 	if start+sliceLen > total {
 		start = total - sliceLen
 	}
+	if prevStart >= 0 && start == prevStart {
+		return nil, start, false
+	}
+
 	lineStride := s.crossLen * 4
-	rawBuf := make([]byte, sliceLen*lineStride)
-	for i := 0; i < sliceLen; i++ {
-		rawIdx := s.headTrim + start + i
-		dstOff := i * lineStride
-		if rawIdx < s.spilledLen && s.spillFile != nil {
-			_, _ = s.spillFile.ReadAt(rawBuf[dstOff:dstOff+lineStride], int64(rawIdx)*int64(lineStride))
-			continue
-		}
-		actIdx := rawIdx - s.spilledLen
-		if actIdx >= 0 && actIdx < s.activeLen {
-			copy(rawBuf[dstOff:dstOff+lineStride], s.activePix[actIdx*lineStride:(actIdx+1)*lineStride])
+	var out *image.NRGBA
+	var rawBuf []byte
+	if s.cfg.Direction == DirVertical {
+		// Vertical canonical layout matches NRGBA row-major layout directly (single allocation).
+		out = image.NewNRGBA(image.Rect(0, 0, s.crossLen, sliceLen))
+		rawBuf = out.Pix
+	} else {
+		rawBuf = make([]byte, sliceLen*lineStride)
+	}
+
+	rawStart := s.headTrim + start
+	rawEnd := rawStart + sliceLen
+
+	// 1. Single coalesced ReadAt for all contiguous spilled rows on disk.
+	if rawStart < s.spilledLen && s.spillFile != nil {
+		spillEnd := min(rawEnd, s.spilledLen)
+		spillRows := spillEnd - rawStart
+		if spillRows > 0 {
+			want := spillRows * lineStride
+			fileOff := int64(rawStart) * int64(lineStride)
+			read := 0
+			for read < want {
+				n, err := s.spillFile.ReadAt(rawBuf[read:want], fileOff+int64(read))
+				read += n
+				if err != nil || n == 0 {
+					break
+				}
+			}
 		}
 	}
-	return decanonicalize(rawBuf, sliceLen, s.crossLen, s.cfg.Direction), start
+
+	// 2. Single coalesced memcpy for all contiguous in-memory active rows.
+	actStartRaw := max(rawStart, s.spilledLen)
+	if actStartRaw < rawEnd {
+		actIdx := actStartRaw - s.spilledLen
+		actRows := min(rawEnd-actStartRaw, s.activeLen-actIdx)
+		if actIdx >= 0 && actRows > 0 {
+			dstOff := (actStartRaw - rawStart) * lineStride
+			srcOff := actIdx * lineStride
+			copy(rawBuf[dstOff:dstOff+actRows*lineStride], s.activePix[srcOff:srcOff+actRows*lineStride])
+		}
+	}
+
+	if out != nil {
+		return out, start, true
+	}
+	return decanonicalize(rawBuf, sliceLen, s.crossLen, s.cfg.Direction), start, true
 }
 
 // SaveToFile writes the stitched result to PNG or JPEG, supporting streaming ultra-long exports

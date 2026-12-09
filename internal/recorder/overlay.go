@@ -382,55 +382,101 @@ func formatMMSS(sec int) string {
 func drawWebcamOverlay(dst, cam *image.NRGBA, wc WebcamConfig) {
 	dw := max(32, wc.Width)
 	dh := max(32, wc.Height)
-	// Apply 90° clockwise rotation & horizontal mirror while sampling into (dw x dh).
 	cb := cam.Bounds()
 	cw, ch := cb.Dx(), cb.Dy()
 	if cw <= 0 || ch <= 0 {
 		return
 	}
+	db := dst.Bounds()
+	dstW, dstH := db.Dx(), db.Dy()
+	if dstW <= 0 || dstH <= 0 {
+		return
+	}
+	yStart := max(0, -wc.Y)
+	yEnd := min(dh, dstH-wc.Y)
+	xStart := max(0, -wc.X)
+	xEnd := min(dw, dstW-wc.X)
+	if xStart >= xEnd || yStart >= yEnd {
+		return
+	}
+
 	rot := ((wc.RotateDeg % 360) + 360) % 360
 	cx := float64(dw) * 0.5
 	cy := float64(dh) * 0.5
 	rad := math.Min(cx, cy)
+	rad2 := rad * rad
 	borderW := float64(max(0, wc.BorderWidth))
+	innerRad := max(0.0, rad-borderW)
+	innerRad2 := innerRad * innerRad
+	borderWInt := int(borderW)
+	invDW := 1.0 / float64(dw)
+	invDH := 1.0 / float64(dh)
+	cwF := float64(cw)
+	chF := float64(ch)
+	cwMax := cw - 1
+	chMax := ch - 1
 
-	for y := 0; y < dh; y++ {
+	dstPix := dst.Pix
+	dstStride := dst.Stride
+	camPix := cam.Pix
+	camStride := cam.Stride
+	camOX := (cb.Min.X - cam.Rect.Min.X) * 4
+	camOY := cb.Min.Y - cam.Rect.Min.Y
+	dstOX := (db.Min.X - dst.Rect.Min.X) * 4
+	dstOY := db.Min.Y - dst.Rect.Min.Y
+
+	bc := wc.BorderColor
+	bcA := uint32(bc.A)
+	bcInvA := 255 - bcA
+	mirrorH := wc.MirrorH
+	mirrorV := wc.MirrorV
+	circle := wc.Circle
+
+	for y := yStart; y < yEnd; y++ {
 		ty := wc.Y + y
-		if ty < 0 || ty >= dst.Bounds().Dy() {
-			continue
+		dRowOff := (dstOY+ty)*dstStride + dstOX
+		v := (float64(y) + 0.5) * invDH
+		if mirrorV {
+			v = 1.0 - v
 		}
-		for x := 0; x < dw; x++ {
-			tx := wc.X + x
-			if tx < 0 || tx >= dst.Bounds().Dx() {
-				continue
-			}
+		dy := float64(y) + 0.5 - cy
+		dy2 := dy * dy
+		yEdge := borderWInt > 0 && (y < borderWInt || y >= dh-borderWInt)
+
+		for x := xStart; x < xEnd; x++ {
 			inBorder := false
-			if wc.Circle {
+			if circle {
 				dx := float64(x) + 0.5 - cx
-				dy := float64(y) + 0.5 - cy
-				dist := math.Hypot(dx, dy)
-				if dist > rad {
+				d2 := dx*dx + dy2
+				if d2 > rad2 {
 					continue
 				}
-				if borderW > 0 && dist >= rad-borderW {
+				if borderW > 0 && d2 >= innerRad2 {
 					inBorder = true
 				}
-			} else if borderW > 0 {
-				if float64(x) < borderW || float64(y) < borderW || float64(x) >= float64(dw)-borderW || float64(y) >= float64(dh)-borderW {
-					inBorder = true
-				}
+			} else if borderWInt > 0 && (yEdge || x < borderWInt || x >= dw-borderWInt) {
+				inBorder = true
 			}
+
+			do := dRowOff + (wc.X+x)*4
 			if inBorder {
-				blendPixel(dst, tx, ty, wc.BorderColor)
+				if bcA == 255 {
+					dstPix[do] = bc.R
+					dstPix[do+1] = bc.G
+					dstPix[do+2] = bc.B
+					dstPix[do+3] = 255
+				} else if bcA > 0 {
+					dstPix[do] = uint8((uint32(bc.R)*bcA + uint32(dstPix[do])*bcInvA) / 255)
+					dstPix[do+1] = uint8((uint32(bc.G)*bcA + uint32(dstPix[do+1])*bcInvA) / 255)
+					dstPix[do+2] = uint8((uint32(bc.B)*bcA + uint32(dstPix[do+2])*bcInvA) / 255)
+					dstPix[do+3] = 255
+				}
 				continue
 			}
-			u := (float64(x) + 0.5) / float64(dw)
-			v := (float64(y) + 0.5) / float64(dh)
-			if wc.MirrorH {
+
+			u := (float64(x) + 0.5) * invDW
+			if mirrorH {
 				u = 1.0 - u
-			}
-			if wc.MirrorV {
-				v = 1.0 - v
 			}
 			var su, sv float64
 			switch rot {
@@ -443,9 +489,33 @@ func drawWebcamOverlay(dst, cam *image.NRGBA, wc WebcamConfig) {
 			default:
 				su, sv = u, v
 			}
-			sx := min(cw-1, max(0, int(su*float64(cw))))
-			sy := min(ch-1, max(0, int(sv*float64(ch))))
-			blendPixel(dst, tx, ty, cam.NRGBAAt(cb.Min.X+sx, cb.Min.Y+sy))
+			sx := int(su * cwF)
+			if sx < 0 {
+				sx = 0
+			} else if sx > cwMax {
+				sx = cwMax
+			}
+			sy := int(sv * chF)
+			if sy < 0 {
+				sy = 0
+			} else if sy > chMax {
+				sy = chMax
+			}
+			so := (camOY+sy)*camStride + camOX + sx*4
+			sa := camPix[so+3]
+			if sa == 255 {
+				dstPix[do] = camPix[so]
+				dstPix[do+1] = camPix[so+1]
+				dstPix[do+2] = camPix[so+2]
+				dstPix[do+3] = 255
+			} else if sa > 0 {
+				a := uint32(sa)
+				inv := 255 - a
+				dstPix[do] = uint8((uint32(camPix[so])*a + uint32(dstPix[do])*inv) / 255)
+				dstPix[do+1] = uint8((uint32(camPix[so+1])*a + uint32(dstPix[do+1])*inv) / 255)
+				dstPix[do+2] = uint8((uint32(camPix[so+2])*a + uint32(dstPix[do+2])*inv) / 255)
+				dstPix[do+3] = 255
+			}
 		}
 	}
 }

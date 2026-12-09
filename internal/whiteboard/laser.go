@@ -73,7 +73,9 @@ func (l *LaserTrail) Add(x, y float32, now time.Time) {
 	}
 	l.points = append(l.points, LaserPoint{X: x, Y: y, At: now})
 	if len(l.points) > 256 {
-		l.points = l.points[len(l.points)-256:]
+		excess := len(l.points) - 256
+		copy(l.points, l.points[excess:])
+		l.points = l.points[:256]
 	}
 }
 
@@ -128,12 +130,22 @@ func (l *LaserTrail) Segments(now time.Time) []LaserSegment {
 	if len(l.points) < 2 {
 		return nil
 	}
+	return l.AppendSegments(make([]LaserSegment, 0, len(l.points)-1), now)
+}
+
+// AppendSegments appends fading, tapered segments at timestamp `now` into dst[:0],
+// allowing 60fps render loops to avoid per-frame slice allocations.
+func (l *LaserTrail) AppendSegments(dst []LaserSegment, now time.Time) []LaserSegment {
+	dst = dst[:0]
+	if len(l.points) < 2 {
+		return dst
+	}
 	decay := float64(l.decayDuration())
+	invDecay := 1.0 / decay
 	maxW := l.MaxWidth
 	if maxW <= 0 {
 		maxW = 5.0
 	}
-	segs := make([]LaserSegment, 0, len(l.points)-1)
 	for i := 1; i < len(l.points); i++ {
 		p0, p1 := l.points[i-1], l.points[i]
 		age := float64(now.Sub(p1.At))
@@ -143,11 +155,11 @@ func (l *LaserTrail) Segments(now time.Time) []LaserSegment {
 		if age < 0 {
 			age = 0
 		}
-		life := 1.0 - age/decay
-		// Ease-out quad taper so the tail dissolves softly.
-		alpha := float32(math.Pow(life, 1.35))
+		life := 1.0 - age*invDecay
+		// Smooth ease-out taper using hardware Sqrt instead of math.Pow.
+		alpha := float32(life * math.Sqrt(life))
 		width := maxW * float32(0.25+0.75*life)
-		segs = append(segs, LaserSegment{
+		dst = append(dst, LaserSegment{
 			X0:    p0.X,
 			Y0:    p0.Y,
 			X1:    p1.X,
@@ -156,5 +168,5 @@ func (l *LaserTrail) Segments(now time.Time) []LaserSegment {
 			Width: width,
 		})
 	}
-	return segs
+	return dst
 }

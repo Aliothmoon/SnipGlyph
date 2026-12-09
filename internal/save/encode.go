@@ -99,7 +99,7 @@ func Encode(img *image.NRGBA, format Format, opts EncodeOptions) ([]byte, error)
 
 	case FormatJPG:
 		var buf bytes.Buffer
-		flat := flattenOverWhite(img)
+		flat := flattenOverWhiteReadOnly(img)
 		if err := jpeg.Encode(&buf, flat, &jpeg.Options{Quality: q}); err != nil {
 			return nil, err
 		}
@@ -302,7 +302,7 @@ func encodeSingleImagePDFOpts(img *image.NRGBA, useJPEG bool, jpegQuality int, d
 			if q <= 0 || q > 100 {
 				q = 90
 			}
-			if err := jpeg.Encode(&buf, flattenOverWhite(img), &jpeg.Options{Quality: q}); err != nil {
+			if err := jpeg.Encode(&buf, flattenOverWhiteReadOnly(img), &jpeg.Options{Quality: q}); err != nil {
 				return nil, err
 			}
 			jpgData = buf.Bytes()
@@ -434,6 +434,23 @@ func encodeSingleImagePDFLossless(img *image.NRGBA, dpi float64) ([]byte, error)
 // flattenOverWhite composites any transparent or semi-transparent pixels onto
 // an opaque white (#FFFFFF) background so rounded corners and drop shadows
 // never turn black when encoded as JPEG.
+// flattenOverWhiteReadOnly returns a zero-copy *image.RGBA view over src when src is
+// tightly packed and fully opaque (safe for read-only consumers such as jpeg.Encode).
+func flattenOverWhiteReadOnly(src *image.NRGBA) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	ox := b.Min.X - src.Rect.Min.X
+	oy := b.Min.Y - src.Rect.Min.Y
+	if ox == 0 && w*4 == src.Stride && simd.AllOpaque(src.Pix[oy*src.Stride:(oy+h)*src.Stride]) {
+		return &image.RGBA{
+			Pix:    src.Pix[oy*src.Stride : (oy+h)*src.Stride],
+			Stride: src.Stride,
+			Rect:   image.Rect(0, 0, w, h),
+		}
+	}
+	return flattenOverWhite(src)
+}
+
 func flattenOverWhite(src *image.NRGBA) *image.RGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()

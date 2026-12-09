@@ -43,8 +43,9 @@ type webcamPreview struct {
 
 	win     *host.Window
 	barWin  *host.Window
-	frameBm *com.ID2D1Bitmap1
-	lastSeq uint64
+	frameBm    *com.ID2D1Bitmap1
+	previewImg *image.NRGBA
+	lastSeq    uint64
 
 	draggingMove   bool
 	draggingResize bool
@@ -450,12 +451,16 @@ func (wp *webcamPreview) render(c *gfx.Canvas, _ time.Time) bool {
 		// Compose the preview using the exact same drawWebcamOverlay transform as recording.
 		pw := max(32, wc.Width)
 		ph := max(32, wc.Height)
-		previewImg := image.NewNRGBA(image.Rect(0, 0, pw, ph))
+		if wp.previewImg == nil || wp.previewImg.Rect.Dx() != pw || wp.previewImg.Rect.Dy() != ph {
+			wp.previewImg = image.NewNRGBA(image.Rect(0, 0, pw, ph))
+		} else if wc.Circle {
+			clear(wp.previewImg.Pix)
+		}
 		localWC := wc
 		localWC.X, localWC.Y = 0, 0
-		drawWebcamOverlay(previewImg, frame, localWC)
+		drawWebcamOverlay(wp.previewImg, frame, localWC)
 
-		_ = wp.win.Surface().UpdateBitmapFromNRGBA(&wp.frameBm, pw, ph, previewImg.Stride, previewImg.Pix)
+		_ = wp.win.Surface().UpdateBitmapFromNRGBA(&wp.frameBm, pw, ph, wp.previewImg.Stride, wp.previewImg.Pix)
 		if wp.frameBm != nil {
 			c.DrawBitmap(wp.frameBm, gfx.Rect{W: w, H: h}, 1.0, true)
 		}
