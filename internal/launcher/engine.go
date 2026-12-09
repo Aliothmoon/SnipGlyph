@@ -460,15 +460,16 @@ const (
 	instantAnswerScore = 1100
 )
 
-// applyRanking orders the best matches: instant answers, then matching items of the
-// Recent Items list (most recently used first), then the rest by match score plus usage
-// frequency and query muscle memory.
+// applyRanking orders the best matches: instant answers and custom shortcuts whose keyword
+// was typed, then matching items of the Recent Items list (most recently used first), then
+// the rest by match score plus usage frequency and query muscle memory.
 func (e *Engine) applyRanking(raw string, items []Item) {
 	tier := make([]int, len(items))
 	used := make([]int64, len(items))
 	for i := range items {
 		eligible := IsRecentEligibleProvider(items[i].ProviderID)
-		if !eligible && items[i].Score >= instantAnswerScore {
+		keywordHit := items[i].ProviderID == ProviderShortcuts && items[i].Score >= shortcutKeywordScore
+		if !eligible && items[i].Score >= instantAnswerScore || keywordHit {
 			tier[i] = 0
 		} else if t, ok := e.frecency.RecentLastUsed(items[i].Key); ok && eligible && items[i].Score >= recentMatchFloor {
 			tier[i], used[i] = 1, t

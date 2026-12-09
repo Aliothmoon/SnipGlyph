@@ -350,6 +350,23 @@ func TestBestMatchesPutRecentlyUsedFirst(t *testing.T) {
 	}
 }
 
+func TestTypedShortcutKeywordBeatsRecentlyUsed(t *testing.T) {
+	st, err := OpenFrecencyStore(filepath.Join(t.TempDir(), "frecency.db"))
+	if err != nil {
+		t.Fatalf("OpenFrecencyStore: %v", err)
+	}
+	defer st.Close()
+	st.RecordRecent(RecentRecord{Key: "app:devin", ProviderID: ProviderApps, Title: "devin-desktop", LastUsed: time.Now().Unix() - 60})
+	sp := NewShortcutsProvider([]CustomShortcut{{ID: "sc_1", Name: "钉钉", Keywords: []string{"dd"}, Target: `C:\DingTalk.exe`}})
+	items := append(sp.Query(context.Background(), "dd", ModeAll),
+		Item{Key: "app:devin", ProviderID: ProviderApps, Title: "devin-desktop", Score: 860})
+	eng := &Engine{frecency: st}
+	eng.applyRanking("dd", items)
+	if items[0].Key != "shortcut:sc_1" {
+		t.Fatalf("first result = %q, want the shortcut whose keyword was typed", items[0].Key)
+	}
+}
+
 func TestMatchTextNonASCIIUnicodeNoPanic(t *testing.T) {
 	cases := []struct {
 		query  string

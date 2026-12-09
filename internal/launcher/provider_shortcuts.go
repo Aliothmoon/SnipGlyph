@@ -20,6 +20,13 @@ type CustomShortcut struct {
 	IconPath string
 }
 
+const (
+	// shortcutKeywordScore scores a query that is exactly a shortcut's keyword.
+	shortcutKeywordScore = 1380
+	// shortcutParamScore scores `<keyword> <argument>` for shortcuts taking {query}.
+	shortcutParamScore = 1450
+)
+
 // ShortcutsProvider matches user-registered custom shortcuts by exact keyword,
 // prefix keyword, parameterized "{query}" trigger, or Pinyin/fuzzy name.
 type ShortcutsProvider struct {
@@ -94,7 +101,7 @@ func (p *ShortcutsProvider) Query(_ context.Context, raw string, mode Mode) []It
 					continue
 				}
 				if arg, ok := cutKeywordPrefix(q, kwL); ok && arg != "" {
-					bestScore = 1450
+					bestScore = shortcutParamScore
 					paramVal = arg
 					break
 				}
@@ -109,7 +116,7 @@ func (p *ShortcutsProvider) Query(_ context.Context, raw string, mode Mode) []It
 					continue
 				}
 				if qLower == kwL {
-					bestScore = 1380
+					bestScore = shortcutKeywordScore
 					break
 				}
 				if strings.HasPrefix(kwL, qLower) && bestScore < 1120 {
