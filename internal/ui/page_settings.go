@@ -1133,7 +1133,7 @@ func (p *settingsPage) layoutControls() {
 
 	r := p.contentRect
 	x := r.X + 2
-	w := max(220, r.W-14)
+	w := max(220, motion.ContentRect(r).W-2) // cards stop at the scrollbar gutter
 	y := r.Y + 6 - p.scroller.Offset() + p.tabSlide.Value()
 
 	switch p.subTabs.Active {
@@ -1411,7 +1411,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 	c.PushClip(p.contentRect)
 	r := p.contentRect
 	x := r.X + 2
-	w := max(220, r.W-14)
+	w := max(220, motion.ContentRect(r).W-2) // cards stop at the scrollbar gutter
 	y := r.Y + 6 - p.scroller.Offset() + p.tabSlide.Value()
 
 	drawSettingRow := func(rowY, rowH float32, title, desc string, rightReserve float32) {

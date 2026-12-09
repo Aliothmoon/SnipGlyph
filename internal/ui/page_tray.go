@@ -761,7 +761,7 @@ func (p *trayPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			rowR := gfx.Rect{
 				X: p.listViewR.X + 6,
 				Y: p.listViewR.Y + 5 + float32(i)*(trayRowH+4) - off,
-				W: p.listViewR.W - 14,
+				W: motion.ContentRect(p.listViewR).W - 6,
 				H: trayRowH,
 			}
 			if i == p.sel {

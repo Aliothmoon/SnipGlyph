@@ -596,7 +596,7 @@ func (h *historyPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			if y > h.listViewR.Bottom() {
 				break
 			}
-			h.drawRow(c, th, i, gfx.Rect{X: h.listViewR.X + 6, Y: y, W: h.listViewR.W - 12, H: historyRowH}, now)
+			h.drawRow(c, th, i, gfx.Rect{X: h.listViewR.X + 6, Y: y, W: motion.ContentRect(h.listViewR).W - 6, H: historyRowH}, now)
 		}
 		if h.sel >= 0 && h.sel < len(h.entries) {
 			if !h.selBarInit {

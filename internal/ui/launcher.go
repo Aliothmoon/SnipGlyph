@@ -1846,7 +1846,8 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 			rows := min(len(listItems), 3)
 			listH = float32(rows * launcherRowH)
 		}
-		l.listRect = gfx.Rect{X: 8, Y: curY + launcherListPadY, W: mainW - 16, H: listH}
+		// Viewport overhangs the right window padding by the scrollbar gutter so rows keep their 8/14 DIP margins.
+		l.listRect = gfx.Rect{X: 8, Y: curY + launcherListPadY, W: mainW - 10, H: listH}
 		scrollOff, scrollAnim := l.scroller.Update(now)
 		if scrollAnim {
 			keepAnim = true
@@ -1875,7 +1876,7 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 		l.drawRecentGrid(c, th, headerR, gridR, visItems, gridTotal, gridKind, gridOff)
 	} else if len(listItems) == 0 {
 		remH := max(0, bodyTop+bodyH-curY-launcherListPadY*2)
-		l.listRect = gfx.Rect{X: 8, Y: curY + launcherListPadY, W: mainW - 16, H: remH}
+		l.listRect = gfx.Rect{X: 8, Y: curY + launcherListPadY, W: mainW - 10, H: remH}
 		l.drawResultList(c, th, l.listRect, nil, 0)
 	}
 
@@ -2135,7 +2136,10 @@ func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR
 	c.PopClip()
 
 	if l.recentScroller.MaxOffset() > 0 {
-		if thumb, ok := l.recentScroller.ThumbRect(gridR); ok {
+		// Tiles fill gridR; the scrollbar lane overhangs the 14 DIP window padding on the right.
+		scrollVP := gridR
+		scrollVP.W += motion.BarGutter
+		if thumb, ok := l.recentScroller.ThumbRect(scrollVP); ok {
 			op, _ := l.recentScroller.BarState()
 			col := pal.ScrollThumb
 			if thumb.W > 5 {
@@ -2234,7 +2238,7 @@ func (l *Launcher) drawResultList(c *gfx.Canvas, th *theme.Theme, rect gfx.Rect,
 
 	for i := first; i <= last; i++ {
 		ry := rect.Y + float32(i*launcherRowH) - scrollOff
-		rowRect := gfx.Rect{X: rect.X, Y: ry + 2, W: rect.W - 6, H: launcherRowH - 4}
+		rowRect := gfx.Rect{X: rect.X, Y: ry + 2, W: motion.ContentRect(rect).W, H: launcherRowH - 4}
 		l.drawRow(c, th, rowRect, i, items[i])
 	}
 	c.PopClip()

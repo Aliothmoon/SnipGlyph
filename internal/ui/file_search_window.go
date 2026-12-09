@@ -1756,8 +1756,10 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	// Recessed column header bar for clear scroll-under hierarchy
 	hdrBand := gfx.Rect{X: 1, Y: bodyTop, W: leftW - 1, H: fsColHeaderH}
 	c.FillRect(hdrBand, pal.Layer.MulAlpha(0.36))
-	w.colHdrRect = gfx.Rect{X: 10, Y: bodyTop, W: leftW - 20, H: fsColHeaderH}
-	w.listRect = gfx.Rect{X: 10, Y: bodyTop + fsColHeaderH, W: leftW - 20, H: max(0, bodyH-fsColHeaderH-4)}
+	// The list viewport reaches 6 DIP from the splitter; rows and header columns share
+	// its ContentRect so they stay aligned and clear of the scrollbar gutter.
+	w.listRect = gfx.Rect{X: 10, Y: bodyTop + fsColHeaderH, W: leftW - 16, H: max(0, bodyH-fsColHeaderH-4)}
+	w.colHdrRect = gfx.Rect{X: 10, Y: bodyTop, W: motion.ContentRect(w.listRect).W, H: fsColHeaderH}
 	w.scroller.SetBounds(float32(len(w.items)*fsRowH), w.listRect.H)
 
 	w.drawColumnHeader(c, th, w.colHdrRect)
@@ -1983,7 +1985,7 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 
 	for i := first; i <= last; i++ {
 		ry := rect.Y + float32(i*fsRowH) - scrollOff
-		rowR := gfx.Rect{X: rect.X, Y: ry + 1, W: rect.W - 8, H: fsRowH - 2}
+		rowR := gfx.Rect{X: rect.X, Y: ry + 1, W: motion.ContentRect(rect).W, H: fsRowH - 2}
 		it := w.items[i]
 		var disp fsRowDisplay
 		if i < len(w.rowCache) {

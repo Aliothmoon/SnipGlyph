@@ -1136,7 +1136,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 		// Right scrollable inspector viewport
 		panelRect = gfx.Rect{X: w - rightW, Y: topY, W: rightW - 10, H: max(120, h-footerH-topY-6)}
 		rx := panelRect.X + 8
-		rw := panelRect.W - 18
+		rw := motion.ContentRect(panelRect).W - 8 // stop at the scrollbar gutter
 		scrollOff := scroller.Offset()
 		y := panelRect.Y + 2 - scrollOff
 		startY := y
@@ -1669,7 +1669,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 			// Right scrollable inspector
 			c.PushClip(panelRect)
 			rx := panelRect.X + 8
-			rw := panelRect.W - 18
+			rw := motion.ContentRect(panelRect).W - 8 // stop at the scrollbar gutter
 			lblSt := gfx.TextStyle{Family: curTh.FontSans, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter}
 			subSt := gfx.TextStyle{Family: curTh.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_REGULAR, VAlign: gfx.VAlignCenter, Ellipsis: true}
 

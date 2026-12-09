@@ -607,7 +607,7 @@ func (v *BatchView) layout(r gfx.Rect) {
 	// Right inspector
 	v.inspRect = gfx.Rect{X: leftX + leftW + pad, Y: bodyY, W: inspW, H: bodyH}
 	ix := v.inspRect.X + 10
-	iw := v.inspRect.W - 22
+	iw := motion.ContentRect(v.inspRect).W - 10
 	y := v.inspRect.Y + 8 - v.inspScroller.Offset()
 	startY := y
 
@@ -954,7 +954,7 @@ func (v *BatchView) Render(c *gfx.Canvas, surf *gfx.Surface, bounds gfx.Rect, no
 	colSaveW := float32(66)
 	colOutW := float32(68)
 	colOrigW := float32(68)
-	colStatX := hdrR.Right() - colStatW - 10
+	colStatX := hdrR.Right() - colStatW - motion.BarGutter - 2 // last column stays clear of the scrollbar gutter
 	colSaveX := colStatX - colSaveW - 4
 	colOutX := colSaveX - colOutW - 4
 	colOrigX := colOutX - colOrigW - 4
@@ -986,7 +986,7 @@ func (v *BatchView) Render(c *gfx.Canvas, surf *gfx.Surface, bounds gfx.Rect, no
 		for i := first; i <= last; i++ {
 			it := items[i]
 			ry := bodyR.Y + float32(i)*rowH - off
-			rr := gfx.Rect{X: bodyR.X + 4, Y: ry + 1, W: bodyR.W - 8, H: rowH - 2}
+			rr := gfx.Rect{X: bodyR.X + 4, Y: ry + 1, W: motion.ContentRect(bodyR).W - 4, H: rowH - 2}
 			if it.ID == v.selectedID {
 				c.FillRoundedRect(rr, 5, pal.SelectedBg)
 			} else if i == v.hotRow {
@@ -1056,7 +1056,7 @@ func (v *BatchView) Render(c *gfx.Canvas, surf *gfx.Surface, bounds gfx.Rect, no
 	c.PushClip(v.inspRect)
 
 	ix := v.inspRect.X + 10
-	iw := v.inspRect.W - 22
+	iw := motion.ContentRect(v.inspRect).W - 10
 	lblSt := gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter}
 	subSt := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_REGULAR, VAlign: gfx.VAlignCenter, Ellipsis: true}
 

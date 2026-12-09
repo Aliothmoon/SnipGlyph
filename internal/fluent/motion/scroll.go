@@ -13,14 +13,31 @@ const (
 	// PixelsPerLine matches Chromium / Windows standard smooth scroll line step.
 	PixelsPerLine float32 = 40.0
 	wheelDelta    float32 = 120.0
+
+	// BarGutter is the DIP lane reserved along the viewport's right edge for the
+	// overlay scrollbar. Scrolling content must lay out inside ContentRect so the
+	// thumb (3 DIP resting, 6 DIP hovered, centered in the lane) never touches or
+	// covers rows, and pointer hits on rows are never stolen by the bar.
+	BarGutter float32 = 12
+
+	barRestW  float32 = 3
+	barHoverW float32 = 6
 )
+
+// ContentRect returns viewport minus the reserved scrollbar gutter on the right.
+// It is reserved unconditionally so row widths never jump when content starts
+// or stops overflowing.
+func ContentRect(viewport gfx.Rect) gfx.Rect {
+	viewport.W = max(0, viewport.W-BarGutter)
+	return viewport
+}
 
 // SmoothScroller implements Chromium's ScrollOffsetAnimationCurve used in Argus:
 //   - Discrete wheel notches animate with ease-in-out Hermite spline
 //   - Duration scales inversely with distance: 200ms (<=120 DIP) -> 100ms (>=480 DIP)
 //   - Subsequent wheel notches mid-glide extend the target while inheriting current velocity
 //   - Precision touchpad deltas apply 1:1 immediately and cancel any active glide
-//   - Also drives an auto-hiding Fluent overlay scrollbar (3px -> 7px on hover)
+//   - Also drives a Fluent overlay scrollbar living in a reserved BarGutter lane (3 -> 6 DIP on hover)
 type SmoothScroller struct {
 	contentH float32
 	viewH    float32
@@ -196,17 +213,17 @@ func (s *SmoothScroller) SetBarHovered(hovered bool, now time.Time, reducedMotio
 	s.barHovered = hovered
 	if hovered {
 		s.touchActivity(now, reducedMotion)
-		s.barWidth.To(7, 120*time.Millisecond, FluentDecel, reducedMotion)
+		s.barWidth.To(barHoverW, 120*time.Millisecond, FluentDecel, reducedMotion)
 	} else {
-		s.barWidth.To(3.5, 160*time.Millisecond, FluentDecel, reducedMotion)
+		s.barWidth.To(barRestW, 160*time.Millisecond, FluentDecel, reducedMotion)
 	}
 	return true
 }
 
 func (s *SmoothScroller) touchActivity(now time.Time, reducedMotion bool) {
 	s.lastActivity = now
-	if s.barWidth.Value() < 3 {
-		s.barWidth.SetImmediate(3.5)
+	if s.barWidth.Value() < barRestW {
+		s.barWidth.SetImmediate(barRestW)
 	}
 	s.barOpacity.To(1, 120*time.Millisecond, FluentDecel, reducedMotion)
 }
@@ -248,8 +265,8 @@ func (s *SmoothScroller) BarState() (opacity, width float32) {
 		return 0, 0
 	}
 	w := s.barWidth.Value()
-	if w < 3 {
-		w = 3.5
+	if w < barRestW {
+		w = barRestW
 	}
 	op := s.barOpacity.Value()
 	if op < 0.35 {
@@ -258,7 +275,8 @@ func (s *SmoothScroller) BarState() (opacity, width float32) {
 	return op, w
 }
 
-// ThumbRect computes the thumb rectangle flush along the right edge of viewport.
+// ThumbRect computes the thumb rectangle centered in the BarGutter lane on the
+// right edge of viewport (the full scroll viewport, not ContentRect).
 func (s *SmoothScroller) ThumbRect(viewport gfx.Rect) (thumb gfx.Rect, ok bool) {
 	maxOff := s.MaxOffset()
 	if maxOff <= 0 || viewport.H <= 8 {
@@ -273,7 +291,7 @@ func (s *SmoothScroller) ThumbRect(viewport gfx.Rect) (thumb gfx.Rect, ok bool) 
 	}
 	frac := s.offset / maxOff
 	y := viewport.Y + trackPad + frac*(trackH-thumbH)
-	x := viewport.Right() - w - 2
+	x := viewport.Right() - BarGutter*0.5 - w*0.5
 	return gfx.Rect{X: x, Y: y, W: w, H: thumbH}, true
 }
 
@@ -285,7 +303,8 @@ func (s *SmoothScroller) HandlePointer(
 ) (consumed, dirty bool) {
 	maxOff := s.MaxOffset()
 	thumb, hasBar := s.ThumbRect(viewport)
-	inBarZone := hasBar && x >= min(thumb.X-6, viewport.Right()-14) && x <= viewport.Right()+2 && y >= viewport.Y && y <= viewport.Bottom()
+	// Hit zone is confined to the reserved gutter so rows in ContentRect keep their clicks.
+	inBarZone := hasBar && x >= viewport.Right()-BarGutter && x <= viewport.Right()+2 && y >= viewport.Y && y <= viewport.Bottom()
 
 	switch kind {
 	case 1: // MouseMove

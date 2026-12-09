@@ -1114,7 +1114,7 @@ func (p *clipPage) rowAt(yDIP float32) int {
 func (p *clipPage) rowRectInView(i int) gfx.Rect {
 	top := p.listView.Y + p.rowTop[i] - p.scroller.Offset()
 	h := p.rowTop[i+1] - p.rowTop[i] - 4
-	return gfx.Rect{X: p.listView.X + 6, Y: top, W: p.listView.W - 12, H: h}
+	return gfx.Rect{X: p.listView.X + 6, Y: top, W: motion.ContentRect(p.listView).W - 6, H: h}
 }
 
 func (p *clipPage) rowActionRects(it cliphist.Summary, rowR gfx.Rect) (pinR, trR, editR, delR gfx.Rect) {
