@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"context"
 	"fmt"
 	"image"
 	"math"
@@ -37,7 +36,7 @@ const (
 	launcherModeStripH      = 42
 	launcherRowH            = 50
 	launcherMaxVisibleRows  = 8
-	launcherFooterH         = 34
+	launcherBottomPadDIP    = 8
 	launcherListPadY        = 8
 
 	// Horizontal icon grid geometry (uTools-class 9-column balanced tile grid)
@@ -91,12 +90,10 @@ type Launcher struct {
 	sortRect   gfx.Rect
 	addScRect  gfx.Rect
 	prevBtnR   gfx.Rect
-	installR   gfx.Rect
 	hoverMode  int
 	hoverSort  bool
 	hoverAddSc bool
 	hoverPrev  bool
-	hoverInst  bool
 
 	// Recent icon grid state (active when query is empty in ModeAll)
 	inRecentGrid   bool
@@ -121,11 +118,6 @@ type Launcher struct {
 	regSaveBt   widget.Button
 	regCancelBt widget.Button
 	regDeleteBt widget.Button
-
-	// Index status cache (refreshed on show)
-	idxStatus        filesearch.StatusResp
-	idxUsingFallback bool
-	idxStatusLoaded  bool
 
 	// Optional Ctrl+P preview pane state
 	showPreview    bool
@@ -412,9 +404,6 @@ func (l *Launcher) Show(initialQuery string) {
 	l.recentHovered = -1
 	l.scroller.SetImmediate(0)
 	l.recentScroller.SetImmediate(0)
-
-	// Refresh live index service status asynchronously
-	l.refreshIndexStatusAsync()
 
 	// Run initial query synchronously so the first frame is populated immediately
 	l.runQuery(initialQuery)
@@ -795,32 +784,6 @@ func (l *Launcher) lowerListItems() []launcher.Item {
 	return answers
 }
 
-func (l *Launcher) refreshIndexStatusAsync() {
-	if l.opts.Engine == nil || l.opts.Engine.FilesEngine() == nil {
-		return
-	}
-	fe := l.opts.Engine.FilesEngine()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		st, fb, err := fe.Status(ctx)
-		cancel()
-		if err != nil {
-			return
-		}
-		Post(func() {
-			if l.disposed {
-				return
-			}
-			l.idxStatus = st
-			l.idxUsingFallback = fb
-			l.idxStatusLoaded = true
-			if l.win != nil && l.win.Visible() {
-				l.win.Invalidate()
-			}
-		})
-	}()
-}
-
 func (l *Launcher) desiredWidthDIP() int {
 	if !l.regOpen && l.showPreview && len(l.resp.Items) > 0 {
 		return launcherWidthPreviewDIP
@@ -830,7 +793,7 @@ func (l *Launcher) desiredWidthDIP() int {
 
 func (l *Launcher) desiredHeightDIP() int {
 	if l.regOpen {
-		return launcherSearchBarH + launcherRegFormHeightDIP + launcherFooterH
+		return launcherSearchBarH + launcherRegFormHeightDIP
 	}
 	_, _, kind := l.gridSection()
 	gridItems := l.visibleGridItems()
@@ -855,7 +818,7 @@ func (l *Launcher) desiredHeightDIP() int {
 	if l.showPreview && bodyH < 280 {
 		bodyH = 280
 	}
-	return launcherSearchBarH + launcherModeStripH + bodyH + launcherFooterH
+	return launcherSearchBarH + launcherModeStripH + bodyH + launcherBottomPadDIP
 }
 
 func (l *Launcher) repositionAndSize() {
@@ -901,7 +864,7 @@ func (l *Launcher) syncScrollerBounds() {
 		l.scroller.SetBounds(float32(len(listItems)*launcherRowH), l.listRect.H)
 	} else {
 		h := l.win.HeightDIP()
-		viewH := max(0, h-launcherSearchBarH-launcherModeStripH-launcherFooterH-launcherListPadY*2)
+		viewH := max(0, h-launcherSearchBarH-launcherModeStripH-launcherBottomPadDIP-launcherListPadY*2)
 		l.scroller.SetBounds(float32(len(listItems)*launcherRowH), viewH)
 	}
 
@@ -1794,14 +1757,13 @@ func (l *Launcher) handleEvent(ev host.Event) {
 
 	case host.EventMouseLeave:
 		_, dirty := l.scroller.HandlePointer(2, false, ev.X, ev.Y, l.listRect, now, th.ReducedMotion, nil)
-		changed := dirty || l.hovered != -1 || l.recentHovered != -1 || l.hoverMode != -1 || l.hoverSort || l.hoverAddSc || l.hoverPrev || l.hoverInst || l.hoverRecentExp
+		changed := dirty || l.hovered != -1 || l.recentHovered != -1 || l.hoverMode != -1 || l.hoverSort || l.hoverAddSc || l.hoverPrev || l.hoverRecentExp
 		l.hovered = -1
 		l.recentHovered = -1
 		l.hoverMode = -1
 		l.hoverSort = false
 		l.hoverAddSc = false
 		l.hoverPrev = false
-		l.hoverInst = false
 		l.hoverRecentExp = false
 		l.tooltip.Dismiss()
 		_, edDirty := l.ed.HandleEvent(l.win, ev, th)
@@ -1867,15 +1829,6 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				l.recentScroller.SetImmediate(0)
 				l.repositionAndSize()
 				l.win.Invalidate()
-				return
-			}
-			if !l.installR.Empty() && l.installR.Contains(ev.X, ev.Y) {
-				if l.opts.OnInstallService != nil {
-					l.suppressHide = true
-					l.opts.OnInstallService()
-					l.suppressHide = false
-					l.Hide()
-				}
 				return
 			}
 			if gIdx := l.hitGridTile(ev.X, ev.Y); gIdx >= 0 {
@@ -2049,7 +2002,6 @@ func (l *Launcher) updateHover(x, y float32, now time.Time) {
 	newSort := !l.sortRect.Empty() && l.sortRect.Contains(x, y)
 	newAddSc := !l.addScRect.Empty() && l.addScRect.Contains(x, y)
 	newPrev := l.prevBtnR.Contains(x, y)
-	newInst := !l.installR.Empty() && l.installR.Contains(x, y)
 	newExp := !l.recentExpRect.Empty() && l.recentExpRect.Contains(x, y)
 
 	if newPrev {
@@ -2060,21 +2012,20 @@ func (l *Launcher) updateHover(x, y float32, now time.Time) {
 
 	if newTile != l.recentHovered || newRow != l.hovered || newMode != l.hoverMode ||
 		newSort != l.hoverSort || newAddSc != l.hoverAddSc || newPrev != l.hoverPrev ||
-		newInst != l.hoverInst || newExp != l.hoverRecentExp {
+		newExp != l.hoverRecentExp {
 		l.recentHovered = newTile
 		l.hovered = newRow
 		l.hoverMode = newMode
 		l.hoverSort = newSort
 		l.hoverAddSc = newAddSc
 		l.hoverPrev = newPrev
-		l.hoverInst = newInst
 		l.hoverRecentExp = newExp
 		l.win.Invalidate()
 	}
 
 	// Always set accurate cursor so IBeam never sticks outside editable/selectable regions.
 	inPrevEd := l.showPreview && l.previewEd != nil && !l.previewEd.Bounds().Empty() && l.previewEd.Bounds().Contains(x, y)
-	if newTile >= 0 || newRow >= 0 || newMode >= 0 || newSort || newAddSc || newPrev || newInst || newExp {
+	if newTile >= 0 || newRow >= 0 || newMode >= 0 || newSort || newAddSc || newPrev || newExp {
 		l.win.SetCursor(host.CursorHand)
 	} else if !inPrevEd && !l.ed.Bounds().Contains(x, y) {
 		l.win.SetCursor(host.CursorArrow)
@@ -2099,15 +2050,10 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 	if l.regOpen {
 		l.drawRegHeader(c, th, w)
 		c.Line(12, launcherSearchBarH, w-12, launcherSearchBarH, pal.Stroke, 1, false)
-		bodyR := gfx.Rect{X: 0, Y: launcherSearchBarH, W: w, H: max(0, h-launcherSearchBarH-launcherFooterH)}
+		bodyR := gfx.Rect{X: 0, Y: launcherSearchBarH, W: w, H: max(0, h-launcherSearchBarH)}
 		if l.drawRegFormBody(c, th, bodyR, now) {
 			keepAnim = true
 		}
-		footerY := h - launcherFooterH
-		c.Line(0, footerY, w, footerY, pal.Stroke, 1, false)
-		c.DrawText(i18n.Tr("将文件或程序拖入此处，即可快速添加为快捷项"), gfx.Rect{X: 14, Y: footerY, W: w - 28, H: launcherFooterH}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true,
-		}, pal.Ink3)
 		return keepAnim
 	}
 
@@ -2145,7 +2091,7 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 
 	// 3. Main Body (Recent Icon Grid + Result List + optional Preview Pane)
 	bodyTop := stripY + launcherModeStripH
-	bodyH := max(0, h-bodyTop-launcherFooterH)
+	bodyH := max(0, h-bodyTop-launcherBottomPadDIP)
 	mainW := w
 	var previewRect gfx.Rect
 	if l.showPreview && w >= launcherWidthPreviewDIP-40 && len(l.resp.Items) > 0 {
@@ -2211,12 +2157,6 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 			keepAnim = true
 		}
 	}
-
-	// 4. Recessed Footer Status Bar
-	footerY := h - launcherFooterH
-	c.FillRect(gfx.Rect{X: 1, Y: footerY, W: w - 2, H: launcherFooterH - 1}, pal.Layer.MulAlpha(0.55))
-	c.Line(0, footerY, w, footerY, pal.Stroke.MulAlpha(0.65), 1, false)
-	l.drawFooter(c, th, gfx.Rect{X: 0, Y: footerY, W: w, H: launcherFooterH})
 
 	if l.tooltip.Draw(c, th, now) {
 		keepAnim = true
@@ -2934,97 +2874,6 @@ func (l *Launcher) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, n
 		y += 20
 	}
 	return keep
-}
-
-func (l *Launcher) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
-	pal := th.Palette
-	l.installR = gfx.Rect{}
-
-	usingFallback := l.idxUsingFallback || l.resp.UsingFallback
-	syncState := l.idxStatus.SyncState
-	if l.resp.FileTotalHits > 0 || l.resp.Mode == launcher.ModeFiles {
-		syncState = l.resp.FileSyncState
-	}
-
-	dotCol := pal.Success
-	statusLbl := i18n.Tr("全盘搜索")
-	if usingFallback {
-		dotCol = pal.Ink3
-		statusLbl = i18n.Tr("常用目录")
-	} else {
-		switch syncState {
-		case filesearch.SyncCatchingUp:
-			dotCol = gfx.Hex(0xE8A838, 1)
-			statusLbl = i18n.Tr("更新索引中…")
-		case filesearch.SyncBuilding:
-			dotCol = gfx.Hex(0xE8A838, 1)
-			statusLbl = i18n.Tr("建立索引中…")
-		}
-	}
-
-	x := r.X + 14
-	c.FillCircle(x+4, r.Y+r.H*0.5, 3.5, dotCol)
-	x += 12
-
-	infoParts := []string{statusLbl}
-	if l.resp.FileTotalHits > 0 {
-		lat := formatMicros(l.resp.FileElapsedUs)
-		infoParts = append(infoParts, fmt.Sprintf("%d · %s", l.resp.FileTotalHits, lat))
-	} else if l.idxStatusLoaded && l.idxStatus.TotalEntries > 0 {
-		infoParts = append(infoParts, formatCompactCount(l.idxStatus.TotalEntries))
-	}
-	leftTxt := strings.Join(infoParts, "  ")
-	fs := gfx.TextStyle{Family: th.FontSans, Size: 11, VAlign: gfx.VAlignCenter, Tabular: true}
-	lw, _ := c.Device().MeasureText(leftTxt, fs, 260, r.H)
-	c.DrawText(leftTxt, gfx.Rect{X: x, Y: r.Y, W: lw + 4, H: r.H}, fs, pal.Ink3)
-	x += lw + 12
-
-	if usingFallback && l.opts.CanInstallService != nil && l.opts.CanInstallService() {
-		btnLbl := i18n.Tr("开启全盘搜索")
-		bs := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
-		bw, _ := c.Device().MeasureText(btnLbl, bs, 180, 20)
-		br := gfx.Rect{X: x, Y: r.Y + 5, W: bw + 14, H: 20}
-		l.installR = br
-		bg := pal.Accent.WithAlpha(0.14)
-		if l.hoverInst {
-			bg = pal.Accent.WithAlpha(0.24)
-		}
-		// Crisp 5 DIP rounded chip (never oval!)
-		c.FillRoundedRect(br, theme.RadiusControl, bg)
-		c.DrawText(btnLbl, br, bs, pal.Accent)
-	}
-
-	// Show full name / source of the highlighted icon tile cleanly in the middle of the footer.
-	if l.inRecentGrid && l.installR.Empty() {
-		if it, ok := l.activeSelectedItem(); ok {
-			detail := it.Title
-			if it.Subtitle != "" && it.Subtitle != it.Title {
-				detail += "  ·  " + it.Subtitle
-			}
-			midX := x + 6
-			midW := (r.Right() - 230) - midX
-			if midW > 80 {
-				c.DrawText(detail, gfx.Rect{X: midX, Y: r.Y, W: midW, H: r.H}, gfx.TextStyle{
-					Family:   th.FontSans,
-					Size:     11,
-					VAlign:   gfx.VAlignCenter,
-					Ellipsis: true,
-				}, pal.Ink2)
-			}
-		}
-	}
-
-	hint := i18n.Tr("↵ 执行 · Tab 动作 · Ctrl+P 预览")
-	if l.resp.Mode == launcher.ModeFiles {
-		hint = i18n.Tr("↵ 打开 · Ctrl+Enter 定位 · Tab 动作 · Ctrl+P 预览")
-	}
-	c.DrawText(hint, gfx.Rect{X: r.Right() - 224, Y: r.Y, W: 210, H: r.H}, gfx.TextStyle{
-		Family:   th.FontSans,
-		Size:     11,
-		Align:    gfx.AlignTrailing,
-		VAlign:   gfx.VAlignCenter,
-		Ellipsis: true,
-	}, pal.Ink3)
 }
 
 func drawHighlightedTitle(c *gfx.Canvas, title string, matchIdx []int, r gfx.Rect, style gfx.TextStyle, normalCol, accentCol gfx.Color) {

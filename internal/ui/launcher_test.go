@@ -70,7 +70,7 @@ func TestLauncherIconCacheKeyAndSizing(t *testing.T) {
 	if w := l.desiredWidthDIP(); w != launcherWidthPreviewDIP {
 		t.Fatalf("preview width = %d, want %d", w, launcherWidthPreviewDIP)
 	}
-	if h := l.desiredHeightDIP(); h < 280+launcherSearchBarH+launcherModeStripH+launcherFooterH {
+	if h := l.desiredHeightDIP(); h < 280+launcherSearchBarH+launcherModeStripH+launcherBottomPadDIP {
 		t.Fatalf("preview height too small: %d", h)
 	}
 }
