@@ -149,7 +149,7 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 		FontSize:    17,
 		LeadingIcon: icons.Search,
 		ClearButton: true,
-		Placeholder: i18n.Tr("搜索应用、全盘文件 (f)、剪贴板 (cb)、窗口 (w)、计算与工具…"),
+		Placeholder: i18n.Tr("搜索应用、命令或输入内容…"),
 		OnChange: func(s string) {
 			l.runQuery(s)
 		},
@@ -366,7 +366,7 @@ func (l *Launcher) Show(initialQuery string) {
 	l.regOpen = false
 	l.regErr = ""
 	l.recentExpanded = false
-	l.ed.SetPlaceholder(i18n.Tr("搜索应用、全盘文件 (f)、剪贴板 (cb)、窗口 (w)、计算与工具…"))
+	l.ed.SetPlaceholder(i18n.Tr("搜索应用、命令或输入内容…"))
 	l.ed.SetText(initialQuery)
 	if initialQuery != "" {
 		l.ed.SelectAll()
@@ -700,25 +700,20 @@ func (l *Launcher) lowerListItems() []launcher.Item {
 	if len(gridItems) == 0 {
 		return l.resp.Items
 	}
-	if l.recentExpanded {
-		return nil // expanded grid fills the body cleanly
+	if l.recentExpanded || !isRealRecent {
+		return nil // starter grid or expanded recent grid fills the body cleanly with zero clutter
 	}
-	if !isRealRecent {
-		// Starter grid already shows non-hint items; list below shows only the compact mode hints
-		var hints []launcher.Item
-		for _, it := range l.resp.Items {
-			if it.ProviderID == "hint" {
-				hints = append(hints, it)
-			}
+	// When real recents are shown in top grid, only show user's registered custom shortcuts below (if any).
+	var custom []launcher.Item
+	for _, it := range l.resp.Items {
+		if it.ProviderID == "shortcut" {
+			custom = append(custom, it)
 		}
-		return hints
 	}
-	// When real recents are shown in top grid, show registered shortcuts + mode hints below (capped neatly)
-	out := l.resp.Items
-	if len(out) > 5 {
-		out = out[:5]
+	if len(custom) > 5 {
+		custom = custom[:5]
 	}
-	return out
+	return custom
 }
 
 func (l *Launcher) refreshIndexStatusAsync() {
@@ -2214,6 +2209,14 @@ func gridIconColors(k launcher.IconKind, pal theme.Palette) (bg, fg gfx.Color) {
 		return gfx.Hex(0x4B5563, 1), white
 	case launcher.IconTranslate:
 		return gfx.Hex(0x0D9488, 1), white
+	case launcher.IconSearch:
+		return gfx.Hex(0x1D6CE0, 1), white
+	case launcher.IconOCR:
+		return gfx.Hex(0x4F46E5, 1), white
+	case launcher.IconPin:
+		return gfx.Hex(0xD97706, 1), white
+	case launcher.IconImage:
+		return gfx.Hex(0x059669, 1), white
 	default:
 		return gfx.Hex(0x2563EB, 1), white
 	}
@@ -2419,11 +2422,14 @@ func (l *Launcher) drawRow(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, idx int, 
 		}
 	}
 
-	// Title + Subtitle
+	// Title + Subtitle (vertically center Title when there is no subtitle)
 	textX := iconBox.Right() + 12
 	textW := max(60, rightEdge-textX)
 	titleR := gfx.Rect{X: textX, Y: r.Y + 5, W: textW, H: 21}
 	subR := gfx.Rect{X: textX, Y: r.Y + 26, W: textW, H: 17}
+	if it.Subtitle == "" {
+		titleR = gfx.Rect{X: textX, Y: r.Y, W: textW, H: r.H}
+	}
 
 	titleWeight := uint32(500)
 	if selected {
@@ -2497,6 +2503,14 @@ func mapLauncherVectorIcon(k launcher.IconKind, pal theme.Palette) (icons.ID, gf
 		return icons.Camera, pal.Accent
 	case launcher.IconTranslate:
 		return icons.Translate, pal.Accent
+	case launcher.IconSearch:
+		return icons.Search, pal.Accent
+	case launcher.IconOCR:
+		return icons.OCR, pal.Accent
+	case launcher.IconPin:
+		return icons.Pin, pal.Accent
+	case launcher.IconImage:
+		return icons.Image, pal.Accent
 	default:
 		return icons.Sparkles, pal.Accent
 	}

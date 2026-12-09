@@ -55,12 +55,13 @@ func (p *ClipboardProvider) Query(ctx context.Context, raw string, mode Mode) []
 				title = "(空内容)"
 			}
 		}
-		sub := "剪贴板历史 · 回车自动粘贴"
-		if entry.Source != "" {
-			sub = fmt.Sprintf("来自 %s · 回车自动粘贴 · Ctrl+C 仅复制", entry.Source)
-		}
+		sub := entry.Source
 		if entry.Pinned {
-			sub = "★ 置顶 · " + sub
+			if sub != "" {
+				sub = "★ " + sub
+			} else {
+				sub = "★ 置顶"
+			}
 		}
 		badge := "剪贴板"
 		if entry.Kind == "image" {

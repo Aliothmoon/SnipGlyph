@@ -140,7 +140,7 @@ func (p *ShortcutsProvider) Query(_ context.Context, raw string, mode Mode) []It
 			Key:          "shortcut:action:register",
 			ProviderID:   "shortcut",
 			Title:        "注册快捷启动项…",
-			Subtitle:     "绑定自定义关键字到任意程序、文件夹、文件或网址（也支持直接拖入文件）",
+			Subtitle:     "",
 			Badge:        "注册",
 			IconKind:     IconSnip,
 			MatchIndices: idx,
@@ -173,9 +173,6 @@ func (p *ShortcutsProvider) shortcutToItem(sc CustomShortcut, paramVal string, s
 		title = fmt.Sprintf("%s：%s", sc.Name, paramVal)
 	}
 	sub := target
-	if len(sc.Keywords) > 0 {
-		sub = fmt.Sprintf("关键字: %s  ·  %s", strings.Join(sc.Keywords, ", "), target)
-	}
 
 	kind := IconApp
 	iconPath := sc.IconPath

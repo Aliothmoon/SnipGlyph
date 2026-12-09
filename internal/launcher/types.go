@@ -31,6 +31,10 @@ const (
 	IconSystem
 	IconSnip
 	IconTranslate
+	IconSearch
+	IconOCR
+	IconPin
+	IconImage
 )
 
 // ShortcutDraft pre-fills the inline custom shortcut registration form.

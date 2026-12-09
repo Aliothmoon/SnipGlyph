@@ -36,14 +36,14 @@ type sysCmd struct {
 }
 
 var builtinSysCmds = []sysCmd{
-	{key: "sys:lock", title: "锁定屏幕", subtitle: "立即锁定当前 Windows 会话", aliases: []string{"lock", "suoping"}, run: LockWorkstation},
-	{key: "sys:sleep", title: "睡眠", subtitle: "让计算机进入低功耗睡眠状态", aliases: []string{"sleep", "shuimian"}, run: SleepComputer},
-	{key: "sys:recycle", title: "清空回收站", subtitle: "永久清空回收站内所有文件", aliases: []string{"empty recycle bin", "qingkong", "huishouzhan"}, run: EmptyRecycleBin},
-	{key: "sys:explorer", title: "重启资源管理器", subtitle: "重启 explorer.exe 刷新任务栏与桌面", aliases: []string{"restart explorer", "chongqi"}, run: RestartExplorer},
-	{key: "sys:taskmgr", title: "任务管理器", subtitle: "打开 Windows 任务管理器 (taskmgr)", aliases: []string{"taskmgr", "task manager", "renwu"}, run: func() { ShellOpenPath("taskmgr.exe") }},
-	{key: "sys:regedit", title: "注册表编辑器", subtitle: "打开 regedit.exe", aliases: []string{"regedit", "zhucebiao"}, run: func() { ShellOpenAdmin("regedit.exe") }},
-	{key: "sys:control", title: "控制面板", subtitle: "打开传统 Windows 控制面板", aliases: []string{"control panel", "kongzhimianban"}, run: func() { ShellOpenPath("control.exe") }},
-	{key: "sys:terminal", title: "打开终端", subtitle: "启动 Windows Terminal / PowerShell", aliases: []string{"wt", "terminal", "powershell", "cmd", "zhongduan"}, run: func() { ShellOpenTerminalAt("") }},
+	{key: "sys:lock", title: "锁定屏幕", aliases: []string{"lock", "suoping"}, run: LockWorkstation},
+	{key: "sys:sleep", title: "睡眠", aliases: []string{"sleep", "shuimian"}, run: SleepComputer},
+	{key: "sys:recycle", title: "清空回收站", aliases: []string{"empty recycle bin", "qingkong", "huishouzhan"}, run: EmptyRecycleBin},
+	{key: "sys:explorer", title: "重启资源管理器", subtitle: "explorer.exe", aliases: []string{"restart explorer", "chongqi"}, run: RestartExplorer},
+	{key: "sys:taskmgr", title: "任务管理器", subtitle: "taskmgr.exe", aliases: []string{"taskmgr", "task manager", "renwu"}, run: func() { ShellOpenPath("taskmgr.exe") }},
+	{key: "sys:regedit", title: "注册表编辑器", subtitle: "regedit.exe", aliases: []string{"regedit", "zhucebiao"}, run: func() { ShellOpenAdmin("regedit.exe") }},
+	{key: "sys:control", title: "控制面板", subtitle: "control.exe", aliases: []string{"control panel", "kongzhimianban"}, run: func() { ShellOpenPath("control.exe") }},
+	{key: "sys:terminal", title: "打开终端", subtitle: "Windows Terminal / PowerShell", aliases: []string{"wt", "terminal", "powershell", "cmd", "zhongduan"}, run: func() { ShellOpenTerminalAt("") }},
 	{key: "sys:env", title: "编辑系统环境变量", subtitle: "打开系统属性环境变量窗口", aliases: []string{"env", "environment", "huanjingbianliang"}, run: func() { ShellOpenPath("rundll32.exe") }},
 }
 

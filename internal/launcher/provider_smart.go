@@ -52,7 +52,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			Key:        "smart:url:" + u,
 			ProviderID: "smart",
 			Title:      "打开网址 " + u,
-			Subtitle:   "使用默认浏览器访问 · Ctrl+C 复制链接",
+			Subtitle:   "",
 			Badge:      "网址",
 			IconKind:   IconWeb,
 			Score:      1150,
@@ -83,7 +83,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 				Key:          "smart:path:" + strings.ToLower(target),
 				ProviderID:   "smart",
 				Title:        target,
-				Subtitle:     "回车直接打开 · Ctrl+C 复制路径",
+				Subtitle:     "",
 				Badge:        badge,
 				IconKind:     kind,
 				IconPath:     target,
@@ -111,7 +111,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			Key:         "smart:color:" + hexStr,
 			ProviderID:  "smart",
 			Title:       fmt.Sprintf("%s   ·   %s   ·   %s", hexStr, rgbStr, hslStr),
-			Subtitle:    "回车复制 HEX · Ctrl+Enter 复制 RGB",
+			Subtitle:    "HEX / RGB / HSL",
 			Badge:       "颜色",
 			IconKind:    IconColor,
 			AccentColor: hexStr,
@@ -145,7 +145,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 				Key:        "smart:ts:sec",
 				ProviderID: "smart",
 				Title:      sec + "  (" + fmtLocal + ")",
-				Subtitle:   "当前 Unix 时间戳（秒）· 回车复制秒 · Ctrl+Enter 复制毫秒",
+				Subtitle:   "Unix 时间戳（秒）",
 				Badge:      "时间",
 				IconKind:   IconClock,
 				Score:      1120,
@@ -161,7 +161,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 				Key:        "smart:ts:ms",
 				ProviderID: "smart",
 				Title:      ms,
-				Subtitle:   "当前 Unix 时间戳（毫秒）· 回车复制",
+				Subtitle:   "Unix 时间戳（毫秒）",
 				Badge:      "时间",
 				IconKind:   IconClock,
 				Score:      1090,
@@ -174,10 +174,8 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 	if reUnixTs.MatchString(s) {
 		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 			var tm time.Time
-			unit := "秒"
 			if len(s) == 13 {
 				tm = time.UnixMilli(n)
-				unit = "毫秒"
 			} else {
 				tm = time.Unix(n, 0)
 			}
@@ -187,7 +185,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 				Key:        "smart:ts:decode",
 				ProviderID: "smart",
 				Title:      localStr,
-				Subtitle:   fmt.Sprintf("Unix %s → 本地时间 · UTC: %s · 回车复制", unit, utcStr),
+				Subtitle:   fmt.Sprintf("UTC %s", utcStr),
 				Badge:      "时间戳",
 				IconKind:   IconClock,
 				Score:      1130,
@@ -218,7 +216,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 				Key:        "smart:base",
 				ProviderID: "smart",
 				Title:      out,
-				Subtitle:   fmt.Sprintf("%s → %s · 回车复制", m[1], strings.ToUpper(m[2])),
+				Subtitle:   fmt.Sprintf("%s → %s", m[1], strings.ToUpper(m[2])),
 				Badge:      "进制",
 				IconKind:   IconCalc,
 				Score:      1130,
@@ -237,7 +235,7 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 					Key:        "smart:unit",
 					ProviderID: "smart",
 					Title:      out,
-					Subtitle:   fmt.Sprintf("%s %s → %s · 回车复制", m[1], m[2], m[3]),
+					Subtitle:   fmt.Sprintf("%s %s → %s", m[1], m[2], m[3]),
 					Badge:      "换算",
 					IconKind:   IconCalc,
 					Score:      1130,

@@ -11,6 +11,7 @@ type SnipGlyphCmd struct {
 	ID       string
 	Title    string
 	Subtitle string
+	Icon     IconKind
 	Aliases  []string
 	Run      func()
 }
@@ -82,13 +83,17 @@ func (p *SnipGlyphProvider) QuickItems(limit int) []Item {
 
 func (p *SnipGlyphProvider) toItem(c SnipGlyphCmd, score int, idx []int) Item {
 	cmd := c
+	icon := cmd.Icon
+	if icon == 0 {
+		icon = IconSnip
+	}
 	return Item{
 		Key:          "snip:" + cmd.ID,
 		ProviderID:   "snipglyph",
 		Title:        cmd.Title,
 		Subtitle:     cmd.Subtitle,
 		Badge:        "SnipGlyph",
-		IconKind:     IconSnip,
+		IconKind:     icon,
 		MatchIndices: idx,
 		Score:        score,
 		Primary: func() ActionResult {

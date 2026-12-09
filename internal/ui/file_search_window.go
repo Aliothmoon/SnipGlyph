@@ -154,7 +154,7 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 		FontSize:    14.5,
 		LeadingIcon: icons.Search,
 		ClearButton: true,
-		Placeholder: i18n.Tr("输入文件名或 Everything 语法：ext:pdf · size:>10mb · dm:today · \\目录…"),
+		Placeholder: i18n.Tr("搜索文件名 (ext: / size: / dm: / \\路径)"),
 		OnChange: func(string) {
 			w.runSearch()
 		},
@@ -326,7 +326,7 @@ func (w *FileSearchWindow) Open(initialQuery string) {
 		return
 	}
 
-	w.ed.SetPlaceholder(i18n.Tr("输入文件名或 Everything 语法：ext:pdf · size:>10mb · dm:today · \\目录…"))
+	w.ed.SetPlaceholder(i18n.Tr("搜索文件名 (ext: / size: / dm: / \\路径)"))
 	w.refreshLabels()
 
 	q := strings.TrimSpace(initialQuery)

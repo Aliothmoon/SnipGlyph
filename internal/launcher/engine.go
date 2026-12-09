@@ -269,17 +269,17 @@ func (e *Engine) QuerySync(raw string) QueryResponse {
 	// instead of exposing private disk files inline in the compact launcher bar.
 	if mode == ModeFiles {
 		q := inner
-		title := "打开「本地文件搜索」二级窗口"
+		title := "本地文件搜索"
 		if q != "" {
-			title = "在「本地文件搜索」窗口中查找：" + truncateSuggestion(q, 42)
+			title = "文件搜索：" + truncateSuggestion(q, 44)
 		}
 		openItem := Item{
 			Key:        "action:open_filesearch",
 			ProviderID: "files",
 			Title:      title,
-			Subtitle:   "回车打开独立宽屏文件搜索与局部预览窗口（保护主搜索框隐私）",
+			Subtitle:   "",
 			Badge:      "文件搜索",
-			IconKind:   IconFile,
+			IconKind:   IconSearch,
 			Score:      1500,
 			Primary: func() ActionResult {
 				return ActionResult{Hide: true, OpenFileSearch: q, OpenFileSearchEmpty: q == ""}
@@ -610,7 +610,7 @@ func (e *Engine) buildSmartSuggestions(raw string, existing []Item) []Item {
 			Key:        "suggest:translate",
 			ProviderID: "suggest",
 			Title:      "翻译：" + preview,
-			Subtitle:   "打开 SnipGlyph 翻译窗口并立即翻译全文",
+			Subtitle:   "",
 			Badge:      "翻译",
 			IconKind:   IconTranslate,
 			Score:      trScore,
@@ -640,9 +640,9 @@ func (e *Engine) buildSmartSuggestions(raw string, existing []Item) []Item {
 			Key:        "suggest:filesearch",
 			ProviderID: "suggest",
 			Title:      "文件搜索：" + preview,
-			Subtitle:   "打开二级「本地文件搜索」窗口检索全盘文件与局部预览",
+			Subtitle:   "",
 			Badge:      "文件搜索",
-			IconKind:   IconFile,
+			IconKind:   IconSearch,
 			Score:      fsScore,
 			Primary: func() ActionResult {
 				return ActionResult{Hide: true, OpenFileSearch: fileQ}
@@ -667,40 +667,8 @@ func hasExclusiveSmartHit(items []Item) bool {
 }
 
 func (e *Engine) emptyStateItems() []Item {
-	// Show quick-start mode hints + top SnipGlyph actions when input is empty.
+	// Clean empty state: user custom shortcuts + top SnipGlyph quick tools (no redundant tutorial hints).
 	var items []Item
-	items = append(items,
-		Item{
-			Key:        "hint:files",
-			ProviderID: "hint",
-			Title:      "本地文件搜索  (打开二级搜索与预览窗口)",
-			Subtitle:   "支持 Everything 语法与实时局部预览：ext:pdf · size:>10mb · dm:today · \\目录",
-			Badge:      "文件搜索",
-			IconKind:   IconFile,
-			Score:      950,
-			Primary:    func() ActionResult { return ActionResult{Hide: true, OpenFileSearchEmpty: true} },
-		},
-		Item{
-			Key:        "hint:clip",
-			ProviderID: "hint",
-			Title:      "剪贴板历史快搜  (输入 cb 或 v)",
-			Subtitle:   "检索已复制的文本、图片、文件并一键粘贴",
-			Badge:      "剪贴板",
-			IconKind:   IconClipboard,
-			Score:      940,
-			Primary:    func() ActionResult { return ActionResult{SetQuery: "cb "} },
-		},
-		Item{
-			Key:        "hint:win",
-			ProviderID: "hint",
-			Title:      "切换已打开窗口  (输入 w)",
-			Subtitle:   "拼音或标题秒切任意后台窗口到前台",
-			Badge:      "窗口",
-			IconKind:   IconWindow,
-			Score:      930,
-			Primary:    func() ActionResult { return ActionResult{SetQuery: "w "} },
-		},
-	)
 	if e.shortcuts != nil {
 		for i, sc := range e.shortcuts.AllItems() {
 			sc.Score = 920 - i*3
@@ -708,7 +676,7 @@ func (e *Engine) emptyStateItems() []Item {
 		}
 	}
 	if e.snip != nil {
-		for i, c := range e.snip.QuickItems(6) {
+		for i, c := range e.snip.QuickItems(8) {
 			c.Score = 900 - i*5
 			items = append(items, c)
 		}

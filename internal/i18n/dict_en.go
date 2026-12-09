@@ -1579,6 +1579,10 @@ var enDict = map[string]string{
 	"输入关键词开始检索本地磁盘文件": "Type a keyword to search local disk files",
 	"命中 %d 项 · %s":    "%d hits · %s",
 	"↵ 打开 · Ctrl+Enter 定位 · Ctrl+C 复制文件 · Tab 动作 · Ctrl+P 预览": "Enter Open · Ctrl+Enter Reveal · Ctrl+C Copy · Tab Actions · Ctrl+P Preview",
-	"已复制预览文本": "Preview text copied",
-	"文件搜索":    "File Search",
+	"已复制预览文本":                           "Preview text copied",
+	"文件搜索":                              "File Search",
+	"搜索应用、命令或输入内容…":                     "Search apps, commands, or type text…",
+	"搜索文件名 (ext: / size: / dm: / \\路径)": "Search files (ext: / size: / dm: / \\path)",
+	"未安装时自动回退便携目录扫描":                    "Falls back to portable scan when not installed",
+	"已注册 %d 项":                          "%d registered",
 }

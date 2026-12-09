@@ -1464,12 +1464,12 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			Family: th.FontSans, Size: 12, Weight: 600, VAlign: gfx.VAlignCenter,
 		}, pal.Ink2)
 		y += 26
-		drawSettingRow(y, 54, i18n.Tr("启用快捷启动器"), i18n.Tr("按快捷键秒呼出纯原生 Fluent 面板，整合应用、计算器、开发工具与全盘文件搜索"), 74)
+		drawSettingRow(y, 54, i18n.Tr("启用快捷启动器"), "", 74)
 		if p.launcherTog.Draw(c, th, now) {
 			keep = true
 		}
 		y += 58
-		drawSettingRow(y, 54, i18n.Tr("使用原生 NTFS 全盘索引服务"), i18n.Tr("开机免重新全盘索引 (mmap 快照 + USN 增量)，未安装时自动回退便携扫描模式"), 74)
+		drawSettingRow(y, 54, i18n.Tr("使用原生 NTFS 全盘索引服务"), i18n.Tr("未安装时自动回退便携目录扫描"), 74)
 		if p.launcherIdxTog.Draw(c, th, now) {
 			keep = true
 		}
@@ -1509,7 +1509,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 		}
 		y += 100
 		scCount := len(p.currentConfig().Launcher.Shortcuts)
-		drawSettingRow(y, 54, i18n.Tr("快捷启动项"), i18n.Trf("已注册 %d 个自定义快捷启动项（支持关键字触发与拖拽注册）", scCount), 178)
+		drawSettingRow(y, 54, i18n.Tr("快捷启动项"), i18n.Trf("已注册 %d 项", scCount), 178)
 		if p.shortcutRegBt.Draw(c, th, now) {
 			keep = true
 		}

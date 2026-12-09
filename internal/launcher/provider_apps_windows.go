@@ -154,19 +154,19 @@ func startMenuDirs() []string {
 }
 
 var curatedSettings = []appEntry{
-	{key: "set:display", name: "显示设置", subtitle: "ms-settings:display · 分辨率 / 缩放 / 夜间模式", aliases: []string{"Display Settings", "screen", "dpi"}, target: "ms-settings:display", isURL: true},
-	{key: "set:sound", name: "声音设置", subtitle: "ms-settings:sound · 输出设备 / 音量", aliases: []string{"Sound Settings", "audio"}, target: "ms-settings:sound", isURL: true},
-	{key: "set:network", name: "网络和 Internet", subtitle: "ms-settings:network · Wi-Fi / 代理 / 以太网", aliases: []string{"Network", "wifi", "proxy"}, target: "ms-settings:network", isURL: true},
+	{key: "set:display", name: "显示设置", subtitle: "ms-settings:display", aliases: []string{"Display Settings", "screen", "dpi"}, target: "ms-settings:display", isURL: true},
+	{key: "set:sound", name: "声音设置", subtitle: "ms-settings:sound", aliases: []string{"Sound Settings", "audio"}, target: "ms-settings:sound", isURL: true},
+	{key: "set:network", name: "网络和 Internet", subtitle: "ms-settings:network", aliases: []string{"Network", "wifi", "proxy"}, target: "ms-settings:network", isURL: true},
 	{key: "set:bluetooth", name: "蓝牙和其他设备", subtitle: "ms-settings:bluetooth", aliases: []string{"Bluetooth", "devices"}, target: "ms-settings:bluetooth", isURL: true},
-	{key: "set:apps", name: "已安装的应用", subtitle: "ms-settings:appsfeatures · 卸载程序", aliases: []string{"Installed Apps", "uninstall"}, target: "ms-settings:appsfeatures", isURL: true},
-	{key: "set:startup", name: "启动应用", subtitle: "ms-settings:startupapps · 开机自启动管理", aliases: []string{"Startup Apps", "autostart"}, target: "ms-settings:startupapps", isURL: true},
+	{key: "set:apps", name: "已安装的应用", subtitle: "ms-settings:appsfeatures", aliases: []string{"Installed Apps", "uninstall"}, target: "ms-settings:appsfeatures", isURL: true},
+	{key: "set:startup", name: "启动应用", subtitle: "ms-settings:startupapps", aliases: []string{"Startup Apps", "autostart"}, target: "ms-settings:startupapps", isURL: true},
 	{key: "set:power", name: "电源和睡眠", subtitle: "ms-settings:powersleep", aliases: []string{"Power Sleep", "battery"}, target: "ms-settings:powersleep", isURL: true},
 	{key: "set:storage", name: "存储空间", subtitle: "ms-settings:storagesense", aliases: []string{"Storage", "disk"}, target: "ms-settings:storagesense", isURL: true},
 	{key: "set:update", name: "Windows 更新", subtitle: "ms-settings:windowsupdate", aliases: []string{"Windows Update"}, target: "ms-settings:windowsupdate", isURL: true},
-	{key: "set:personalize", name: "个性化", subtitle: "ms-settings:personalization · 主题 / 壁纸 / 颜色", aliases: []string{"Personalization", "theme", "wallpaper"}, target: "ms-settings:personalization", isURL: true},
+	{key: "set:personalize", name: "个性化", subtitle: "ms-settings:personalization", aliases: []string{"Personalization", "theme", "wallpaper"}, target: "ms-settings:personalization", isURL: true},
 	{key: "set:privacy", name: "隐私和安全性", subtitle: "ms-settings:privacy", aliases: []string{"Privacy Security"}, target: "ms-settings:privacy", isURL: true},
 	{key: "set:defaultapps", name: "默认应用", subtitle: "ms-settings:defaultapps", aliases: []string{"Default Apps"}, target: "ms-settings:defaultapps", isURL: true},
-	{key: "set:about", name: "系统信息", subtitle: "ms-settings:about · 硬件规格 / Windows 版本", aliases: []string{"About PC", "system"}, target: "ms-settings:about", isURL: true},
+	{key: "set:about", name: "系统信息", subtitle: "ms-settings:about", aliases: []string{"About PC", "system"}, target: "ms-settings:about", isURL: true},
 }
 
 func (p *AppsProvider) Query(_ context.Context, raw string, mode Mode) []Item {

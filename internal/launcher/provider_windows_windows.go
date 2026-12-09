@@ -129,10 +129,7 @@ func (p *WindowsProvider) Query(_ context.Context, raw string, mode Mode) []Item
 			idx = mi
 		}
 		winEntry := w
-		sub := "已打开窗口 · 回车切至前台"
-		if winEntry.procName != "" {
-			sub = winEntry.procName + " · 切换至前台"
-		}
+		sub := winEntry.procName
 		items = append(items, Item{
 			Key:          fmt.Sprintf("win:%s:%s", strings.ToLower(winEntry.procName), strings.ToLower(winEntry.title)),
 			ProviderID:   "windows",
