@@ -139,6 +139,12 @@ jobs:
         shell: bash
         run: python build.py --rebuild-native --native-only
 
+      - name: Build & test Rust index service (snipglyph-idx.exe)
+        shell: bash
+        run: |
+          cargo test --manifest-path native/snipglyph_idx/Cargo.toml
+          python build.py --idx-only
+
       - name: Verify Go modules & static analysis (go vet)
         shell: bash
         run: |
@@ -157,5 +163,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SnipGlyph-ci-windows-amd64
-          path: bin/snipglyph.exe
+          path: |
+            bin/snipglyph.exe
+            bin/snipglyph-idx.exe
           retention-days: 7

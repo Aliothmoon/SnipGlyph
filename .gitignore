@@ -8,3 +8,5 @@ native/snipglyph_native/target/
 
 __pycache__/
 *.pyc
+
+native/snipglyph_idx/target/

@@ -26,6 +26,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
 STATIC_LIB_REL = Path("native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a")
+IDX_TARGET = "x86_64-pc-windows-msvc" if os.name == "nt" else "x86_64-pc-windows-gnu"
+IDX_BIN_REL = Path(f"native/snipglyph_idx/target/{IDX_TARGET}/release/snipglyph-idx.exe")
 FORBIDDEN_DLL_RE = re.compile(
     r"^(snipglyph|libgcc|libstdc\+\+|libwinpthread|libunwind|cargo|rust)",
     re.IGNORECASE,
@@ -540,6 +542,46 @@ def build_native_archive(toolchain: dict[str, str], fast_native: bool = False) -
     return static_lib
 
 
+def is_idx_binary_stale(out_idx: Path) -> bool:
+    if not out_idx.is_file():
+        return True
+    if os.environ.get("CI"):
+        return False
+    out_mtime = out_idx.stat().st_mtime
+    idx_root = REPO_ROOT / "native" / "snipglyph_idx"
+    if not idx_root.is_dir():
+        return False
+    watched = [
+        idx_root / "Cargo.toml",
+        idx_root / "Cargo.lock",
+        *list((idx_root / "src").rglob("*.rs")),
+    ]
+    return any(p.is_file() and p.stat().st_mtime > out_mtime for p in watched)
+
+
+def build_idx_binary(out_idx: Path, toolchain: dict[str, str]) -> Path:
+    idx_root = REPO_ROOT / "native" / "snipglyph_idx"
+    if not idx_root.is_dir():
+        raise FileNotFoundError(f"Index service crate missing: {idx_root}")
+    log(f"Building Rust index service bin/snipglyph-idx.exe ({IDX_TARGET})...")
+    env = os.environ.copy()
+    if IDX_TARGET == "x86_64-pc-windows-msvc":
+        prev = env.get("RUSTFLAGS", "").strip()
+        env["RUSTFLAGS"] = f"{prev} -C target-feature=+crt-static".strip()
+    else:
+        env["CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER"] = toolchain["CC"]
+    run_cmd(["cargo", "build", "--release", "--target", IDX_TARGET], cwd=idx_root, env=env)
+    built = REPO_ROOT / IDX_BIN_REL
+    if not built.is_file():
+        raise FileNotFoundError(f"Expected index binary not produced: {built}")
+    out_idx.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, out_idx)
+    imported = verify_pe_binary(out_idx)
+    size_mb = out_idx.stat().st_size / (1024 * 1024)
+    log(f"Index service ready: {out_idx} ({size_mb:.2f} MB, {len(imported)} system DLLs)")
+    return out_idx
+
+
 def parse_semver_tag(raw_tag: str) -> dict[str, str]:
     cleaned = raw_tag.strip()
     m = SEMVER_RE.match(cleaned)
@@ -724,8 +766,11 @@ def package_release(exe_path: Path, raw_tag: str, dist_dir: Path) -> Path:
     shutil.copy2(exe_path, dist_dir / standalone_name)
 
     # 2. Standard ZIP archive
+    idx_exe = exe_path.parent / "snipglyph-idx.exe"
     with zipfile.ZipFile(dist_dir / std_zip_name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         zf.write(exe_path, arcname="SnipGlyph.exe")
+        if idx_exe.is_file():
+            zf.write(idx_exe, arcname="snipglyph-idx.exe")
         for doc in ("README.md", "README.zh-CN.md"):
             doc_path = REPO_ROOT / doc
             if doc_path.is_file():
@@ -738,6 +783,8 @@ def package_release(exe_path: Path, raw_tag: str, dist_dir: Path) -> Path:
     )
     with zipfile.ZipFile(dist_dir / port_zip_name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         zf.write(exe_path, arcname="SnipGlyph.exe")
+        if idx_exe.is_file():
+            zf.write(idx_exe, arcname="snipglyph-idx.exe")
         zf.writestr("portable.txt", portable_marker)
         for doc in ("README.md", "README.zh-CN.md"):
             doc_path = REPO_ROOT / doc
@@ -790,6 +837,7 @@ def main() -> int:
     parser.add_argument("--rebuild-native", action="store_true", help="Force rebuild of Rust libsnipglyph_native.a")
     parser.add_argument("--fast-native", action="store_true", help="Use Thin-LTO + 16 codegen-units for rapid local Rust rebuilds")
     parser.add_argument("--native-only", action="store_true", help="Stop after ensuring libsnipglyph_native.a is built")
+    parser.add_argument("--idx-only", action="store_true", help="Build only bin/snipglyph-idx.exe and exit")
     parser.add_argument("--no-pgo", action="store_true", help="Disable Profile-Guided Optimization (-pgo=off)")
     parser.add_argument("--out", default="", help="Output executable path (default: bin/snipglyph.exe)")
     parser.add_argument("--hot-reload", action="store_true", help="Restart running snipglyph.exe after build (Windows)")
@@ -825,8 +873,16 @@ def main() -> int:
     if args.rebuild_native or is_native_archive_stale(static_lib):
         build_native_archive(toolchain, fast_native=args.fast_native)
 
+    out_idx = REPO_ROOT / "bin" / "snipglyph-idx.exe"
+    if args.idx_only:
+        build_idx_binary(out_idx, toolchain)
+        return 0
+
     if args.native_only:
         return 0
+
+    if args.rebuild_native or is_idx_binary_stale(out_idx):
+        build_idx_binary(out_idx, toolchain)
 
     version = args.version or os.environ.get("SNIPGLYPH_VERSION") or "dev"
     out_exe = Path(args.out) if args.out else (REPO_ROOT / "bin" / "snipglyph.exe")
