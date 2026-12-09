@@ -126,12 +126,6 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 				{ID: "rgb", Label: "复制 RGB (" + rgbStr + ")", Run: func() ActionResult { return ActionResult{Hide: true, CopyText: rgbStr} }},
 				{ID: "hsl", Label: "复制 HSL (" + hslStr + ")", Run: func() ActionResult { return ActionResult{Hide: true, CopyText: hslStr} }},
 			},
-			Preview: &Preview{
-				Kind:     PreviewColor,
-				Title:    hexStr,
-				Subtitle: rgbStr + "  |  " + hslStr,
-				ColorHex: hexStr,
-			},
 		})
 		return items
 	}

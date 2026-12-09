@@ -57,7 +57,7 @@ func TestLauncherFormatHelpers(t *testing.T) {
 	}
 }
 
-func TestLauncherIconCacheKeyAndSizing(t *testing.T) {
+func TestLauncherIconCacheKey(t *testing.T) {
 	if k, byExt := iconCacheKey(`C:\Windows\notepad.exe`, false); byExt || k != `path:c:\windows\notepad.exe` {
 		t.Fatalf("exe key = (%q, %v)", k, byExt)
 	}
@@ -66,19 +66,6 @@ func TestLauncherIconCacheKeyAndSizing(t *testing.T) {
 	}
 	if k, byExt := iconCacheKey(`C:\Docs`, true); !byExt || k != "dir:" {
 		t.Fatalf("dir key = (%q, %v)", k, byExt)
-	}
-
-	l := &Launcher{}
-	if w := l.desiredWidthDIP(); w != launcherWidthCompactDIP {
-		t.Fatalf("compact width = %d, want %d", w, launcherWidthCompactDIP)
-	}
-	l.showPreview = true
-	l.resp.Items = []launcher.Item{{Key: "k1", Title: "item"}}
-	if w := l.desiredWidthDIP(); w != launcherWidthPreviewDIP {
-		t.Fatalf("preview width = %d, want %d", w, launcherWidthPreviewDIP)
-	}
-	if h := l.desiredHeightDIP(); h < 280+launcherSearchBarH+launcherModeStripH+launcherBottomPadDIP {
-		t.Fatalf("preview height too small: %d", h)
 	}
 }
 
@@ -250,8 +237,7 @@ func TestLauncherTabStepsThroughResultsInReadingOrder(t *testing.T) {
 
 func TestLauncherDragsFromBlankChrome(t *testing.T) {
 	l := NewLauncher(LauncherOptions{})
-	l.ed.SetBounds(gfx.Rect{X: 12, Y: 8, W: 692, H: 44})
-	l.prevBtnR = gfx.Rect{X: 712, Y: 14, W: 32, H: 32}
+	l.ed.SetBounds(gfx.Rect{X: 12, Y: 8, W: 732, H: 44})
 	l.modeRects[0] = gfx.Rect{X: 19, Y: 70, W: 50, H: 24}
 	l.addScRect = gfx.Rect{X: 660, Y: 67, W: 84, H: 30}
 	cases := []struct {
@@ -261,7 +247,7 @@ func TestLauncherDragsFromBlankChrome(t *testing.T) {
 	}{
 		{"search bar margin", 4, 4, host.HitCaption},
 		{"search box", 100, 30, host.HitClient},
-		{"preview toggle", 720, 30, host.HitClient},
+		{"search box right end", 740, 30, host.HitClient},
 		{"blank mode strip", 400, 80, host.HitCaption},
 		{"mode tab", 30, 80, host.HitClient},
 		{"add shortcut", 700, 80, host.HitClient},

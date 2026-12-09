@@ -161,7 +161,6 @@ func (p *DevToolsProvider) queryJSON(arg string) []Item {
 	it1.Primary = func() ActionResult {
 		return ActionResult{Hide: true, CopyText: prettyStr, Toast: "已复制格式化 JSON"}
 	}
-	it1.Preview = &Preview{Kind: PreviewCode, Title: "格式化 JSON", Body: prettyStr}
 
 	it2 := copyToolItem("dev:json:minify", "压缩 JSON（单行）", compactStr, "JSON", 1050)
 	it2.CopyText = compactStr

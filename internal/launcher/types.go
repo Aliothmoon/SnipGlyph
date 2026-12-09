@@ -81,18 +81,16 @@ const (
 	PreviewNone PreviewKind = iota
 	PreviewText
 	PreviewCode
-	PreviewColor
 	PreviewImage
 	PreviewFileMeta
 )
 
-// Preview describes the optional Ctrl+P right-hand detail panel for an item.
+// Preview describes the file search window's detail pane for a file.
 type Preview struct {
 	Kind      PreviewKind
 	Title     string
 	Subtitle  string
 	Body      string
-	ColorHex  string
 	ImagePath string
 	Meta      [][2]string
 }
@@ -154,7 +152,6 @@ type Item struct {
 	Primary                func() ActionResult
 	Secondary              func() ActionResult
 	Actions                []Action
-	Preview                *Preview
 }
 
 // Provider is the clean extension seam for built-in (v1) and future script/WASM (v2) sources.

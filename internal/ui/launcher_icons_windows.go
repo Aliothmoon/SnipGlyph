@@ -825,13 +825,6 @@ func launcherHIconToNRGBA(hicon uintptr) *image.NRGBA {
 	return img
 }
 
-// loadPreviewThumbnailNRGBA decodes a local image file safely off the UI thread
-// using SnipGlyph's unified imgcodec pipeline (PNG/JPEG/GIF/BMP/WebP/TIFF/ICO/AVIF/JXL/QOI/SVG/HEIC/PSD/RAW).
-func loadPreviewThumbnailNRGBA(path string) *image.NRGBA {
-	img, _, _ := loadPreviewThumbnailWithDims(path, launcherMaxThumbDim)
-	return img
-}
-
 // loadPreviewThumbnailWithDims decodes a bounded thumbnail with exact straight alpha and
 // returns the downscaled *image.NRGBA plus original image width/height (upright after EXIF).
 func loadPreviewThumbnailWithDims(path string, maxDim int) (*image.NRGBA, int, int) {

@@ -73,24 +73,6 @@ func (p *ClipboardProvider) Query(ctx context.Context, raw string, mode Mode) []
 		if fullBody == "" {
 			fullBody = entry.Preview
 		}
-		var prev *Preview
-		if entry.Kind == "text" && fullBody != "" {
-			body := fullBody
-			if len(body) > 16384 {
-				body = body[:16384] + "\n..."
-			}
-			prev = &Preview{Kind: PreviewText, Title: "剪贴板文本", Subtitle: entry.Source, Body: body}
-		} else if entry.Kind == "image" {
-			prev = &Preview{
-				Kind:     PreviewFileMeta,
-				Title:    title,
-				Subtitle: entry.Source,
-				Meta: [][2]string{
-					{"类型", "剪贴板图片"},
-					{"尺寸", fmt.Sprintf("%d × %d", entry.Width, entry.Height)},
-				},
-			}
-		}
 		pasteFn := func() ActionResult {
 			if p.hooks.Paste != nil {
 				if err := p.hooks.Paste(entry.ID); err != nil {
@@ -120,7 +102,6 @@ func (p *ClipboardProvider) Query(ctx context.Context, raw string, mode Mode) []
 			IconKind:   IconClipboard,
 			Score:      1000 - i*5,
 			CopyText:   fullBody,
-			Preview:    prev,
 			Primary:    pasteFn,
 			Secondary:  copyFn,
 			Actions:    actions,

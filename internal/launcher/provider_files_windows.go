@@ -172,7 +172,7 @@ func (p *FilesProvider) hitToItem(h filesearch.SearchHit) Item {
 	}
 }
 
-// BuildFilePreview loads lightweight on-demand preview metadata/content when user presses Ctrl+P.
+// BuildFilePreview loads lightweight on-demand preview metadata/content for the file search window.
 func BuildFilePreview(fullPath string, isDir bool, size uint64, mtime uint32) *Preview {
 	ext := strings.ToUpper(strings.TrimPrefix(filepath.Ext(fullPath), "."))
 	typeLabel := "文件"
