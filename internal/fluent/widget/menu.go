@@ -369,6 +369,10 @@ func (m *PopupMenu) Close() {
 func (m *PopupMenu) handleEvent(ev host.Event, isRoot bool) {
 	switch ev.Kind {
 	case host.EventDeactivate:
+		// Hiding the menu (an item was chosen, Esc) deactivates it too; that is no blur dismiss.
+		if m.win == nil || !m.win.Visible() {
+			return
+		}
 		// If activating our own submenu, keep root open; otherwise dismiss.
 		if m.subWin != nil && m.subWin.win != nil && host.ForegroundWindow() == m.subWin.win.HWND() {
 			return
