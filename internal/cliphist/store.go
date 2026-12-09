@@ -51,7 +51,8 @@ type Summary struct {
 	Count    int  // of paths, for Files
 	Used     time.Time
 	HasThumb bool
-	Animated bool // animated/GIF item
+	Animated bool   // animated/GIF item
+	Note     string // the user's memo; searchable like the text
 }
 
 var (
@@ -97,7 +98,8 @@ CREATE TABLE items (
 	is_gif    INTEGER NOT NULL DEFAULT 0,
 	created   INTEGER NOT NULL, -- Unix milliseconds
 	used      INTEGER NOT NULL, -- last copied: the list order
-	text      TEXT NOT NULL DEFAULT ''
+	text      TEXT NOT NULL DEFAULT '',
+	note      TEXT NOT NULL DEFAULT '' -- the user's memo (v3)
 );
 CREATE INDEX items_order ON items(tab, pinned DESC, used DESC, id DESC);
 CREATE INDEX items_used  ON items(used DESC);
@@ -112,22 +114,48 @@ CREATE TABLE item_blobs (
 	rtf     BLOB,
 	png     BLOB
 );
+` + noteFTS + `
+PRAGMA user_version = 3;
+`
 
+// noteFTS indexes the text and the note of every item (v3); search matches either.
+const noteFTS = `
 CREATE VIRTUAL TABLE items_fts USING fts5(
-	text, content='items', content_rowid='id', tokenize='trigram'
+	text, note, content='items', content_rowid='id', tokenize='trigram'
 );
 CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
-	INSERT INTO items_fts(rowid, text) VALUES (new.id, new.text);
+	INSERT INTO items_fts(rowid, text, note) VALUES (new.id, new.text, new.note);
 END;
 CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
-	INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.id, old.text);
+	INSERT INTO items_fts(items_fts, rowid, text, note) VALUES ('delete', old.id, old.text, old.note);
 END;
-CREATE TRIGGER items_au AFTER UPDATE OF text ON items BEGIN
-	INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.id, old.text);
-	INSERT INTO items_fts(rowid, text) VALUES (new.id, new.text);
+CREATE TRIGGER items_au AFTER UPDATE OF text, note ON items BEGIN
+	INSERT INTO items_fts(items_fts, rowid, text, note) VALUES ('delete', old.id, old.text, old.note);
+	INSERT INTO items_fts(rowid, text, note) VALUES (new.id, new.text, new.note);
 END;
-PRAGMA user_version = 2;
 `
+
+// migrateV2ToV3 adds the note column and rebuilds the full-text index over text and note.
+func (s *Store) migrateV2ToV3() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+ALTER TABLE items ADD COLUMN note TEXT NOT NULL DEFAULT '';
+DROP TRIGGER IF EXISTS items_ai;
+DROP TRIGGER IF EXISTS items_ad;
+DROP TRIGGER IF EXISTS items_au;
+DROP TABLE IF EXISTS items_fts;
+` + noteFTS + `
+INSERT INTO items_fts(items_fts) VALUES('rebuild');
+PRAGMA user_version = 3;
+`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 func sqliteDSN(path string) string {
 	q := url.Values{}
@@ -252,10 +280,17 @@ func (s *Store) migrate() error {
 		}
 		return tx.Commit()
 	case 1:
-		return s.migrateV1ToV2()
+		if err := s.migrateV1ToV2(); err != nil {
+			return err
+		}
+		return s.migrateV2ToV3()
 	case 2:
-		_, err := s.db.Exec("CREATE INDEX IF NOT EXISTS items_source ON items(tab, source)")
-		return err
+		if _, err := s.db.Exec("CREATE INDEX IF NOT EXISTS items_source ON items(tab, source)"); err != nil {
+			return err
+		}
+		return s.migrateV2ToV3()
+	case 3:
+		return nil
 	}
 	return fmt.Errorf("database version %d is newer than this program", version)
 }
@@ -524,6 +559,7 @@ type ExportRecord struct {
 	Source  string    `json:"source,omitempty"`
 	Pinned  bool      `json:"pinned,omitempty"`
 	Used    time.Time `json:"used"`
+	Note    string    `json:"note,omitempty"`
 }
 
 // List returns up to limit items of a tab, pinned first, then the most
@@ -569,7 +605,7 @@ func (s *Store) ListFiltered(ctx context.Context, tab int64, query string, f Fil
 	q := `SELECT id, kind, substr(text, 1, 400), width, height, source, pinned,
 		has_rich <> 0, used, has_thumb <> 0,
 		CASE kind WHEN 'files' THEN length(text) - length(replace(text, char(10), '')) + 1 ELSE 0 END,
-		is_gif <> 0
+		is_gif <> 0, note
 		FROM items WHERE ` + where + ` ORDER BY pinned DESC, used DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 	if f.Offset > 0 {
@@ -586,7 +622,7 @@ func (s *Store) ListFiltered(ctx context.Context, tab int64, query string, f Fil
 		var sm Summary
 		var kind string
 		var used int64
-		if err := rows.Scan(&sm.ID, &kind, &sm.Preview, &sm.Width, &sm.Height, &sm.Source, &sm.Pinned, &sm.Rich, &used, &sm.HasThumb, &sm.Count, &sm.Animated); err != nil {
+		if err := rows.Scan(&sm.ID, &kind, &sm.Preview, &sm.Width, &sm.Height, &sm.Source, &sm.Pinned, &sm.Rich, &used, &sm.HasThumb, &sm.Count, &sm.Animated, &sm.Note); err != nil {
 			return nil, err
 		}
 		sm.Kind, sm.Used = Kind(kind), time.UnixMilli(used)
@@ -637,7 +673,7 @@ func (s *Store) ExportRecords(ctx context.Context, tab int64, query string, f Fi
 		limit = DefaultLimit + 500
 	}
 	where, args := buildFilterWhere(tab, query, f)
-	q := `SELECT id, kind, text, width, height, source, pinned, used
+	q := `SELECT id, kind, text, width, height, source, pinned, used, note
 		FROM items WHERE ` + where + ` ORDER BY pinned DESC, used DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
@@ -650,7 +686,7 @@ func (s *Store) ExportRecords(ctx context.Context, tab int64, query string, f Fi
 		var rec ExportRecord
 		var kind string
 		var used int64
-		if err := rows.Scan(&rec.ID, &kind, &rec.Text, &rec.Width, &rec.Height, &rec.Source, &rec.Pinned, &used); err != nil {
+		if err := rows.Scan(&rec.ID, &kind, &rec.Text, &rec.Width, &rec.Height, &rec.Source, &rec.Pinned, &used, &rec.Note); err != nil {
 			return nil, err
 		}
 		rec.Kind, rec.Used = Kind(kind), time.UnixMilli(used)
@@ -672,6 +708,9 @@ func FormatMarkdown(records []ExportRecord) string {
 			title += " ★"
 		}
 		b.WriteString(title + "\n\n")
+		if r.Note != "" {
+			b.WriteString("> 备注：" + r.Note + "\n\n")
+		}
 		switch r.Kind {
 		case Image:
 			fmt.Fprintf(&b, "- 图片尺寸：%d × %d\n", r.Width, r.Height)
@@ -714,8 +753,9 @@ func searchFilter(query string) (string, []any) {
 			phrases = append(phrases, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
 			continue
 		}
-		conds = append(conds, `text LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+likeEscaper.Replace(term)+"%")
+		conds = append(conds, `(text LIKE ? ESCAPE '\' OR note LIKE ? ESCAPE '\')`)
+		pat := "%" + likeEscaper.Replace(term) + "%"
+		args = append(args, pat, pat)
 	}
 	if len(phrases) > 0 {
 		conds = append([]string{`id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)`}, conds...)
@@ -956,6 +996,18 @@ func (s *Store) Restore(ctx context.Context, r Removed) (int64, error) {
 	return r.ID, tx.Commit()
 }
 
+// MaxNoteLen caps a note, in characters.
+const MaxNoteLen = 200
+
+// SetNote sets an item's memo; an empty note removes it. Notes are searched like the text.
+func (s *Store) SetNote(ctx context.Context, id int64, note string) error {
+	note = strings.Join(strings.Fields(note), " ") // one line
+	if r := []rune(note); len(r) > MaxNoteLen {
+		note = string(r[:MaxNoteLen])
+	}
+	return s.exec(ctx, `UPDATE items SET note = ? WHERE id = ?`, note, id)
+}
+
 // Touch moves an item to the top of its tab, as when it is used again.
 // Updates only the compact `items` row without rewriting any BLOBs.
 func (s *Store) Touch(ctx context.Context, id int64) error {
@@ -1007,8 +1059,8 @@ func (s *Store) CopyTo(ctx context.Context, id, tab int64) (int64, error) {
 	defer tx.Rollback()
 
 	res, err := tx.ExecContext(ctx, `INSERT INTO items
-		(tab, kind, text, width, height, source, hash, pinned, has_rich, has_thumb, is_gif, created, used)
-		SELECT ?, kind, text, width, height, source, hash, 0, has_rich, has_thumb, is_gif, ?, ?
+		(tab, kind, text, width, height, source, hash, pinned, has_rich, has_thumb, is_gif, created, used, note)
+		SELECT ?, kind, text, width, height, source, hash, 0, has_rich, has_thumb, is_gif, ?, ?, note
 		FROM items WHERE id = ?`,
 		tab, time.Now().UnixMilli(), nextUsed(ctx, tx), id)
 	if err != nil {

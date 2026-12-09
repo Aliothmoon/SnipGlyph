@@ -133,6 +133,7 @@ const (
 	Mouse
 	Key
 	Monitor
+	Note // sticky note: a clipboard item's memo
 )
 
 // Draw paints icon id centered inside dst with color col at standard 1.38 DIP stroke.
@@ -734,6 +735,11 @@ func DrawWeighted(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color, strokeScale
 		}
 		drawPolyline(c, ox, oy, scale, sw, col, false, arc, false)
 		line(8.0, 2.0, 8.0, 7.6)
+	case Note:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{{2.5, 2.5}, {13.5, 2.5}, {13.5, 9.5}, {9.5, 13.5}, {2.5, 13.5}}, true)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{{13.5, 9.5}, {9.5, 9.5}, {9.5, 13.5}}, false)
+		line(5.2, 5.8, 10.8, 5.8)
+		line(5.2, 8.6, 7.6, 8.6)
 	case Database:
 		ellipse(8.0, 4.2, 4.8, 1.8, false)
 		line(3.2, 4.2, 3.2, 11.8)

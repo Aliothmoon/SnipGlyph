@@ -915,3 +915,111 @@ func TestClippedTextTooltipGPU(t *testing.T) {
 		t.Fatalf("hovering clipped text: tooltip %q, want the whole text", tip)
 	}
 }
+
+func TestClipNotesGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, ids := clipFixture(t)
+	cfg := config.Default()
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			ClipRecording: true,
+			SearchHistory: func(context.Context, string, int) ([]history.Entry, int, error) { return nil, 0, nil },
+			Engines:       func() ([]string, int) { return []string{"百度翻译"}, 0 },
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageClipboard)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(350 * time.Millisecond)
+
+	noteOf := func(id int64) (string, bool) {
+		for _, it := range ws.clipP.items {
+			if it.ID == id {
+				return it.Note, true
+			}
+		}
+		return "", false
+	}
+
+	// Shift+F2 opens the note prompt for the selected item; confirming saves the note.
+	var prompting bool
+	Do(func() {
+		for i, it := range ws.clipP.items {
+			if it.ID == ids["rich"] {
+				ws.clipP.setSel(i, false)
+			}
+		}
+		ws.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x71, Mods: host.Modifiers{Shift: true}})
+		prompting = ws.clipP.onPrompt != nil
+		ws.clipP.promptEd.SetText("周报模板 第二版")
+		ws.clipP.endPrompt(true)
+	})
+	if !prompting {
+		t.Fatal("Shift+F2 did not open the note prompt")
+	}
+	time.Sleep(300 * time.Millisecond)
+	var note, noteBtText, noteBtTip string
+	var noteBtShown bool
+	Do(func() {
+		note, _ = noteOf(ids["rich"])
+		noteBtText, noteBtTip = ws.clipP.noteBt.Text, ws.clipP.noteBt.Tooltip
+		noteBtShown = !ws.clipP.noteBt.Bounds.Empty()
+		snapWindowIfRequested(t, ws.win, "workspace_clip_note.png")
+	})
+	if note != "周报模板 第二版" {
+		t.Fatalf("note after the prompt = %q", note)
+	}
+	if !noteBtShown {
+		t.Error("the footer has no note button")
+	}
+	if noteBtText != note && noteBtTip != note {
+		t.Errorf("footer note button shows neither the note as text (%q) nor as tooltip (%q)", noteBtText, noteBtTip)
+	}
+
+	// The note is a search term.
+	Do(func() {
+		ws.search.SetText("周报")
+		ws.clipP.onSearchChanged("周报")
+	})
+	time.Sleep(400 * time.Millisecond)
+	var n int
+	var found bool
+	Do(func() {
+		n = len(ws.clipP.items)
+		_, found = noteOf(ids["rich"])
+	})
+	if n != 1 || !found {
+		t.Fatalf("searching the note found %d items (item present=%v), want just the noted one", n, found)
+	}
+
+	// An empty answer removes the note.
+	Do(func() {
+		ws.search.SetText("")
+		ws.clipP.onSearchChanged("")
+	})
+	time.Sleep(400 * time.Millisecond)
+	Do(func() {
+		for i, it := range ws.clipP.items {
+			if it.ID == ids["rich"] {
+				ws.clipP.setSel(i, false)
+				ws.clipP.editNote(it)
+			}
+		}
+		ws.clipP.promptEd.SetText("")
+		ws.clipP.endPrompt(true)
+	})
+	time.Sleep(300 * time.Millisecond)
+	Do(func() { note, _ = noteOf(ids["rich"]) })
+	if note != "" {
+		t.Fatalf("note after clearing = %q, want none", note)
+	}
+}

@@ -1680,4 +1680,10 @@ var enDict = map[string]string{
 	"已暂停": "Paused",
 	"恢复刚删除的内容": "Restore what you just deleted",
 	"已删除 1 条记录": "1 item deleted",
+	"写一句备注，搜索时也能找到；留空则删除": "Add a note; search finds it too. Leave empty to remove it",
+	"备注": "Note",
+	"备注 (Shift+F2)，搜索时也会匹配": "Note (Shift+F2), also matched by search",
+	"添加备注": "Add note",
+	"添加备注…": "Add Note…",
+	"编辑备注…": "Edit Note…",
 }

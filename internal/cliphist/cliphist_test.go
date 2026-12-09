@@ -585,8 +585,8 @@ PRAGMA user_version = 1;
 	defer s.Close()
 
 	var ver int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&ver); err != nil || ver != 2 {
-		t.Fatalf("expected user_version=2, got %d (err=%v)", ver, err)
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&ver); err != nil || ver != 3 {
+		t.Fatalf("expected user_version=3 (v1 -> v2 -> v3), got %d (err=%v)", ver, err)
 	}
 
 	// Verify foreign_key_check is 100% clean and plain-text row did not allocate an item_blobs row.
@@ -899,5 +899,112 @@ func TestRemoveAndRestore(t *testing.T) {
 	}
 	if _, err := s.Remove(ctx, 9999); !errors.Is(err, ErrNotFound) {
 		t.Errorf("remove missing = %v, want ErrNotFound", err)
+	}
+}
+
+func TestNotesAreSearchable(t *testing.T) {
+	s := openStore(t, 0)
+	ctx := context.Background()
+	a := record(t, s, textItem("SELECT * FROM orders"))
+	b := record(t, s, textItem("another snippet"))
+	if err := s.SetNote(ctx, a, "  上线前跑的  对账\nSQL  "); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.List(ctx, DefaultTab, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.ID == a && it.Note != "上线前跑的 对账 SQL" {
+			t.Errorf("note = %q, want it on one line with spaces collapsed", it.Note)
+		}
+	}
+	for _, q := range []string{"对账", "上线前", "对账 orders", "sql"} {
+		if got := listIDs(t, s, DefaultTab, q); !slices.Equal(got, []int64{a}) {
+			t.Errorf("search %q = %v, want [%d] (found through the note)", q, got, a)
+		}
+	}
+	if got := listIDs(t, s, DefaultTab, "snippet"); !slices.Equal(got, []int64{b}) {
+		t.Errorf("text search broke: %v", got)
+	}
+
+	work, err := s.AddTab(ctx, "工作")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := s.CopyTo(ctx, a, work.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := listIDs(t, s, work.ID, "对账"); !slices.Equal(got, []int64{cp}) {
+		t.Errorf("a copy lost its note: %v", got)
+	}
+	r, _ := s.Remove(ctx, a)
+	if _, err := s.Restore(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := listIDs(t, s, DefaultTab, "对账"); !slices.Equal(got, []int64{a}) {
+		t.Errorf("undoing a delete lost the note: %v", got)
+	}
+	recs, err := s.ExportRecords(ctx, DefaultTab, "对账", Filter{}, 0)
+	if err != nil || len(recs) != 1 || !strings.Contains(FormatMarkdown(recs), "备注：上线前跑的") {
+		t.Errorf("export lost the note: %+v, %v", recs, err)
+	}
+
+	if err := s.SetNote(ctx, a, " "); err != nil {
+		t.Fatal(err)
+	}
+	if got := listIDs(t, s, DefaultTab, "对账"); len(got) != 0 {
+		t.Errorf("cleared note still found: %v", got)
+	}
+	if err := s.SetNote(ctx, 9999, "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("note on a missing item = %v, want ErrNotFound", err)
+	}
+}
+
+// A version 2 database (before notes) opens with its items still searchable and takes notes.
+func TestMigrateV2ToV3AddsNotes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v2.db")
+	db, err := openRawSQLiteForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+CREATE TABLE tabs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, position INTEGER NOT NULL);
+INSERT INTO tabs (id, name, position) VALUES (1, '剪贴板', 0);
+CREATE TABLE items (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, tab INTEGER NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
+	source TEXT NOT NULL DEFAULT '', hash BLOB NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+	has_rich INTEGER NOT NULL DEFAULT 0, has_thumb INTEGER NOT NULL DEFAULT 0, is_gif INTEGER NOT NULL DEFAULT 0,
+	created INTEGER NOT NULL, used INTEGER NOT NULL, text TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE item_blobs (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, thumb BLOB, html BLOB, rtf BLOB, png BLOB);
+CREATE VIRTUAL TABLE items_fts USING fts5(text, content='items', content_rowid='id', tokenize='trigram');
+CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+	INSERT INTO items_fts(rowid, text) VALUES (new.id, new.text);
+END;
+INSERT INTO items (tab, kind, hash, created, used, text) VALUES (1, 'text', x'01', 1, 1, '迁移之前的旧条目');
+PRAGMA user_version = 2;
+`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	got := listIDs(t, s, DefaultTab, "旧条目")
+	if len(got) != 1 {
+		t.Fatalf("old item not searchable after migration: %v", got)
+	}
+	if err := s.SetNote(ctx, got[0], "迁移后的备注"); err != nil {
+		t.Fatal(err)
+	}
+	if again := listIDs(t, s, DefaultTab, "后的备"); !slices.Equal(again, got) {
+		t.Errorf("note not searchable after migration: %v", again)
 	}
 }

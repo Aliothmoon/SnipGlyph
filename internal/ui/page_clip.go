@@ -60,6 +60,7 @@ type clipPage struct {
 	trResultEd     *text.Editor
 	pasteBt        widget.Button
 	pastePlainBt   widget.Button
+	noteBt         widget.Button // shows the selected item's note, or offers to add one
 	copyBt         widget.Button
 	translateBt    widget.Button
 	copyTrBt       widget.Button
@@ -137,6 +138,7 @@ type clipPage struct {
 	// Sub-modes
 	editing     int64
 	promptLabel string
+	promptEmpty bool // an empty answer is valid (clears a note)
 	onPrompt    func(name string) error
 	statusErr   string
 	searchTimer *time.Timer
@@ -219,6 +221,11 @@ func newClipPage(ws *Workspace) *clipPage {
 
 	cp.pasteBt = widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Clipboard, Text: stripMenuShortcut(tr.ClipMenuPaste), OnClick: func() { cp.paste(false) }}
 	cp.pastePlainBt = widget.Button{Kind: widget.ButtonStandard, Text: stripMenuShortcut(tr.ClipMenuPastePlain), OnClick: func() { cp.paste(true) }}
+	cp.noteBt = widget.Button{Kind: widget.ButtonSubtle, Icon: icons.Note, Tooltip: i18n.Tr("备注 (Shift+F2)，搜索时也会匹配"), OnClick: func() {
+		if sel, ok := cp.selected(); ok {
+			cp.editNote(sel)
+		}
+	}}
 	cp.copyBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Copy, Text: tr.PopupCopy, OnClick: cp.copyPreview}
 	cp.translateBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Translate, Text: tr.ClipMenuTranslate, OnClick: func() {
 		if sel, ok := cp.selected(); ok && sel.Kind == cliphist.Text {
@@ -1215,7 +1222,17 @@ func (p *clipPage) rebuildRowHeights() {
 	}
 }
 
+// clipNoteH is the line a note adds at the bottom of a list row.
+const clipNoteH float32 = 20
+
 func (p *clipPage) itemHeight(idx int, it cliphist.Summary) float32 {
+	if it.Note != "" {
+		return p.bodyHeight(idx, it) + clipNoteH
+	}
+	return p.bodyHeight(idx, it)
+}
+
+func (p *clipPage) bodyHeight(idx int, it cliphist.Summary) float32 {
 	const padY float32 = 10
 	const lineH float32 = 19.5
 	switch {
@@ -1580,7 +1597,15 @@ func (p *clipPage) endEdit(save bool) {
 }
 
 func (p *clipPage) askName(label, initial string, onOK func(string) error) {
+	p.askText(label, initial, i18n.Tr("输入名称…"), false, onOK)
+}
+
+// askText opens the inline prompt; allowEmpty accepts an empty answer instead of treating
+// it as a cancel.
+func (p *clipPage) askText(label, initial, placeholder string, allowEmpty bool, onOK func(string) error) {
 	p.promptLabel = label
+	p.promptEmpty = allowEmpty
+	p.promptEd.SetPlaceholder(placeholder)
 	p.promptEd.SetText(initial)
 	p.promptEd.SelectAll()
 	p.onPrompt = onOK
@@ -1592,7 +1617,7 @@ func (p *clipPage) askName(label, initial string, onOK func(string) error) {
 func (p *clipPage) endPrompt(confirm bool) {
 	if confirm && p.onPrompt != nil {
 		name := strings.TrimSpace(p.promptEd.Text())
-		if name == "" {
+		if name == "" && !p.promptEmpty {
 			confirm = false
 		} else if err := p.onPrompt(name); err != nil {
 			if errors.Is(err, cliphist.ErrTabExists) {
@@ -1608,6 +1633,23 @@ func (p *clipPage) endPrompt(confirm bool) {
 	p.promptEd.Focus(p.ws.win, false, true)
 	p.ws.search.Focus(p.ws.win, true, theme.Current().ReducedMotion)
 	p.ws.invalidate()
+}
+
+// editNote asks for the note of item it; an empty answer removes the note.
+func (p *clipPage) editNote(it cliphist.Summary) {
+	if p.ws.opts.ClipStore == nil {
+		return
+	}
+	id := it.ID
+	p.askText(i18n.Tr("备注"), it.Note, i18n.Tr("写一句备注，搜索时也能找到；留空则删除"), true, func(note string) error {
+		ctx, cancel := storeCtx()
+		defer cancel()
+		if err := p.ws.opts.ClipStore.SetNote(ctx, id, note); err != nil {
+			return err
+		}
+		p.reload(id)
+		return nil
+	})
 }
 
 func (p *clipPage) addTab() {
@@ -1757,6 +1799,11 @@ func (p *clipPage) openItemMenu(idx int) {
 	if it.Kind == cliphist.Text {
 		items = append(items, widget.MenuItem{Text: stripMenuShortcut(tr.ClipMenuEdit), Shortcut: "F2", Icon: icons.Edit, OnClick: func() { p.startEdit(it.ID) }})
 	}
+	noteLabel := i18n.Tr("添加备注…")
+	if it.Note != "" {
+		noteLabel = i18n.Tr("编辑备注…")
+	}
+	items = append(items, widget.MenuItem{Text: noteLabel, Shortcut: "Shift+F2", Icon: icons.Note, OnClick: func() { p.editNote(it) }})
 	items = append(items,
 		widget.MenuItem{Separator: true},
 		widget.MenuItem{Text: stripMenuShortcut(tr.ClipMenuDelete), Shortcut: "Del", Icon: icons.Trash, Danger: true, OnClick: func() { p.deleteItem(it.ID) }},
@@ -1924,17 +1971,41 @@ func (p *clipPage) layout(area gfx.Rect) {
 		if p.editing != 0 {
 			p.cancelEdBt.Bounds = gfx.Rect{X: p.prevFoot.Right() - 80, Y: p.prevFoot.Y, W: 80, H: 30}
 			p.saveEdBt.Bounds = gfx.Rect{X: p.cancelEdBt.Bounds.X - 86, Y: p.prevFoot.Y, W: 80, H: 30}
-			p.pasteBt.Bounds, p.pastePlainBt.Bounds = gfx.Rect{}, gfx.Rect{}
+			p.pasteBt.Bounds, p.pastePlainBt.Bounds, p.noteBt.Bounds = gfx.Rect{}, gfx.Rect{}, gfx.Rect{}
 		} else {
 			p.saveEdBt.Bounds, p.cancelEdBt.Bounds = gfx.Rect{}, gfx.Rect{}
 			x := p.prevFoot.Right()
 			x -= 76
 			p.pasteBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 76, H: 30}
-			if sel, ok := p.selected(); ok && (sel.Rich || sel.Kind == cliphist.Files) {
+			sel, ok := p.selected()
+			if ok && (sel.Rich || sel.Kind == cliphist.Files) {
 				x -= 114
 				p.pastePlainBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 108, H: 30}
 			} else {
 				p.pastePlainBt.Bounds = gfx.Rect{}
+			}
+			p.noteBt.Bounds = gfx.Rect{}
+			if ok {
+				p.noteBt.Text = sel.Note
+				if sel.Note == "" {
+					p.noteBt.Text = i18n.Tr("添加备注")
+				}
+				p.noteBt.Tooltip = i18n.Tr("备注 (Shift+F2)，搜索时也会匹配")
+				// Keep at least a little room for the item's time and source on the left;
+				// when the footer is too narrow for the text, the button shrinks to its icon
+				// and its tooltip carries the note.
+				room := x - 6 - p.prevFoot.X - 90
+				if nw := min(uiLinkBtnWidth(&p.noteBt)+8, 240, room); nw >= 72 {
+					x -= nw + 6
+					p.noteBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: nw, H: 30}
+				} else if room >= 32 {
+					if sel.Note != "" {
+						p.noteBt.Tooltip = sel.Note
+					}
+					p.noteBt.Text = ""
+					x -= 32 + 6
+					p.noteBt.Bounds = gfx.Rect{X: x, Y: p.prevFoot.Y, W: 32, H: 30}
+				}
 			}
 		}
 	}
@@ -2034,6 +2105,11 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 				p.togglePinItem(sel.ID, sel.Pinned)
 			}
 			return true, true
+		case ev.VK == 0x71 && ev.Mods.Shift && !ev.Mods.Ctrl: // Shift+F2: the item's note
+			if sel, ok := p.selected(); ok {
+				p.editNote(sel)
+			}
+			return true, true
 		case (ev.VK == 0x45 && ev.Mods.Ctrl) || ev.VK == 0x71: // Ctrl+E or F2
 			if sel, ok := p.selected(); ok && sel.Kind == cliphist.Text {
 				p.startEdit(sel.ID)
@@ -2105,7 +2181,7 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 		}
 	}
 
-	for _, bt := range []*widget.Button{&p.copyBt, &p.translateBt, &p.copyTrBt, &p.openTrBt, &p.closeTrBt, &p.pasteBt, &p.pastePlainBt, &p.editBt, &p.viewImgBt, &p.pinItemBt} {
+	for _, bt := range []*widget.Button{&p.copyBt, &p.translateBt, &p.copyTrBt, &p.openTrBt, &p.closeTrBt, &p.pasteBt, &p.pastePlainBt, &p.noteBt, &p.editBt, &p.viewImgBt, &p.pinItemBt} {
 		c, d := bt.HandleEvent(win, ev, th)
 		p.ws.buttonTip(bt, now)
 		if c {
@@ -2542,6 +2618,9 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			if !p.pastePlainBt.Bounds.Empty() {
 				metaRight = p.pastePlainBt.Bounds.X - 8
 			}
+			if !p.noteBt.Bounds.Empty() {
+				metaRight = p.noteBt.Bounds.X - 8
+			}
 			if p.editing != 0 {
 				metaRight = p.saveEdBt.Bounds.X - 8
 			}
@@ -2571,7 +2650,7 @@ func (p *clipPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 					keep = true
 				}
 			} else {
-				for _, bt := range []*widget.Button{&p.pastePlainBt, &p.pasteBt} {
+				for _, bt := range []*widget.Button{&p.noteBt, &p.pastePlainBt, &p.pasteBt} {
 					if !bt.Bounds.Empty() && bt.Draw(c, th, now) {
 						keep = true
 					}
@@ -2647,6 +2726,10 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 		}
 	}
 
+	body := r // the row without its note line
+	if it.Note != "" {
+		body.H -= clipNoteH
+	}
 	contentX := r.X + 14
 	contentW := max(1, rightLimit-contentX)
 	var meta clipRowMeta
@@ -2659,7 +2742,7 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 	switch {
 	case it.Kind == cliphist.Image || it.IsImageSet():
 		tw, tht := thumbSizeDIP(it)
-		dst := gfx.Rect{X: contentX, Y: r.Y + (r.H-tht)*0.5, W: tw, H: tht}
+		dst := gfx.Rect{X: contentX, Y: body.Y + (body.H-tht)*0.5, W: tw, H: tht}
 		if bmp := p.ensureThumb(it); bmp != nil {
 			c.DrawBitmapRounded(bmp, dst, 4, 1)
 			c.StrokeRoundedRect(dst, 4, pal.Stroke, 1)
@@ -2679,37 +2762,45 @@ func (p *clipPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect, no
 		lw := max(1, rightLimit-lx)
 		if meta.imgOCR != "" {
 			c.DrawText(meta.imgMeta,
-				gfx.Rect{X: lx, Y: r.Y + 8, W: lw, H: 18},
+				gfx.Rect{X: lx, Y: body.Y + 8, W: lw, H: 18},
 				gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
 			c.DrawText("OCR · "+meta.imgOCR,
-				gfx.Rect{X: lx, Y: r.Y + 27, W: lw, H: 18},
+				gfx.Rect{X: lx, Y: body.Y + 27, W: lw, H: 18},
 				gfx.TextStyle{Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink3)
 		} else {
 			c.DrawText(meta.imgMeta,
-				gfx.Rect{X: lx, Y: r.Y, W: lw, H: r.H},
+				gfx.Rect{X: lx, Y: body.Y, W: lw, H: body.H},
 				gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
 		}
 
 	case it.Kind == cliphist.Files:
-		icons.Draw(c, icons.File, gfx.Rect{X: contentX, Y: r.Y + 12, W: 16, H: 16}, pal.Ink2)
+		icons.Draw(c, icons.File, gfx.Rect{X: contentX, Y: body.Y + 12, W: 16, H: 16}, pal.Ink2)
 		tx := contentX + 24
 		tw := max(1, rightLimit-tx)
-		c.DrawText(meta.fileTitle, gfx.Rect{X: tx, Y: r.Y + 9, W: tw, H: 19}, gfx.TextStyle{
+		c.DrawText(meta.fileTitle, gfx.Rect{X: tx, Y: body.Y + 9, W: tw, H: 19}, gfx.TextStyle{
 			Family: th.FontSans, Size: 13, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink)
-		c.DrawText(meta.fileDir, gfx.Rect{X: tx, Y: r.Y + 29, W: tw, H: 18}, gfx.TextStyle{
+		c.DrawText(meta.fileDir, gfx.Rect{X: tx, Y: body.Y + 29, W: tw, H: 18}, gfx.TextStyle{
 			Family: th.FontMono, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink2)
 
 	default:
 		lineH := float32(19.5)
 		nLines := max(1, meta.lineCount)
-		startY := r.Y + (r.H-float32(nLines)*lineH)*0.5
+		startY := body.Y + (body.H-float32(nLines)*lineH)*0.5
 		for n := 0; n < meta.lineCount; n++ {
 			c.DrawText(meta.textLines[n], gfx.Rect{X: contentX, Y: startY + float32(n)*lineH, W: contentW, H: lineH}, gfx.TextStyle{
 				Family: th.FontSans, Size: 13, VAlign: gfx.VAlignCenter, Ellipsis: true,
 			}, pal.Ink)
 		}
+	}
+
+	if it.Note != "" {
+		ny := body.Bottom() - 8
+		icons.Draw(c, icons.Note, gfx.Rect{X: contentX, Y: ny + 3, W: 12, H: 12}, pal.Ink2)
+		c.DrawText(it.Note, gfx.Rect{X: contentX + 18, Y: ny, W: max(1, contentW-18), H: 18}, gfx.TextStyle{
+			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		}, pal.Ink2)
 	}
 }
 
