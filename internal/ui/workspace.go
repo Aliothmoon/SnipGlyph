@@ -409,6 +409,8 @@ func (ws *Workspace) SelectPage(p Page) {
 	ws.win.SetTopMost(ws.pinned)
 	if p != prev {
 		ws.dismissUndo() // the offer belongs to the page the item was deleted on
+		ws.transP.focus.Clear()
+		ws.histP.focus.Clear()
 	}
 	ws.page = p
 	ws.nav.Select(int(p), th)

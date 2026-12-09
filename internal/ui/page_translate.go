@@ -24,7 +24,8 @@ import (
 // It shares the exact Fluent card aesthetics and shimmer motion of the floating
 // Popup while offering quick screenshot actions and side-by-side workspace cards.
 type translatePage struct {
-	ws *Workspace
+	ws    *Workspace
+	focus pageFocus
 
 	// Toolbar controls
 	ocrBt       widget.Button
@@ -445,8 +446,29 @@ func (p *translatePage) handleOverlay(ev host.Event, th *theme.Theme) bool {
 	return false
 }
 
+// focusables lists the controls in Tab order: the toolbar, then each card.
+func (p *translatePage) focusables() []widget.Focusable {
+	items := []widget.Focusable{&p.ocrBt, &p.shotTrBt, p.targetDD}
+	if p.hasEngines {
+		items = append(items, p.engineDD)
+	}
+	items = append(items, &p.translBt, editorFocus{p.source}, &p.clearSrc, &p.copySrc)
+	if p.result.Text() != "" {
+		items = append(items, editorFocus{p.result})
+	}
+	return append(items, &p.copyRes)
+}
+
 func (p *translatePage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) {
 	dirty := false
+
+	if widget.IsTabKey(ev) {
+		p.focus.move(p.ws.win, p.focusables(), ev.Mods.Shift, th)
+		return true, true
+	}
+	if ev.Kind == host.EventKeyDown && p.focus.key(p.ws.win, ev, th) {
+		return true, true
+	}
 
 	if ev.Kind == host.EventKeyDown && ev.VK == 0x0D && ev.Mods.Ctrl {
 		p.startTranslate()
@@ -454,6 +476,7 @@ func (p *translatePage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool)
 	}
 
 	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
+		p.focus.at(p.focusables(), ev.X, ev.Y)
 		if !p.source.Bounds().Contains(ev.X, ev.Y) {
 			p.source.Focus(p.ws.win, false, th.ReducedMotion)
 		}
@@ -567,6 +590,7 @@ func (p *translatePage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 	} else if p.result.Draw(c, th, now) {
 		keep = true
 	}
+	p.focus.Draw(c, th)
 
 	return keep
 }

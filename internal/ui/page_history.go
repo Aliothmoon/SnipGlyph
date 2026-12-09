@@ -27,7 +27,9 @@ import (
 const historyRowH = float32(66)
 
 type historyPage struct {
-	ws *Workspace
+	ws        *Workspace
+	focus     pageFocus
+	listFocus areaFocus
 
 	exportBt  widget.Button
 	clearBt   widget.Button
@@ -65,6 +67,7 @@ type historyPage struct {
 func newHistoryPage(ws *Workspace) *historyPage {
 	tr := i18n.Current()
 	h := &historyPage{ws: ws, sel: -1, hot: -1}
+	h.listFocus = areaFocus{r: &h.listCardR, can: func() bool { return len(h.entries) > 0 }}
 
 	h.exportBt = widget.Button{
 		Kind:    widget.ButtonSubtle,
@@ -448,9 +451,23 @@ func (h *historyPage) rowAt(yDIP float32) int {
 	return idx
 }
 
+// focusables lists the controls in Tab order: the header, the list, then the detail.
+func (h *historyPage) focusables() []widget.Focusable {
+	return []widget.Focusable{&h.exportBt, &h.clearBt, &h.listFocus, &h.copySrcBt, &h.copyResBt, &h.delBt, &h.openPopBt, &h.openTrBt}
+}
+
 func (h *historyPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty bool) {
 	win := pWin(h.ws)
 	now := time.Now()
+
+	if widget.IsTabKey(ev) {
+		h.ws.search.Focus(win, false, true)
+		h.focus.move(win, h.focusables(), ev.Mods.Shift, th)
+		return true, true
+	}
+	if ev.Kind == host.EventKeyDown && h.focus.key(win, ev, th) {
+		return true, true
+	}
 
 	if ev.Kind == host.EventKeyDown {
 		switch ev.VK {
@@ -480,6 +497,7 @@ func (h *historyPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dir
 	}
 
 	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
+		h.focus.at(h.focusables(), ev.X, ev.Y)
 		if !h.srcView.Bounds().Contains(ev.X, ev.Y) {
 			h.srcView.Focus(win, false, th.ReducedMotion)
 		}
@@ -673,6 +691,7 @@ func (h *historyPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			keep = true
 		}
 	}
+	h.focus.Draw(c, th)
 	return keep
 }
 

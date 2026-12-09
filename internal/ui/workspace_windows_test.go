@@ -768,3 +768,103 @@ func TestTooltipsFollowPointerGPU(t *testing.T) {
 		ws.toggleNavCollapse()
 	})
 }
+
+func TestPageKeyboardFocusGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	histStore, err := history.Open(filepath.Join(t.TempDir(), "h.db"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer histStore.Close()
+	if _, err := histStore.Add(context.Background(), history.Entry{Kind: history.Input, Source: "entry"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	translated := 0
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore: clipStore,
+			SearchHistory: func(ctx context.Context, query string, limit int) ([]history.Entry, int, error) {
+				es, err := histStore.Search(ctx, query, limit)
+				return es, len(es), err
+			},
+			Engines: func() ([]string, int) { return []string{"百度翻译"}, 0 },
+			TranslateText: func(_ context.Context, text string, _ int) (string, string, error) {
+				translated++
+				return "", "译文：" + text, nil
+			},
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenInTranslate("hello", "")
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(350 * time.Millisecond)
+	tab := func(shift bool) host.Event {
+		return host.Event{Kind: host.EventKeyDown, VK: 0x09, Mods: host.Modifiers{Shift: shift}}
+	}
+	key := func(vk uint32) host.Event { return host.Event{Kind: host.EventKeyDown, VK: vk} }
+
+	// Translate: Tab leaves the source text for the card's buttons, Shift+Tab walks back into
+	// the text and on to the toolbar, and Enter presses the focused Translate button.
+	var cur widget.Focusable
+	var srcFocused bool
+	Do(func() {
+		ws.transP.source.Focus(ws.win, true, true)
+		ws.handleEvent(tab(false))
+		cur, srcFocused = ws.transP.focus.Current(), ws.transP.source.Focused()
+	})
+	if cur != widget.Focusable(&ws.transP.clearSrc) || srcFocused {
+		t.Fatalf("Tab from the source text: focus %T, source still focused=%v; want the clear button", cur, srcFocused)
+	}
+	Do(func() {
+		ws.handleEvent(tab(true))
+		srcFocused = ws.transP.source.Focused()
+		ws.handleEvent(tab(true))
+		cur = ws.transP.focus.Current()
+	})
+	if !srcFocused || cur != widget.Focusable(&ws.transP.translBt) {
+		t.Fatalf("Shift+Tab twice: source focused on the way=%v, then focus %T; want the Translate button", srcFocused, cur)
+	}
+	Do(func() { snapWindowIfRequested(t, ws.win, "workspace_translate_focus.png") })
+	Do(func() { ws.handleEvent(key(0x0D)) })
+	time.Sleep(300 * time.Millisecond)
+	if translated != 1 {
+		t.Fatalf("Enter on the focused Translate button ran %d translations, want 1", translated)
+	}
+
+	// History: Tab walks the header buttons, then the list, then the detail; switching
+	// pages drops the ring.
+	Do(func() { ws.OpenPage(PageHistory) })
+	time.Sleep(350 * time.Millisecond)
+	var order []widget.Focusable
+	Do(func() {
+		for range 4 {
+			ws.handleEvent(tab(false))
+			order = append(order, ws.histP.focus.Current())
+		}
+		snapWindowIfRequested(t, ws.win, "workspace_history_focus.png")
+	})
+	want := []widget.Focusable{&ws.histP.exportBt, &ws.histP.clearBt, &ws.histP.listFocus, &ws.histP.copySrcBt}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("history Tab %d: focus %T, want %T", i+1, order[i], want[i])
+		}
+	}
+	Do(func() {
+		ws.SelectPage(PageTranslate)
+		ws.SelectPage(PageHistory)
+		cur = ws.histP.focus.Current()
+	})
+	if cur != nil {
+		t.Fatal("leaving the page must drop its keyboard focus")
+	}
+}
