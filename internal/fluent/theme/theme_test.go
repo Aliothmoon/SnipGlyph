@@ -69,6 +69,28 @@ func TestFilledButtonTextContrast(t *testing.T) {
 	}
 }
 
+// over composites fg onto an opaque bg.
+func over(fg, bg gfx.Color) gfx.Color {
+	a := fg.A
+	return gfx.Color{R: fg.R*a + bg.R*(1-a), G: fg.G*a + bg.G*(1-a), B: fg.B*a + bg.B*(1-a), A: 1}
+}
+
+// Secondary and tertiary text (hints, timestamps, section labels) must reach 4.5:1 on the
+// window layer too, with Mica and without.
+func TestSecondaryTextContrast(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		for _, transparent := range []bool{false, true} {
+			p := buildPalette(dark, transparent, gfx.Hex(0x0067C0, 1))
+			bg := over(p.Layer, p.WindowBg)
+			for name, ink := range map[string]gfx.Color{"Ink2": p.Ink2, "Ink3": p.Ink3} {
+				if got := contrast(ink, bg); got < 4.5 {
+					t.Errorf("dark=%v transparent=%v %s: contrast %.2f, want >= 4.5", dark, transparent, name, got)
+				}
+			}
+		}
+	}
+}
+
 // Interface text never asks for more than LabelWeight: 600 and up turn Chinese text into
 // Microsoft YaHei UI Bold. The annotation tool's user-chosen bold text and a glyph-only
 // drag handle are the only exceptions.

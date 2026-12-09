@@ -336,7 +336,7 @@ func buildPalette(dark, transparent bool, accent gfx.Color) Palette {
 			WindowBg:         gfx.Hex(0x202020, 1),
 			Ink:              gfx.Hex(0xF1F2F6, 1),
 			Ink2:             gfx.Hex(0xA9ADBB, 1),
-			Ink3:             gfx.Hex(0x6F7384, 1),
+			Ink3:             gfx.Hex(0x8B8F9F, 1), // 4.5:1 on the window layer, like all text
 			Layer:            layer,
 			LayerStrong:      layerStrong,
 			Control:          control,
@@ -383,7 +383,7 @@ func buildPalette(dark, transparent bool, accent gfx.Color) Palette {
 		WindowBg:         gfx.Hex(0xF3F3F3, 1),
 		Ink:              gfx.Hex(0x1B1C22, 1),
 		Ink2:             gfx.Hex(0x5B5F6D, 1),
-		Ink3:             gfx.Hex(0x8E92A0, 1),
+		Ink3:             gfx.Hex(0x6C7080, 1), // 4.5:1 on the window layer, like all text
 		Layer:            layer,
 		LayerStrong:      layerStrong,
 		Control:          control,
