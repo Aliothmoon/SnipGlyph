@@ -261,7 +261,7 @@ func Resolve(s Settings) *Theme {
 	hb := host.BackdropMica
 	switch s.Backdrop {
 	case BackdropAcrylic:
-		hb = host.BackdropAcrylic
+		hb = host.BackdropAcrylicBase
 	case BackdropOpaque:
 		hb = host.BackdropOpaque
 	default:

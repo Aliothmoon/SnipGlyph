@@ -10,6 +10,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -73,7 +74,20 @@ const (
 	BackdropMicaAlt
 	BackdropOpaque
 	BackdropTransparent // True per-pixel DirectComposition alpha without Mica/Acrylic blur or DWM border
+	// BackdropAcrylicBase is acrylic as the background of a whole window: the system
+	// acrylic is made for flyouts and lets a lot through, so the window lays a tint of its
+	// own colour over it, as WinUI's AcrylicBackgroundFillColorBase does.
+	BackdropAcrylicBase
 )
+
+// acrylicBaseTint is the tint a BackdropAcrylicBase window clears to: its own colour, with
+// about a quarter of the blurred desktop still showing through.
+func acrylicBaseTint(bg gfx.Color, dark bool) gfx.Color {
+	if dark {
+		return bg.WithAlpha(0.72)
+	}
+	return bg.WithAlpha(0.85)
+}
 
 // RoundMode selects the Windows 11 DWM corner radius preference.
 type RoundMode uint8
@@ -261,7 +275,7 @@ func ApplyChrome(hwnd uintptr, dark bool, backdrop BackdropMode, round RoundMode
 		var bt uint32 = dwmsbtNone
 		if backdrop != BackdropOpaque && IsTransparencyEnabled() {
 			switch backdrop {
-			case BackdropAcrylic:
+			case BackdropAcrylic, BackdropAcrylicBase:
 				bt = dwmsbtTransientWindow
 			case BackdropMicaAlt:
 				bt = dwmsbtTabbedWindow

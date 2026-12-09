@@ -516,7 +516,11 @@ func (w *Window) renderFrame(now time.Time) (keepAnimating, deviceLost bool) {
 		return false, true
 	}
 	w.dirty = false
-	c := w.surf.BeginFrame(w.transparent, w.opaqueBg)
+	clearTransparent, bg := w.transparent, w.opaqueBg
+	if clearTransparent && w.cfg.Backdrop == BackdropAcrylicBase {
+		clearTransparent, bg = false, acrylicBaseTint(bg, w.cfg.Dark)
+	}
+	c := w.surf.BeginFrame(clearTransparent, bg)
 	if w.cfg.OnRender != nil {
 		keepAnimating = w.cfg.OnRender(c, now)
 	}

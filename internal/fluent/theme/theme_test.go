@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/host"
 )
 
 func TestResolveLightDarkAndFallbacks(t *testing.T) {
@@ -32,6 +33,12 @@ func TestResolveLightDarkAndFallbacks(t *testing.T) {
 	}
 	if dark.Palette.Accent.R == 0 && dark.Palette.Accent.G == 0 && dark.Palette.Accent.B == 0 {
 		t.Fatalf("invalid accent color %+v", dark.Palette.Accent)
+	}
+
+	// The acrylic setting asks for acrylic under a window-coloured tint, not the bare flyout
+	// material, which washes the whole window out.
+	if acr := Resolve(Settings{Theme: ModeDark, Backdrop: BackdropAcrylic, Accent: AccentDefault, Animations: AnimOn}); acr.HostBackdrop != host.BackdropAcrylicBase {
+		t.Fatalf("acrylic setting resolved to host backdrop %v, want BackdropAcrylicBase", acr.HostBackdrop)
 	}
 }
 
