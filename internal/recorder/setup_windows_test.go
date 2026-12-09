@@ -7,8 +7,10 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/tailscale/win"
 
@@ -170,12 +172,22 @@ func TestSetupBarStartsOnEnterAndCancelsOnEsc(t *testing.T) {
 			ex, ey := dip(rect.Right, s.maskOrigin.X), dip((rect.Top+rect.Bottom)/2, s.maskOrigin.Y)
 			s.handleMaskEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: ex, Y: ey})
 			barBefore := s.win.BoundsPx()
+			if a := barAlpha(s.win.HWND()); a != 255 {
+				t.Errorf("before the drag the bar alpha = %d, want opaque", a)
+			}
 			s.handleMaskEvent(host.Event{Kind: host.EventMouseMove, X: ex + 100/sc, Y: ey})
+			// It fades like the screenshot toolbar while the region is dragged.
+			if a, want := barAlpha(s.win.HWND()), int(dragBarAlpha); a != want {
+				t.Errorf("mid-drag the bar alpha = %d, want %d", a, want)
+			}
 			// The bar follows the region during the drag, not only when the button is released.
 			if want, got := boundsNearRegion(s.rect, int(s.width+0.5), setupBarH, s.win.DPI()), s.win.BoundsPx(); got.Min != want.Min || got.Min == barBefore.Min {
 				t.Errorf("mid-drag the bar is at %v (was %v), want it moved under the region at %v", got.Min, barBefore.Min, want.Min)
 			}
 			s.handleMaskEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonLeft, X: ex + 100/sc, Y: ey})
+			if a := barAlpha(s.win.HWND()); a != 255 {
+				t.Errorf("after the drag the bar alpha = %d, want opaque again", a)
+			}
 			if want := (capture.Rect{Left: 200, Top: 150, Right: 1100, Bottom: 650}); s.rect != want {
 				t.Errorf("after dragging the right edge: region = %+v, want %+v", s.rect, want)
 			}
@@ -221,3 +233,21 @@ func TestSetupBarStartsOnEnterAndCancelsOnEsc(t *testing.T) {
 	<-done
 	host.Shutdown()
 }
+
+// barAlpha returns the window's layered alpha, 255 when it is not layered.
+func barAlpha(hwnd uintptr) int {
+	const gwlExStyle, wsExLayered, lwaAlpha = -20, 0x00080000, 0x2
+	if win.GetWindowLong(win.HWND(hwnd), gwlExStyle)&wsExLayered == 0 {
+		return 255
+	}
+	var key uint32
+	var alpha uint8
+	var flags uint32
+	r, _, _ := procGetLayeredWindowAttributes.Call(hwnd, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&alpha)), uintptr(unsafe.Pointer(&flags)))
+	if r == 0 || flags&lwaAlpha == 0 {
+		return 255
+	}
+	return int(alpha)
+}
+
+var procGetLayeredWindowAttributes = syscall.NewLazyDLL("user32.dll").NewProc("GetLayeredWindowAttributes")

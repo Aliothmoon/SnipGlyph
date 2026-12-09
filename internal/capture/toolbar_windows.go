@@ -121,14 +121,19 @@ func (s *interactiveSession) toolbarTheme(alpha float32) tbSurfaceTheme {
 	}
 }
 
+// DragHUDOpacity is how opaque the toolbars over a region (the screenshot toolbar, the
+// recording setup bar) stay while the user drags the region or draws in it, so they don't
+// hide what is being framed.
+const DragHUDOpacity = 0.18
+
 func (s *interactiveSession) hudOpacity() float32 {
 	if s.drawingAnn {
 		if !(s.activeTool == annotate.ToolBrokenLine && s.linePolyMode && !s.pressed) {
-			return 0.18
+			return DragHUDOpacity
 		}
 	}
 	if s.pressed && s.dragging && !s.tbDragging {
-		return 0.18
+		return DragHUDOpacity
 	}
 	return 1.0
 }

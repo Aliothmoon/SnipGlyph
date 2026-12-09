@@ -5,6 +5,7 @@ package recorder
 import (
 	"fmt"
 	"image"
+	"math"
 	"time"
 
 	"SnipGlyph/internal/capture"
@@ -67,6 +68,7 @@ type Setup struct {
 	dragFrom     capture.Rect
 	dragX, dragY int // press point, screen px
 	dragStarted  bool
+	barDimmed    bool // the bar is faded while the region is dragged
 }
 
 // OpenSetup shows the setup bar for rect, preselecting cfg. UI thread.
@@ -626,7 +628,9 @@ func (s *Setup) handleMaskEvent(ev host.Event) {
 			s.rect = dragRegion(s.dragFrom, s.drag, x-s.dragX, y-s.dragY, s.bounds)
 		}
 		if s.rect != prev {
-			// The bar follows the region while it is dragged, like the screenshot toolbar.
+			// Like the screenshot toolbar, the bar follows the region and fades while it is
+			// dragged, so it doesn't cover what is being framed.
+			s.dimBar(true)
 			if s.rect.Dx() >= regionMinPx && s.rect.Dy() >= regionMinPx {
 				s.placeBar()
 			}
@@ -643,6 +647,24 @@ func (s *Setup) handleMaskEvent(ev host.Event) {
 		s.maskWin.ReleaseCapture()
 		s.maskWin.Invalidate()
 		s.placeBar() // also puts it back when a too-small new region was dropped
+		s.dimBar(false)
+	}
+}
+
+// dragBarAlpha is capture.DragHUDOpacity as a window alpha.
+var dragBarAlpha = uint8(math.Round(capture.DragHUDOpacity * 255))
+
+// dimBar fades the bar to the screenshot toolbar's drag opacity, or back to opaque.
+func (s *Setup) dimBar(on bool) {
+	if s.win == nil || s.barDimmed == on {
+		return
+	}
+	s.barDimmed = on
+	if on {
+		s.win.CancelFadeToSolid() // a drag right after opening must not race the fade-in
+		s.win.SetOpacity(dragBarAlpha)
+	} else {
+		s.win.SetOpacity(255)
 	}
 }
 
