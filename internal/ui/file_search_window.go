@@ -156,7 +156,7 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 		FontSize:    14.5,
 		LeadingIcon: icons.Search,
 		ClearButton: true,
-		Placeholder: i18n.Tr("搜索文件名 (ext: / size: / dm: / \\路径)"),
+		Placeholder: i18n.Tr("搜索文件名或路径…"),
 		OnChange: func(string) {
 			w.runSearch()
 		},
@@ -328,7 +328,7 @@ func (w *FileSearchWindow) Open(initialQuery string) {
 		return
 	}
 
-	w.ed.SetPlaceholder(i18n.Tr("搜索文件名 (ext: / size: / dm: / \\路径)"))
+	w.ed.SetPlaceholder(i18n.Tr("搜索文件名或路径…"))
 	w.refreshLabels()
 
 	q := strings.TrimSpace(initialQuery)
@@ -1267,9 +1267,9 @@ func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gf
 	pal := th.Palette
 
 	if len(w.items) == 0 {
-		msg := i18n.Tr("输入关键词开始检索本地磁盘文件")
+		msg := i18n.Tr("输入文件名开始搜索")
 		if w.loading {
-			msg = i18n.Tr("正在检索文件…")
+			msg = i18n.Tr("正在搜索…")
 		} else if w.effectiveQuery() != "" {
 			msg = i18n.Tr("未找到匹配结果")
 		}
@@ -1353,7 +1353,7 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 
 	p := w.preview
 	if p == nil || w.selected < 0 || w.selected >= len(w.items) {
-		c.DrawText(i18n.Tr("选择左侧任意文件以查看局部预览"), pad, gfx.TextStyle{
+		c.DrawText(i18n.Tr("点击左侧文件即可预览内容"), pad, gfx.TextStyle{
 			Family: th.FontSans, Size: 12.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true,
 		}, pal.Ink3)
 		return false
@@ -1528,16 +1528,16 @@ func (w *FileSearchWindow) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect
 
 	usingFB := w.idxUsingFallback || w.usingFB
 	dotCol := pal.Success
-	statusLbl := i18n.Tr("全盘索引就绪")
+	statusLbl := i18n.Tr("全盘搜索")
 	if usingFB {
 		dotCol = pal.Ink3
-		statusLbl = i18n.Tr("便携模式")
+		statusLbl = i18n.Tr("常用目录")
 	} else if w.syncState == filesearch.SyncCatchingUp || w.idxStatus.SyncState == filesearch.SyncCatchingUp {
 		dotCol = gfx.Hex(0xE8A838, 1)
-		statusLbl = i18n.Tr("索引同步中…")
+		statusLbl = i18n.Tr("更新索引中…")
 	} else if w.syncState == filesearch.SyncBuilding || w.idxStatus.SyncState == filesearch.SyncBuilding {
 		dotCol = gfx.Hex(0xE8A838, 1)
-		statusLbl = i18n.Tr("索引构建中…")
+		statusLbl = i18n.Tr("建立索引中…")
 	}
 
 	x := r.X + 14
@@ -1546,7 +1546,7 @@ func (w *FileSearchWindow) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect
 
 	parts := []string{statusLbl}
 	if w.totalHits > 0 {
-		parts = append(parts, i18n.Trf("命中 %d 项 · %s", w.totalHits, formatMicros(w.elapsedUs)))
+		parts = append(parts, i18n.Trf("找到 %s 项 · %s", formatIntWithCommas(uint64(w.totalHits)), formatMicros(w.elapsedUs)))
 	} else if w.idxLoaded && w.idxStatus.TotalEntries > 0 {
 		parts = append(parts, formatCompactCount(w.idxStatus.TotalEntries))
 	}
@@ -1557,7 +1557,7 @@ func (w *FileSearchWindow) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect
 	x += lw + 12
 
 	if usingFB && w.opts.CanInstallService != nil && w.opts.CanInstallService() {
-		btnLbl := i18n.Tr("安装全盘索引 (UAC)")
+		btnLbl := i18n.Tr("开启全盘搜索")
 		bs := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
 		bw, _ := c.Device().MeasureText(btnLbl, bs, 180, 19)
 		br := gfx.Rect{X: x, Y: r.Y + 4.5, W: bw + 14, H: 19}

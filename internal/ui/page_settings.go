@@ -236,16 +236,16 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 			ws.opts.OnOpenLauncher()
 		}
 	}}
-	p.idxInstallBt = widget.Button{Kind: widget.ButtonPrimary, Text: i18n.Tr("安装全盘索引服务 (UAC)"), OnClick: func() {
+	p.idxInstallBt = widget.Button{Kind: widget.ButtonPrimary, Text: i18n.Tr("安装索引服务"), OnClick: func() {
 		if ws.opts.OnInstallIndexService == nil {
 			return
 		}
 		if err := ws.opts.OnInstallIndexService(); err != nil {
-			p.statusText = i18n.Tr("全盘索引服务安装请求失败：") + err.Error()
+			p.statusText = i18n.Tr("启动安装失败：") + err.Error()
 			p.statusErr = true
 			p.statusOK = false
 		} else {
-			p.statusText = i18n.Tr("正在启动全盘索引服务安装…")
+			p.statusText = i18n.Tr("请在弹出的系统确认窗口中确认操作…")
 			p.statusErr = false
 			p.statusOK = true
 			go func() {
@@ -255,16 +255,16 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		}
 		ws.invalidate()
 	}}
-	p.idxUninstallBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("卸载索引服务"), OnClick: func() {
+	p.idxUninstallBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("卸载服务"), OnClick: func() {
 		if ws.opts.OnUninstallIndexService == nil {
 			return
 		}
 		if err := ws.opts.OnUninstallIndexService(); err != nil {
-			p.statusText = i18n.Tr("卸载全盘索引服务失败：") + err.Error()
+			p.statusText = i18n.Tr("卸载服务失败：") + err.Error()
 			p.statusErr = true
 			p.statusOK = false
 		} else {
-			p.statusText = i18n.Tr("已触发卸载全盘索引服务")
+			p.statusText = i18n.Tr("请在弹出的系统确认窗口中确认卸载…")
 			p.statusErr = false
 			p.statusOK = true
 			go func() {
@@ -274,7 +274,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		}
 		ws.invalidate()
 	}}
-	p.idxRefreshBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("刷新索引状态"), OnClick: func() {
+	p.idxRefreshBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("刷新状态"), OnClick: func() {
 		p.refreshIndexStatusAsync()
 	}}
 	p.shortcutRegBt = widget.Button{Kind: widget.ButtonStandard, Text: i18n.Tr("注册 / 管理快捷项"), OnClick: func() {
@@ -496,7 +496,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 				if err == nil {
 					p.hwTestMsg = i18n.Tr("GPU 硬件加速可用")
 				} else {
-					p.hwTestMsg = i18n.Tr("将自动回退软件编码")
+					p.hwTestMsg = i18n.Tr("将自动改用软件录屏")
 				}
 				ws.invalidate()
 			})
@@ -638,11 +638,22 @@ func (p *settingsPage) refreshIndexStatusAsync() {
 		Post(func() {
 			p.idxSummary = sum
 			p.idxSummaryLoaded = true
+			p.syncIndexServiceButton()
 			if p.ws != nil {
 				p.ws.invalidate()
 			}
 		})
 	}()
+}
+
+func (p *settingsPage) syncIndexServiceButton() {
+	if p.idxSummaryLoaded && p.idxSummary.ServiceOnline {
+		p.idxInstallBt.Text = i18n.Tr("更新 / 重启服务")
+		p.idxInstallBt.Kind = widget.ButtonStandard
+		return
+	}
+	p.idxInstallBt.Text = i18n.Tr("安装索引服务")
+	p.idxInstallBt.Kind = widget.ButtonPrimary
 }
 
 func (p *settingsPage) reloadFromConfig() {
@@ -807,9 +818,9 @@ func (p *settingsPage) reloadLabels() {
 	p.viewerUnregBt.Text = i18n.Tr("取消关联")
 	p.viewerOpenBt.Text = i18n.Tr("打开看图器")
 	p.launcherOpenBt.Text = i18n.Tr("打开启动器")
-	p.idxInstallBt.Text = i18n.Tr("安装全盘索引服务 (UAC)")
-	p.idxUninstallBt.Text = i18n.Tr("卸载索引服务")
-	p.idxRefreshBt.Text = i18n.Tr("刷新索引状态")
+	p.syncIndexServiceButton()
+	p.idxUninstallBt.Text = i18n.Tr("卸载服务")
+	p.idxRefreshBt.Text = i18n.Tr("刷新状态")
 	p.shortcutRegBt.Text = i18n.Tr("注册 / 管理快捷项")
 }
 
@@ -1149,11 +1160,11 @@ func (p *settingsPage) layoutControls() {
 		bx := x + 16
 		p.launcherOpenBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 102, H: 30}
 		bx += 110
-		p.idxInstallBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 168, H: 30}
-		bx += 176
+		p.idxInstallBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 156, H: 30}
+		bx += 164
 		p.idxUninstallBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 108, H: 30}
 		bx += 116
-		p.idxRefreshBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 108, H: 30}
+		p.idxRefreshBt.Bounds = gfx.Rect{X: bx, Y: btnY, W: 100, H: 30}
 		y += 100
 		p.shortcutRegBt.Bounds = gfx.Rect{X: x + w - 146 - 16, Y: y + 12, W: 146, H: 30}
 		p.scroller.SetBounds(748, r.H)
@@ -1460,7 +1471,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			keep = true
 		}
 		y += 66
-		c.DrawText(i18n.Tr("启动器与全盘文件搜索"), gfx.Rect{X: x + 2, Y: y, W: w, H: 20}, gfx.TextStyle{
+		c.DrawText(i18n.Tr("快捷启动与文件搜索"), gfx.Rect{X: x + 2, Y: y, W: w, H: 20}, gfx.TextStyle{
 			Family: th.FontSans, Size: 12, Weight: 600, VAlign: gfx.VAlignCenter,
 		}, pal.Ink2)
 		y += 26
@@ -1469,26 +1480,22 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			keep = true
 		}
 		y += 58
-		drawSettingRow(y, 54, i18n.Tr("使用原生 NTFS 全盘索引服务"), i18n.Tr("未安装时自动回退便携目录扫描"), 74)
+		drawSettingRow(y, 54, i18n.Tr("启用全盘文件搜索"), i18n.Tr("未开启服务时，仅搜索桌面、文档、下载等常用目录"), 74)
 		if p.launcherIdxTog.Draw(c, th, now) {
 			keep = true
 		}
 		y += 58
-		// Index service live status & UAC install card
+		// Index service live status & management card
 		idxCard := gfx.Rect{X: x, Y: y, W: w, H: 92}
 		c.DrawFluentSurface(idxCard, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
-		idxDesc := i18n.Tr("便携扫描模式 · 正在扫描用户常用目录…")
+		idxDesc := i18n.Tr("常用目录模式 · 正在扫描…")
 		dotCol := pal.Ink3
 		if p.idxSummaryLoaded {
 			if p.idxSummary.ServiceOnline {
 				dotCol = pal.Success
-				if p.idxSummary.BootReadyMs > 0 {
-					idxDesc = i18n.Trf("服务运行中 · %d 条目 · 启动就绪 %d ms", p.idxSummary.TotalEntries, p.idxSummary.BootReadyMs)
-				} else {
-					idxDesc = i18n.Trf("服务运行中 · %d 条目", p.idxSummary.TotalEntries)
-				}
+				idxDesc = i18n.Trf("全盘搜索已就绪 · 已收录 %s 个文件", formatIntWithCommas(p.idxSummary.TotalEntries))
 			} else if !p.idxSummary.Scanning {
-				idxDesc = i18n.Trf("便携扫描模式 · 已索引 %d 条目（可一键安装 NTFS 全盘服务）", p.idxSummary.TotalEntries)
+				idxDesc = i18n.Trf("常用目录模式 · 已收录 %s 个文件（安装服务后可秒搜全盘）", formatIntWithCommas(p.idxSummary.TotalEntries))
 			}
 		}
 		c.FillCircle(idxCard.X+20, idxCard.Y+24, 4, dotCol)
@@ -1636,7 +1643,7 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 			{i18n.Tr("取消置顶的贴图显示在任务栏"), i18n.Tr("便于通过任务栏或 Alt+Tab 切换贴图窗口"), p.pinTaskTog},
 			{i18n.Tr("超大贴图自动缩放适配屏幕"), i18n.Tr("图片超出当前屏幕 85% 时自动按比例缩小展示"), p.autoShrinkTog},
 			{i18n.Tr("长截图往回滚动时自动裁剪"), i18n.Tr("向上回滚时自动去除多余拼接部分"), p.lsTrimTog},
-			{i18n.Tr("录屏采集系统声音"), i18n.Tr("通过 WASAPI 环回录制电脑播放的声音"), p.recSysAudTog},
+			{i18n.Tr("录屏采集系统声音"), i18n.Tr("录制电脑当前播放的声音"), p.recSysAudTog},
 			{i18n.Tr("录屏采集麦克风"), i18n.Tr("同时录制默认麦克风语音输入"), p.recMicTog},
 			{i18n.Tr("显示桌面悬浮球"), i18n.Tr("停靠在屏幕边缘，可快速截图或拖入文件贴图"), p.fbTog},
 			{i18n.Tr("启用全局鼠标手势"), i18n.Tr("按住 Win 键拖拽鼠标即可快捷贴图、复制或识字"), p.gmTog},

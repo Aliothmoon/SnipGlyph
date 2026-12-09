@@ -108,65 +108,65 @@ type Catalog struct {
 	HotkeyDupErr          string
 
 	// Settings window
-	SettingsTitle             string
-	SettingsGeneral           string
-	SettingsAppearance        string
-	SettingsTheme             string
-	ThemeAuto                 string
-	ThemeLight                string
-	ThemeDark                 string
-	SettingsBackdrop          string
-	BackdropMica              string
-	BackdropAcrylic           string
-	BackdropOpaque            string
-	SettingsAccent            string
-	AccentSystem              string
-	AccentDefault             string
-	SettingsAnimations        string
-	AnimAuto                  string
-	AnimOn                    string
-	AnimOff                   string
-	SettingsLanguage          string
-	LangAuto                  string
-	LangZhCN                  string
-	LangEn                    string
-	SettingsAutostart         string
-	SettingsSaveHistory       string
-	SettingsSaveClipboard      string
+	SettingsTitle               string
+	SettingsGeneral             string
+	SettingsAppearance          string
+	SettingsTheme               string
+	ThemeAuto                   string
+	ThemeLight                  string
+	ThemeDark                   string
+	SettingsBackdrop            string
+	BackdropMica                string
+	BackdropAcrylic             string
+	BackdropOpaque              string
+	SettingsAccent              string
+	AccentSystem                string
+	AccentDefault               string
+	SettingsAnimations          string
+	AnimAuto                    string
+	AnimOn                      string
+	AnimOff                     string
+	SettingsLanguage            string
+	LangAuto                    string
+	LangZhCN                    string
+	LangEn                      string
+	SettingsAutostart           string
+	SettingsSaveHistory         string
+	SettingsSaveClipboard       string
 	SettingsClipboardLimit      string
 	SettingsClipboardLimitDesc  string
 	SettingsClipboardLimitErr   string
 	SettingsTrayLivePreview     string
 	SettingsTrayLivePreviewDesc string
-	SettingsHotkeys           string
-	SettingsKeyHint           string
-	HotkeyUnset               string
-	HotkeyReserved            string
-	HotkeyNeedsMod            string
-	HotkeyUnsupported         string
-	SettingsTranslate         string
-	SettingsTargetLang        string
-	SettingsTargetNote        string
-	BaiduName                 string
-	BaiduApplyKey             string
-	BaiduAppID                string
-	BaiduKey                  string
-	SettingsProxy             string
-	ProxySystem               string
-	ProxyDirect               string
-	ProxyCustom               string
-	SettingsTest              string
-	SettingsSave              string
-	CommonSave                string
-	SettingsCancel            string
-	SettingsNeedProxy         string
-	SettingsNeedBothCreds     string
-	SettingsNeedCredsFirst    string
-	SettingsNotSaved          string
-	SettingsSavedWithProblems string
-	SettingsTesting           string
-	SettingsTestFailed        string
-	SettingsTestOK            string
+	SettingsHotkeys             string
+	SettingsKeyHint             string
+	HotkeyUnset                 string
+	HotkeyReserved              string
+	HotkeyNeedsMod              string
+	HotkeyUnsupported           string
+	SettingsTranslate           string
+	SettingsTargetLang          string
+	SettingsTargetNote          string
+	BaiduName                   string
+	BaiduApplyKey               string
+	BaiduAppID                  string
+	BaiduKey                    string
+	SettingsProxy               string
+	ProxySystem                 string
+	ProxyDirect                 string
+	ProxyCustom                 string
+	SettingsTest                string
+	SettingsSave                string
+	CommonSave                  string
+	SettingsCancel              string
+	SettingsNeedProxy           string
+	SettingsNeedBothCreds       string
+	SettingsNeedCredsFirst      string
+	SettingsNotSaved            string
+	SettingsSavedWithProblems   string
+	SettingsTesting             string
+	SettingsTestFailed          string
+	SettingsTestOK              string
 
 	// Result popup
 	PopupHint        string
@@ -205,45 +205,45 @@ type Catalog struct {
 	OpFailed             string
 
 	// Clipboard panel & list
-	ClipTitle            string
-	ClipHeader           string
-	ClipDefaultTab       string
-	ClipSearchCue        string
-	ClipHint             string
-	ClipEditHint         string
-	ClipPromptHint       string
-	ClipReadFailed       string
-	ClipEmptySearch      string
-	ClipEmptyTab         string
-	ClipEmptyPaused      string
-	ClipEmptyDefault     string
-	ClipFoundCount       string
-	ClipTotalCount       string
-	ClipTabExists        string
-	ClipNewTabLabel      string
-	ClipRenameTabLabel   string
-	ClipDeleteTabTitle   string
-	ClipDeleteTabConfirm string
-	ClipMenuPaste        string
-	ClipMenuPastePlain   string
-	ClipMenuCopy         string
-	ClipMenuPin          string
-	ClipMenuUnpin        string
+	ClipTitle             string
+	ClipHeader            string
+	ClipDefaultTab        string
+	ClipSearchCue         string
+	ClipHint              string
+	ClipEditHint          string
+	ClipPromptHint        string
+	ClipReadFailed        string
+	ClipEmptySearch       string
+	ClipEmptyTab          string
+	ClipEmptyPaused       string
+	ClipEmptyDefault      string
+	ClipFoundCount        string
+	ClipTotalCount        string
+	ClipTabExists         string
+	ClipNewTabLabel       string
+	ClipRenameTabLabel    string
+	ClipDeleteTabTitle    string
+	ClipDeleteTabConfirm  string
+	ClipMenuPaste         string
+	ClipMenuPastePlain    string
+	ClipMenuCopy          string
+	ClipMenuPin           string
+	ClipMenuUnpin         string
 	ClipMenuTranslate     string
 	ClipMenuOpenTranslate string
 	ClipMenuEdit          string
 	ClipMenuMoveTo        string
-	ClipMenuCopyTo       string
-	ClipMenuNoOtherTabs  string
-	ClipMenuDelete       string
-	ClipTabNew           string
-	ClipTabRename        string
-	ClipTabDelete        string
-	ClipImageMeta        string
-	ClipFilesMore        string
-	AgoJustNow           string
-	AgoMinutes           string
-	AgoYesterday         string
+	ClipMenuCopyTo        string
+	ClipMenuNoOtherTabs   string
+	ClipMenuDelete        string
+	ClipTabNew            string
+	ClipTabRename         string
+	ClipTabDelete         string
+	ClipImageMeta         string
+	ClipFilesMore         string
+	AgoJustNow            string
+	AgoMinutes            string
+	AgoYesterday          string
 
 	// Translation languages & Baidu errors
 	LangNames            map[string]string
@@ -378,65 +378,65 @@ var zhCN = Catalog{
 	HotkeyFormatErr:       "「%s」的快捷键 %s 格式错误",
 	HotkeyDupErr:          "「%s」和「%s」用了同一个快捷键 %s",
 
-	SettingsTitle:             "SnipGlyph 设置",
-	SettingsGeneral:           "常规",
-	SettingsAppearance:        "外观与动效",
-	SettingsTheme:             "主题模式",
-	ThemeAuto:                 "跟随系统",
-	ThemeLight:                "浅色",
-	ThemeDark:                 "深色",
-	SettingsBackdrop:          "窗口材质",
-	BackdropMica:              "云母 (Mica)",
-	BackdropAcrylic:           "Acrylic 亚克力",
-	BackdropOpaque:            "纯色背景",
-	SettingsAccent:            "强调色",
-	AccentSystem:              "跟随系统强调色",
-	AccentDefault:             "默认蓝色",
-	SettingsAnimations:        "界面动效",
-	AnimAuto:                  "跟随系统",
-	AnimOn:                    "开启",
-	AnimOff:                   "减弱动效",
-	SettingsLanguage:          "界面语言",
-	LangAuto:                  "跟随系统",
-	LangZhCN:                  "简体中文",
-	LangEn:                    "English",
-	SettingsAutostart:         "开机时自动启动",
-	SettingsSaveHistory:       "保存历史记录（最近 %d 条）",
-	SettingsSaveClipboard:      "记录剪贴板历史（最近 %d 条）",
+	SettingsTitle:               "SnipGlyph 设置",
+	SettingsGeneral:             "常规",
+	SettingsAppearance:          "外观与动效",
+	SettingsTheme:               "主题模式",
+	ThemeAuto:                   "跟随系统",
+	ThemeLight:                  "浅色",
+	ThemeDark:                   "深色",
+	SettingsBackdrop:            "窗口材质",
+	BackdropMica:                "云母 (Mica)",
+	BackdropAcrylic:             "Acrylic 亚克力",
+	BackdropOpaque:              "纯色背景",
+	SettingsAccent:              "强调色",
+	AccentSystem:                "跟随系统强调色",
+	AccentDefault:               "默认蓝色",
+	SettingsAnimations:          "界面动效",
+	AnimAuto:                    "跟随系统",
+	AnimOn:                      "开启",
+	AnimOff:                     "减弱动效",
+	SettingsLanguage:            "界面语言",
+	LangAuto:                    "跟随系统",
+	LangZhCN:                    "简体中文",
+	LangEn:                      "English",
+	SettingsAutostart:           "开机时自动启动",
+	SettingsSaveHistory:         "保存历史记录（最近 %d 条）",
+	SettingsSaveClipboard:       "记录剪贴板历史（最近 %d 条）",
 	SettingsClipboardLimit:      "剪贴板历史保留上限（条）",
 	SettingsClipboardLimitDesc:  "仅裁剪默认分组中的未置顶记录；置顶项与自定义分组永久保留",
 	SettingsClipboardLimitErr:   "剪贴板历史上限需为 10 ~ 1000000 之间的整数",
 	SettingsTrayLivePreview:     "托盘收纳启用实时后台预览",
-	SettingsTrayLivePreviewDesc: "开启后以屏幕外保活模式隐藏窗口，支持工作区实时画面与画中画监控；关闭则经典隐藏更省资源",
-	SettingsHotkeys:           "快捷键",
-	SettingsKeyHint:           "点击输入框按下快捷键，Backspace 清除",
-	HotkeyUnset:               "未设置",
-	HotkeyReserved:            "%s 是系统和各程序通用的组合键，不能用作快捷键",
-	HotkeyNeedsMod:            "快捷键要包含 Win、Ctrl 或 Alt（F1–F24、PrintScreen、Pause 除外）",
-	HotkeyUnsupported:         "不支持这个按键",
-	SettingsTranslate:         "翻译",
-	SettingsTargetLang:        "目标语言",
-	SettingsTargetNote:        "中文原文总是译成英文",
-	BaiduName:                 "百度翻译",
-	BaiduApplyKey:             "申请密钥",
-	BaiduAppID:                "APP ID",
-	BaiduKey:                  "密钥",
-	SettingsProxy:             "代理",
-	ProxySystem:               "跟随系统",
-	ProxyDirect:               "直连",
-	ProxyCustom:               "自定义",
-	SettingsTest:              "测试",
-	SettingsSave:              "保存并应用",
-	CommonSave:                "保存",
-	SettingsCancel:            "取消",
-	SettingsNeedProxy:         "请填写百度翻译的代理地址，或选择「跟随系统」",
-	SettingsNeedBothCreds:     "百度翻译的 APP ID 和密钥要一起填写",
-	SettingsNeedCredsFirst:    "请先填写 APP ID 和密钥",
-	SettingsNotSaved:          "没有保存：%s",
-	SettingsSavedWithProblems: "已保存，但有问题：\n%s",
-	SettingsTesting:           "正在测试…",
-	SettingsTestFailed:        "测试失败：%s",
-	SettingsTestOK:            "可以使用：hello → %s",
+	SettingsTrayLivePreviewDesc: "开启后可在工作区和画中画中实时查看已隐藏的窗口；关闭则彻底隐藏，更省内存",
+	SettingsHotkeys:             "快捷键",
+	SettingsKeyHint:             "点击输入框按下快捷键，Backspace 清除",
+	HotkeyUnset:                 "未设置",
+	HotkeyReserved:              "%s 是系统和各程序通用的组合键，不能用作快捷键",
+	HotkeyNeedsMod:              "快捷键要包含 Win、Ctrl 或 Alt（F1–F24、PrintScreen、Pause 除外）",
+	HotkeyUnsupported:           "不支持这个按键",
+	SettingsTranslate:           "翻译",
+	SettingsTargetLang:          "目标语言",
+	SettingsTargetNote:          "中文原文总是译成英文",
+	BaiduName:                   "百度翻译",
+	BaiduApplyKey:               "申请密钥",
+	BaiduAppID:                  "APP ID",
+	BaiduKey:                    "密钥",
+	SettingsProxy:               "代理",
+	ProxySystem:                 "跟随系统",
+	ProxyDirect:                 "直连",
+	ProxyCustom:                 "自定义",
+	SettingsTest:                "测试",
+	SettingsSave:                "保存并应用",
+	CommonSave:                  "保存",
+	SettingsCancel:              "取消",
+	SettingsNeedProxy:           "请填写百度翻译的代理地址，或选择「跟随系统」",
+	SettingsNeedBothCreds:       "百度翻译的 APP ID 和密钥要一起填写",
+	SettingsNeedCredsFirst:      "请先填写 APP ID 和密钥",
+	SettingsNotSaved:            "没有保存：%s",
+	SettingsSavedWithProblems:   "已保存，但有问题：\n%s",
+	SettingsTesting:             "正在测试…",
+	SettingsTestFailed:          "测试失败：%s",
+	SettingsTestOK:              "可以使用：hello → %s",
 
 	PopupHint:        "Ctrl+Enter 翻译 · Esc 关闭",
 	PopupPinTip:      "窗口置顶",
@@ -472,45 +472,45 @@ var zhCN = Catalog{
 	HistoryClearConfirm:  "删除全部历史记录？删除后无法恢复。",
 	OpFailed:             "操作失败：%s",
 
-	ClipTitle:            "SnipGlyph · 剪贴板",
-	ClipHeader:           "剪贴板历史",
-	ClipDefaultTab:       "剪贴板",
-	ClipSearchCue:        "搜索剪贴板…",
-	ClipHint:             "Enter 粘贴 · Ctrl+T 翻译 · Ctrl+P 置顶 · F2 编辑 · Del 删除",
-	ClipEditHint:         "Ctrl+S 保存 · Esc 取消",
-	ClipPromptHint:       "Enter 确定 · Esc 取消",
-	ClipReadFailed:       "读取剪贴板记录失败：%s",
-	ClipEmptySearch:      "没有找到",
-	ClipEmptyTab:         "当前标签暂无内容",
-	ClipEmptyPaused:      "剪贴板记录已关闭，可在设置中开启",
-	ClipEmptyDefault:     "暂无剪贴板记录",
-	ClipFoundCount:       "找到 %d 条",
-	ClipTotalCount:       "共 %d 条",
-	ClipTabExists:        "已经有同名的标签",
-	ClipNewTabLabel:      "新标签名称",
-	ClipRenameTabLabel:   "标签名称",
-	ClipDeleteTabTitle:   "删除标签",
-	ClipDeleteTabConfirm: "删除标签「%s」和其中的全部条目？",
-	ClipMenuPaste:        "粘贴\tEnter",
-	ClipMenuPastePlain:   "以纯文本粘贴\tShift+Enter",
-	ClipMenuCopy:         "复制\tCtrl+C",
-	ClipMenuPin:          "置顶\tCtrl+P",
-	ClipMenuUnpin:        "取消置顶\tCtrl+P",
+	ClipTitle:             "SnipGlyph · 剪贴板",
+	ClipHeader:            "剪贴板历史",
+	ClipDefaultTab:        "剪贴板",
+	ClipSearchCue:         "搜索剪贴板…",
+	ClipHint:              "Enter 粘贴 · Ctrl+T 翻译 · Ctrl+P 置顶 · F2 编辑 · Del 删除",
+	ClipEditHint:          "Ctrl+S 保存 · Esc 取消",
+	ClipPromptHint:        "Enter 确定 · Esc 取消",
+	ClipReadFailed:        "读取剪贴板记录失败：%s",
+	ClipEmptySearch:       "没有找到",
+	ClipEmptyTab:          "当前标签暂无内容",
+	ClipEmptyPaused:       "剪贴板记录已关闭，可在设置中开启",
+	ClipEmptyDefault:      "暂无剪贴板记录",
+	ClipFoundCount:        "找到 %d 条",
+	ClipTotalCount:        "共 %d 条",
+	ClipTabExists:         "已经有同名的标签",
+	ClipNewTabLabel:       "新标签名称",
+	ClipRenameTabLabel:    "标签名称",
+	ClipDeleteTabTitle:    "删除标签",
+	ClipDeleteTabConfirm:  "删除标签「%s」和其中的全部条目？",
+	ClipMenuPaste:         "粘贴\tEnter",
+	ClipMenuPastePlain:    "以纯文本粘贴\tShift+Enter",
+	ClipMenuCopy:          "复制\tCtrl+C",
+	ClipMenuPin:           "置顶\tCtrl+P",
+	ClipMenuUnpin:         "取消置顶\tCtrl+P",
 	ClipMenuTranslate:     "翻译",
 	ClipMenuOpenTranslate: "在翻译页打开",
 	ClipMenuEdit:          "编辑\tF2",
 	ClipMenuMoveTo:        "移动到",
-	ClipMenuCopyTo:       "复制到",
-	ClipMenuNoOtherTabs:  "（没有其他标签，点标签栏的 + 新建）",
-	ClipMenuDelete:       "删除\tDel",
-	ClipTabNew:           "新建标签…",
-	ClipTabRename:        "重命名…",
-	ClipTabDelete:        "删除标签…",
-	ClipImageMeta:        "图片 %d×%d",
-	ClipFilesMore:        "%s 等 %d 项",
-	AgoJustNow:           "刚刚",
-	AgoMinutes:           "%d 分钟前",
-	AgoYesterday:         "昨天 %s",
+	ClipMenuCopyTo:        "复制到",
+	ClipMenuNoOtherTabs:   "（没有其他标签，点标签栏的 + 新建）",
+	ClipMenuDelete:        "删除\tDel",
+	ClipTabNew:            "新建标签…",
+	ClipTabRename:         "重命名…",
+	ClipTabDelete:         "删除标签…",
+	ClipImageMeta:         "图片 %d×%d",
+	ClipFilesMore:         "%s 等 %d 项",
+	AgoJustNow:            "刚刚",
+	AgoMinutes:            "%d 分钟前",
+	AgoYesterday:          "昨天 %s",
 
 	LangNames: map[string]string{
 		"auto":    "自动",
@@ -666,65 +666,65 @@ var enUS = Catalog{
 	HotkeyFormatErr:       "\"%s\": invalid hotkey %s",
 	HotkeyDupErr:          "\"%s\" and \"%s\" use the same hotkey %s",
 
-	SettingsTitle:             "SnipGlyph Settings",
-	SettingsGeneral:           "General",
-	SettingsAppearance:        "Appearance & Motion",
-	SettingsTheme:             "Theme",
-	ThemeAuto:                 "System",
-	ThemeLight:                "Light",
-	ThemeDark:                 "Dark",
-	SettingsBackdrop:          "Window material",
-	BackdropMica:              "Mica",
-	BackdropAcrylic:           "Acrylic",
-	BackdropOpaque:            "Opaque",
-	SettingsAccent:            "Accent color",
-	AccentSystem:              "Follow Windows accent",
-	AccentDefault:             "Default blue",
-	SettingsAnimations:        "Animations",
-	AnimAuto:                  "Follow system",
-	AnimOn:                    "On",
-	AnimOff:                   "Reduced",
-	SettingsLanguage:          "Language",
-	LangAuto:                  "Follow System",
-	LangZhCN:                  "简体中文",
-	LangEn:                    "English",
-	SettingsAutostart:         "Start with Windows",
-	SettingsSaveHistory:       "Save translation & OCR history (last %d)",
-	SettingsSaveClipboard:      "Save clipboard history (last %d)",
+	SettingsTitle:               "SnipGlyph Settings",
+	SettingsGeneral:             "General",
+	SettingsAppearance:          "Appearance & Motion",
+	SettingsTheme:               "Theme",
+	ThemeAuto:                   "System",
+	ThemeLight:                  "Light",
+	ThemeDark:                   "Dark",
+	SettingsBackdrop:            "Window material",
+	BackdropMica:                "Mica",
+	BackdropAcrylic:             "Acrylic",
+	BackdropOpaque:              "Opaque",
+	SettingsAccent:              "Accent color",
+	AccentSystem:                "Follow Windows accent",
+	AccentDefault:               "Default blue",
+	SettingsAnimations:          "Animations",
+	AnimAuto:                    "Follow system",
+	AnimOn:                      "On",
+	AnimOff:                     "Reduced",
+	SettingsLanguage:            "Language",
+	LangAuto:                    "Follow System",
+	LangZhCN:                    "简体中文",
+	LangEn:                      "English",
+	SettingsAutostart:           "Start with Windows",
+	SettingsSaveHistory:         "Save translation & OCR history (last %d)",
+	SettingsSaveClipboard:       "Save clipboard history (last %d)",
 	SettingsClipboardLimit:      "Clipboard history limit (items)",
 	SettingsClipboardLimitDesc:  "Applies to unpinned items in the default tab; pinned items and custom tabs are kept",
 	SettingsClipboardLimitErr:   "Clipboard history limit must be an integer between 10 and 1,000,000",
 	SettingsTrayLivePreview:     "Live preview for tray-minimized windows",
-	SettingsTrayLivePreviewDesc: "Keep hidden windows off-screen for live DWM preview & PiP monitoring; turn off for power-saving SW_HIDE",
-	SettingsHotkeys:           "Hotkeys",
-	SettingsKeyHint:           "Click a box and press a key combo; Backspace to clear",
-	HotkeyUnset:               "Not set",
-	HotkeyReserved:            "%s is reserved by the system and cannot be used",
-	HotkeyNeedsMod:            "Include Win, Ctrl, or Alt (except F1–F24, PrintScreen, Pause)",
-	HotkeyUnsupported:         "This key is not supported",
-	SettingsTranslate:         "Translation",
-	SettingsTargetLang:        "Target language",
-	SettingsTargetNote:        "Chinese text always translates to English",
-	BaiduName:                 "Baidu Translate",
-	BaiduApplyKey:             "Get API Key",
-	BaiduAppID:                "APP ID",
-	BaiduKey:                  "Secret Key",
-	SettingsProxy:             "Proxy",
-	ProxySystem:               "System",
-	ProxyDirect:               "Direct",
-	ProxyCustom:               "Custom",
-	SettingsTest:              "Test",
-	SettingsSave:              "Save & Apply",
-	CommonSave:                "Save",
-	SettingsCancel:            "Cancel",
-	SettingsNeedProxy:         "Enter a Baidu Translate proxy URL or choose System",
-	SettingsNeedBothCreds:     "Both Baidu Translate APP ID and Secret Key are required",
-	SettingsNeedCredsFirst:    "Enter APP ID and Secret Key first",
-	SettingsNotSaved:          "Not saved: %s",
-	SettingsSavedWithProblems: "Saved with issues:\n%s",
-	SettingsTesting:           "Testing…",
-	SettingsTestFailed:        "Test failed: %s",
-	SettingsTestOK:            "Working: hello → %s",
+	SettingsTrayLivePreviewDesc: "Keep live previews and PiP monitoring active for hidden windows; turn off to save memory",
+	SettingsHotkeys:             "Hotkeys",
+	SettingsKeyHint:             "Click a box and press a key combo; Backspace to clear",
+	HotkeyUnset:                 "Not set",
+	HotkeyReserved:              "%s is reserved by the system and cannot be used",
+	HotkeyNeedsMod:              "Include Win, Ctrl, or Alt (except F1–F24, PrintScreen, Pause)",
+	HotkeyUnsupported:           "This key is not supported",
+	SettingsTranslate:           "Translation",
+	SettingsTargetLang:          "Target language",
+	SettingsTargetNote:          "Chinese text always translates to English",
+	BaiduName:                   "Baidu Translate",
+	BaiduApplyKey:               "Get API Key",
+	BaiduAppID:                  "APP ID",
+	BaiduKey:                    "Secret Key",
+	SettingsProxy:               "Proxy",
+	ProxySystem:                 "System",
+	ProxyDirect:                 "Direct",
+	ProxyCustom:                 "Custom",
+	SettingsTest:                "Test",
+	SettingsSave:                "Save & Apply",
+	CommonSave:                  "Save",
+	SettingsCancel:              "Cancel",
+	SettingsNeedProxy:           "Enter a Baidu Translate proxy URL or choose System",
+	SettingsNeedBothCreds:       "Both Baidu Translate APP ID and Secret Key are required",
+	SettingsNeedCredsFirst:      "Enter APP ID and Secret Key first",
+	SettingsNotSaved:            "Not saved: %s",
+	SettingsSavedWithProblems:   "Saved with issues:\n%s",
+	SettingsTesting:             "Testing…",
+	SettingsTestFailed:          "Test failed: %s",
+	SettingsTestOK:              "Working: hello → %s",
 
 	PopupHint:        "Ctrl+Enter Translate · Esc Close",
 	PopupPinTip:      "Always on top",
@@ -760,45 +760,45 @@ var enUS = Catalog{
 	HistoryClearConfirm:  "Delete all history entries? This cannot be undone.",
 	OpFailed:             "Operation failed: %s",
 
-	ClipTitle:            "SnipGlyph · Clipboard",
-	ClipHeader:           "Clipboard History",
-	ClipDefaultTab:       "Clipboard",
-	ClipSearchCue:        "Search clipboard…",
-	ClipHint:             "Enter Paste · Ctrl+T Translate · Ctrl+P Pin · F2 Edit · Del Delete",
-	ClipEditHint:         "Ctrl+S Save · Esc Cancel",
-	ClipPromptHint:       "Enter Confirm · Esc Cancel",
-	ClipReadFailed:       "Failed to load clipboard items: %s",
-	ClipEmptySearch:      "No matches",
-	ClipEmptyTab:         "No items in this tab",
-	ClipEmptyPaused:      "Clipboard recording is off. Enable it in Settings.",
-	ClipEmptyDefault:     "No clipboard items yet",
-	ClipFoundCount:       "%d found",
-	ClipTotalCount:       "%d items",
-	ClipTabExists:        "A tab with that name already exists",
-	ClipNewTabLabel:      "New tab name",
-	ClipRenameTabLabel:   "Tab name",
-	ClipDeleteTabTitle:   "Delete Tab",
-	ClipDeleteTabConfirm: "Delete tab \"%s\" and all its items?",
-	ClipMenuPaste:        "Paste\tEnter",
-	ClipMenuPastePlain:   "Paste as Plain Text\tShift+Enter",
-	ClipMenuCopy:         "Copy\tCtrl+C",
-	ClipMenuPin:          "Pin\tCtrl+P",
-	ClipMenuUnpin:        "Unpin\tCtrl+P",
+	ClipTitle:             "SnipGlyph · Clipboard",
+	ClipHeader:            "Clipboard History",
+	ClipDefaultTab:        "Clipboard",
+	ClipSearchCue:         "Search clipboard…",
+	ClipHint:              "Enter Paste · Ctrl+T Translate · Ctrl+P Pin · F2 Edit · Del Delete",
+	ClipEditHint:          "Ctrl+S Save · Esc Cancel",
+	ClipPromptHint:        "Enter Confirm · Esc Cancel",
+	ClipReadFailed:        "Failed to load clipboard items: %s",
+	ClipEmptySearch:       "No matches",
+	ClipEmptyTab:          "No items in this tab",
+	ClipEmptyPaused:       "Clipboard recording is off. Enable it in Settings.",
+	ClipEmptyDefault:      "No clipboard items yet",
+	ClipFoundCount:        "%d found",
+	ClipTotalCount:        "%d items",
+	ClipTabExists:         "A tab with that name already exists",
+	ClipNewTabLabel:       "New tab name",
+	ClipRenameTabLabel:    "Tab name",
+	ClipDeleteTabTitle:    "Delete Tab",
+	ClipDeleteTabConfirm:  "Delete tab \"%s\" and all its items?",
+	ClipMenuPaste:         "Paste\tEnter",
+	ClipMenuPastePlain:    "Paste as Plain Text\tShift+Enter",
+	ClipMenuCopy:          "Copy\tCtrl+C",
+	ClipMenuPin:           "Pin\tCtrl+P",
+	ClipMenuUnpin:         "Unpin\tCtrl+P",
 	ClipMenuTranslate:     "Translate",
 	ClipMenuOpenTranslate: "Open in Translate",
 	ClipMenuEdit:          "Edit\tF2",
 	ClipMenuMoveTo:        "Move to",
-	ClipMenuCopyTo:       "Copy to",
-	ClipMenuNoOtherTabs:  "(No other tabs; click + on the tab bar)",
-	ClipMenuDelete:       "Delete\tDel",
-	ClipTabNew:           "New Tab…",
-	ClipTabRename:        "Rename…",
-	ClipTabDelete:        "Delete Tab…",
-	ClipImageMeta:        "Image %d×%d",
-	ClipFilesMore:        "%s (%d items)",
-	AgoJustNow:           "Just now",
-	AgoMinutes:           "%dm ago",
-	AgoYesterday:         "Yest. %s",
+	ClipMenuCopyTo:        "Copy to",
+	ClipMenuNoOtherTabs:   "(No other tabs; click + on the tab bar)",
+	ClipMenuDelete:        "Delete\tDel",
+	ClipTabNew:            "New Tab…",
+	ClipTabRename:         "Rename…",
+	ClipTabDelete:         "Delete Tab…",
+	ClipImageMeta:         "Image %d×%d",
+	ClipFilesMore:         "%s (%d items)",
+	AgoJustNow:            "Just now",
+	AgoMinutes:            "%dm ago",
+	AgoYesterday:          "Yest. %s",
 
 	LangNames: map[string]string{
 		"auto":    "Auto",

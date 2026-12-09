@@ -100,9 +100,9 @@ func (a *App) ensureLauncherUI() *ui.Launcher {
 		OnInstallService: func() {
 			go func() {
 				if err := a.installIndexService(); err != nil {
-					toast.Show(i18n.Tr("全盘索引服务安装请求失败：")+err.Error(), cursorAnchor())
+					toast.Show(i18n.Tr("启动安装失败：")+err.Error(), cursorAnchor())
 				} else {
-					toast.Show(i18n.Tr("正在启动全盘索引服务安装…"), cursorAnchor())
+					toast.Show(i18n.Tr("请在弹出的系统确认窗口中确认操作…"), cursorAnchor())
 				}
 			}()
 		},
@@ -157,9 +157,9 @@ func (a *App) ensureFileSearchUI() *ui.FileSearchWindow {
 		OnInstallService: func() {
 			go func() {
 				if err := a.installIndexService(); err != nil {
-					toast.Show(i18n.Tr("全盘索引服务安装请求失败：")+err.Error(), cursorAnchor())
+					toast.Show(i18n.Tr("启动安装失败：")+err.Error(), cursorAnchor())
 				} else {
-					toast.Show(i18n.Tr("正在启动全盘索引服务安装…"), cursorAnchor())
+					toast.Show(i18n.Tr("请在弹出的系统确认窗口中确认操作…"), cursorAnchor())
 				}
 			}()
 		},
@@ -530,7 +530,7 @@ func (a *App) launcherIndexSummary() ui.LauncherIndexSummary {
 
 func (a *App) installIndexService() error {
 	if a.fileSearch == nil || a.fileSearch.ServiceExePath() == "" {
-		return errors.New(i18n.Tr("未找到索引服务程序 snipglyph-idx.exe"))
+		return errors.New(i18n.Tr("未找到全盘搜索服务组件（snipglyph-idx.exe）"))
 	}
 	if err := a.fileSearch.InstallService(); err != nil {
 		return err
@@ -540,7 +540,7 @@ func (a *App) installIndexService() error {
 		for range 20 {
 			time.Sleep(500 * time.Millisecond)
 			if a.fileSearch != nil && a.fileSearch.ForceProbe() {
-				toast.Show(i18n.Tr("全盘索引服务已就绪"), cursorAnchor())
+				toast.Show(i18n.Tr("全盘搜索服务已就绪"), cursorAnchor())
 				return
 			}
 		}
@@ -550,7 +550,7 @@ func (a *App) installIndexService() error {
 
 func (a *App) uninstallIndexService() error {
 	if a.fileSearch == nil || a.fileSearch.ServiceExePath() == "" {
-		return errors.New(i18n.Tr("未找到索引服务程序 snipglyph-idx.exe"))
+		return errors.New(i18n.Tr("未找到全盘搜索服务组件（snipglyph-idx.exe）"))
 	}
 	return a.fileSearch.UninstallService()
 }

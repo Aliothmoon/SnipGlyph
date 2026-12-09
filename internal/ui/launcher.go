@@ -191,21 +191,21 @@ func (l *Launcher) initRegFormWidgets() {
 		OnEscape:    func() { l.closeRegForm() },
 	})
 	l.regKwEd = text.New(text.Config{
-		Placeholder: i18n.Tr("触发关键字（空格或逗号分隔，支持拼音）"),
+		Placeholder: i18n.Tr("用空格或逗号分隔，支持拼音"),
 		FontSize:    13,
 		OnChange:    clearErr,
 		OnSubmit:    func(string) { l.submitRegForm() },
 		OnEscape:    func() { l.closeRegForm() },
 	})
 	l.regTargetEd = text.New(text.Config{
-		Placeholder: i18n.Tr("目标路径或网址（支持拖入文件，含 {query} 可带参搜索）"),
+		Placeholder: i18n.Tr("支持直接拖入文件，用 {query} 代表搜索词"),
 		FontSize:    13,
 		OnChange:    clearErr,
 		OnSubmit:    func(string) { l.submitRegForm() },
 		OnEscape:    func() { l.closeRegForm() },
 	})
 	l.regArgsEd = text.New(text.Config{
-		Placeholder: i18n.Tr("启动参数（可选，支持 {query}）"),
+		Placeholder: i18n.Tr("选填，例如 --incognito"),
 		FontSize:    13,
 		OnChange:    clearErr,
 		OnSubmit:    func(string) { l.submitRegForm() },
@@ -280,7 +280,7 @@ func (l *Launcher) ensureWindow() error {
 	}
 	th := theme.Current()
 	w, err := host.NewWindow(host.WindowConfig{
-		Title:       i18n.Tr("快捷启动器与全盘搜索"),
+		Title:       i18n.Tr("快捷启动器"),
 		WidthDIP:    launcherWidthCompactDIP,
 		HeightDIP:   l.desiredHeightDIP(),
 		Frameless:   true,
@@ -585,9 +585,9 @@ func (l *Launcher) openRegForm(draft *launcher.ShortcutDraft) {
 
 	// Refresh localized labels on form controls
 	l.regNameEd.SetPlaceholder(i18n.Tr("名称"))
-	l.regKwEd.SetPlaceholder(i18n.Tr("触发关键字（空格或逗号分隔，支持拼音）"))
-	l.regTargetEd.SetPlaceholder(i18n.Tr("目标路径或网址（支持拖入文件，含 {query} 可带参搜索）"))
-	l.regArgsEd.SetPlaceholder(i18n.Tr("启动参数（可选，支持 {query}）"))
+	l.regKwEd.SetPlaceholder(i18n.Tr("用空格或逗号分隔，支持拼音"))
+	l.regTargetEd.SetPlaceholder(i18n.Tr("支持直接拖入文件，用 {query} 代表搜索词"))
+	l.regArgsEd.SetPlaceholder(i18n.Tr("选填，例如 --incognito"))
 	l.regBrowseBt.Text = i18n.Tr("浏览…")
 	l.regSaveBt.Text = i18n.Tr("保存注册")
 	l.regCancelBt.Text = i18n.Tr("取消")
@@ -1831,7 +1831,7 @@ func (l *Launcher) render(c *gfx.Canvas, now time.Time) bool {
 		}
 		footerY := h - launcherFooterH
 		c.Line(0, footerY, w, footerY, pal.Stroke, 1, false)
-		c.DrawText(i18n.Tr("支持将文件 / 程序拖入启动器窗口直接注册为快捷启动项"), gfx.Rect{X: 14, Y: footerY, W: w - 28, H: launcherFooterH}, gfx.TextStyle{
+		c.DrawText(i18n.Tr("将文件或程序拖入此处，即可快速添加为快捷项"), gfx.Rect{X: 14, Y: footerY, W: w - 28, H: launcherFooterH}, gfx.TextStyle{
 			Family: th.FontSans, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink3)
 		return keepAnim
@@ -2292,7 +2292,7 @@ func (l *Launcher) drawRegFormBody(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, n
 	y += 44
 
 	// 2. Keywords
-	drawFieldLabel(i18n.Tr("触发关键字（空格或逗号分隔，支持拼音）"))
+	drawFieldLabel(i18n.Tr("触发关键字"))
 	l.regKwEd.SetBounds(gfx.Rect{X: padX, Y: y, W: fw, H: 34})
 	if l.regKwEd.Draw(c, th, now) {
 		keep = true
@@ -2300,7 +2300,7 @@ func (l *Launcher) drawRegFormBody(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, n
 	y += 44
 
 	// 3. Target + Browse button
-	drawFieldLabel(i18n.Tr("目标路径或网址（支持拖入文件，含 {query} 可带参搜索）"))
+	drawFieldLabel(i18n.Tr("目标程序、文件夹或网址"))
 	browseW := float32(82)
 	l.regTargetEd.SetBounds(gfx.Rect{X: padX, Y: y, W: fw - browseW - 8, H: 34})
 	l.regBrowseBt.Bounds = gfx.Rect{X: padX + fw - browseW, Y: y, W: browseW, H: 34}
@@ -2313,7 +2313,7 @@ func (l *Launcher) drawRegFormBody(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, n
 	y += 44
 
 	// 4. Optional args
-	drawFieldLabel(i18n.Tr("启动参数（可选，支持 {query}）"))
+	drawFieldLabel(i18n.Tr("附加参数（可选）"))
 	l.regArgsEd.SetBounds(gfx.Rect{X: padX, Y: y, W: fw, H: 34})
 	if l.regArgsEd.Draw(c, th, now) {
 		keep = true
@@ -2354,7 +2354,7 @@ func (l *Launcher) drawResultList(c *gfx.Canvas, th *theme.Theme, rect gfx.Rect,
 	if len(items) == 0 {
 		msg := i18n.Tr("未找到匹配结果")
 		if l.resp.FilesLoading {
-			msg = i18n.Tr("正在检索文件…")
+			msg = i18n.Tr("正在搜索…")
 		}
 		c.DrawText(msg, rect, gfx.TextStyle{
 			Family: th.FontSans,
@@ -2656,18 +2656,18 @@ func (l *Launcher) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 	}
 
 	dotCol := pal.Success
-	statusLbl := i18n.Tr("全盘索引就绪")
+	statusLbl := i18n.Tr("全盘搜索")
 	if usingFallback {
 		dotCol = pal.Ink3
-		statusLbl = i18n.Tr("便携模式")
+		statusLbl = i18n.Tr("常用目录")
 	} else {
 		switch syncState {
 		case filesearch.SyncCatchingUp:
 			dotCol = gfx.Hex(0xE8A838, 1)
-			statusLbl = i18n.Tr("索引同步中…")
+			statusLbl = i18n.Tr("更新索引中…")
 		case filesearch.SyncBuilding:
 			dotCol = gfx.Hex(0xE8A838, 1)
-			statusLbl = i18n.Tr("索引构建中…")
+			statusLbl = i18n.Tr("建立索引中…")
 		}
 	}
 
@@ -2689,7 +2689,7 @@ func (l *Launcher) drawFooter(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 	x += lw + 12
 
 	if usingFallback && l.opts.CanInstallService != nil && l.opts.CanInstallService() {
-		btnLbl := i18n.Tr("安装全盘索引 (UAC)")
+		btnLbl := i18n.Tr("开启全盘搜索")
 		bs := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
 		bw, _ := c.Device().MeasureText(btnLbl, bs, 180, 20)
 		br := gfx.Rect{X: x, Y: r.Y + 5, W: bw + 14, H: 20}
@@ -2800,4 +2800,23 @@ func formatCompactCount(n uint64) string {
 	default:
 		return fmt.Sprintf("%d", n)
 	}
+}
+
+func formatIntWithCommas(n uint64) string {
+	s := strconv.FormatUint(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+	}
+	for i := rem; i < len(s); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
 }

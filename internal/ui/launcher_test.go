@@ -39,6 +39,15 @@ func TestLauncherFormatHelpers(t *testing.T) {
 	if got := formatCompactCount(4200); got != "4.2K" {
 		t.Fatalf("formatCompactCount(4200) = %q", got)
 	}
+	if got := formatIntWithCommas(0); got != "0" {
+		t.Fatalf("formatIntWithCommas(0) = %q", got)
+	}
+	if got := formatIntWithCommas(987); got != "987" {
+		t.Fatalf("formatIntWithCommas(987) = %q", got)
+	}
+	if got := formatIntWithCommas(10396279); got != "10,396,279" {
+		t.Fatalf("formatIntWithCommas(10396279) = %q", got)
+	}
 }
 
 func TestLauncherIconCacheKeyAndSizing(t *testing.T) {
