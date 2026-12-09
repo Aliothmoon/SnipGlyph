@@ -92,3 +92,14 @@ func TestOpenAICompatibleMultimodalProviders(t *testing.T) {
 		t.Fatalf("TranslateBlocks failed: err=%v blocks=%+v", err, blocks)
 	}
 }
+
+func TestResolveTargetLanguageWithConfidenceThreshold(t *testing.T) {
+	_, to := ResolveTargetLanguageWithThreshold("Settings Config Window 按钮", "zh", "en", 0.60)
+	if to != "zh" {
+		t.Fatalf("expected low-Han technical text to stay target 'zh', got %q", to)
+	}
+	from, to2 := ResolveTargetLanguageWithThreshold("这是一个全中文界面截图段落测试", "zh", "en", 0.60)
+	if from != "zh" || to2 != "en" {
+		t.Fatalf("expected pure Chinese to flip to 'en', got (%q -> %q)", from, to2)
+	}
+}

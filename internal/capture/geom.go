@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"net/url"
+	"strings"
 	"slices"
 )
 
@@ -260,4 +262,19 @@ func CompositeCompactRegions(src *image.NRGBA, srcOrigin image.Point, regions []
 		}
 	}
 	return out
+}
+
+// IsSafeHTTPURL strictly permits only http:// and https:// URLs with a non-empty host.
+// Rejects file://, javascript:, cmd:, ms-msdt:, and all other potentially dangerous schemes.
+func IsSafeHTTPURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 4096 {
+		return false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u == nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme == "http" || scheme == "https") && u.Host != ""
 }

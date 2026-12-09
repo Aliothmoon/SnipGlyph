@@ -1838,4 +1838,9 @@ var enDict = map[string]string{
 	"左上角": "Top-left",
 	"智能消除笔": "Smart inpaint eraser",
 	"已在指针位置克隆上次选区": "Cloned last selection at cursor",
+	"智能合并": "Smart merge",
+	"点击译图中的文字块可直接修改译文...": "Click any block in the translated preview to edit inline...",
+	"复制二维码": "Copy QR code",
+	"打开链接": "Open link",
+	"块 #%d": "Block #%d",
 }

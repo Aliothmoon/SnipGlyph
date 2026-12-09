@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/color"
 	"math"
+	"os/exec"
 
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/fluent/icons"
@@ -215,6 +216,10 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 	// 1. Top-Left ShotInfoBar
 	s.drawInfoBar(cv, sel, mon, ox, oy, tt, alpha)
 
+	if s.stage != stagePreSelect {
+		s.drawQRCanvasMarker(cv, sel, ox, oy, tt, alpha)
+	}
+
 	if s.stage == stagePreSelect {
 		return
 	}
@@ -412,6 +417,68 @@ func (s *interactiveSession) drawVertDivider(cv *gfx.Canvas, x, barY, barH, ox, 
 	pad := float32(10) * s.scale
 	fx := float32(x+ox) + 0.5
 	cv.Line(fx, float32(barY+oy)+pad, fx, float32(barY+barH+oy)-pad, col, 1, false)
+}
+
+// drawQRCanvasMarker paints a subtle clickable dot over an asynchronously detected QR code
+// inside the active selection and opens a compact Copy / Open-URL bubble when clicked.
+func (s *interactiveSession) drawQRCanvasMarker(cv *gfx.Canvas, sel Rect, ox, oy int, tt tbSurfaceTheme, alpha float32) {
+	txt, pt, open := s.getQRHit()
+	if txt == "" || !sel.Contains(pt.X, pt.Y) {
+		return
+	}
+	sc := s.scale
+	rad := float32(9 * sc)
+	cx := float32(pt.X + ox)
+	cy := float32(pt.Y + oy)
+	dotR := Rect{
+		Left:   pt.X - int(rad+4),
+		Top:    pt.Y - int(rad+4),
+		Right:  pt.X + int(rad+4),
+		Bottom: pt.Y + int(rad+4),
+	}
+	s.infoButtons = append(s.infoButtons, hitButton{id: "qr:dot", label: i18n.Tr("复制二维码"), rect: dotR})
+	cv.FillCircle(cx, cy, rad+3, tt.accent.WithAlpha(0.24*alpha))
+	cv.FillCircle(cx, cy, rad, tt.accent.WithAlpha(0.95*alpha))
+	cv.StrokeCircle(cx, cy, rad, gfx.RGBA(255, 255, 255, 0.92*alpha), float32(1.5*sc))
+	cv.FillCircle(cx, cy, rad*0.32, gfx.RGBA(255, 255, 255, alpha))
+
+	if !open {
+		return
+	}
+	safeURL := IsSafeHTTPURL(txt)
+	btnH := int(28 * sc)
+	pad := int(6 * sc)
+	copyW := int(62 * sc)
+	openW := int(74 * sc)
+	bubW := pad*2 + copyW
+	if safeURL {
+		bubW += int(6*sc) + openW
+	}
+	bubH := btnH + pad*2
+	bx := pt.X + int(rad+8)
+	by := pt.Y - bubH/2
+	mon := s.monitorForPoint(pt.X, pt.Y)
+	if bx+bubW > mon.Right-8 {
+		bx = pt.X - int(rad+8) - bubW
+	}
+	by = max(mon.Top+8, min(mon.Bottom-bubH-8, by))
+	bubR := Rect{Left: bx, Top: by, Right: bx + bubW, Bottom: by + bubH}
+	s.drawCard(cv, bubR, ox, oy, 8, tt, 0.22)
+
+	cR := Rect{Left: bx + pad, Top: by + pad, Right: bx + pad + copyW, Bottom: by + pad + btnH}
+	s.infoButtons = append(s.infoButtons, hitButton{id: "qr:copy", label: i18n.Tr("复制二维码"), rect: cR})
+	cRectF := gfx.Rect{X: float32(cR.Left + ox), Y: float32(cR.Top + oy), W: float32(cR.Dx()), H: float32(cR.Dy())}
+	cv.FillRoundedRect(cRectF, 6, tt.accent)
+	s.drawText(i18n.Tr("复制"), s.tfSmall, cRectF, gfx.RGBA(255, 255, 255, 1))
+
+	if safeURL {
+		oR := Rect{Left: cR.Right + int(6*sc), Top: by + pad, Right: cR.Right + int(6*sc) + openW, Bottom: by + pad + btnH}
+		s.infoButtons = append(s.infoButtons, hitButton{id: "qr:open", label: i18n.Tr("打开链接"), rect: oR})
+		oRectF := gfx.Rect{X: float32(oR.Left + ox), Y: float32(oR.Top + oy), W: float32(oR.Dx()), H: float32(oR.Dy())}
+		cv.FillRoundedRect(oRectF, 6, tt.hoverBg)
+		cv.StrokeRoundedRect(oRectF, 6, tt.cardBorder, 1)
+		s.drawText(i18n.Tr("打开链接"), s.tfSmall, oRectF, tt.fg)
+	}
 }
 
 func (s *interactiveSession) drawInfoBar(cv *gfx.Canvas, sel, mon Rect, ox, oy int, tt tbSurfaceTheme, alpha float32) {
@@ -1259,9 +1326,22 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		s.toggleColorPickMode()
 	case "info:refresh":
 		s.refreshScreenFrame()
-	case "info:qr":
+	case "qr:dot":
+		s.qrMu.Lock()
+		s.qrBubbleOpen = !s.qrBubbleOpen
+		s.qrMu.Unlock()
+		s.invalidateAll()
+		return
+	case "info:qr", "qr:copy":
 		s.outQR = s.getQRText()
 		s.finishWith(ActionQRCopy)
+		return
+	case "qr:open":
+		if raw := s.getQRText(); IsSafeHTTPURL(raw) {
+			_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", raw).Start()
+			s.outQR = raw
+			s.finishWith(ActionQRCopy)
+		}
 		return
 
 	// --- Property Sub-bar Controls ---

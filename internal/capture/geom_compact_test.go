@@ -55,3 +55,30 @@ func TestPackRegionsCompactAndComposite(t *testing.T) {
 		t.Fatalf("packed[1] pixel mismatch: got (%d,%d,%d)", comp.Pix[o1], comp.Pix[o1+1], comp.Pix[o1+2])
 	}
 }
+
+func TestIsSafeHTTPURLStrictValidation(t *testing.T) {
+	good := []string{
+		"https://example.com/docs?q=1",
+		"http://localhost:8080/test",
+		"  HTTPS://GitHub.com/Aliothmoon/SnipGlyph  ",
+	}
+	for _, u := range good {
+		if !IsSafeHTTPURL(u) {
+			t.Fatalf("expected safe URL %q to be accepted", u)
+		}
+	}
+	bad := []string{
+		"",
+		"javascript:alert(1)",
+		"file:///C:/Windows/System32/cmd.exe",
+		"ms-msdt:/id PCWDiagnostic",
+		"ftp://example.com/file",
+		"https://",
+		"not a url",
+	}
+	for _, u := range bad {
+		if IsSafeHTTPURL(u) {
+			t.Fatalf("expected unsafe URL %q to be rejected", u)
+		}
+	}
+}

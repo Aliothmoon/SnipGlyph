@@ -919,6 +919,132 @@ func ExportDocumentPDF(md string, widthPx int) ([]byte, error) {
 
 // ---------- 5. In-Place Image-to-Image Translation Compositor ----------
 
+// BuildLineBlocks converts OCR lines directly into 1:1 translation blocks (raw line mode).
+func BuildLineBlocks(lines []ocr.Line) []ai.TranslateBlock {
+	out := make([]ai.TranslateBlock, 0, len(lines))
+	for _, l := range lines {
+		if strings.TrimSpace(l.Text) != "" {
+			out = append(out, ai.TranslateBlock{Box: QuadBounds(l.Box), Source: l.Text})
+		}
+	}
+	return out
+}
+
+// MergeLayoutBlocks groups visually adjacent OCR lines within the same column into
+// coherent paragraph blocks while keeping distinct side-by-side columns separate.
+func MergeLayoutBlocks(lines []ocr.Line) []ai.TranslateBlock {
+	raw := BuildLineBlocks(lines)
+	if len(raw) <= 1 {
+		return raw
+	}
+	type item struct {
+		box  image.Rectangle
+		text string
+	}
+	items := make([]item, len(raw))
+	for i, b := range raw {
+		items[i] = item{box: b.Box, text: strings.TrimSpace(b.Source)}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if absInt(items[i].box.Min.Y-items[j].box.Min.Y) <= max(6, min(items[i].box.Dy(), items[j].box.Dy())/2) {
+			return items[i].box.Min.X < items[j].box.Min.X
+		}
+		return items[i].box.Min.Y < items[j].box.Min.Y
+	})
+
+	type group struct {
+		box      image.Rectangle
+		lastLine image.Rectangle
+		lines    []string
+	}
+	var groups []group
+	for _, it := range items {
+		best := -1
+		for gi := len(groups) - 1; gi >= 0; gi-- {
+			g := &groups[gi]
+			lh := max(8, min(g.lastLine.Dy(), it.box.Dy()))
+			vGap := it.box.Min.Y - g.lastLine.Max.Y
+			if vGap < -lh/2 || vGap > int(float64(lh)*0.85) {
+				continue
+			}
+			ovX0 := max(g.box.Min.X, it.box.Min.X)
+			ovX1 := min(g.box.Max.X, it.box.Max.X)
+			ovW := ovX1 - ovX0
+			minW := max(1, min(g.box.Dx(), it.box.Dx()))
+			leftAligned := absInt(g.box.Min.X-it.box.Min.X) <= lh*2
+			if ovW <= 0 || (float64(ovW)/float64(minW) < 0.30 && !leftAligned) {
+				continue
+			}
+			if it.box.Min.Y < g.lastLine.Max.Y-lh/3 && it.box.Min.X >= g.lastLine.Max.X-4 {
+				continue
+			}
+			best = gi
+			break
+		}
+		if best >= 0 {
+			g := &groups[best]
+			g.box = g.box.Union(it.box)
+			g.lastLine = it.box
+			g.lines = append(g.lines, it.text)
+		} else {
+			groups = append(groups, group{
+				box:      it.box,
+				lastLine: it.box,
+				lines:    []string{it.text},
+			})
+		}
+	}
+
+	out := make([]ai.TranslateBlock, len(groups))
+	for i, g := range groups {
+		var sb strings.Builder
+		for li, txt := range g.lines {
+			if li > 0 {
+				if endsWithCJK(g.lines[li-1]) && startsWithCJK(txt) {
+					// No extra space between CJK lines.
+				} else {
+					sb.WriteByte(' ')
+				}
+			}
+			sb.WriteString(txt)
+		}
+		out[i] = ai.TranslateBlock{Box: g.box, Source: sb.String()}
+	}
+	return out
+}
+
+func wrapTranslatedLines(text string, maxCharsPerLine int) []string {
+	if maxCharsPerLine < 4 {
+		maxCharsPerLine = 4
+	}
+	var out []string
+	for _, para := range strings.Split(text, "\n") {
+		rs := []rune(strings.TrimSpace(para))
+		if len(rs) == 0 {
+			continue
+		}
+		for len(rs) > 0 {
+			if len(rs) <= maxCharsPerLine {
+				out = append(out, string(rs))
+				break
+			}
+			cut := maxCharsPerLine
+			for k := cut; k > cut*2/3; k-- {
+				if rs[k-1] == ' ' {
+					cut = k
+					break
+				}
+			}
+			out = append(out, strings.TrimSpace(string(rs[:cut])))
+			rs = rs[cut:]
+		}
+	}
+	if len(out) == 0 {
+		return []string{text}
+	}
+	return out
+}
+
 // RenderTranslatedImage clones `src`, samples local background color around each OCR text block,
 // paints a seamless rounded cover patch, and renders translated text in place using crisp resvg
 // system-font typography (supporting all 17 languages including CJK, Arabic, Thai, Cyrillic, Latin).
@@ -960,13 +1086,31 @@ func RenderTranslatedImage(src *image.NRGBA, blocks []ai.TranslateBlock) *image.
 			}
 		}
 
-		// Render crisp translated text via native resvg (system fontdb).
+		// Render crisp single- or multi-line wrapped translated text via native resvg.
 		if native.Available() {
 			bw, bh := padR.Dx(), padR.Dy()
-			fontSize := math.Max(10, math.Min(float64(bh)*0.72, float64(bw)/math.Max(1, float64(len([]rune(tr)))*0.75)))
-			svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d"><text x="3" y="%.1f" font-family="Microsoft YaHei UI, Segoe UI, Arial, sans-serif" font-size="%.1f" fill="%s">%s</text></svg>`,
-				bw, bh, float64(bh)*0.74, fontSize, fgHex, html.EscapeString(tr))
-			if rendered, err := native.SVGToBGRA([]byte(svg), uint32(bw), uint32(bh), 1.0); err == nil {
+			runeCount := float64(max(1, len([]rune(tr))))
+			fontSize := math.Max(10, math.Min(22, math.Sqrt(float64(bw*bh)/(runeCount*1.05))))
+			if bh < 34 {
+				fontSize = math.Max(10, math.Min(float64(bh)*0.72, float64(bw)/math.Max(1, runeCount*0.75)))
+			}
+			maxCols := max(4, int(float64(bw-6)/(fontSize*0.78)))
+			wrapped := wrapTranslatedLines(tr, maxCols)
+			lineH := fontSize * 1.25
+			if float64(len(wrapped))*lineH > float64(bh)-2 {
+				scale := (float64(bh) - 2) / (float64(len(wrapped)) * lineH)
+				fontSize = math.Max(9, fontSize*scale)
+				lineH = fontSize * 1.22
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d">`, bw, bh)
+			startY := fontSize + max(0, (float64(bh)-float64(len(wrapped))*lineH)*0.45)
+			for li, ln := range wrapped {
+				fmt.Fprintf(&sb, `<text x="3" y="%.1f" font-family="Microsoft YaHei UI, Segoe UI, Arial, sans-serif" font-size="%.1f" fill="%s">%s</text>`,
+					startY+float64(li)*lineH, fontSize, fgHex, html.EscapeString(ln))
+			}
+			sb.WriteString("</svg>")
+			if rendered, err := native.SVGToBGRA([]byte(sb.String()), uint32(bw), uint32(bh), 1.0); err == nil {
 				blitBGRAOver(out, rendered.Pix, rendered.Width, rendered.Height, padR.Min.X, padR.Min.Y)
 			}
 		}

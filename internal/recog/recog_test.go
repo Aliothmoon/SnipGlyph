@@ -166,3 +166,33 @@ func TestDocumentExportsAndInPlaceImageTranslation(t *testing.T) {
 		t.Fatalf("RenderTranslatedImage returned invalid image")
 	}
 }
+
+func TestMergeLayoutBlocksKeepsColumnsSeparate(t *testing.T) {
+	mkLine := func(txt string, x, y, w, h int) ocr.Line {
+		return ocr.Line{
+			Text: txt,
+			Box: [4]ocr.Point{
+				{X: float32(x), Y: float32(y)},
+				{X: float32(x + w), Y: float32(y)},
+				{X: float32(x + w), Y: float32(y + h)},
+				{X: float32(x), Y: float32(y + h)},
+			},
+		}
+	}
+	lines := []ocr.Line{
+		mkLine("Hello world", 10, 10, 120, 20),
+		mkLine("second line", 10, 36, 115, 20),
+		mkLine("Right col A", 260, 10, 120, 20),
+		mkLine("Right col B", 260, 36, 120, 20),
+	}
+	merged := MergeLayoutBlocks(lines)
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 merged column blocks, got %d: %+v", len(merged), merged)
+	}
+	if !strings.Contains(merged[0].Source, "Hello world") || !strings.Contains(merged[0].Source, "second line") {
+		t.Fatalf("unexpected left column merge: %q", merged[0].Source)
+	}
+	if !strings.Contains(merged[1].Source, "Right col A") || !strings.Contains(merged[1].Source, "Right col B") {
+		t.Fatalf("unexpected right column merge: %q", merged[1].Source)
+	}
+}

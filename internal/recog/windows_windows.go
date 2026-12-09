@@ -610,7 +610,12 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		tb             = newRecogTitleBar(i18n.Tr("SnipGlyph AI 截图与原位翻译"), icons.Translate, &win, &topMost)
 		viewMode       = ViewOriginalAndTranslated
 		langIdx        = 0
+		smartMerge     = true
 		blocks         []ai.TranslateBlock
+		editBlkIdx     = -1
+		blockEd        = text.New(text.Config{Placeholder: i18n.Tr("点击译图中的文字块可直接修改译文...")})
+		syncingBlkEd   = false
+		trImgDrawRect  gfx.Rect
 		translatedImg  *image.NRGBA
 		translatedText string
 		loading        bool
@@ -625,15 +630,38 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 	if img == nil {
 		viewMode = ViewTextOnly
 	}
-	for _, l := range ocrRes.Lines {
-		if strings.TrimSpace(l.Text) != "" {
-			blocks = append(blocks, ai.TranslateBlock{Box: QuadBounds(l.Box), Source: l.Text})
+	rebuildBlocks := func(merged bool) {
+		if merged {
+			blocks = MergeLayoutBlocks(ocrRes.Lines)
+		} else {
+			blocks = BuildLineBlocks(ocrRes.Lines)
 		}
+		editBlkIdx = -1
+	}
+	rebuildBlocks(smartMerge)
+	applyBlockEdit := func(val string) {
+		if syncingBlkEd {
+			return
+		}
+		mu.Lock()
+		if editBlkIdx >= 0 && editBlkIdx < len(blocks) {
+			blocks[editBlkIdx].Translated = val
+			var lines []string
+			for _, b := range blocks {
+				lines = append(lines, b.Translated)
+			}
+			translatedText = strings.Join(lines, "\n")
+			if img != nil {
+				translatedImg = RenderTranslatedImage(img, blocks)
+				trDirty = true
+			}
+		}
+		mu.Unlock()
 	}
 	if rawText == "" {
 		rawText = ocrRes.Text()
 	}
-	_, resolvedTarget := ai.ResolveTargetLanguage(rawText, primaryLang, fallbackLang)
+	_, resolvedTarget := ai.ResolveTargetLanguageWithThreshold(rawText, primaryLang, fallbackLang, 0.60)
 	langNames := make([]string, len(ai.SupportedLanguages))
 	for i, l := range ai.SupportedLanguages {
 		langNames[i] = i18n.Tr("目标: ") + l.Name
@@ -760,11 +788,27 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 				addBtn("view", i, gfx.Rect{X: vx, Y: barY, W: 76, H: 28}, vn, vm == TranslateViewMode(i), false)
 				vx += 82
 			}
-			addBtn("tts", 0, gfx.Rect{X: vx + 4, Y: barY, W: 54, H: 28}, i18n.Tr("朗读"), false, false)
+			addBtn("merge", 0, gfx.Rect{X: vx + 2, Y: barY, W: 76, H: 28}, i18n.Tr("智能合并"), smartMerge, false)
+			addBtn("tts", 0, gfx.Rect{X: vx + 84, Y: barY, W: 54, H: 28}, i18n.Tr("朗读"), false, false)
 			addBtn("handoff", 0, gfx.Rect{X: w - 188, Y: barY, W: 86, H: 28}, i18n.Tr("切入工作台"), false, false)
 			addBtn("copy", 0, gfx.Rect{X: w - 96, Y: barY, W: 84, H: 28}, i18n.Tr("复制译文"), false, true)
 
-			body := gfx.Rect{X: 12, Y: barY + 38, W: w - 24, H: max(120, h-(barY+38)-12)}
+			bodyTop := barY + 38
+			mu.Lock()
+			eIdx := editBlkIdx
+			mu.Unlock()
+			if eIdx >= 0 {
+				badgeR := gfx.Rect{X: 12, Y: bodyTop, W: 64, H: 28}
+				c.FillRoundedRect(badgeR, 5, pal.Layer)
+				c.StrokeRoundedRect(badgeR, 5, pal.Stroke, 1)
+				c.DrawText(i18n.Trf("块 #%d", eIdx+1), badgeR, gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Accent)
+				blockEd.SetBounds(gfx.Rect{X: 82, Y: bodyTop, W: w - 94, H: 28})
+				if blockEd.Draw(c, th, now) {
+					anim = true
+				}
+				bodyTop += 34
+			}
+			body := gfx.Rect{X: 12, Y: bodyTop, W: w - 24, H: max(120, h-bodyTop-12)}
 			if busy {
 				c.FillRoundedRect(body, 8, pal.Layer)
 				c.DrawText(i18n.Tr("正在翻译 (")+lang.Name+")...", body, gfx.TextStyle{Family: th.FontSans, Size: 14, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
@@ -783,7 +827,8 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 						trBmp = bmp
 					}
 				}
-				drawFitBmp := func(bmp *com.ID2D1Bitmap1, iw, ih int, r gfx.Rect) {
+				trImgDrawRect = gfx.Rect{}
+				drawFitBmp := func(bmp *com.ID2D1Bitmap1, iw, ih int, r gfx.Rect, isTranslated bool) {
 					c.FillRoundedRect(r, 8, pal.Layer)
 					c.StrokeRoundedRect(r, 8, pal.Stroke, 1)
 					if bmp == nil || iw <= 0 || ih <= 0 {
@@ -794,7 +839,18 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 						sc = 1
 					}
 					dw, dh := float32(iw)*sc, float32(ih)*sc
-					c.DrawBitmap(bmp, gfx.Rect{X: r.X + (r.W-dw)*0.5, Y: r.Y + (r.H-dh)*0.5, W: dw, H: dh}, 1.0, false)
+					dst := gfx.Rect{X: r.X + (r.W-dw)*0.5, Y: r.Y + (r.H-dh)*0.5, W: dw, H: dh}
+					c.DrawBitmap(bmp, dst, 1.0, false)
+					if isTranslated {
+						trImgDrawRect = dst
+						mu.Lock()
+						if editBlkIdx >= 0 && editBlkIdx < len(blocks) {
+							bx := blocks[editBlkIdx].Box
+							hr := gfx.Rect{X: dst.X + float32(bx.Min.X)*sc, Y: dst.Y + float32(bx.Min.Y)*sc, W: float32(bx.Dx()) * sc, H: float32(bx.Dy()) * sc}
+							c.StrokeRoundedRect(hr, 3, pal.Accent, 1.5)
+						}
+						mu.Unlock()
+					}
 				}
 				drawScrollText := func(r gfx.Rect, txt string) {
 					c.FillRoundedRect(r, 8, pal.Layer)
@@ -814,19 +870,19 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 					drawScrollText(body, trTxt)
 				case ViewImageOnly:
 					if trImg != nil {
-						drawFitBmp(trBmp, trImg.Bounds().Dx(), trImg.Bounds().Dy(), body)
+						drawFitBmp(trBmp, trImg.Bounds().Dx(), trImg.Bounds().Dy(), body, true)
 					}
 				case ViewTextAndImage:
 					if img != nil {
-						drawFitBmp(origBmp, img.Bounds().Dx(), img.Bounds().Dy(), leftR)
+						drawFitBmp(origBmp, img.Bounds().Dx(), img.Bounds().Dy(), leftR, false)
 					}
 					drawScrollText(rightR, trTxt)
 				default:
 					if img != nil {
-						drawFitBmp(origBmp, img.Bounds().Dx(), img.Bounds().Dy(), leftR)
+						drawFitBmp(origBmp, img.Bounds().Dx(), img.Bounds().Dy(), leftR, false)
 					}
 					if trImg != nil {
-						drawFitBmp(trBmp, trImg.Bounds().Dx(), trImg.Bounds().Dy(), rightR)
+						drawFitBmp(trBmp, trImg.Bounds().Dx(), trImg.Bounds().Dy(), rightR, true)
 					}
 				}
 			}
@@ -863,6 +919,33 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 				}
 				if c {
 					return
+				}
+			}
+			mu.Lock()
+			hasBlkEdit := editBlkIdx >= 0
+			mu.Unlock()
+			if hasBlkEdit {
+				if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
+					inEd := blockEd.Bounds().Contains(ev.X, ev.Y)
+					blockEd.Focus(win, inEd, curTh.ReducedMotion)
+					if inEd {
+						_, _ = blockEd.HandleEvent(win, ev, curTh)
+						win.Invalidate()
+						return
+					}
+				}
+				beforeTxt := blockEd.Text()
+				if c, d := blockEd.HandleEvent(win, ev, curTh); c || d {
+					if !syncingBlkEd && blockEd.Text() != beforeTxt {
+						applyBlockEdit(blockEd.Text())
+						d = true
+					}
+					if d {
+						win.Invalidate()
+					}
+					if c {
+						return
+					}
 				}
 			}
 			switch ev.Kind {
@@ -903,6 +986,12 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 								scrollY = 0
 								mu.Unlock()
 								win.Invalidate()
+							case "merge":
+								mu.Lock()
+								smartMerge = !smartMerge
+								rebuildBlocks(smartMerge)
+								mu.Unlock()
+								runTranslate()
 							case "tts":
 								mu.Lock()
 								t := translatedText
@@ -936,6 +1025,31 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 							}
 							return
 						}
+					}
+					if img != nil && trImgDrawRect.W > 4 && trImgDrawRect.Contains(ev.X, ev.Y) {
+						ix := int(float32(img.Bounds().Dx()) * (ev.X - trImgDrawRect.X) / trImgDrawRect.W)
+						iy := int(float32(img.Bounds().Dy()) * (ev.Y - trImgDrawRect.Y) / trImgDrawRect.H)
+						mu.Lock()
+						found := -1
+						for i, blk := range blocks {
+							if image.Pt(ix, iy).In(blk.Box.Inset(-4)) {
+								found = i
+								break
+							}
+						}
+						editBlkIdx = found
+						var curVal string
+						if found >= 0 {
+							curVal = blocks[found].Translated
+						}
+						mu.Unlock()
+						if found >= 0 {
+							syncingBlkEd = true
+							blockEd.SetText(curVal)
+							syncingBlkEd = false
+							blockEd.Focus(win, true, curTh.ReducedMotion)
+						}
+						win.Invalidate()
 					}
 				}
 			case host.EventKeyDown:

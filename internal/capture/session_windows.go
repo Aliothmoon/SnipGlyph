@@ -202,9 +202,11 @@ type interactiveSession struct {
 	shotHistIdx int
 
 	// Live QR badge result
-	qrMu   sync.Mutex
-	qrText string
-	qrRect Rect
+	qrMu         sync.Mutex
+	qrText       string
+	qrRect       Rect
+	qrPoint      image.Point
+	qrBubbleOpen bool
 
 	// Async Auto-Mosaic state
 	autoMosScanning bool
@@ -976,7 +978,7 @@ func (s *interactiveSession) onLButtonDown(x, y int) {
 		}
 		// Session-ending buttons (Close '×', Copy '✓', Pin, Save, OCR, etc.) arm on LButtonDown
 		// and execute on LButtonUp so s.hwnd consumes WM_LBUTTONUP instead of leaking it to windows below!
-		if btn.action != ActionNone || btn.id == "op:cancel" || btn.id == "info:qr" {
+		if btn.action != ActionNone || btn.id == "op:cancel" || btn.id == "info:qr" || btn.id == "qr:copy" || btn.id == "qr:open" {
 			s.pendingExitBtn = btn.id
 			win.SetCapture(s.hwnd)
 			return
@@ -3371,17 +3373,37 @@ func (s *interactiveSession) triggerAsyncQR() {
 	go func() {
 		hits, err := native.DecodeBarcodesBGRA(pix, r.Dx(), r.Dy(), true)
 		txt := ""
+		pt := image.Pt((r.Left+r.Right)/2, (r.Top+r.Bottom)/2)
 		if err == nil && len(hits) > 0 {
 			txt = hits[0].Text
+			if len(hits[0].Points) > 0 {
+				var sx, sy float32
+				for _, p := range hits[0].Points {
+					sx += p[0]
+					sy += p[1]
+				}
+				n := float32(len(hits[0].Points))
+				pt = image.Pt(r.Left+int(sx/n), r.Top+int(sy/n))
+			}
 		}
 		s.qrMu.Lock()
 		s.qrText = txt
 		s.qrRect = r
+		s.qrPoint = pt
+		if txt == "" {
+			s.qrBubbleOpen = false
+		}
 		s.qrMu.Unlock()
 		if txt != "" && s.hwnd != 0 {
 			win.InvalidateRect(s.hwnd, nil, false)
 		}
 	}()
+}
+
+func (s *interactiveSession) getQRHit() (string, image.Point, bool) {
+	s.qrMu.Lock()
+	defer s.qrMu.Unlock()
+	return s.qrText, s.qrPoint, s.qrBubbleOpen
 }
 
 func (s *interactiveSession) getQRText() string {

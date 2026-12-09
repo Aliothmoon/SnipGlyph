@@ -158,6 +158,83 @@ func ResolveTargetLanguage(sampleText, primary, fallback string) (from, to strin
 	return detected, primary
 }
 
+// DetectLanguageWithConfidence returns the dominant script language code and a 0..1
+// confidence score (fraction of script-bearing letters belonging to the winner).
+func DetectLanguageWithConfidence(sampleText string) (string, float64) {
+	var han, kana, hangul, cyrillic, arabic, thai, latin int
+	for _, r := range sampleText {
+		switch {
+		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
+			kana++
+		case unicode.In(r, unicode.Hangul):
+			hangul++
+		case unicode.In(r, unicode.Han):
+			han++
+		case unicode.In(r, unicode.Cyrillic):
+			cyrillic++
+		case unicode.In(r, unicode.Arabic):
+			arabic++
+		case unicode.In(r, unicode.Thai):
+			thai++
+		case unicode.In(r, unicode.Latin):
+			latin++
+		}
+	}
+	total := han + kana + hangul + cyrillic + arabic + thai + latin
+	if total == 0 {
+		return "en", 0
+	}
+	lang := DetectSimpleLanguage(sampleText)
+	var dom int
+	switch lang {
+	case "ja":
+		dom = kana + han
+	case "ko":
+		dom = hangul
+	case "zh":
+		dom = han
+	case "ru":
+		dom = cyrillic
+	case "ar":
+		dom = arabic
+	case "th":
+		dom = thai
+	default:
+		dom = latin
+	}
+	return lang, float64(dom) / float64(total)
+}
+
+// ResolveTargetLanguageWithThreshold switches from primary to fallback only when the
+// detected source language equals primary AND its script confidence meets minConfidence
+// (clamped to [0.30, 1.00], default 0.60 when <= 0).
+func ResolveTargetLanguageWithThreshold(sampleText, primary, fallback string, minConfidence float64) (from, to string) {
+	if minConfidence <= 0 {
+		minConfidence = 0.60
+	}
+	if minConfidence < 0.30 {
+		minConfidence = 0.30
+	} else if minConfidence > 1.0 {
+		minConfidence = 1.0
+	}
+	detected, conf := DetectLanguageWithConfidence(sampleText)
+	if primary == "" {
+		primary = "zh"
+	}
+	if fallback == "" {
+		if primary == "en" {
+			fallback = "zh"
+		} else {
+			fallback = "en"
+		}
+	}
+	sameAsPrimary := strings.EqualFold(detected, primary) || (strings.HasPrefix(primary, "zh") && detected == "zh")
+	if sameAsPrimary && conf >= minConfidence {
+		return detected, fallback
+	}
+	return detected, primary
+}
+
 // CellMerge describes a rectangular merged cell range (0-based inclusive).
 type CellMerge struct {
 	R0 int `json:"r0"`
