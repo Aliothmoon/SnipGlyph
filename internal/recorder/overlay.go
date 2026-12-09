@@ -429,6 +429,9 @@ func drawWebcamOverlay(dst, cam *image.NRGBA, wc WebcamConfig) {
 			if wc.MirrorH {
 				u = 1.0 - u
 			}
+			if wc.MirrorV {
+				v = 1.0 - v
+			}
 			var su, sv float64
 			switch rot {
 			case 90:

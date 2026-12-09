@@ -272,6 +272,15 @@ func (s *LiveSession) recordLoop() {
 	if grabber != nil {
 		defer grabber.Close()
 	}
+	var camStream *WebcamStream
+	if s.cfg.Webcam.Enabled {
+		if cs, err := OpenWebcamStream(s.cfg.Webcam.DeviceIndex, nil); err == nil {
+			camStream = cs
+			defer camStream.Close()
+		} else {
+			slog.Warn("webcam stream unavailable during recording", "err", err)
+		}
+	}
 	captureLayered := s.cfg.ToolbarOverlap == ToolbarOverlapAlwaysShow
 
 	// Decouple screen BitBlt capture from zlib compression / disk I/O via a 4-buffer reusable ring.
@@ -382,6 +391,11 @@ func (s *LiveSession) recordLoop() {
 					s.mu.Unlock()
 				}
 				continue
+			}
+			if camStream != nil && s.cfg.Webcam.Enabled {
+				if camFrame := camStream.LatestFrame(); camFrame != nil {
+					drawWebcamOverlay(img, camFrame, s.cfg.Webcam)
+				}
 			}
 
 			manifestTick++
@@ -513,6 +527,8 @@ func runQuickMP4Export(
 	ed := DefaultEditParams(durMs)
 	ed.Quality = cfg.Quality
 	ed.UseHardwareAccel = cfg.UseHardwareAccel
+	ed.SystemGain = EffectiveGain(cfg.SystemGain)
+	ed.MicGain = EffectiveGain(cfg.MicGain)
 	ed.Overlay.ShowCursor = false
 	ed.Overlay.ShowKeys = false
 
@@ -899,6 +915,8 @@ func OpenPlaybackEditor(arch *SessionArchive, cfg Config, cb Callbacks) (*Playba
 	ed := DefaultEditParams(arch.Manifest.DurationMs)
 	ed.Quality = cfg.Quality
 	ed.UseHardwareAccel = cfg.UseHardwareAccel
+	ed.SystemGain = EffectiveGain(cfg.SystemGain)
+	ed.MicGain = EffectiveGain(cfg.MicGain)
 
 	tb := widget.NewTitleBar(i18n.Tr("录屏回放与剪辑 · SnipGlyph"), icons.RecordVideo)
 	tb.ShowMin = true

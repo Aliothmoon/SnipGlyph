@@ -436,3 +436,269 @@ func clampInt16(v float64) int16 {
 	}
 	return int16(math.Round(v))
 }
+
+// AudioLevelSample summarizes real-time peak amplitude and clipping for live pre-recording meters.
+type AudioLevelSample struct {
+	Peak     float32 // linear peak in [0, 1] after gain
+	DB       float32 // peak in dBFS, clamped [-60, 0]
+	Clipping bool    // true when post-gain signal reaches >= 0.99
+	Active   bool    // true while monitor loop is streaming
+	Err      string
+}
+
+// computeAudioMeterSample calculates post-gain peak level, dBFS and clipping state from S16LE PCM.
+func computeAudioMeterSample(pcm []int16, gain float64) AudioLevelSample {
+	g := EffectiveGain(gain)
+	var peak float64
+	for _, s := range pcm {
+		v := math.Abs(float64(s)/32768.0) * g
+		if v > peak {
+			peak = v
+		}
+	}
+	clipping := peak >= 0.99
+	if peak > 1.0 {
+		peak = 1.0
+	}
+	db := float32(-60.0)
+	if peak > 1e-3 {
+		db = float32(20.0 * math.Log10(peak))
+		if db < -60 {
+			db = -60
+		}
+		if db > 0 {
+			db = 0
+		}
+	}
+	return AudioLevelSample{
+		Peak:     float32(peak),
+		DB:       db,
+		Clipping: clipping,
+		Active:   true,
+	}
+}
+
+// AudioLevelMonitor streams a WASAPI endpoint without writing to disk and publishes live level snapshots.
+type AudioLevelMonitor struct {
+	loopback bool
+	gainFn   func() float64
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+
+	mu     sync.RWMutex
+	sample AudioLevelSample
+}
+
+// StartAudioLevelMonitor starts a lightweight live WASAPI level monitor (loopback=true for system audio).
+func StartAudioLevelMonitor(loopback bool, gainFn func() float64) *AudioLevelMonitor {
+	m := &AudioLevelMonitor{
+		loopback: loopback,
+		gainFn:   gainFn,
+		stopCh:   make(chan struct{}),
+		doneCh:   make(chan struct{}),
+		sample:   AudioLevelSample{DB: -60, Active: true},
+	}
+	go m.run()
+	return m
+}
+
+// Snapshot returns the most recently sampled audio meter reading.
+func (m *AudioLevelMonitor) Snapshot() AudioLevelSample {
+	if m == nil {
+		return AudioLevelSample{DB: -60}
+	}
+	m.mu.RLock()
+	s := m.sample
+	m.mu.RUnlock()
+	return s
+}
+
+// Close stops the monitor and waits for its WASAPI thread to release COM cleanly.
+func (m *AudioLevelMonitor) Close() {
+	if m == nil {
+		return
+	}
+	select {
+	case <-m.stopCh:
+	default:
+		close(m.stopCh)
+	}
+	<-m.doneCh
+}
+
+func (m *AudioLevelMonitor) setSample(s AudioLevelSample) {
+	m.mu.Lock()
+	m.sample = s
+	m.mu.Unlock()
+}
+
+func (m *AudioLevelMonitor) setErr(msg string) {
+	m.mu.Lock()
+	m.sample = AudioLevelSample{DB: -60, Active: false, Err: msg}
+	m.mu.Unlock()
+}
+
+func (m *AudioLevelMonitor) run() {
+	defer close(m.doneCh)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hr, _, _ := winapi.CoInitializeEx.Call(0, coinitMultithreaded)
+	if hr == 0 || hr == 1 {
+		defer winapi.CoUninitialize.Call()
+	}
+
+	var enumPtr unsafe.Pointer
+	hr, _, _ = winapi.CoCreateInstance.Call(
+		uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)),
+		0,
+		clsctxAll,
+		uintptr(unsafe.Pointer(&iidIMMDeviceEnumerator)),
+		uintptr(unsafe.Pointer(&enumPtr)),
+	)
+	if int32(hr) < 0 || enumPtr == nil {
+		m.setErr(i18n.Tr("音频设备不可用"))
+		return
+	}
+	defer comRelease(enumPtr)
+
+	dataFlow := uintptr(eCapture)
+	streamFlags := uintptr(0)
+	if m.loopback {
+		dataFlow = eRender
+		streamFlags = audclntStreamFlagsLoopbck
+	}
+	var devPtr unsafe.Pointer
+	hr, _, _ = syscall.SyscallN(vtblMethod(enumPtr, 4), uintptr(enumPtr), dataFlow, eConsole, uintptr(unsafe.Pointer(&devPtr)))
+	if int32(hr) < 0 || devPtr == nil {
+		m.setErr(i18n.Tr("未检测到默认音频设备"))
+		return
+	}
+	defer comRelease(devPtr)
+
+	var clientPtr unsafe.Pointer
+	hr, _, _ = syscall.SyscallN(vtblMethod(devPtr, 3), uintptr(devPtr), uintptr(unsafe.Pointer(&iidIAudioClient)), clsctxAll, 0, uintptr(unsafe.Pointer(&clientPtr)))
+	if int32(hr) < 0 || clientPtr == nil {
+		m.setErr(i18n.Tr("无法打开音频设备"))
+		return
+	}
+	defer comRelease(clientPtr)
+
+	var fmtPtr *waveFormatEx
+	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 8), uintptr(clientPtr), uintptr(unsafe.Pointer(&fmtPtr)))
+	if int32(hr) < 0 || fmtPtr == nil {
+		m.setErr(i18n.Tr("读取音频格式失败"))
+		return
+	}
+	defer procCoTaskMemFreeA.Call(uintptr(unsafe.Pointer(fmtPtr)))
+
+	srcRate := int(fmtPtr.NSamplesPerSec)
+	srcCh := int(fmtPtr.NChannels)
+	srcBits := int(fmtPtr.WBitsPerSample)
+	isFloat := fmtPtr.WFormatTag == waveFormatIEEEFloat
+	if fmtPtr.WFormatTag == waveFormatExtensible && fmtPtr.CbSize >= 22 {
+		ext := (*waveFormatExtensibleStruct)(unsafe.Pointer(fmtPtr))
+		if ext.SubFormat == ksdataformatSubFloat {
+			isFloat = true
+		} else if ext.SubFormat == ksdataformatSubPCM {
+			isFloat = false
+		}
+	}
+	if srcRate <= 0 || srcCh <= 0 {
+		m.setErr(i18n.Tr("音频采样格式无效"))
+		return
+	}
+
+	hnsBuf := int64(500000) // 50ms low-latency meter buffer
+	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 3), uintptr(clientPtr), audclntShareModeShared, streamFlags, uintptr(hnsBuf), 0, uintptr(unsafe.Pointer(fmtPtr)), 0)
+	if int32(hr) < 0 {
+		m.setErr(i18n.Tr("初始化电平监测失败"))
+		return
+	}
+	var capPtr unsafe.Pointer
+	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 14), uintptr(clientPtr), uintptr(unsafe.Pointer(&iidIAudioCaptureClient)), uintptr(unsafe.Pointer(&capPtr)))
+	if int32(hr) < 0 || capPtr == nil {
+		m.setErr(i18n.Tr("获取采集接口失败"))
+		return
+	}
+	defer comRelease(capPtr)
+
+	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 10), uintptr(clientPtr))
+	if int32(hr) < 0 {
+		m.setErr(i18n.Tr("启动电平监测失败"))
+		return
+	}
+	defer syscall.SyscallN(vtblMethod(clientPtr, 11), uintptr(clientPtr))
+
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+
+	var smoothPeak float32
+	for {
+		select {
+		case <-m.stopCh:
+			return
+		case <-ticker.C:
+			gotPacket := false
+			gain := 1.0
+			if m.gainFn != nil {
+				gain = EffectiveGain(m.gainFn())
+			}
+			var maxSample AudioLevelSample
+			maxSample.DB = -60
+			maxSample.Active = true
+			for {
+				var pktFrames uint32
+				hr, _, _ = syscall.SyscallN(vtblMethod(capPtr, 5), uintptr(capPtr), uintptr(unsafe.Pointer(&pktFrames)))
+				if int32(hr) < 0 || pktFrames == 0 {
+					break
+				}
+				var dataPtr *byte
+				var numFrames uint32
+				var flags uint32
+				var devPos, qpcPos uint64
+				hr, _, _ = syscall.SyscallN(vtblMethod(capPtr, 3), uintptr(capPtr),
+					uintptr(unsafe.Pointer(&dataPtr)),
+					uintptr(unsafe.Pointer(&numFrames)),
+					uintptr(unsafe.Pointer(&flags)),
+					uintptr(unsafe.Pointer(&devPos)),
+					uintptr(unsafe.Pointer(&qpcPos)))
+				if int32(hr) < 0 {
+					break
+				}
+				if numFrames > 0 {
+					gotPacket = true
+					var srcBytes []byte
+					if dataPtr != nil && flags&audclntBufferSilent == 0 {
+						srcBytes = unsafe.Slice(dataPtr, int(numFrames)*srcCh*(srcBits/8))
+					}
+					pcm := convertToCanonical48kStereoS16(srcBytes, int(numFrames), srcRate, srcCh, srcBits, isFloat)
+					cur := computeAudioMeterSample(pcm, gain)
+					if cur.Peak > maxSample.Peak {
+						maxSample = cur
+					}
+				}
+				syscall.SyscallN(vtblMethod(capPtr, 4), uintptr(capPtr), uintptr(numFrames))
+			}
+			if gotPacket {
+				if maxSample.Peak >= smoothPeak {
+					smoothPeak = maxSample.Peak
+				} else {
+					smoothPeak = smoothPeak*0.72 + maxSample.Peak*0.28
+				}
+				maxSample.Peak = smoothPeak
+				m.setSample(maxSample)
+			} else {
+				smoothPeak *= 0.78
+				if smoothPeak < 0.002 {
+					smoothPeak = 0
+				}
+				db := float32(-60)
+				if smoothPeak > 1e-3 {
+					db = float32(20 * math.Log10(float64(smoothPeak)))
+				}
+				m.setSample(AudioLevelSample{Peak: smoothPeak, DB: db, Active: true})
+			}
+		}
+	}
+}

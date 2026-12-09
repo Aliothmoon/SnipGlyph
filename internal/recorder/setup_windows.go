@@ -59,6 +59,14 @@ type Setup struct {
 
 	fpsIdx, qualIdx, delayIdx, modeIdx int
 	sysAudio, mic, input               bool
+	sysGain, micGain                   float64
+	sysGainChanged, micGainChanged     bool
+	webcam                             WebcamConfig
+	webcamChanged                      bool
+
+	camStream  *WebcamStream
+	camPreview *webcamPreview
+	meter      *audioMeterFlyout
 
 	parts []setupPart
 	width float32
@@ -125,6 +133,11 @@ func OpenSetup(rect capture.Rect, cfg Config, cb SetupCallbacks) (*Setup, error)
 
 // newSetup presets the bar's choices from cfg without opening windows.
 func newSetup(rect capture.Rect, cfg Config, cb SetupCallbacks) *Setup {
+	wc := cfg.Webcam
+	if wc.Width <= 0 || wc.Height <= 0 {
+		wc = DefaultWebcamConfig(rect.Dx(), rect.Dy())
+		wc.Enabled = cfg.Webcam.Enabled
+	}
 	s := &Setup{
 		rect:     rect,
 		bounds:   capture.VirtualScreen(),
@@ -137,6 +150,9 @@ func newSetup(rect capture.Rect, cfg Config, cb SetupCallbacks) *Setup {
 		sysAudio: cfg.RecordSystemAudio,
 		mic:      cfg.RecordMic,
 		input:    cfg.RecordInputEvents,
+		sysGain:  EffectiveGain(cfg.SystemGain),
+		micGain:  EffectiveGain(cfg.MicGain),
+		webcam:   wc,
 	}
 	// Rough metrics until OpenSetup measures the real text.
 	s.layout(func(text string, _ gfx.TextStyle) float32 { return float32(len([]rune(text))) * 12 })
@@ -147,6 +163,8 @@ func newSetup(rect capture.Rect, cfg Config, cb SetupCallbacks) *Setup {
 func (s *Setup) Close() {
 	s.done = true
 	widget.HidePopupTooltip()
+	s.closeAudioMeter()
+	s.stopWebcamPreview()
 	if s.win != nil {
 		s.win.Close()
 		s.win = nil
@@ -167,6 +185,15 @@ func (s *Setup) Chosen() Config {
 	cfg.RecordSystemAudio = s.sysAudio
 	cfg.RecordMic = s.mic
 	cfg.RecordInputEvents = s.input
+	if s.sysGainChanged || s.cfg.SystemGain > 0 {
+		cfg.SystemGain = s.sysGain
+	}
+	if s.micGainChanged || s.cfg.MicGain > 0 {
+		cfg.MicGain = s.micGain
+	}
+	if s.webcamChanged || s.cfg.Webcam.Enabled {
+		cfg.Webcam = s.webcam
+	}
 	return cfg
 }
 
@@ -238,7 +265,7 @@ func (s *Setup) layout(measure func(string, gfx.TextStyle) float32) {
 		x += w + 2
 	}
 	x += 9 // divider
-	for _, id := range []string{"sys", "mic", "input"} {
+	for _, id := range []string{"sys", "mic", "cam", "input"} {
 		s.parts = append(s.parts, setupPart{id: id, x: x, w: setupIconBtW})
 		x += setupIconBtW + 2
 	}
@@ -275,6 +302,8 @@ func (s *Setup) tooltip(id string) (tip, hk string) {
 		return i18n.Tr("系统声音") + " · " + onOff(s.sysAudio), ""
 	case "mic":
 		return i18n.Tr("麦克风") + " · " + onOff(s.mic), ""
+	case "cam":
+		return i18n.Tr("摄像头画中画") + " · " + onOff(s.webcam.Enabled), ""
 	case "input":
 		return i18n.Tr("记录键盘与鼠标") + " · " + onOff(s.input), ""
 	case "start":
@@ -315,7 +344,13 @@ func (s *Setup) handleEvent(ev host.Event) {
 		}
 		if p.id != s.hot {
 			s.hot = p.id
-			s.showTooltip(p, ok)
+			if (p.id == "sys" && s.sysAudio) || (p.id == "mic" && s.mic) {
+				widget.HidePopupTooltip()
+				s.openAudioMeter(p, p.id == "sys")
+			} else {
+				s.scheduleCloseAudioMeter()
+				s.showTooltip(p, ok)
+			}
 			s.win.Invalidate()
 		}
 	case host.EventMouseLeave:
@@ -324,20 +359,40 @@ func (s *Setup) handleEvent(ev host.Event) {
 			s.win.Invalidate()
 		}
 		widget.HidePopupTooltip()
+		s.scheduleCloseAudioMeter()
 	case host.EventMouseDown:
 		widget.HidePopupTooltip()
-		if ev.Button != host.ButtonLeft {
-			return
-		}
 		p, ok := s.partAt(ev.X, ev.Y)
 		if !ok {
+			s.closeAudioMeter()
+			return
+		}
+		if ev.Button == host.ButtonRight {
+			if p.id == "sys" || p.id == "mic" {
+				s.openAudioMeter(p, p.id == "sys")
+			}
+			return
+		}
+		if ev.Button != host.ButtonLeft {
 			return
 		}
 		switch p.id {
 		case "sys":
 			s.sysAudio = !s.sysAudio
+			if s.sysAudio {
+				s.openAudioMeter(p, true)
+			} else {
+				s.closeAudioMeter()
+			}
 		case "mic":
 			s.mic = !s.mic
+			if s.mic {
+				s.openAudioMeter(p, false)
+			} else {
+				s.closeAudioMeter()
+			}
+		case "cam":
+			s.toggleWebcam(p)
 		case "input":
 			s.input = !s.input
 		case "start":
@@ -408,7 +463,7 @@ func (s *Setup) render(c *gfx.Canvas, _ time.Time) bool {
 		r := partRect(p)
 		hot := s.hot == p.id
 		switch p.id {
-		case "sys", "mic", "input":
+		case "sys", "mic", "cam", "input":
 			var on bool
 			var ic icons.ID
 			switch p.id {
@@ -422,6 +477,8 @@ func (s *Setup) render(c *gfx.Canvas, _ time.Time) bool {
 				if !on {
 					ic = icons.MicOff
 				}
+			case "cam":
+				on, ic = s.webcam.Enabled, icons.Camera
 			default:
 				on, ic = s.input, icons.Keyboard
 			}
@@ -661,10 +718,17 @@ func (s *Setup) dimBar(on bool) {
 	}
 	s.barDimmed = on
 	if on {
+		s.closeAudioMeter()
 		s.win.CancelFadeToSolid() // a drag right after opening must not race the fade-in
 		s.win.SetOpacity(dragBarAlpha)
+		if s.camPreview != nil {
+			s.camPreview.setDimmed(true)
+		}
 	} else {
 		s.win.SetOpacity(255)
+		if s.camPreview != nil {
+			s.camPreview.setDimmed(false)
+		}
 	}
 }
 
@@ -675,6 +739,9 @@ func (s *Setup) placeBar() {
 	}
 	b := boundsNearRegion(s.rect, int(s.width+0.5), setupBarH, s.win.DPI())
 	s.win.SetBoundsPx(b.Min.X, b.Min.Y, b.Dx(), b.Dy())
+	if s.camPreview != nil {
+		s.camPreview.syncToRegion(s.rect)
+	}
 }
 
 // nearestIndex returns the index of the value in vals closest to v.

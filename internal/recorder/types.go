@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"io"
 	"os"
 	"path/filepath"
@@ -92,6 +93,9 @@ type Config struct {
 	ToolbarOverlap     ToolbarOverlapMode
 	RecoveryRootDir    string
 	QuickOutputPath    string
+	Webcam             WebcamConfig
+	SystemGain         float64 // 0 means default 1.0 (0 dB); range 0.063..15.85 (-24..+24 dB)
+	MicGain            float64 // 0 means default 1.0 (0 dB); range 0.063..15.85 (-24..+24 dB)
 }
 
 // DefaultConfig returns recording defaults.
@@ -166,6 +170,81 @@ type WebcamConfig struct {
 	BorderColor color.NRGBA `json:"border_color"`
 	RotateDeg   int         `json:"rotate_deg"` // 0, 90, 180, 270
 	MirrorH     bool        `json:"mirror_h"`
+	MirrorV     bool        `json:"mirror_v,omitempty"`
+}
+
+// DefaultWebcamConfig returns a privacy-first (disabled) PiP webcam placement in the
+// bottom-right corner of a recording region.
+func DefaultWebcamConfig(regionW, regionH int) WebcamConfig {
+	side := clampInt(min(regionW, regionH)/4, 96, 220)
+	if side < 50 {
+		side = 50
+	}
+	margin := 16
+	x := max(0, regionW-side-margin)
+	y := max(0, regionH-side-margin)
+	return WebcamConfig{
+		Enabled:     false,
+		DeviceIndex: 0,
+		Circle:      true,
+		X:           x,
+		Y:           y,
+		Width:       side,
+		Height:      side,
+		BorderWidth: 3,
+		BorderColor: color.NRGBA{R: 255, G: 255, B: 255, A: 235},
+		RotateDeg:   0,
+		MirrorH:     true,
+		MirrorV:     false,
+	}
+}
+
+// EffectiveGain resolves a stored Config gain (where 0 means neutral 1.0) into linear scale.
+func EffectiveGain(g float64) float64 {
+	if g <= 0 {
+		return 1.0
+	}
+	if g < 0.063 {
+		return 0.063
+	}
+	if g > 15.85 {
+		return 15.85
+	}
+	return g
+}
+
+// GainDBToLinear converts decibels in [-24, +24] to a linear amplitude factor.
+func GainDBToLinear(db float64) float64 {
+	if db < -24 {
+		db = -24
+	}
+	if db > 24 {
+		db = 24
+	}
+	return mathPow10(db / 20.0)
+}
+
+// LinearToGainDB converts a linear amplitude factor to decibels clamped to [-24, +24].
+func LinearToGainDB(lin float64) float64 {
+	lin = EffectiveGain(lin)
+	db := 20.0 * mathLog10(lin)
+	if db < -24 {
+		return -24
+	}
+	if db > 24 {
+		return 24
+	}
+	return db
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 // OverlayStyle configures non-destructive mouse, keystroke, progress, and dual-webcam overlays.
@@ -841,3 +920,6 @@ func ListRecoverableSessions(rootDir string) []string {
 	}
 	return out
 }
+
+func mathPow10(x float64) float64 { return math.Pow(10, x) }
+func mathLog10(x float64) float64 { return math.Log10(x) }
