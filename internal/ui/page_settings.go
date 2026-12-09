@@ -117,6 +117,7 @@ type settingsPage struct {
 	pinRestTog    *widget.Toggle
 	pinTaskTog    *widget.Toggle
 	autoShrinkTog *widget.Toggle
+	pinOCRSelTog  *widget.Toggle
 	lsTrimTog     *widget.Toggle
 	fbTog         *widget.Toggle
 	fbDropModes   []string
@@ -411,6 +412,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.pinRestTog = newTog(true)
 	p.pinTaskTog = newTog(true)
 	p.autoShrinkTog = newTog(true)
+	p.pinOCRSelTog = newTog(true)
 	p.lsTrimTog = newTog(true)
 	p.fbTog = newTog(false)
 	p.fbDropModes = []string{"pin", "editor", "stitch", "compress"}
@@ -784,6 +786,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.pinRestTog.SetChecked(cfg.Suite.Pin.RestoreOnStartup, instant)
 	p.pinTaskTog.SetChecked(cfg.Suite.Pin.UnpinnedShowsTaskbar, instant)
 	p.autoShrinkTog.SetChecked(cfg.Suite.Pin.AutoShrinkOversized, instant)
+	p.pinOCRSelTog.SetChecked(cfg.Suite.Pin.OCRSelectMode != "off", instant)
 	p.lsTrimTog.SetChecked(cfg.Suite.LongShot.AutoTrim, instant)
 	p.fbTog.SetChecked(cfg.Suite.FloatBall.Enabled, instant)
 	p.fbDropDD.Selected = max(0, slices.Index(p.fbDropModes, cfg.Suite.FloatBall.EffectiveDropAction()))
@@ -961,6 +964,11 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.Pin.RestoreOnStartup = p.pinRestTog.Checked
 	cfg.Suite.Pin.UnpinnedShowsTaskbar = p.pinTaskTog.Checked
 	cfg.Suite.Pin.AutoShrinkOversized = p.autoShrinkTog.Checked
+	if p.pinOCRSelTog.Checked {
+		cfg.Suite.Pin.OCRSelectMode = "always"
+	} else {
+		cfg.Suite.Pin.OCRSelectMode = "off"
+	}
 	cfg.Suite.Pin.RestoreOrder = pickMode(p.pinOrderModes, p.pinOrderSeg.Selected)
 	cfg.Suite.LongShot.AutoTrim = p.lsTrimTog.Checked
 	cfg.Suite.LongShot.EntryBehavior = pickMode(p.lsEntryModes, p.lsEntrySeg.Selected)
@@ -1433,6 +1441,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(settingRow{icon: icons.Pin, title: i18n.Tr("启动时恢复未关闭的贴图"), desc: i18n.Tr("自动重新打开上次退出时保留在屏幕上的贴图"), tog: p.pinRestTog})
 		add(settingRow{icon: icons.Topmost, title: i18n.Tr("取消置顶的贴图显示在任务栏"), desc: i18n.Tr("便于通过任务栏或 Alt+Tab 切换贴图窗口"), tog: p.pinTaskTog})
 		add(settingRow{icon: icons.ZoomOut, title: i18n.Tr("超大贴图自动缩放适配屏幕"), desc: i18n.Tr("图片超出当前屏幕 85% 时自动按比例缩小展示"), tog: p.autoShrinkTog})
+		add(settingRow{icon: icons.OCR, title: i18n.Tr("贴图原图直接划选文字"), desc: i18n.Tr("后台静默识别贴图文字，直接拖选复制或划词快标；按住 Alt 拖动平移贴图"), tog: p.pinOCRSelTog})
 		add(settingRow{icon: icons.History, title: i18n.Tr("贴图恢复顺序"), desc: orderDesc, seg: p.pinOrderSeg})
 		add(settingRow{icon: icons.Menu, title: i18n.Tr("添加到文件资源管理器右键菜单"), desc: i18n.Tr("右键图片或文件即可安全贴到屏幕"), tog: p.expMenuTog})
 

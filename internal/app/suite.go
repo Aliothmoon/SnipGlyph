@@ -80,10 +80,19 @@ func (a *App) initSuite() {
 		HideSourceOnWin:        a.cfg.Suite.Pin.HideSourceOnWinPin,
 		UnpinnedShowsTaskbar:   a.cfg.Suite.Pin.UnpinnedShowsTaskbar,
 		AutoShrinkOversized:    a.cfg.Suite.Pin.AutoShrinkOversized,
+		AutoOCRSelect:          a.cfg.Suite.Pin.OCRSelectMode != "off",
 		DisableWheelToolResize: a.cfg.Suite.Capture.DisableWheelToolResize,
 		Shortcuts:              a.cfg.Suite.BuildKeyTable(),
 		Gestures:               a.cfg.Suite.BuildPinGestureTable(),
 		OnOCR:                  func(img *image.NRGBA) { go a.openOCRForImage(img) },
+		OnOCRResult: func(img *image.NRGBA) (ocr.Result, error) {
+			if a.ocr == nil || img == nil {
+				return ocr.Result{}, fmt.Errorf("ocr unavailable")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			return a.ocr.Recognize(ctx, ocr.FromImage(img))
+		},
 		OnTranslate:            func(img *image.NRGBA, txt string) { go a.openTranslateForImage(img, txt) },
 		OnTableOCR: func(img *image.NRGBA) {
 			ui.Do(func() { _, _ = recog.OpenTableWindow(img, a.buildAIClient(), a.recogCallbacks()) })

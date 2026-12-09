@@ -24,6 +24,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winclip"
 )
@@ -42,11 +43,13 @@ type ManagerOptions struct {
 	HideSourceOnWin        bool
 	UnpinnedShowsTaskbar   bool
 	AutoShrinkOversized    bool
+	AutoOCRSelect          bool
 	DisableWheelToolResize bool
 	Shortcuts              *bind.KeyTable
 	Gestures               *bind.GestureTable
 	GroupSortMode          string
 	OnOCR                  func(img *image.NRGBA)
+	OnOCRResult            func(img *image.NRGBA) (ocr.Result, error)
 	OnTranslate            func(img *image.NRGBA, text string)
 	OnTableOCR             func(img *image.NRGBA)
 	OnFormulaOCR           func(img *image.NRGBA)

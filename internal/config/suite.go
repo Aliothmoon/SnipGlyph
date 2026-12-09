@@ -68,6 +68,7 @@ type PinSettings struct {
 	UnpinnedShowsTaskbar bool              `json:"unpinned_shows_taskbar"`
 	HideSourceOnWinPin   bool              `json:"hide_source_on_win_pin"`
 	AutoShrinkOversized  bool              `json:"auto_shrink_oversized"`
+	OCRSelectMode        string            `json:"ocr_select_mode,omitempty"` // "always" (default) or "off"
 	MouseBindings        []PinMouseBinding `json:"mouse_bindings"`
 }
 

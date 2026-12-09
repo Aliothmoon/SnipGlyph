@@ -109,6 +109,19 @@ type PinWindow struct {
 	ctrlDragY       float32
 	roiDragging  bool
 	roiStartX    float32
+	// In-place zero-switch background OCR text selection & quick text markup mini-bar
+	ocrSelectOn  bool
+	ocrRunning   bool
+	ocrReady     bool
+	ocrWords     []pinOCRWord
+	ocrDragging  bool
+	ocrAnchorIdx int
+	ocrCurIdx    int
+	ocrSelStart  int
+	ocrSelEnd    int
+	markupBar    *host.Window
+	markupHits   []pinMarkupHit
+	markupHot    string
 	roiStartY    float32
 	roiCurX      float32
 	roiCurY      float32
@@ -289,6 +302,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 				p.unsubGPU = nil
 			}
 			p.stopDynamicTimer()
+			p.closeMarkupBar()
 			com.Release(&p.bmp)
 			p.bmpEpoch = 0
 			if p.htmlSess != nil {
@@ -330,6 +344,10 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		p.applyOpacity()
 	} else {
 		p.win.FadeShow(false, th.ReducedMotion)
+	}
+	if p.rec.Kind == KindImage && m.opts.AutoOCRSelect {
+		p.ocrSelectOn = true
+		p.triggerBackgroundOCR()
 	}
 	return p, nil
 }
@@ -700,6 +718,7 @@ func (p *PinWindow) repositionCompanionBars() {
 		}
 		p.miniBar.SetBoundsPx(mx, my, mw, mh)
 	}
+	p.repositionMarkupBar()
 	if p.annotBar != nil && !p.annotBar.Closed() {
 		aw, ah := pinScalePx(492, dpi), pinScalePx(68, dpi)
 		gap := pinScalePx(6, dpi)
@@ -1243,6 +1262,22 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 					return
 				}
 			}
+			// In-place OCR text selection on KindImage pins (Alt+LeftDrag always moves the window cleanly!).
+			if p.rec.Kind == KindImage && !p.annotating && !p.rec.Locked && !ev.Mods.Alt && p.ocrSelectOn && p.ocrReady {
+				if idx := p.hitTestOCRWordDIP(ev.X, ev.Y); idx >= 0 {
+					p.closeMarkupBar()
+					p.ocrDragging = true
+					p.ocrAnchorIdx = idx
+					p.ocrCurIdx = idx
+					p.ocrSelStart = idx
+					p.ocrSelEnd = idx
+					p.win.SetCapture()
+					p.win.Invalidate()
+					return
+				} else if p.hasOCRSelection() {
+					p.clearOCRSelection()
+				}
+			}
 			// Rich Text Pin: top 22 DIP grip header always drags the window; body selects text when textSelect is true!
 			if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && !ev.Mods.Alt && ev.Y > 22 {
 				_ = p.htmlSess.Pointer(native.PointerDown, int32(ev.X), int32(ev.Y-22), 1, 0)
@@ -1275,6 +1310,15 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				p.ctrlDragPending = false
 				p.win.ReleaseCapture()
 				p.startPinOLEDragOut()
+			}
+			return
+		}
+		if p.ocrDragging {
+			if idx := p.nearestOCRWordDIP(ev.X, ev.Y); idx >= 0 {
+				p.ocrCurIdx = idx
+				p.ocrSelStart = min(p.ocrAnchorIdx, p.ocrCurIdx)
+				p.ocrSelEnd = max(p.ocrAnchorIdx, p.ocrCurIdx)
+				p.win.Invalidate()
 			}
 			return
 		}
@@ -1327,7 +1371,11 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				p.hotRow = -1
 				p.win.Invalidate()
 			}
-			p.win.SetCursor(host.CursorArrow)
+			if p.rec.Kind == KindImage && !p.rec.Locked && p.ocrSelectOn && p.ocrReady && !ev.Mods.Alt && p.hitTestOCRWordDIP(ev.X, ev.Y) >= 0 {
+				p.win.SetCursor(host.CursorIBeam)
+			} else {
+				p.win.SetCursor(host.CursorArrow)
+			}
 		}
 		if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && ev.Y > 22 {
 			_ = p.htmlSess.Pointer(native.PointerMove, int32(ev.X), int32(ev.Y-22), 0, 0)
@@ -1346,6 +1394,15 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				return
 			}
 			if p.annotating && p.handlePinAnnotMouseUp(ev.X, ev.Y) {
+				return
+			}
+			if p.ocrDragging {
+				p.ocrDragging = false
+				p.win.ReleaseCapture()
+				if p.hasOCRSelection() {
+					p.showMarkupBar()
+				}
+				p.win.Invalidate()
 				return
 			}
 			if p.roiDragging {
@@ -2239,6 +2296,10 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		p.copyPinContent(true, false, i18n.Tr("已复制原图"))
 		return
 	case p.keyMatch("shared.copy", ev, 'C', true, false, false) || (vk == 'C' && ev.Mods.Ctrl && ev.Mods.Alt):
+		if p.hasOCRSelection() {
+			p.copySelectedOCRText()
+			return
+		}
 		p.copyPinContent(ev.Mods.Shift, ev.Mods.Alt, i18n.Tr("已复制"))
 		return
 	case p.keyMatch("pin.zoom_reset", ev, '0', true, false, false):
@@ -2714,6 +2775,15 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 					go p.mgr.opts.OnCloudUpload(p.ExportImage(true))
 				})
 			}
+			addCheck(p.ocrSelectOn, i18n.Tr("原图直接划选文字 (Alt+拖动移窗)"), "", icons.OCR, func() {
+				p.ocrSelectOn = !p.ocrSelectOn
+				if p.ocrSelectOn {
+					p.triggerBackgroundOCR()
+				} else {
+					p.clearOCRSelection()
+				}
+				p.win.Invalidate()
+			})
 			addCheck(p.annotating, i18n.Tr("贴图标注工具栏"), "Space", icons.Pencil, func() { p.setAnnotating(!p.annotating) })
 			add(i18n.Tr("打开独立标注编辑器..."), "", icons.ImageEditor, func() {
 				_, _ = annotate.OpenImageEditor(annotate.EditorOptions{
@@ -3002,6 +3072,7 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 	}
 
 	// Live ROI selection marquee (`Alt+LeftDrag`)
+	p.drawOCRSelectionOverlay(c, th)
 	if p.roiDragging {
 		rx0, ry0 := min(p.roiStartX, p.roiCurX), min(p.roiStartY, p.roiCurY)
 		rw, rh := float32(math.Abs(float64(p.roiCurX-p.roiStartX))), float32(math.Abs(float64(p.roiCurY-p.roiStartY)))

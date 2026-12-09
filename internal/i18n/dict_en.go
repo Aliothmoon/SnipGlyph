@@ -1793,4 +1793,12 @@ var enDict = map[string]string{
 	"复制链接格式": "Copied link format",
 	"图床连接测试": "Cloud connection test",
 	"上传并立即清理一个极小探针文件，验证密钥与写入权限": "Uploads and deletes a tiny probe object to verify credentials and write access",
+	"原图直接划选文字 (Alt+拖动移窗)": "Select text directly on image (Alt+drag to move)",
+	"贴图原图直接划选文字": "Select OCR text directly on image pins",
+	"后台静默识别贴图文字，直接拖选复制或划词快标；按住 Alt 拖动平移贴图": "Runs silent background OCR on image pins for instant text selection and quick markup; hold Alt+drag to move",
+	"高亮": "Highlight",
+	"下划线": "Underline",
+	"波浪线": "Wavy underline",
+	"删除线": "Strikethrough",
+	"已复制选中文字": "Copied selected text",
 }
