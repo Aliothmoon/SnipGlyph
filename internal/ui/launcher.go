@@ -948,6 +948,24 @@ func (l *Launcher) setModePrefix(mode launcher.Mode) {
 
 
 
+// cycleMode switches to the next mode tab (the previous one when back), as clicking it does.
+func (l *Launcher) cycleMode(back bool) {
+	const modes = int(launcher.ModeWindows) + 1
+	cur, _ := launcher.DetectMode(l.ed.Text())
+	step := 1
+	if back {
+		step = modes - 1
+	}
+	l.setModePrefix(launcher.Mode((int(cur) + step) % modes))
+}
+
+// openSelectedActionMenu opens the action menu of the selected item next to it.
+func (l *Launcher) openSelectedActionMenu() {
+	if it, ok := l.activeSelectedItem(); ok {
+		l.openActionMenuForItem(it, l.selectedMenuAnchorPx())
+	}
+}
+
 func (l *Launcher) togglePreview() {
 	l.showPreview = !l.showPreview
 	if l.showPreview {
@@ -1436,10 +1454,16 @@ func (l *Launcher) handleEvent(ev host.Event) {
 				l.executeActiveItem(ev.Mods.Ctrl)
 				return
 			case win.VK_TAB:
-				if it, ok := l.activeSelectedItem(); ok {
-					l.openActionMenuForItem(it, l.selectedMenuAnchorPx())
-				}
+				l.cycleMode(ev.Mods.Shift)
 				return
+			case win.VK_APPS:
+				l.openSelectedActionMenu()
+				return
+			case win.VK_F10:
+				if ev.Mods.Shift && !ev.Mods.Ctrl {
+					l.openSelectedActionMenu()
+					return
+				}
 			case win.VK_BACK:
 				if l.ed.Text() == "f " || l.ed.Text() == "cb " || l.ed.Text() == "w " || l.ed.Text() == "v " {
 					l.ed.SetText("")
@@ -1450,6 +1474,10 @@ func (l *Launcher) handleEvent(ev host.Event) {
 
 			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'N' {
 				l.openRegForm(&launcher.ShortcutDraft{})
+				return
+			}
+			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'K' {
+				l.openSelectedActionMenu()
 				return
 			}
 			if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 'E' {

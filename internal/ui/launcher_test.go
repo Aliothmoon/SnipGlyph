@@ -173,6 +173,43 @@ func TestLauncherSearchUsesIconGridExceptInstantAnswers(t *testing.T) {
 	}
 }
 
+func TestLauncherTabCyclesModeTabs(t *testing.T) {
+	var files []launcher.ActionResult
+	l := NewLauncher(LauncherOptions{OnActionResult: func(res launcher.ActionResult) { files = append(files, res) }})
+	steps := []struct {
+		text string
+		back bool
+		want string
+	}{
+		{"cb notes", false, "w notes"},
+		{"w notes", false, "notes"},
+		{"notes", true, "w notes"},
+		{"w notes", true, "cb notes"},
+		{"v notes", false, "w notes"},
+	}
+	for _, s := range steps {
+		l.ed.SetText(s.text)
+		l.cycleMode(s.back)
+		if got := l.ed.Text(); got != s.want {
+			t.Fatalf("cycleMode(%q, back=%v) = %q, want %q", s.text, s.back, got, s.want)
+		}
+	}
+	if len(files) != 0 {
+		t.Fatalf("unexpected file search hand-off: %+v", files)
+	}
+	// The Files tab opens the file search window with the query, like clicking it.
+	for _, s := range []struct {
+		text string
+		back bool
+	}{{"notes", false}, {"cb notes", true}} {
+		l.ed.SetText(s.text)
+		l.cycleMode(s.back)
+	}
+	if len(files) != 2 || files[0].OpenFileSearch != "notes" || files[1].OpenFileSearch != "notes" {
+		t.Fatalf("Files tab hand-offs = %+v, want two with query notes", files)
+	}
+}
+
 func TestExtractShellIconHighResNoShortcutArrow(t *testing.T) {
 	// Find a real .lnk in Windows Start Menu to verify clean 48x48 extraction via SHGetImageList.
 	var lnkPath string
