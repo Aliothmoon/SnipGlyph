@@ -118,8 +118,15 @@ jobs:
           path: native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a
           key: native-staticlib-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**') }}
 
-      - name: Setup Rust stable toolchain (on native cache miss)
-        if: steps.native-lib-cache.outputs.cache-hit != 'true'
+      - name: Restore prebuilt snipglyph-idx.exe
+        id: idx-bin-cache
+        uses: actions/cache@v4
+        with:
+          path: bin/snipglyph-idx.exe
+          key: native-idx-${{ runner.os }}-${{ hashFiles('native/snipglyph_idx/Cargo.toml', 'native/snipglyph_idx/Cargo.lock', 'native/snipglyph_idx/src/**') }}
+
+      - name: Setup Rust stable toolchain (on native or idx cache miss)
+        if: steps.native-lib-cache.outputs.cache-hit != 'true' || steps.idx-bin-cache.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu
@@ -140,6 +147,7 @@ jobs:
         run: python build.py --rebuild-native --native-only
 
       - name: Build & test Rust index service (snipglyph-idx.exe)
+        if: steps.idx-bin-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           cargo test --manifest-path native/snipglyph_idx/Cargo.toml
