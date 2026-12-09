@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -204,6 +205,14 @@ type App struct {
 	tray            *ui.Tray
 	bound           map[Action]hotkey.Hotkey
 	hotkeyConflicts map[Action]string
+	pendingHotkeys  map[Action]hotkey.Hotkey
+	hotkeysPaused   bool
+	hkRetryMu       sync.Mutex
+	hkRetryTimer    *time.Timer
+	hkRetryGen      uint64
+	hkRetryAttempts int
+	hkWarnTimer     *time.Timer
+	hkWarnGen       uint64
 	ocr             *ocr.Client
 	ocrDir          atomic.Value // string; custom OneOCR dir read off UI thread
 	busy            atomic.Bool  // a screenshot flow is running
@@ -266,6 +275,7 @@ func Run(opts Options) error {
 		return fmt.Errorf("start hotkey manager: %w", err)
 	}
 	defer a.hk.Close()
+	defer a.stopHotkeyTimers()
 
 	_ = a.registerHotkeys()
 	problems = append(problems, a.buildEngines()...)
@@ -314,6 +324,7 @@ func Run(opts Options) error {
 	if len(problems) > 0 {
 		a.tray.Warn(i18n.Current().TrayStartupProblemsTitle, strings.Join(problems, "\n"))
 	}
+	a.scheduleStartupHotkeyWarn()
 
 	go func() {
 		for id := range a.hk.Events() {
@@ -382,8 +393,10 @@ func (a *App) applyLanguageChange() {
 // registerHotkeys (re)binds every action and returns human-readable problems.
 func (a *App) registerHotkeys() []string {
 	tr := i18n.Current()
+	a.stopHotkeyRetry()
 	a.bound = map[Action]hotkey.Hotkey{}
 	a.hotkeyConflicts = map[Action]string{}
+	a.pendingHotkeys = map[Action]hotkey.Hotkey{}
 	// Release them all first, so two actions can swap hotkeys.
 	for _, act := range allActions {
 		_ = a.hk.Unregister(int(act))
@@ -406,6 +419,7 @@ func (a *App) registerHotkeys() []string {
 			reason := tr.TrayHotkeyRegFailed
 			if hotkey.IsTaken(err) {
 				reason = tr.TrayHotkeyTaken
+				a.pendingHotkeys[act] = hk
 			}
 			a.hotkeyConflicts[act] = reason
 			problems = append(problems, fmt.Sprintf(tr.TrayHotkeyRegErr, act, hk, reason))
@@ -414,6 +428,12 @@ func (a *App) registerHotkeys() []string {
 		}
 		a.bound[act] = hk
 		slog.Info("hotkey registered", "action", act.logName(), "hotkey", hk)
+	}
+	if !a.hotkeysPaused && len(a.pendingHotkeys) > 0 {
+		a.hkRetryAttempts = 0
+		a.scheduleHotkeyRetry()
+	} else if len(a.hotkeyConflicts) == 0 {
+		a.stopStartupHotkeyWarn()
 	}
 	return problems
 }

@@ -354,6 +354,9 @@ func (ws *Workspace) RecentlyAutoHidden(d time.Duration) bool {
 	return !ws.lastBlurHideAt.IsZero() && time.Since(ws.lastBlurHideAt) < d
 }
 
+// Invalidate requests a repaint of the workspace if currently visible.
+func (ws *Workspace) Invalidate() { ws.invalidate() }
+
 func (ws *Workspace) invalidate() {
 	if !ws.disposed && ws.win != nil {
 		ws.win.Invalidate()

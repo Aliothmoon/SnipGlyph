@@ -310,7 +310,9 @@ func (a *App) probeHotkey(raw string) string {
 // pauseHotkeys releases the hotkeys while the settings window records a
 // new one, and takes them back after. UI thread.
 func (a *App) pauseHotkeys(pause bool) {
+	a.hotkeysPaused = pause
 	if pause {
+		a.stopHotkeyTimers()
 		slog.Info("hotkeys paused for recording")
 		for _, act := range allActions {
 			_ = a.hk.Unregister(int(act))
@@ -320,8 +322,10 @@ func (a *App) pauseHotkeys(pause bool) {
 	// Problems were reported when the hotkeys were first bound; a hotkey
 	// another program took meanwhile shows up as missing from the menu.
 	a.registerHotkeys()
-	if err := a.tray.SetMenu(a.menu()); err != nil {
-		slog.Error("rebuild tray menu", "err", err)
+	if a.tray != nil {
+		if err := a.tray.SetMenu(a.menu()); err != nil {
+			slog.Error("rebuild tray menu", "err", err)
+		}
 	}
 }
 

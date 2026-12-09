@@ -1603,4 +1603,5 @@ var enDict = map[string]string{
 	"再次按 Delete 将「%s」移入回收站": "Press Delete again to recycle \"%s\"",
 	"已移入回收站：%s":             "Moved to Recycle Bin: %s",
 	"已写回剪贴板":                "Copied to clipboard",
+	"冲突程序退出后将自动恢复绑定": "Hotkeys will automatically re-bind once the conflicting app exits.",
 }
