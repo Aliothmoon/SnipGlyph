@@ -2,6 +2,8 @@
 
 mod engine;
 mod mft;
+#[allow(dead_code)] // standalone until wired into the query engine
+mod pinyin;
 mod pipe;
 mod protocol;
 mod query;
