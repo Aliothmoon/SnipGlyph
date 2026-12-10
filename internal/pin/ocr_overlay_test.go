@@ -67,3 +67,22 @@ func TestPinOCRWordsSelectionAndTextJoining(t *testing.T) {
 		t.Fatalf("expected DashWavy broken line markup, got %+v", doc.Items)
 	}
 }
+
+// Marking several lines of OCR text at once is one undo step.
+func TestOCRQuickMarkupIsOneUndoStep(t *testing.T) {
+	words := []pinOCRWord{
+		{Text: "first", LineIdx: 0, Box: annotate.RectF{X: 0, Y: 0, W: 40, H: 12}},
+		{Text: "second", LineIdx: 1, Box: annotate.RectF{X: 0, Y: 20, W: 50, H: 12}},
+		{Text: "third", LineIdx: 2, Box: annotate.RectF{X: 0, Y: 40, W: 40, H: 12}},
+	}
+	doc := annotate.NewDocument()
+	if !toggleOCRQuickMarkup(doc, words, 0, 2, markupUnderline) || len(doc.Items) != 3 {
+		t.Fatalf("underlining three lines gave %d items", len(doc.Items))
+	}
+	if !doc.Undo() || len(doc.Items) != 0 {
+		t.Fatalf("one undo left %d items, want none", len(doc.Items))
+	}
+	if doc.CanUndo() {
+		t.Error("the markup left more than one undo step")
+	}
+}

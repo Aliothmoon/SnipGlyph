@@ -305,6 +305,21 @@ func (d *Document) TranslateAll(dx, dy float32) {
 // Add appends a new item (assigning an ID if unset) and saves an undo point.
 func (d *Document) Add(it *Item) *Item {
 	d.SaveUndo()
+	return d.add(it)
+}
+
+// AddAll appends items as one undo step.
+func (d *Document) AddAll(items []*Item) {
+	if len(items) == 0 {
+		return
+	}
+	d.SaveUndo()
+	for _, it := range items {
+		d.add(it)
+	}
+}
+
+func (d *Document) add(it *Item) *Item {
 	if it.ID == 0 {
 		it.ID = allocID()
 	}

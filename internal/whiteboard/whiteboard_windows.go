@@ -251,6 +251,9 @@ func (o *Overlay) handleCanvasEvent(ev host.Event) {
 			o.mu.Unlock()
 			o.setPassthrough(next)
 		case 'C':
+			if ev.Mods.Ctrl || ev.Mods.Alt {
+				return // Ctrl+C is a copy, not "clear the board"
+			}
 			o.mu.Lock()
 			o.doc.ClearAllUndoable()
 			o.laser.Reset()
@@ -381,8 +384,7 @@ func (o *Overlay) handleCanvasEvent(ev host.Event) {
 				keep = o.draftItem.Rect.W >= 4 && o.draftItem.Rect.H >= 4
 			}
 			if keep {
-				o.doc.SaveUndo()
-				o.doc.Add(o.draftItem)
+				o.doc.Add(o.draftItem) // Add saves the undo step
 			}
 			o.draftItem = nil
 		}

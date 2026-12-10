@@ -234,7 +234,7 @@ func toggleOCRQuickMarkup(doc *annotate.Document, words []pinOCRWord, start, end
 		return false
 	}
 
-	doc.SaveUndo()
+	added := make([]*annotate.Item, 0, len(lines))
 	for _, r := range lines {
 		tag := markupTagFor(kind, r)
 		var it *annotate.Item
@@ -284,9 +284,10 @@ func toggleOCRQuickMarkup(doc *annotate.Document, words []pinOCRWord, start, end
 			}
 		}
 		if it != nil {
-			doc.Add(it)
+			added = append(added, it)
 		}
 	}
+	doc.AddAll(added) // one undo step for the whole markup
 	return true
 }
 
