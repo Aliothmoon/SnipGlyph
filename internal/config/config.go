@@ -88,8 +88,9 @@ type History struct {
 }
 
 type Translate struct {
-	// Engine is the default engine: "baidu", "index", "ai" or "youdao". When
-	// empty or not configured, the first configured engine is used.
+	// Engine is the default engine: "index" (the default), "baidu", "ai" or
+	// "youdao". When empty or not configured, the first configured engine,
+	// Index-Translate when it is on, is used.
 	Engine string `json:"engine"`
 	// TargetLang is what non-Chinese text is translated into; Chinese text
 	// always goes to English.
@@ -167,6 +168,7 @@ func Default() Config {
 			QuickLauncher:         "Alt+Space",
 		},
 		Translate: Translate{
+			Engine:     "index",
 			TargetLang: "zh-Hans",
 			Index:      IndexTranslate{Enabled: true},
 		},

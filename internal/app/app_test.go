@@ -142,3 +142,24 @@ func TestRecorderSetupChoicesBecomeDefaults(t *testing.T) {
 		t.Fatalf("next recording defaults = %+v, want %+v", got, chosen)
 	}
 }
+
+func TestIndexTranslateIsTheDefaultEngine(t *testing.T) {
+	cfg := config.Default()
+	cfg.Translate.Baidu = config.Baidu{AppID: "id", Key: "key"}
+	for _, engine := range []string{"index", "", "youdao"} { // explicit, empty, or not configured
+		cfg.Translate.Engine = engine
+		a := &App{cfg: cfg}
+		if problems := a.buildEngines(); len(problems) > 0 {
+			t.Fatal(problems)
+		}
+		if got := a.engineIDs[a.defaultEngine]; got != "index" {
+			t.Errorf("engine %q: default = %q of %v, want index", engine, got, a.engineIDs)
+		}
+	}
+	cfg.Translate.Engine = "baidu"
+	a := &App{cfg: cfg}
+	a.buildEngines()
+	if got := a.engineIDs[a.defaultEngine]; got != "baidu" {
+		t.Errorf("engine baidu: default = %q, want baidu", got)
+	}
+}

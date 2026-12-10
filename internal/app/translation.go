@@ -56,21 +56,12 @@ func (e *aiTranslateEngine) Translate(ctx context.Context, req translate.Request
 	return translate.Result{Text: out, From: req.From}, nil
 }
 
-// buildEngines creates the configured engines (Baidu, Index-Translate, OpenAI-compatible LLM
-// with SSE streaming, and Youdao) and returns any configuration problems.
+// buildEngines creates the configured engines (Index-Translate first, then Baidu, the
+// OpenAI-compatible LLM with SSE streaming, and Youdao) and returns any configuration problems.
 func (a *App) buildEngines() []string {
 	a.engines, a.engineIDs = nil, nil
 	t := a.cfg.Translate
 	var problems []string
-	if t.Baidu.Configured() {
-		hc, err := netx.Client(t.Baidu.Proxy)
-		if err != nil {
-			problems = append(problems, fmt.Sprintf(i18n.Current().BaiduProxyBad, err.Error()))
-		} else {
-			a.engines = append(a.engines, &translate.Baidu{AppID: t.Baidu.AppID, Key: string(t.Baidu.Key), HTTP: hc})
-			a.engineIDs = append(a.engineIDs, "baidu")
-		}
-	}
 	if t.Index.Enabled {
 		hc, err := netx.Client(t.Baidu.Proxy)
 		if err != nil {
@@ -78,6 +69,15 @@ func (a *App) buildEngines() []string {
 		} else {
 			a.engines = append(a.engines, &translate.IndexTranslate{BaseURL: t.Index.BaseURL, Model: t.Index.Model, HTTP: hc})
 			a.engineIDs = append(a.engineIDs, "index")
+		}
+	}
+	if t.Baidu.Configured() {
+		hc, err := netx.Client(t.Baidu.Proxy)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf(i18n.Current().BaiduProxyBad, err.Error()))
+		} else {
+			a.engines = append(a.engines, &translate.Baidu{AppID: t.Baidu.AppID, Key: string(t.Baidu.Key), HTTP: hc})
+			a.engineIDs = append(a.engineIDs, "baidu")
 		}
 	}
 
