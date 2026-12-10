@@ -157,3 +157,30 @@ func TestImageHistoryUndoesCropsWithTheirAnnotations(t *testing.T) {
 		t.Error("a new annotation after undoing the crop still let the crop be redone")
 	}
 }
+
+// A dashed pencil stroke is drawn with gaps, with or without speed pressure.
+func TestDashedPencilKeepsItsGaps(t *testing.T) {
+	for _, pressure := range []bool{false, true} {
+		base := image.NewNRGBA(image.Rect(0, 0, 200, 20))
+		for i := range base.Pix {
+			base.Pix[i] = 255
+		}
+		d := NewDocument()
+		pts := []Pt{{10, 10}, {60, 10}, {110, 10}, {190, 10}}
+		d.Add(&Item{Tool: ToolPencil, Points: pts, Dash: DashDashed, StrokeWidth: 2,
+			SpeedPressure: pressure, PointWidths: []float32{2, 2, 2, 2},
+			Color: Color{A: 255}})
+		out := Composite(base, d, RenderOptions{})
+		ink, gaps := 0, 0
+		for x := 12; x < 188; x++ {
+			if out.NRGBAAt(x, 10).R < 128 {
+				ink++
+			} else {
+				gaps++
+			}
+		}
+		if ink == 0 || gaps < 20 {
+			t.Fatalf("pressure=%v: %d inked and %d blank pixels along the stroke, want dashes", pressure, ink, gaps)
+		}
+	}
+}

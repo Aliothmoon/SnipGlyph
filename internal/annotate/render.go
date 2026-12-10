@@ -1113,7 +1113,9 @@ func drawPencil(img *image.NRGBA, it *Item) {
 	}
 	op := itemOpacity(it)
 	sw := max(1, it.StrokeWidth)
-	if it.SpeedPressure && len(it.PointWidths) == len(it.Points) && len(it.Points) >= 2 {
+	// Variable width is drawn segment by segment, which has no dash pattern; a dashed
+	// stroke keeps its dashes at the base width instead.
+	if it.SpeedPressure && it.Dash == DashSolid && len(it.PointWidths) == len(it.Points) && len(it.Points) >= 2 {
 		for i := 0; i < len(it.Points)-1; i++ {
 			wSeg := (it.PointWidths[i] + it.PointWidths[i+1]) * 0.5
 			drawThickSegment(img, it.Points[i].X, it.Points[i].Y, it.Points[i+1].X, it.Points[i+1].Y, max(1, wSeg), it.Color, op, true, false)
@@ -1124,7 +1126,7 @@ func drawPencil(img *image.NRGBA, it *Item) {
 	if it.SmoothStroke && len(pts) >= 4 {
 		pts = catmullRomSpline(pts, 4)
 	}
-	drawDashedPolyline(img, pts, sw, DashSolid, it.Color, op, true)
+	drawDashedPolyline(img, pts, sw, it.Dash, it.Color, op, true)
 }
 
 func drawHighlighter(img *image.NRGBA, it *Item) {
