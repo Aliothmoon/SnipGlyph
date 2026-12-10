@@ -1723,7 +1723,25 @@ func applyMosaicRect(dst, base *image.NRGBA, r RectF, cornerRad, rotDeg float32,
 
 	switch mode {
 	case MosaicInpaint:
-		InpaintRect(dst, x0, y0, x1, y1)
+		// The inpaint bounds are inclusive; x1, y1 are one past the box.
+		if simpleRect {
+			InpaintRect(dst, x0, y0, x1-1, y1-1)
+			return
+		}
+		// Rounded or rotated: fill only the pixels inside the shape, as the other modes do.
+		mask := make([]uint8, rw*rh)
+		inside := false
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				if inRoundedRect(float32(x)+0.5, float32(y)+0.5, r, cornerRad, rotDeg) {
+					mask[(y-y0)*rw+(x-x0)] = 1
+					inside = true
+				}
+			}
+		}
+		if inside {
+			InpaintMask(dst, x0, y0, x1-1, y1-1, mask, rw)
+		}
 		return
 	case MosaicSolidFill:
 		if fillCol.A == 0 {
