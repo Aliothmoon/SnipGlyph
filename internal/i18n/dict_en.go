@@ -319,6 +319,7 @@ var enDict = map[string]string{
 	"在此编辑或输入 LaTeX 公式代码，上方实时预览渲染…":     "Edit or enter LaTeX formula here for live preview above…",
 	"在画布上拖拽框选裁剪区域 (Enter 应用 · Esc 取消)": "Drag on canvas to select crop area (Enter: Apply · Esc: Cancel)",
 	"在资源管理器中显示":                        "Show in Explorer",
+	"打开所在文件夹":                          "Open containing folder",
 	"垂直翻转":                             "Flip Vertical",
 	"填入上次截图的尺寸与位置":                     "Fill with last capture size and position",
 	"复制":                               "Copy",

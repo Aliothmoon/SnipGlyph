@@ -969,6 +969,7 @@ type PlaybackEditor struct {
 	exportPct          float64
 	statusMsg          string
 	statusErr          bool
+	exportedPath       string // the file the status reports as exported; "" hides "Open folder"
 	closed             bool
 	cleanupAfterExport bool
 
@@ -1348,9 +1349,14 @@ func (pe *PlaybackEditor) invokeAction(id string, clickX float32, r gfx.Rect) {
 		pe.edit.SeparateAudioTracks = !pe.edit.SeparateAudioTracks
 	case "quality":
 		pe.edit.Quality = (pe.edit.Quality + 1) % 3
+	case "reveal":
+		if p := pe.exportedPath; p != "" {
+			go save.RevealInExplorer(p)
+		}
 	case "hw_test":
 		pe.statusMsg = i18n.Tr("正在测试 GPU 硬件加速...")
 		pe.statusErr = false
+		pe.exportedPath = ""
 		go func() {
 			err := TestHardwareAccel()
 			pe.mu.Lock()
@@ -1440,6 +1446,7 @@ func (pe *PlaybackEditor) triggerExport(fmtKind ExportFormat, pinDynamic bool) {
 	pe.exportPct = 0
 	pe.statusMsg = i18n.Tr("正在导出 ") + string(fmtKind) + "..."
 	pe.statusErr = false
+	pe.exportedPath = ""
 	pe.mu.Unlock()
 	pe.signalWorker()
 	pe.win.Invalidate()
@@ -1464,6 +1471,9 @@ func (pe *PlaybackEditor) triggerExport(fmtKind ExportFormat, pinDynamic bool) {
 		} else {
 			pe.statusMsg = i18n.Tr("已导出: ") + filepath.Base(outPath)
 			pe.statusErr = false
+			if !pinDynamic { // a pinned GIF is a temp file
+				pe.exportedPath = outPath
+			}
 		}
 		pe.mu.Unlock()
 
@@ -1503,6 +1513,7 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	playing := pe.playing
 	status := pe.statusMsg
 	statusErr := pe.statusErr
+	exportedPath := pe.exportedPath
 	exporting := pe.exporting
 	exportPct := pe.exportPct
 	pe.mu.Unlock()
@@ -1639,6 +1650,8 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 			c.FillRoundedRect(barR, 2.5, pal.Control)
 			fillW := max(4, barR.W*float32(math.Max(0, math.Min(1, exportPct))))
 			c.FillRoundedRect(gfx.Rect{X: barR.X, Y: barR.Y, W: fillW, H: barR.H}, 2.5, pal.Accent)
+		} else if exportedPath != "" {
+			addBtn("reveal", i18n.Tr("打开所在文件夹"), icons.Folder, gfx.Rect{X: rx, Y: ry + 36, W: rw, H: 28}, false, false, false)
 		}
 	}
 
