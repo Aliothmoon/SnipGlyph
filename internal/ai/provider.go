@@ -971,12 +971,11 @@ func NormalizeOpenAIBaseURL(raw string) string {
 // StripReasoningThink removes <think>...</think> reasoning blocks emitted by reasoning models.
 func StripReasoningThink(s string) string {
 	for {
-		lo := strings.ToLower(s)
-		i := strings.Index(lo, "<think>")
+		i := indexASCIIFold(s, "<think>")
 		if i < 0 {
 			break
 		}
-		j := strings.Index(lo[i:], "</think>")
+		j := indexASCIIFold(s[i:], "</think>")
 		if j < 0 {
 			s = s[:i]
 			break
@@ -984,6 +983,29 @@ func StripReasoningThink(s string) string {
 		s = s[:i] + s[i+j+len("</think>"):]
 	}
 	return strings.TrimSpace(s)
+}
+
+// indexASCIIFold finds the ASCII tag in s ignoring ASCII case. It works on s's own bytes:
+// lowercasing s first can change its length (İ grows, the Kelvin sign shrinks), so offsets
+// found in the lowercased copy would cut s in the wrong place.
+func indexASCIIFold(s, tag string) int {
+	for i := 0; i+len(tag) <= len(s); i++ {
+		match := true
+		for k := 0; k < len(tag); k++ {
+			c := s[i+k]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != tag[k] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }
 
 func (c *Client) acquireSlot(ctx context.Context) error {

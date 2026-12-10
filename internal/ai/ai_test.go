@@ -188,3 +188,19 @@ func TestVisionDisabledGuardAndStreamingThinkStrip(t *testing.T) {
 		}
 	}
 }
+
+// Text whose lowercase form has a different byte length (İ grows, the Kelvin sign shrinks)
+// is cut at the tags, not at shifted offsets.
+func TestStripReasoningThinkKeepsTextAroundResizingRunes(t *testing.T) {
+	cases := map[string]string{
+		"İİİ<think>plan</think>Answer":       "İİİAnswer",
+		"KKK<THINK>plan</Think>Answer":       "KKKAnswer",
+		"Answer İİ<think>cut off":            "Answer İİ",
+		"<think>a</think>x<think>b</think>y": "xy",
+	}
+	for in, want := range cases {
+		if got := StripReasoningThink(in); got != want {
+			t.Errorf("StripReasoningThink(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
