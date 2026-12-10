@@ -261,24 +261,25 @@ func StartIPCServerNamed(pipeName string, handler func(IPCRequest) IPCResponse) 
 				_, _, _ = procDisconnectNP.Call(uintptr(h))
 				continue
 			}
+			// The next client gets a fresh instance. It is created before this connection is
+			// served: a fast request could otherwise finish and close the only instance,
+			// leaving the name missing, so clients fail and another process could claim it.
 			conn := h
+			h, err = newInstance(false)
 			conns.Add(1)
 			go func() {
 				defer conns.Done()
 				defer func() { <-slots }()
 				serveIPCConn(conn, handler, stopEv)
 			}()
-			// The next client gets a fresh instance while this one is served.
-			for {
-				if h, err = newInstance(false); err == nil {
-					break
-				}
+			for err != nil {
 				slog.Warn("ipc: create pipe instance", "err", err)
 				select {
 				case <-stopCh:
 					return
 				case <-time.After(200 * time.Millisecond):
 				}
+				h, err = newInstance(false)
 			}
 		}
 	}()
