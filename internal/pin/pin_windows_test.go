@@ -137,6 +137,9 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 				if formulaPin != nil && native.Available() && formulaPin.rec.Width > 0 {
 					baseW := formulaPin.rec.Width
 					w1, _ := formulaPin.targetWindowPx()
+					// The pin opens topmost mid-screen, so a stray wheel over it can change its
+					// zoom before this runs; the expected ratio starts from whatever it is.
+					z1 := formulaPin.rec.Zoom
 					formulaPin.setZoom(2.0)
 					w2, _ := formulaPin.targetWindowPx()
 					if formulaPin.rec.Width != baseW {
@@ -144,8 +147,8 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 						return
 					}
 					ratio := float64(w2) / float64(max(1, w1))
-					if math.Abs(ratio-2.0) > 0.25 {
-						verifyErr = fmt.Errorf("expected linear ~2.0x formula window width at zoom=2.0, got ratio=%.2f (w1=%d w2=%d)", ratio, w1, w2)
+					if want := 2.0 / z1; math.Abs(ratio-want) > 0.125*want {
+						verifyErr = fmt.Errorf("expected linear %.2fx formula window width from zoom %.2f to 2.0, got ratio=%.2f (w1=%d w2=%d)", want, z1, ratio, w1, w2)
 						return
 					}
 				}
