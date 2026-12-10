@@ -473,11 +473,15 @@ func TestSettingsAutosaveGPU(t *testing.T) {
 	}
 }
 
-// Turning Index-Translate on reveals its address and model rows and saves all three.
+// Index-Translate is on by default; turning it off hides its address and model
+// rows, and turning it back on shows them and saves all three.
 func TestSettingsIndexTranslateGPU(t *testing.T) {
 	requireUITests(t)
 	clipStore, _ := clipFixture(t)
 	cfg := config.Default()
+	if !cfg.Translate.Index.Enabled {
+		t.Fatal("Index-Translate is off by default")
+	}
 	var ws *Workspace
 	var wsErr error
 	Do(func() {
@@ -509,12 +513,16 @@ func TestSettingsIndexTranslateGPU(t *testing.T) {
 		}
 		return false
 	}
+	set := func(on bool) {
+		tg := ws.setP.indexTog
+		tg.SetChecked(on, theme.Current())
+		tg.OnChange(on)
+	}
 	var hiddenOff bool
 	Do(func() {
+		set(false)
 		hiddenOff = !hasRow(ws.setP.indexURL) && !hasRow(ws.setP.indexModel)
-		tg := ws.setP.indexTog
-		tg.SetChecked(true, theme.Current())
-		tg.OnChange(true)
+		set(true)
 		ws.setP.indexModel.SetText("Index-Translate-9B")
 	})
 	if !hiddenOff {

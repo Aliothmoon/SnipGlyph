@@ -99,9 +99,9 @@ type Translate struct {
 }
 
 // IndexTranslate is Bilibili's Index-Translate model behind an
-// OpenAI-compatible API. It needs no key, so it stays off until the user
-// turns it on: enabled, it sends the text to BaseURL. It shares the Baidu
-// proxy setting.
+// OpenAI-compatible API. It needs no key, so it is on by default and
+// translation works out of the box; enabled, it sends the text to BaseURL.
+// It shares the Baidu proxy setting.
 type IndexTranslate struct {
 	Enabled bool   `json:"enabled"`
 	BaseURL string `json:"base_url"` // "" for the free public API
@@ -168,6 +168,7 @@ func Default() Config {
 		},
 		Translate: Translate{
 			TargetLang: "zh-Hans",
+			Index:      IndexTranslate{Enabled: true},
 		},
 		History:   History{Enabled: true},
 		Clipboard: Clipboard{Enabled: true, Limit: 20000},
