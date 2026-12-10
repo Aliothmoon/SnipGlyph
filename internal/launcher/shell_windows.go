@@ -53,27 +53,24 @@ func shellExecVerb(verb, target, params, dir string, show int32) {
 			return
 		}
 		var p, d *uint16
-		var pPtr, dPtr uintptr
 		if params != "" {
 			p, err = windows.UTF16PtrFromString(params)
 			if err != nil {
 				return
 			}
-			pPtr = uintptr(unsafe.Pointer(p))
 		}
 		if dir != "" {
 			d, err = windows.UTF16PtrFromString(dir)
 			if err != nil {
 				return
 			}
-			dPtr = uintptr(unsafe.Pointer(d))
 		}
 		_, _, _ = winapi.ShellExecuteW.Call(
 			0,
 			uintptr(unsafe.Pointer(v)),
 			uintptr(unsafe.Pointer(t)),
-			pPtr,
-			dPtr,
+			uintptr(unsafe.Pointer(p)),
+			uintptr(unsafe.Pointer(d)),
 			uintptr(show),
 		)
 		runtime.KeepAlive(v)
@@ -155,14 +152,10 @@ func ShellOpenTerminalAt(dir string) {
 			t, _ := windows.UTF16PtrFromString(wt)
 			p, _ := windows.UTF16PtrFromString(formatWTDirArg(dir))
 			var d *uint16
-			var dPtr uintptr
 			if dir != "" {
 				d, _ = windows.UTF16PtrFromString(dir)
-				if d != nil {
-					dPtr = uintptr(unsafe.Pointer(d))
-				}
 			}
-			_, _, _ = winapi.ShellExecuteW.Call(0, uintptr(unsafe.Pointer(v)), uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(p)), dPtr, 1)
+			_, _, _ = winapi.ShellExecuteW.Call(0, uintptr(unsafe.Pointer(v)), uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(d)), 1)
 			runtime.KeepAlive(v)
 			runtime.KeepAlive(t)
 			runtime.KeepAlive(p)
@@ -172,14 +165,10 @@ func ShellOpenTerminalAt(dir string) {
 		v, _ := windows.UTF16PtrFromString("open")
 		t, _ := windows.UTF16PtrFromString("powershell.exe")
 		var d *uint16
-		var dPtr uintptr
 		if dir != "" {
 			d, _ = windows.UTF16PtrFromString(dir)
-			if d != nil {
-				dPtr = uintptr(unsafe.Pointer(d))
-			}
 		}
-		_, _, _ = winapi.ShellExecuteW.Call(0, uintptr(unsafe.Pointer(v)), uintptr(unsafe.Pointer(t)), 0, dPtr, 1)
+		_, _, _ = winapi.ShellExecuteW.Call(0, uintptr(unsafe.Pointer(v)), uintptr(unsafe.Pointer(t)), 0, uintptr(unsafe.Pointer(d)), 1)
 		runtime.KeepAlive(v)
 		runtime.KeepAlive(t)
 		runtime.KeepAlive(d)

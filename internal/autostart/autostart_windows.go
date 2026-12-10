@@ -331,6 +331,12 @@ func deleteValue(key, name string) error {
 
 // withSTA runs fn on a dedicated OS-locked STA goroutine so Shell COM calls
 // never clash with the caller goroutine's thread or apartment state.
+//
+//go:uintptrescapes
+func vtblCall(fn uintptr, args ...uintptr) (uintptr, uintptr, syscall.Errno) {
+	return syscall.SyscallN(fn, args...)
+}
+
 func withSTA(fn func() error) error {
 	ch := make(chan error, 1)
 	go func() {
@@ -361,13 +367,13 @@ func writeShellLink(lnkPath, exe, rawArgs, desc string) error {
 		if int32(hr) < 0 || sl == nil {
 			return fmt.Errorf("CoCreateInstance(ShellLink): 0x%08x", uint32(hr))
 		}
-		defer syscall.SyscallN(sl.vtbl.Release, uintptr(unsafe.Pointer(sl)))
+		defer vtblCall(sl.vtbl.Release, uintptr(unsafe.Pointer(sl)))
 
 		exePtr, err := windows.UTF16PtrFromString(exe)
 		if err != nil {
 			return err
 		}
-		hr, _, _ = syscall.SyscallN(sl.vtbl.SetPath, uintptr(unsafe.Pointer(sl)), uintptr(unsafe.Pointer(exePtr)))
+		hr, _, _ = vtblCall(sl.vtbl.SetPath, uintptr(unsafe.Pointer(sl)), uintptr(unsafe.Pointer(exePtr)))
 		if int32(hr) < 0 {
 			return fmt.Errorf("IShellLinkW.SetPath: 0x%08x", uint32(hr))
 		}
@@ -376,25 +382,25 @@ func writeShellLink(lnkPath, exe, rawArgs, desc string) error {
 		if err != nil {
 			return err
 		}
-		hr, _, _ = syscall.SyscallN(sl.vtbl.SetArguments, uintptr(unsafe.Pointer(sl)), uintptr(unsafe.Pointer(argsPtr)))
+		hr, _, _ = vtblCall(sl.vtbl.SetArguments, uintptr(unsafe.Pointer(sl)), uintptr(unsafe.Pointer(argsPtr)))
 		if int32(hr) < 0 {
 			return fmt.Errorf("IShellLinkW.SetArguments: 0x%08x", uint32(hr))
 		}
 
 		if workDir := filepath.Dir(exe); workDir != "" && workDir != "." {
 			if dirPtr, dirErr := windows.UTF16PtrFromString(workDir); dirErr == nil {
-				_, _, _ = syscall.SyscallN(sl.vtbl.SetWorkingDirectory, uintptr(unsafe.Pointer(sl)), uintptr(unsafe.Pointer(dirPtr)))
+				_, _, _ = vtblCall(sl.vtbl.SetWorkingDirectory, uintptr(unsafe.Pointer(sl)), uintptr(unsafe.Pointer(dirPtr)))
 			}
 		}
-		_, _, _ = syscall.SyscallN(sl.vtbl.SetIconLocation, uintptr(unsafe.Pointer(sl)), uintptr(unsafe.Pointer(exePtr)), 0)
+		_, _, _ = vtblCall(sl.vtbl.SetIconLocation, uintptr(unsafe.Pointer(sl)), uintptr(unsafe.Pointer(exePtr)), 0)
 		if desc != "" {
 			if descPtr, descErr := windows.UTF16PtrFromString(desc); descErr == nil {
-				_, _, _ = syscall.SyscallN(sl.vtbl.SetDescription, uintptr(unsafe.Pointer(sl)), uintptr(unsafe.Pointer(descPtr)))
+				_, _, _ = vtblCall(sl.vtbl.SetDescription, uintptr(unsafe.Pointer(sl)), uintptr(unsafe.Pointer(descPtr)))
 			}
 		}
 
 		var pf *iPersistFile
-		hr, _, _ = syscall.SyscallN(
+		hr, _, _ = vtblCall(
 			sl.vtbl.QueryInterface,
 			uintptr(unsafe.Pointer(sl)),
 			uintptr(unsafe.Pointer(&iidIPersistFile)),
@@ -403,13 +409,13 @@ func writeShellLink(lnkPath, exe, rawArgs, desc string) error {
 		if int32(hr) < 0 || pf == nil {
 			return fmt.Errorf("QueryInterface(IPersistFile): 0x%08x", uint32(hr))
 		}
-		defer syscall.SyscallN(pf.vtbl.Release, uintptr(unsafe.Pointer(pf)))
+		defer vtblCall(pf.vtbl.Release, uintptr(unsafe.Pointer(pf)))
 
 		lnkPtr, err := windows.UTF16PtrFromString(lnkPath)
 		if err != nil {
 			return err
 		}
-		hr, _, _ = syscall.SyscallN(pf.vtbl.Save, uintptr(unsafe.Pointer(pf)), uintptr(unsafe.Pointer(lnkPtr)), 1)
+		hr, _, _ = vtblCall(pf.vtbl.Save, uintptr(unsafe.Pointer(pf)), uintptr(unsafe.Pointer(lnkPtr)), 1)
 		if int32(hr) < 0 {
 			return fmt.Errorf("IPersistFile.Save(%s): 0x%08x", lnkPath, uint32(hr))
 		}
@@ -430,10 +436,10 @@ func readShellLink(lnkPath string) (exe, rawArgs string, err error) {
 		if int32(hr) < 0 || sl == nil {
 			return fmt.Errorf("CoCreateInstance(ShellLink): 0x%08x", uint32(hr))
 		}
-		defer syscall.SyscallN(sl.vtbl.Release, uintptr(unsafe.Pointer(sl)))
+		defer vtblCall(sl.vtbl.Release, uintptr(unsafe.Pointer(sl)))
 
 		var pf *iPersistFile
-		hr, _, _ = syscall.SyscallN(
+		hr, _, _ = vtblCall(
 			sl.vtbl.QueryInterface,
 			uintptr(unsafe.Pointer(sl)),
 			uintptr(unsafe.Pointer(&iidIPersistFile)),
@@ -442,19 +448,19 @@ func readShellLink(lnkPath string) (exe, rawArgs string, err error) {
 		if int32(hr) < 0 || pf == nil {
 			return fmt.Errorf("QueryInterface(IPersistFile): 0x%08x", uint32(hr))
 		}
-		defer syscall.SyscallN(pf.vtbl.Release, uintptr(unsafe.Pointer(pf)))
+		defer vtblCall(pf.vtbl.Release, uintptr(unsafe.Pointer(pf)))
 
 		lnkPtr, ptrErr := windows.UTF16PtrFromString(lnkPath)
 		if ptrErr != nil {
 			return ptrErr
 		}
-		hr, _, _ = syscall.SyscallN(pf.vtbl.Load, uintptr(unsafe.Pointer(pf)), uintptr(unsafe.Pointer(lnkPtr)), stgmRead)
+		hr, _, _ = vtblCall(pf.vtbl.Load, uintptr(unsafe.Pointer(pf)), uintptr(unsafe.Pointer(lnkPtr)), stgmRead)
 		if int32(hr) < 0 {
 			return fmt.Errorf("IPersistFile.Load(%s): 0x%08x", lnkPath, uint32(hr))
 		}
 
 		pathBuf := make([]uint16, 4096)
-		hr, _, _ = syscall.SyscallN(
+		hr, _, _ = vtblCall(
 			sl.vtbl.GetPath,
 			uintptr(unsafe.Pointer(sl)),
 			uintptr(unsafe.Pointer(&pathBuf[0])),
@@ -467,7 +473,7 @@ func readShellLink(lnkPath string) (exe, rawArgs string, err error) {
 		}
 		if exe == "" {
 			pathBuf[0] = 0
-			hr, _, _ = syscall.SyscallN(
+			hr, _, _ = vtblCall(
 				sl.vtbl.GetPath,
 				uintptr(unsafe.Pointer(sl)),
 				uintptr(unsafe.Pointer(&pathBuf[0])),
@@ -482,7 +488,7 @@ func readShellLink(lnkPath string) (exe, rawArgs string, err error) {
 		}
 
 		argsBuf := make([]uint16, 4096)
-		hr, _, _ = syscall.SyscallN(
+		hr, _, _ = vtblCall(
 			sl.vtbl.GetArguments,
 			uintptr(unsafe.Pointer(sl)),
 			uintptr(unsafe.Pointer(&argsBuf[0])),

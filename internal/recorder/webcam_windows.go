@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -74,7 +73,7 @@ func checkWebcamMFAvailable() error {
 
 func mfGetUINT32(attr unsafe.Pointer, k *guid) (uint32, error) {
 	var v uint32
-	hr, _, _ := syscall.SyscallN(vtblMethod(attr, 7), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(&v)))
+	hr, _, _ := vtblCall(vtblMethod(attr, 7), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(&v)))
 	if int32(hr) < 0 {
 		return 0, fmt.Errorf("GetUINT32 failed: 0x%08x", uint32(hr))
 	}
@@ -83,7 +82,7 @@ func mfGetUINT32(attr unsafe.Pointer, k *guid) (uint32, error) {
 
 func mfGetUINT64(attr unsafe.Pointer, k *guid) (uint64, error) {
 	var v uint64
-	hr, _, _ := syscall.SyscallN(vtblMethod(attr, 8), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(&v)))
+	hr, _, _ := vtblCall(vtblMethod(attr, 8), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(&v)))
 	if int32(hr) < 0 {
 		return 0, fmt.Errorf("GetUINT64 failed: 0x%08x", uint32(hr))
 	}
@@ -92,7 +91,7 @@ func mfGetUINT64(attr unsafe.Pointer, k *guid) (uint64, error) {
 
 func mfGetGUID(attr unsafe.Pointer, k *guid) (guid, error) {
 	var v guid
-	hr, _, _ := syscall.SyscallN(vtblMethod(attr, 10), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(&v)))
+	hr, _, _ := vtblCall(vtblMethod(attr, 10), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(&v)))
 	if int32(hr) < 0 {
 		return guid{}, fmt.Errorf("GetGUID failed: 0x%08x", uint32(hr))
 	}
@@ -102,7 +101,7 @@ func mfGetGUID(attr unsafe.Pointer, k *guid) (guid, error) {
 func mfGetAllocatedString(attr unsafe.Pointer, k *guid) string {
 	var strPtr *uint16
 	var length uint32
-	hr, _, _ := syscall.SyscallN(vtblMethod(attr, 13), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(&strPtr)), uintptr(unsafe.Pointer(&length)))
+	hr, _, _ := vtblCall(vtblMethod(attr, 13), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(&strPtr)), uintptr(unsafe.Pointer(&length)))
 	if int32(hr) < 0 || strPtr == nil {
 		return ""
 	}
@@ -344,7 +343,7 @@ func (ws *WebcamStream) run() {
 		idx = 0
 	}
 	var srcPtr unsafe.Pointer
-	hr, _, _ = syscall.SyscallN(vtblMethod(ptrs[idx], 33), uintptr(ptrs[idx]), uintptr(unsafe.Pointer(&iidIMFMediaSource)), uintptr(unsafe.Pointer(&srcPtr)))
+	hr, _, _ = vtblCall(vtblMethod(ptrs[idx], 33), uintptr(ptrs[idx]), uintptr(unsafe.Pointer(&iidIMFMediaSource)), uintptr(unsafe.Pointer(&srcPtr)))
 	for _, p := range ptrs {
 		comRelease(p)
 	}
@@ -354,7 +353,7 @@ func (ws *WebcamStream) run() {
 		return
 	}
 	defer func() {
-		syscall.SyscallN(vtblMethod(srcPtr, 12), uintptr(srcPtr)) // IMFMediaSource::Shutdown
+		vtblCall(vtblMethod(srcPtr, 12), uintptr(srcPtr)) // IMFMediaSource::Shutdown
 		comRelease(srcPtr)
 	}()
 
@@ -378,13 +377,13 @@ func (ws *WebcamStream) run() {
 	if hr, _, _ = procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&reqType))); int32(hr) == 0 && reqType != nil {
 		_ = mfSetGUID(reqType, &mfMTMajorType, &mfMediaTypeVideo)
 		_ = mfSetGUID(reqType, &mfMTSubtype, &mfVideoFormatRGB32)
-		syscall.SyscallN(vtblMethod(readerPtr, 7), uintptr(readerPtr), uintptr(mfSourceReaderFirstVideoStream), 0, uintptr(reqType))
+		vtblCall(vtblMethod(readerPtr, 7), uintptr(readerPtr), uintptr(mfSourceReaderFirstVideoStream), 0, uintptr(reqType))
 		comRelease(reqType)
 	}
 
 	readMediaFormat := func() (w, h, stride int, sub guid) {
 		var curType unsafe.Pointer
-		hr, _, _ := syscall.SyscallN(vtblMethod(readerPtr, 6), uintptr(readerPtr), uintptr(mfSourceReaderFirstVideoStream), uintptr(unsafe.Pointer(&curType)))
+		hr, _, _ := vtblCall(vtblMethod(readerPtr, 6), uintptr(readerPtr), uintptr(mfSourceReaderFirstVideoStream), uintptr(unsafe.Pointer(&curType)))
 		if int32(hr) < 0 || curType == nil {
 			return 0, 0, 0, guid{}
 		}
@@ -428,7 +427,7 @@ func (ws *WebcamStream) run() {
 		var streamIdx, streamFlags uint32
 		var ts int64
 		var samplePtr unsafe.Pointer
-		hr, _, _ = syscall.SyscallN(
+		hr, _, _ = vtblCall(
 			vtblMethod(readerPtr, 9), // IMFSourceReader::ReadSample
 			uintptr(readerPtr),
 			uintptr(mfSourceReaderFirstVideoStream),
@@ -456,14 +455,14 @@ func (ws *WebcamStream) run() {
 		}
 
 		var bufPtr unsafe.Pointer
-		hr, _, _ = syscall.SyscallN(vtblMethod(samplePtr, 41), uintptr(samplePtr), uintptr(unsafe.Pointer(&bufPtr)))
+		hr, _, _ = vtblCall(vtblMethod(samplePtr, 41), uintptr(samplePtr), uintptr(unsafe.Pointer(&bufPtr)))
 		comRelease(samplePtr)
 		if int32(hr) < 0 || bufPtr == nil {
 			continue
 		}
 		var dataPtr *byte
 		var maxLen, curLen uint32
-		hr, _, _ = syscall.SyscallN(vtblMethod(bufPtr, 3), uintptr(bufPtr), uintptr(unsafe.Pointer(&dataPtr)), uintptr(unsafe.Pointer(&maxLen)), uintptr(unsafe.Pointer(&curLen)))
+		hr, _, _ = vtblCall(vtblMethod(bufPtr, 3), uintptr(bufPtr), uintptr(unsafe.Pointer(&dataPtr)), uintptr(unsafe.Pointer(&maxLen)), uintptr(unsafe.Pointer(&curLen)))
 		if int32(hr) >= 0 && dataPtr != nil && curLen > 0 {
 			raw := unsafe.Slice(dataPtr, curLen)
 			var img *image.NRGBA
@@ -488,7 +487,7 @@ func (ws *WebcamStream) run() {
 					ws.onFrame()
 				}
 			}
-			syscall.SyscallN(vtblMethod(bufPtr, 4), uintptr(bufPtr)) // Unlock
+			vtblCall(vtblMethod(bufPtr, 4), uintptr(bufPtr)) // Unlock
 		}
 		comRelease(bufPtr)
 	}

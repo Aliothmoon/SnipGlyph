@@ -21,12 +21,12 @@ type GUID = windows.GUID
 type HRESULT int32
 
 const (
-	S_OK                         HRESULT = 0
-	S_FALSE                      HRESULT = 1
-	E_NOINTERFACE                HRESULT = -2147467262 // 0x80004002
-	DXGI_ERROR_DEVICE_REMOVED    HRESULT = -2005270523 // 0x887A0005
-	DXGI_ERROR_DEVICE_RESET      HRESULT = -2005270521 // 0x887A0007
-	D2DERR_RECREATE_TARGET       HRESULT = -2003238890 // 0x8899000C
+	S_OK                      HRESULT = 0
+	S_FALSE                   HRESULT = 1
+	E_NOINTERFACE             HRESULT = -2147467262 // 0x80004002
+	DXGI_ERROR_DEVICE_REMOVED HRESULT = -2005270523 // 0x887A0005
+	DXGI_ERROR_DEVICE_RESET   HRESULT = -2005270521 // 0x887A0007
+	D2DERR_RECREATE_TARGET    HRESULT = -2003238890 // 0x8899000C
 )
 
 func (hr HRESULT) Failed() bool { return hr < 0 }
@@ -50,7 +50,6 @@ func IsDeviceLost(hr HRESULT) bool {
 
 type callFrame struct {
 	fn   uintptr
-	fRet uint64
 	args [12]uintptr
 }
 
@@ -67,9 +66,14 @@ func vtblSlot(obj unsafe.Pointer, idx uintptr) uintptr {
 
 // Call invokes COM vtable method at slot idx on obj with up to 11 extra arguments.
 // Float arguments encoded via F32/F64 work in any slot.
-// Pointer arguments may point to the goroutine stack only if the callee cannot call back
-// into Go: a Go callback can grow the stack and move it, leaving the callee writing to the
-// old copy. Out-params for Go-implemented COM objects must be heap-allocated.
+//
+// Marked //go:uintptrescapes (matching syscall.Proc.Call) so pointer arguments
+// converted via uintptr(unsafe.Pointer(&x)) escape to the non-moving Go heap
+// and remain valid even if the COM callee synchronously calls back into Go
+// (e.g. WndProc, STA message pump, or a Go-implemented COM method) and grows
+// the goroutine stack.
+//
+//go:uintptrescapes
 func Call(obj unsafe.Pointer, idx uintptr, args ...uintptr) uintptr {
 	var f callFrame
 	f.fn = vtblSlot(obj, idx)
@@ -82,20 +86,52 @@ func Call(obj unsafe.Pointer, idx uintptr, args ...uintptr) uintptr {
 
 // CallFloat invokes COM vtable method at slot idx on obj and returns the raw
 // XMM0 bits alongside the integer return register.
+//
+//go:uintptrescapes
 func CallFloat(obj unsafe.Pointer, idx uintptr, args ...uintptr) (uintptr, uint64) {
 	var f callFrame
 	f.fn = vtblSlot(obj, idx)
 	f.args[0] = uintptr(obj)
 	copy(f.args[1:], args)
-	r1, _, _ := syscall.SyscallN(trampoline, uintptr(unsafe.Pointer(&f)))
-	fRet := f.fRet
+	r1, r2, _ := syscall.SyscallN(trampoline, uintptr(unsafe.Pointer(&f)))
 	runtime.KeepAlive(&f)
-	return r1, fRet
+	return r1, uint64(r2)
 }
 
 // CallHR invokes a COM method returning HRESULT.
+//
+//go:uintptrescapes
 func CallHR(obj unsafe.Pointer, idx uintptr, args ...uintptr) HRESULT {
 	return HRESULT(Call(obj, idx, args...))
+}
+
+// callNoCallback / callNoCallbackHR / callNoCallbackFloat are package-internal
+// fast paths strictly for non-reentrant pure-C++ Direct2D / DirectWrite GPU
+// command-buffer and text-measurement leaf calls that can never invoke Go
+// callbacks or pump Windows messages. Callers passing Go pointers must call
+// runtime.KeepAlive on them after the call returns.
+func callNoCallback(obj unsafe.Pointer, idx uintptr, args ...uintptr) uintptr {
+	var f callFrame
+	f.fn = vtblSlot(obj, idx)
+	f.args[0] = uintptr(obj)
+	copy(f.args[1:], args)
+	r1, _, _ := syscall.SyscallN(trampoline, uintptr(unsafe.Pointer(&f)))
+	runtime.KeepAlive(&f)
+	return r1
+}
+
+func callNoCallbackHR(obj unsafe.Pointer, idx uintptr, args ...uintptr) HRESULT {
+	return HRESULT(callNoCallback(obj, idx, args...))
+}
+
+func callNoCallbackFloat(obj unsafe.Pointer, idx uintptr, args ...uintptr) (uintptr, uint64) {
+	var f callFrame
+	f.fn = vtblSlot(obj, idx)
+	f.args[0] = uintptr(obj)
+	copy(f.args[1:], args)
+	r1, r2, _ := syscall.SyscallN(trampoline, uintptr(unsafe.Pointer(&f)))
+	runtime.KeepAlive(&f)
+	return r1, uint64(r2)
 }
 
 // F32 encodes a float32 argument for Call.
@@ -124,8 +160,6 @@ type IUnknown struct {
 func (u *IUnknown) QueryInterface(iid *GUID, out unsafe.Pointer) HRESULT {
 	return CallHR(unsafe.Pointer(u), 0, uintptr(unsafe.Pointer(iid)), uintptr(out))
 }
-
-
 
 func (u *IUnknown) Release() uint32 {
 	if u == nil {

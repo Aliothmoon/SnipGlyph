@@ -3,6 +3,7 @@
 package recog
 
 import (
+	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/winapi"
 	"runtime"
 	"sync"
@@ -36,11 +37,6 @@ var (
 	ttsCancelCh chan struct{}
 )
 
-func ttsVtbl(obj unsafe.Pointer, idx uintptr) uintptr {
-	vtbl := *(**uintptr)(obj)
-	return *(*uintptr)(unsafe.Add(unsafe.Pointer(vtbl), idx*unsafe.Sizeof(uintptr(0))))
-}
-
 // SpeakAsync speaks `text` aloud asynchronously via Windows SAPI 5 ISpVoice, interrupting any prior utterance.
 func SpeakAsync(text string) {
 	if text == "" {
@@ -70,7 +66,7 @@ func SpeakAsync(text string) {
 		if int32(hr) < 0 || voice == nil {
 			return
 		}
-		defer syscall.SyscallN(ttsVtbl(voice, 2), uintptr(voice)) // Release
+		defer com.Call(voice, 2) // Release
 
 		u16, err := syscall.UTF16PtrFromString(text)
 		if err != nil {
@@ -83,7 +79,7 @@ func SpeakAsync(text string) {
 			return
 		default:
 		}
-		syscall.SyscallN(ttsVtbl(voice, 20), uintptr(voice), uintptr(unsafe.Pointer(u16)), spfPurgeBeforeSpk, 0)
+		com.Call(voice, 20, uintptr(unsafe.Pointer(u16)), spfPurgeBeforeSpk, 0)
 	}()
 }
 

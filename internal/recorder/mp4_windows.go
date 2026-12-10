@@ -137,7 +137,7 @@ func packUint64(hi, lo uint32) uint64 {
 }
 
 func mfSetGUID(attr unsafe.Pointer, k *guid, v *guid) error {
-	hr, _, _ := syscall.SyscallN(vtblMethod(attr, 24), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(v)))
+	hr, _, _ := vtblCall(vtblMethod(attr, 24), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(v)))
 	if int32(hr) < 0 {
 		return fmt.Errorf("IMFAttributes::SetGUID failed: 0x%08x", uint32(hr))
 	}
@@ -145,7 +145,7 @@ func mfSetGUID(attr unsafe.Pointer, k *guid, v *guid) error {
 }
 
 func mfSetUINT32(attr unsafe.Pointer, k *guid, v uint32) error {
-	hr, _, _ := syscall.SyscallN(vtblMethod(attr, 21), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(v))
+	hr, _, _ := vtblCall(vtblMethod(attr, 21), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(v))
 	if int32(hr) < 0 {
 		return fmt.Errorf("IMFAttributes::SetUINT32 failed: 0x%08x", uint32(hr))
 	}
@@ -153,7 +153,7 @@ func mfSetUINT32(attr unsafe.Pointer, k *guid, v uint32) error {
 }
 
 func mfSetUINT64(attr unsafe.Pointer, k *guid, v uint64) error {
-	hr, _, _ := syscall.SyscallN(vtblMethod(attr, 22), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(v))
+	hr, _, _ := vtblCall(vtblMethod(attr, 22), uintptr(attr), uintptr(unsafe.Pointer(k)), uintptr(v))
 	if int32(hr) < 0 {
 		return fmt.Errorf("IMFAttributes::SetUINT64 failed: 0x%08x", uint32(hr))
 	}
@@ -269,7 +269,7 @@ func NewMP4WriterTracks(outPath string, width, height, fps int, bitrate uint32, 
 	_ = mfSetUINT64(outVideo, &mfMTPixelAspectRatio, packUint64(1, 1))
 	_ = mfSetUINT32(outVideo, &mfMTMPEG2Profile, h264ProfileMain)
 
-	hr, _, _ = syscall.SyscallN(vtblMethod(w.writerPtr, 3), uintptr(w.writerPtr), uintptr(outVideo), uintptr(unsafe.Pointer(&w.videoStream)))
+	hr, _, _ = vtblCall(vtblMethod(w.writerPtr, 3), uintptr(w.writerPtr), uintptr(outVideo), uintptr(unsafe.Pointer(&w.videoStream)))
 	if int32(hr) < 0 {
 		w.Abort()
 		return nil, fmt.Errorf("IMFSinkWriter::AddStream(H264) failed: 0x%08x", uint32(hr))
@@ -291,7 +291,7 @@ func NewMP4WriterTracks(outPath string, width, height, fps int, bitrate uint32, 
 	_ = mfSetUINT64(inVideo, &mfMTPixelAspectRatio, packUint64(1, 1))
 	_ = mfSetUINT32(inVideo, &mfMTDefaultStride, uint32(evenW))
 
-	hr, _, _ = syscall.SyscallN(vtblMethod(w.writerPtr, 4), uintptr(w.writerPtr), uintptr(w.videoStream), uintptr(inVideo), 0)
+	hr, _, _ = vtblCall(vtblMethod(w.writerPtr, 4), uintptr(w.writerPtr), uintptr(w.videoStream), uintptr(inVideo), 0)
 	if int32(hr) < 0 {
 		w.Abort()
 		return nil, fmt.Errorf("IMFSinkWriter::SetInputMediaType(NV12) failed: 0x%08x", uint32(hr))
@@ -323,14 +323,14 @@ func NewMP4WriterTracks(outPath string, width, height, fps int, bitrate uint32, 
 			w.audioCursors = make([]int64, audioTrackCount)
 			for ti := 0; ti < audioTrackCount; ti++ {
 				var stIdx uint32
-				hrAdd, _, _ := syscall.SyscallN(vtblMethod(w.writerPtr, 3), uintptr(w.writerPtr), uintptr(outAud), uintptr(unsafe.Pointer(&stIdx)))
+				hrAdd, _, _ := vtblCall(vtblMethod(w.writerPtr, 3), uintptr(w.writerPtr), uintptr(outAud), uintptr(unsafe.Pointer(&stIdx)))
 				if int32(hrAdd) < 0 {
 					comRelease(outAud)
 					comRelease(inAud)
 					w.Abort()
 					return nil, fmt.Errorf("IMFSinkWriter::AddStream(AAC #%d) failed: 0x%08x", ti, uint32(hrAdd))
 				}
-				hrSet, _, _ := syscall.SyscallN(vtblMethod(w.writerPtr, 4), uintptr(w.writerPtr), uintptr(stIdx), uintptr(inAud), 0)
+				hrSet, _, _ := vtblCall(vtblMethod(w.writerPtr, 4), uintptr(w.writerPtr), uintptr(stIdx), uintptr(inAud), 0)
 				if int32(hrSet) < 0 {
 					comRelease(outAud)
 					comRelease(inAud)
@@ -351,7 +351,7 @@ func NewMP4WriterTracks(outPath string, width, height, fps int, bitrate uint32, 
 	}
 
 	// IMFSinkWriter::BeginWriting (vtbl slot 5)
-	hr, _, _ = syscall.SyscallN(vtblMethod(w.writerPtr, 5), uintptr(w.writerPtr))
+	hr, _, _ = vtblCall(vtblMethod(w.writerPtr, 5), uintptr(w.writerPtr))
 	if int32(hr) < 0 {
 		w.Abort()
 		return nil, fmt.Errorf("IMFSinkWriter::BeginWriting failed: 0x%08x", uint32(hr))
@@ -390,14 +390,14 @@ func (w *MP4Writer) writeVideoSample(tsHns, durHns int64, fill func(dst []byte))
 	defer comRelease(bufPtr)
 
 	var dstRaw *byte
-	hr, _, _ = syscall.SyscallN(vtblMethod(bufPtr, 3), uintptr(bufPtr), uintptr(unsafe.Pointer(&dstRaw)), 0, 0)
+	hr, _, _ = vtblCall(vtblMethod(bufPtr, 3), uintptr(bufPtr), uintptr(unsafe.Pointer(&dstRaw)), 0, 0)
 	if int32(hr) < 0 || dstRaw == nil {
 		return fmt.Errorf("IMFMediaBuffer::Lock failed: 0x%08x", uint32(hr))
 	}
 	dst := unsafe.Slice(dstRaw, int(bufLen))
 	fill(dst)
-	syscall.SyscallN(vtblMethod(bufPtr, 4), uintptr(bufPtr))                  // Unlock
-	syscall.SyscallN(vtblMethod(bufPtr, 6), uintptr(bufPtr), uintptr(bufLen)) // SetCurrentLength
+	vtblCall(vtblMethod(bufPtr, 4), uintptr(bufPtr))                  // Unlock
+	vtblCall(vtblMethod(bufPtr, 6), uintptr(bufPtr), uintptr(bufLen)) // SetCurrentLength
 
 	var samplePtr unsafe.Pointer
 	hr, _, _ = procMFCreateSample.Call(uintptr(unsafe.Pointer(&samplePtr)))
@@ -406,11 +406,11 @@ func (w *MP4Writer) writeVideoSample(tsHns, durHns int64, fill func(dst []byte))
 	}
 	defer comRelease(samplePtr)
 
-	syscall.SyscallN(vtblMethod(samplePtr, 42), uintptr(samplePtr), uintptr(bufPtr)) // AddBuffer
-	syscall.SyscallN(vtblMethod(samplePtr, 36), uintptr(samplePtr), uintptr(tsHns))  // SetSampleTime
-	syscall.SyscallN(vtblMethod(samplePtr, 38), uintptr(samplePtr), uintptr(durHns)) // SetSampleDuration
+	vtblCall(vtblMethod(samplePtr, 42), uintptr(samplePtr), uintptr(bufPtr)) // AddBuffer
+	vtblCall(vtblMethod(samplePtr, 36), uintptr(samplePtr), uintptr(tsHns))  // SetSampleTime
+	vtblCall(vtblMethod(samplePtr, 38), uintptr(samplePtr), uintptr(durHns)) // SetSampleDuration
 
-	hr, _, _ = syscall.SyscallN(vtblMethod(w.writerPtr, 6), uintptr(w.writerPtr), uintptr(w.videoStream), uintptr(samplePtr))
+	hr, _, _ = vtblCall(vtblMethod(w.writerPtr, 6), uintptr(w.writerPtr), uintptr(w.videoStream), uintptr(samplePtr))
 	if int32(hr) < 0 {
 		return fmt.Errorf("IMFSinkWriter::WriteSample(video) failed: 0x%08x", uint32(hr))
 	}
@@ -443,7 +443,7 @@ func (w *MP4Writer) writeAudioChunkStream(streamID uint32, cursor *int64, sample
 	defer comRelease(bufPtr)
 
 	var dstRaw *byte
-	hr, _, _ = syscall.SyscallN(vtblMethod(bufPtr, 3), uintptr(bufPtr), uintptr(unsafe.Pointer(&dstRaw)), 0, 0)
+	hr, _, _ = vtblCall(vtblMethod(bufPtr, 3), uintptr(bufPtr), uintptr(unsafe.Pointer(&dstRaw)), 0, 0)
 	if int32(hr) < 0 || dstRaw == nil {
 		return fmt.Errorf("Lock(audio) failed: 0x%08x", uint32(hr))
 	}
@@ -451,8 +451,8 @@ func (w *MP4Writer) writeAudioChunkStream(streamID uint32, cursor *int64, sample
 	for i := 0; i < nSamples; i++ {
 		binary.LittleEndian.PutUint16(dst[i*2:i*2+2], uint16(samples[i]))
 	}
-	syscall.SyscallN(vtblMethod(bufPtr, 4), uintptr(bufPtr))
-	syscall.SyscallN(vtblMethod(bufPtr, 6), uintptr(bufPtr), uintptr(nBytes))
+	vtblCall(vtblMethod(bufPtr, 4), uintptr(bufPtr))
+	vtblCall(vtblMethod(bufPtr, 6), uintptr(bufPtr), uintptr(nBytes))
 
 	var samplePtr unsafe.Pointer
 	hr, _, _ = procMFCreateSample.Call(uintptr(unsafe.Pointer(&samplePtr)))
@@ -463,11 +463,11 @@ func (w *MP4Writer) writeAudioChunkStream(streamID uint32, cursor *int64, sample
 
 	tsHns := ((*cursor) * 10_000_000) / AudioSampleRate
 	durHns := (nFrames * 10_000_000) / AudioSampleRate
-	syscall.SyscallN(vtblMethod(samplePtr, 42), uintptr(samplePtr), uintptr(bufPtr))
-	syscall.SyscallN(vtblMethod(samplePtr, 36), uintptr(samplePtr), uintptr(tsHns))
-	syscall.SyscallN(vtblMethod(samplePtr, 38), uintptr(samplePtr), uintptr(durHns))
+	vtblCall(vtblMethod(samplePtr, 42), uintptr(samplePtr), uintptr(bufPtr))
+	vtblCall(vtblMethod(samplePtr, 36), uintptr(samplePtr), uintptr(tsHns))
+	vtblCall(vtblMethod(samplePtr, 38), uintptr(samplePtr), uintptr(durHns))
 
-	hr, _, _ = syscall.SyscallN(vtblMethod(w.writerPtr, 6), uintptr(w.writerPtr), uintptr(streamID), uintptr(samplePtr))
+	hr, _, _ = vtblCall(vtblMethod(w.writerPtr, 6), uintptr(w.writerPtr), uintptr(streamID), uintptr(samplePtr))
 	if int32(hr) < 0 {
 		return fmt.Errorf("WriteSample(audio) failed: 0x%08x", uint32(hr))
 	}
@@ -482,7 +482,7 @@ func (w *MP4Writer) writeAudioChunkStream(streamID uint32, cursor *int64, sample
 func (w *MP4Writer) Finalize() error {
 	var err error
 	if w.started && w.writerPtr != nil {
-		hr, _, _ := syscall.SyscallN(vtblMethod(w.writerPtr, 11), uintptr(w.writerPtr))
+		hr, _, _ := vtblCall(vtblMethod(w.writerPtr, 11), uintptr(w.writerPtr))
 		if int32(hr) < 0 {
 			err = fmt.Errorf("IMFSinkWriter::Finalize failed: 0x%08x", uint32(hr))
 		}

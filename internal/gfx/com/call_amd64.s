@@ -5,44 +5,48 @@
 // comTrampoline invokes a Win64 COM vtable function on the OS stack (entered
 // via syscall.SyscallN). CX holds *callFrame:
 //   0(CX)  = fn (COM method pointer)
-//   8(CX)  = fRet (written back from XMM0 after call)
-//   16(CX) = args[0] (this)
-//   24(CX) = args[1]
+//   8(CX)  = args[0] (this)
+//   16(CX) = args[1]
 //   ...
-//   104(CX) = args[11]
+//   96(CX) = args[11]
 //
 // Register slots 0..3 are loaded into both integer registers (CX, DX, R8, R9)
 // and float registers (X0..X3) so Win64 COM methods accepting float32/float64
 // arguments work with CGO_ENABLED=0.
+//
+// IMPORTANT: callFrame is read strictly BEFORE CALL R10 and never touched after
+// CALL R10 returns, so a synchronous Go callback that grows and relocates the
+// calling goroutine's stack can never invalidate a pointer held by this frame.
+// Integer returns stay in AX (r1) and float returns stay in X0 (captured as r2
+// by Go's runtime asmstdcall).
 TEXT comTrampoline<>(SB), NOSPLIT|NOFRAME, $0
-	SUBQ $120, SP
-	MOVQ CX, 96(SP)
+	SUBQ $104, SP
 	MOVQ 0(CX), R10
 	MOVQ CX, R11
 
 	// Copy stack arguments args[4..11] -> 32(SP)..88(SP).
-	MOVQ 48(R11), AX
+	MOVQ 40(R11), AX
 	MOVQ AX, 32(SP)
-	MOVQ 56(R11), AX
+	MOVQ 48(R11), AX
 	MOVQ AX, 40(SP)
-	MOVQ 64(R11), AX
+	MOVQ 56(R11), AX
 	MOVQ AX, 48(SP)
-	MOVQ 72(R11), AX
+	MOVQ 64(R11), AX
 	MOVQ AX, 56(SP)
-	MOVQ 80(R11), AX
+	MOVQ 72(R11), AX
 	MOVQ AX, 64(SP)
-	MOVQ 88(R11), AX
+	MOVQ 80(R11), AX
 	MOVQ AX, 72(SP)
-	MOVQ 96(R11), AX
+	MOVQ 88(R11), AX
 	MOVQ AX, 80(SP)
-	MOVQ 104(R11), AX
+	MOVQ 96(R11), AX
 	MOVQ AX, 88(SP)
 
 	// Load register arguments args[0..3] into both GP and XMM registers.
-	MOVQ 16(R11), CX
-	MOVQ 24(R11), DX
-	MOVQ 32(R11), R8
-	MOVQ 40(R11), R9
+	MOVQ 8(R11), CX
+	MOVQ 16(R11), DX
+	MOVQ 24(R11), R8
+	MOVQ 32(R11), R9
 	MOVQ CX, X0
 	MOVQ DX, X1
 	MOVQ R8, X2
@@ -50,9 +54,7 @@ TEXT comTrampoline<>(SB), NOSPLIT|NOFRAME, $0
 
 	CALL R10
 
-	MOVQ 96(SP), R11
-	MOVQ X0, 8(R11)
-	ADDQ $120, SP
+	ADDQ $104, SP
 	RET
 
 // func comTrampolineAddr() uintptr

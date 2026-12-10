@@ -110,19 +110,11 @@ func TestOLEComRefcountAndCheckptrSafety(t *testing.T) {
 	}
 	doPtr := unsafe.Add(unsafe.Pointer(nil), doObj)
 
-	// The object's methods are Go callbacks. A callback can grow the goroutine stack and
-	// move it, so out-params handed to them must live on the heap, not this stack.
-	qiOut := onHeap(new(uintptr))
-	enumObj := onHeap(new(uintptr))
-	cloned := onHeap(new(uintptr))
-	fe := onHeap(new(oleFormatEtc))
-	fetched := onHeap(new(uint32))
-	med := onHeap(new(oleStgMedium))
-	conn := onHeap(new(uint32))
-
-	// QueryInterface(IID_IDataObject) increments refcount -> 2
-	if hr := com.CallHR(doPtr, 0, uintptr(unsafe.Pointer(&iidIDataObject)), uintptr(unsafe.Pointer(qiOut))); hr.Failed() || *qiOut != doObj {
-		t.Fatalf("QI failed: hr=%v qiOut=%x", hr, *qiOut)
+	// QueryInterface(IID_IDataObject) increments refcount -> 2.
+	// Plain local out-params stay off the moving goroutine stack via com.Call/CallHR's //go:uintptrescapes.
+	var qiOut uintptr
+	if hr := com.CallHR(doPtr, 0, uintptr(unsafe.Pointer(&iidIDataObject)), uintptr(unsafe.Pointer(&qiOut))); hr.Failed() || qiOut != doObj {
+		t.Fatalf("QI failed: hr=%v qiOut=%x", hr, qiOut)
 	}
 	// Release extra ref -> 1
 	if refs := com.Call(doPtr, 2); refs != 1 {
@@ -130,15 +122,18 @@ func TestOLEComRefcountAndCheckptrSafety(t *testing.T) {
 	}
 
 	// EnumFormatEtc with dirty upper-32 bits on Win64 ABI (DATADIR_GET = 1)
+	var enumObj uintptr
 	dirtyDir := uintptr(1) | (uintptr(0xDEAD) << 32)
-	if hr := com.CallHR(doPtr, 8, dirtyDir, uintptr(unsafe.Pointer(enumObj))); hr.Failed() || *enumObj == 0 {
-		t.Fatalf("EnumFormatEtc failed with dirty upper bits: hr=%v obj=%x", hr, *enumObj)
+	if hr := com.CallHR(doPtr, 8, dirtyDir, uintptr(unsafe.Pointer(&enumObj))); hr.Failed() || enumObj == 0 {
+		t.Fatalf("EnumFormatEtc failed with dirty upper bits: hr=%v obj=%x", hr, enumObj)
 	}
-	enumPtr := unsafe.Add(unsafe.Pointer(nil), *enumObj)
+	enumPtr := unsafe.Add(unsafe.Pointer(nil), enumObj)
 
 	// IEnumFORMATETC::Next(1) with dirty upper bits
-	if hr := com.CallHR(enumPtr, 3, uintptr(1)|(uintptr(0xBEEF)<<32), uintptr(unsafe.Pointer(fe)), uintptr(unsafe.Pointer(fetched))); hr != 0 || *fetched != 1 || fe.Format != cfHDrop {
-		t.Fatalf("Enum.Next failed: hr=%x fetched=%d fmt=%d", uint32(hr), *fetched, fe.Format)
+	var fe oleFormatEtc
+	var fetched uint32
+	if hr := com.CallHR(enumPtr, 3, uintptr(1)|(uintptr(0xBEEF)<<32), uintptr(unsafe.Pointer(&fe)), uintptr(unsafe.Pointer(&fetched))); hr != 0 || fetched != 1 || fe.Format != cfHDrop {
+		t.Fatalf("Enum.Next failed: hr=%x fetched=%d fmt=%d", uint32(hr), fetched, fe.Format)
 	}
 	// IEnumFORMATETC::Skip(0xFFFFFFFF) must NOT wraparound uint32 to 0!
 	if hr := com.CallHR(enumPtr, 4, uintptr(0xFFFFFFFF)); hr != sFalse {
@@ -148,10 +143,11 @@ func TestOLEComRefcountAndCheckptrSafety(t *testing.T) {
 	if hr := com.CallHR(enumPtr, 5); hr != 0 {
 		t.Fatalf("Reset failed: %x", uint32(hr))
 	}
-	if hr := com.CallHR(enumPtr, 6, uintptr(unsafe.Pointer(cloned))); hr != 0 || *cloned == 0 {
-		t.Fatalf("Clone failed: hr=%x cloned=%x", uint32(hr), *cloned)
+	var cloned uintptr
+	if hr := com.CallHR(enumPtr, 6, uintptr(unsafe.Pointer(&cloned))); hr != 0 || cloned == 0 {
+		t.Fatalf("Clone failed: hr=%x cloned=%x", uint32(hr), cloned)
 	}
-	if refs := com.Call(unsafe.Add(unsafe.Pointer(nil), *cloned), 2); refs != 0 {
+	if refs := com.Call(unsafe.Add(unsafe.Pointer(nil), cloned), 2); refs != 0 {
 		t.Fatalf("cloned Release expected 0, got %d", refs)
 	}
 	if refs := com.Call(enumPtr, 2); refs != 0 {
@@ -159,28 +155,20 @@ func TestOLEComRefcountAndCheckptrSafety(t *testing.T) {
 	}
 
 	// GetData(CF_HDROP)
-	if hr := com.CallHR(doPtr, 3, uintptr(unsafe.Pointer(fe)), uintptr(unsafe.Pointer(med))); hr != 0 || med.HGlobal == 0 {
+	var med oleStgMedium
+	if hr := com.CallHR(doPtr, 3, uintptr(unsafe.Pointer(&fe)), uintptr(unsafe.Pointer(&med))); hr != 0 || med.HGlobal == 0 {
 		t.Fatalf("GetData failed: hr=%x hGlobal=%x", uint32(hr), med.HGlobal)
 	}
 	procGlobalFree.Call(med.HGlobal)
 
 	// DAdvise returns OLE_E_ADVISENOTSUPPORTED (0x80040003) and zeroes pdwConn
-	*conn = 0x12345678
-	if hr := com.Call(doPtr, 9, 0, 0, 0, uintptr(unsafe.Pointer(conn))); hr != oleEAdviseNotSupported || *conn != 0 {
-		t.Fatalf("DAdvise unexpected hr=0x%X conn=0x%X", hr, *conn)
+	conn := uint32(0x12345678)
+	if hr := com.Call(doPtr, 9, 0, 0, 0, uintptr(unsafe.Pointer(&conn))); hr != oleEAdviseNotSupported || conn != 0 {
+		t.Fatalf("DAdvise unexpected hr=0x%X conn=0x%X", hr, conn)
 	}
 
 	// Final Release -> 0 (frees Win32 heap + removes sync.Map handle)
 	if refs := com.Call(doPtr, 2); refs != 0 {
 		t.Fatalf("final Release expected 0, got %d", refs)
 	}
-}
-
-// heapKeep pins test out-params on the heap: storing them in a global stops escape
-// analysis from leaving them on the goroutine stack.
-var heapKeep []any
-
-func onHeap[T any](p *T) *T {
-	heapKeep = append(heapKeep, p)
-	return p
 }

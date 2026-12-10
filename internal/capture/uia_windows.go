@@ -6,9 +6,9 @@ import (
 	"runtime"
 	"slices"
 	"sync"
-	"syscall"
 	"unsafe"
 
+	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/winapi"
 	"github.com/tailscale/win"
 	"golang.org/x/sys/windows"
@@ -46,12 +46,9 @@ const (
 
 type uiaObj struct{ vtbl *[96]uintptr }
 
+//go:uintptrescapes
 func (o *uiaObj) call(slot int, args ...uintptr) uintptr {
-	all := make([]uintptr, 1+len(args))
-	all[0] = uintptr(unsafe.Pointer(o))
-	copy(all[1:], args)
-	r, _, _ := syscall.SyscallN(o.vtbl[slot], all...)
-	return r
+	return com.Call(unsafe.Pointer(o), uintptr(slot), args...)
 }
 
 func (o *uiaObj) release() {

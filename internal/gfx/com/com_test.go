@@ -4,6 +4,7 @@ package com
 
 import (
 	"math"
+	"syscall"
 	"testing"
 	"unicode/utf16"
 	"unsafe"
@@ -337,4 +338,119 @@ func testD2D1ViewerCapabilities(t *testing.T, preferWARP bool) {
 		t.Fatalf("EndDraw: %v", hr)
 	}
 	t.Logf("D2D1 Viewer Capabilities verified: isWarp=%v MaxBitmapSize=%d", isWarp, maxSz)
+}
+
+//go:noinline
+func growGoroutineStack(depth int) byte {
+	var buf [1024]byte
+	buf[0] = byte(depth)
+	if depth <= 0 {
+		return buf[0]
+	}
+	return buf[0] ^ growGoroutineStack(depth-1)
+}
+
+var stackGrowthSink byte
+
+//go:noinline
+//go:nocheckptr
+func testRawPtr(p uintptr) unsafe.Pointer {
+	return unsafe.Add(unsafe.Pointer(nil), p)
+}
+
+func TestCallSurvivesCallbackStackGrowth(t *testing.T) {
+	// Slot 0 (QueryInterface-like): grows goroutine stack by 64 KiB, verifies input GUID, writes out ptr.
+	// Slot 1 (CallHR / Call / CallFloat): grows goroutine stack by 64 KiB, verifies inVal, writes out1 & out2.
+	wantGUID := GUID{Data1: 0xAABBCCDD, Data2: 0x1122, Data3: 0x3344, Data4: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}
+	qiCB := syscall.NewCallback(func(this, iidPtr, outPtr uintptr) uintptr {
+		stackGrowthSink ^= growGoroutineStack(64)
+		got := *(*GUID)(testRawPtr(iidPtr))
+		if got != wantGUID {
+			return uintptr(0x80004002) // E_NOINTERFACE
+		}
+		*(*uintptr)(testRawPtr(outPtr)) = this
+		return 0 // S_OK
+	})
+	opCB := syscall.NewCallback(func(this, inPtr, out1Ptr, out2Ptr uintptr) uintptr {
+		stackGrowthSink ^= growGoroutineStack(64)
+		inVal := *(*uint64)(testRawPtr(inPtr))
+		if inVal != 0x1122334455667788 {
+			return uintptr(0x8000FFFF) // E_UNEXPECTED
+		}
+		*(*uintptr)(testRawPtr(out1Ptr)) = 0xCAFEBABE12345678
+		*(*uint64)(testRawPtr(out2Ptr)) = 0xDEADBEEF87654321
+		return 0 // S_OK
+	})
+	vtbl := [2]uintptr{qiCB, opCB}
+	obj := IUnknown{vtbl: &vtbl[0]}
+	objPtr := unsafe.Pointer(&obj)
+
+	// Each sub-case runs on a brand-new goroutine (2 KiB initial stack) so growGoroutineStack(64)
+	// guarantees runtime.morestack relocates the goroutine stack mid-call.
+	runFresh := func(name string, fn func() error) {
+		t.Helper()
+		errCh := make(chan error, 1)
+		go func() { errCh <- fn() }()
+		if err := <-errCh; err != nil {
+			t.Fatalf("%s failed under callback stack growth: %v", name, err)
+		}
+	}
+
+	runFresh("CallHR", func() error {
+		inVal := uint64(0x1122334455667788)
+		var out1 uintptr
+		var out2 uint64
+		hr := CallHR(objPtr, 1,
+			uintptr(unsafe.Pointer(&inVal)),
+			uintptr(unsafe.Pointer(&out1)),
+			uintptr(unsafe.Pointer(&out2)),
+		)
+		if hr != S_OK {
+			return hr.Err("CallHR")
+		}
+		if out1 != 0xCAFEBABE12345678 || out2 != 0xDEADBEEF87654321 {
+			return HRESULT(-1).Err("CallHR stack-relocated out-params lost")
+		}
+		return nil
+	})
+
+	runFresh("Call", func() error {
+		inVal := uint64(0x1122334455667788)
+		var out1 uintptr
+		var out2 uint64
+		r1 := Call(objPtr, 1,
+			uintptr(unsafe.Pointer(&inVal)),
+			uintptr(unsafe.Pointer(&out1)),
+			uintptr(unsafe.Pointer(&out2)),
+		)
+		if r1 != 0 || out1 != 0xCAFEBABE12345678 || out2 != 0xDEADBEEF87654321 {
+			return HRESULT(-1).Err("Call stack-relocated out-params lost")
+		}
+		return nil
+	})
+
+	runFresh("CallFloat", func() error {
+		inVal := uint64(0x1122334455667788)
+		var out1 uintptr
+		var out2 uint64
+		r1, _ := CallFloat(objPtr, 1,
+			uintptr(unsafe.Pointer(&inVal)),
+			uintptr(unsafe.Pointer(&out1)),
+			uintptr(unsafe.Pointer(&out2)),
+		)
+		if r1 != 0 || out1 != 0xCAFEBABE12345678 || out2 != 0xDEADBEEF87654321 {
+			return HRESULT(-1).Err("CallFloat stack-relocated out-params lost")
+		}
+		return nil
+	})
+
+	runFresh("IUnknown.QueryInterface", func() error {
+		iid := wantGUID
+		var out uintptr
+		hr := obj.QueryInterface(&iid, unsafe.Pointer(&out))
+		if hr != S_OK || out != uintptr(objPtr) {
+			return hr.Err("QueryInterface stack-relocated out-param lost")
+		}
+		return nil
+	})
 }

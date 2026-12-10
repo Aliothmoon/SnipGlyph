@@ -3,15 +3,16 @@
 package com
 
 import (
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 var (
-	modDComp                          = windows.NewLazySystemDLL("dcomp.dll")
-	procDCompositionCreateDevice      = modDComp.NewProc("DCompositionCreateDevice")
-	procDCompositionWaitForCompClock  = modDComp.NewProc("DCompositionWaitForCompositorClock")
+	modDComp                         = windows.NewLazySystemDLL("dcomp.dll")
+	procDCompositionCreateDevice     = modDComp.NewProc("DCompositionCreateDevice")
+	procDCompositionWaitForCompClock = modDComp.NewProc("DCompositionWaitForCompositorClock")
 )
 
 var (
@@ -94,14 +95,15 @@ func HasCompositorClock() bool {
 // or one of the optional wake handles (up to timeoutMs milliseconds).
 // Returns WAIT_OBJECT_0 + count on compositor clock tick, or index of signaled handle.
 func WaitForCompositorClock(handles []windows.Handle, timeoutMs uint32) uint32 {
-	var ptr uintptr
+	var ptr unsafe.Pointer
 	if len(handles) > 0 {
-		ptr = uintptr(unsafe.Pointer(&handles[0]))
+		ptr = unsafe.Pointer(&handles[0])
 	}
 	r1, _, _ := procDCompositionWaitForCompClock.Call(
 		uintptr(len(handles)),
-		ptr,
+		uintptr(ptr),
 		uintptr(timeoutMs),
 	)
+	runtime.KeepAlive(handles)
 	return uint32(r1)
 }

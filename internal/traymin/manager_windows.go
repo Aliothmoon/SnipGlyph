@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -22,6 +21,7 @@ import (
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winapi"
@@ -1098,9 +1098,8 @@ func (m *Manager) ensureTaskbarList() *taskbarListCOM {
 	if int32(hr) < 0 || obj == nil || obj.vtbl == nil {
 		return nil
 	}
-	hrInit, _, _ := syscall.SyscallN(obj.vtbl[3], uintptr(unsafe.Pointer(obj))) // ITaskbarList::HrInit
-	if int32(hrInit) < 0 {
-		syscall.SyscallN(obj.vtbl[2], uintptr(unsafe.Pointer(obj))) // Release
+	if hrInit := com.CallHR(unsafe.Pointer(obj), 3); hrInit.Failed() { // ITaskbarList::HrInit
+		com.Call(unsafe.Pointer(obj), 2) // Release
 		return nil
 	}
 	m.taskbarObj = obj
@@ -1112,7 +1111,7 @@ func (m *Manager) taskbarDeleteTab(hwnd uintptr) {
 	if obj == nil || obj.vtbl == nil {
 		return
 	}
-	syscall.SyscallN(obj.vtbl[5], uintptr(unsafe.Pointer(obj)), hwnd) // ITaskbarList::DeleteTab
+	com.Call(unsafe.Pointer(obj), 5, hwnd) // ITaskbarList::DeleteTab
 }
 
 func (m *Manager) taskbarAddTab(hwnd uintptr) {
@@ -1120,12 +1119,12 @@ func (m *Manager) taskbarAddTab(hwnd uintptr) {
 	if obj == nil || obj.vtbl == nil {
 		return
 	}
-	syscall.SyscallN(obj.vtbl[4], uintptr(unsafe.Pointer(obj)), hwnd) // ITaskbarList::AddTab
+	com.Call(unsafe.Pointer(obj), 4, hwnd) // ITaskbarList::AddTab
 }
 
 func (m *Manager) releaseTaskbarList() {
 	if m.taskbarObj != nil && m.taskbarObj.vtbl != nil {
-		syscall.SyscallN(m.taskbarObj.vtbl[2], uintptr(unsafe.Pointer(m.taskbarObj))) // Release
+		com.Call(unsafe.Pointer(m.taskbarObj), 2) // Release
 		m.taskbarObj = nil
 	}
 }

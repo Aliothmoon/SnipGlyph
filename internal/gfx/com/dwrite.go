@@ -4,6 +4,7 @@ package com
 
 import (
 	"math"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -22,12 +23,12 @@ const (
 	DWRITE_FACTORY_TYPE_SHARED   uint32 = 0
 	DWRITE_FACTORY_TYPE_ISOLATED uint32 = 1
 
-	DWRITE_FONT_WEIGHT_THIN       uint32 = 100
-	DWRITE_FONT_WEIGHT_LIGHT      uint32 = 300
-	DWRITE_FONT_WEIGHT_REGULAR    uint32 = 400
-	DWRITE_FONT_WEIGHT_MEDIUM     uint32 = 500
-	DWRITE_FONT_WEIGHT_SEMI_BOLD  uint32 = 600
-	DWRITE_FONT_WEIGHT_BOLD       uint32 = 700
+	DWRITE_FONT_WEIGHT_THIN      uint32 = 100
+	DWRITE_FONT_WEIGHT_LIGHT     uint32 = 300
+	DWRITE_FONT_WEIGHT_REGULAR   uint32 = 400
+	DWRITE_FONT_WEIGHT_MEDIUM    uint32 = 500
+	DWRITE_FONT_WEIGHT_SEMI_BOLD uint32 = 600
+	DWRITE_FONT_WEIGHT_BOLD      uint32 = 700
 
 	DWRITE_FONT_STYLE_NORMAL  uint32 = 0
 	DWRITE_FONT_STYLE_OBLIQUE uint32 = 1
@@ -44,11 +45,11 @@ const (
 	DWRITE_PARAGRAPH_ALIGNMENT_FAR    uint32 = 1
 	DWRITE_PARAGRAPH_ALIGNMENT_CENTER uint32 = 2
 
-	DWRITE_WORD_WRAPPING_WRAP             uint32 = 0
-	DWRITE_WORD_WRAPPING_NO_WRAP          uint32 = 1
-	DWRITE_WORD_WRAPPING_EMERGENCY_BREAK  uint32 = 2
-	DWRITE_WORD_WRAPPING_WHOLE_WORD       uint32 = 3
-	DWRITE_WORD_WRAPPING_CHARACTER        uint32 = 4
+	DWRITE_WORD_WRAPPING_WRAP            uint32 = 0
+	DWRITE_WORD_WRAPPING_NO_WRAP         uint32 = 1
+	DWRITE_WORD_WRAPPING_EMERGENCY_BREAK uint32 = 2
+	DWRITE_WORD_WRAPPING_WHOLE_WORD      uint32 = 3
+	DWRITE_WORD_WRAPPING_CHARACTER       uint32 = 4
 
 	DWRITE_TRIMMING_GRANULARITY_NONE      uint32 = 0
 	DWRITE_TRIMMING_GRANULARITY_CHARACTER uint32 = 1
@@ -61,8 +62,8 @@ const (
 	DWRITE_PIXEL_GEOMETRY_FLAT uint32 = 0
 	DWRITE_PIXEL_GEOMETRY_RGB  uint32 = 1
 
-	DWRITE_RENDERING_MODE_DEFAULT         uint32 = 0
-	DWRITE_RENDERING_MODE_NATURAL         uint32 = 4
+	DWRITE_RENDERING_MODE_DEFAULT           uint32 = 0
+	DWRITE_RENDERING_MODE_NATURAL           uint32 = 4
 	DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC uint32 = 5
 
 	// OpenType tag 'tnum' (tabular figures) in little-endian: 't' | 'n'<<8 | 'u'<<16 | 'm'<<24
@@ -191,22 +192,23 @@ func (f *IDWriteFactory) CreateTypography() (*IDWriteTypography, error) {
 
 // CreateTextLayout creates an IDWriteTextLayout from a UTF-16 slice (slot 18).
 func (f *IDWriteFactory) CreateTextLayoutUTF16(u16 []uint16, tf *IDWriteTextFormat, maxW, maxH float32) (*IDWriteTextLayout, error) {
-	var strPtr uintptr
+	var empty uint16
+	strPtr := unsafe.Pointer(&empty)
 	if len(u16) > 0 {
-		strPtr = uintptr(unsafe.Pointer(&u16[0]))
-	} else {
-		var empty uint16
-		strPtr = uintptr(unsafe.Pointer(&empty))
+		strPtr = unsafe.Pointer(&u16[0])
 	}
 	var tl *IDWriteTextLayout
-	hr := CallHR(unsafe.Pointer(f), 18,
-		strPtr,
+	hr := callNoCallbackHR(unsafe.Pointer(f), 18,
+		uintptr(strPtr),
 		uintptr(len(u16)),
 		uintptr(unsafe.Pointer(tf)),
 		F32(maxW),
 		F32(maxH),
 		uintptr(unsafe.Pointer(&tl)),
 	)
+	runtime.KeepAlive(u16)
+	runtime.KeepAlive(&empty)
+	runtime.KeepAlive(&tl)
 	if hr.Failed() {
 		return nil, hr.Err("CreateTextLayout")
 	}
@@ -216,7 +218,8 @@ func (f *IDWriteFactory) CreateTextLayoutUTF16(u16 []uint16, tf *IDWriteTextForm
 // CreateEllipsisTrimmingSign creates the standard "..." inline object (slot 20).
 func (f *IDWriteFactory) CreateEllipsisTrimmingSign(tf *IDWriteTextFormat) (*IDWriteInlineObject, error) {
 	var obj *IDWriteInlineObject
-	hr := CallHR(unsafe.Pointer(f), 20, uintptr(unsafe.Pointer(tf)), uintptr(unsafe.Pointer(&obj)))
+	hr := callNoCallbackHR(unsafe.Pointer(f), 20, uintptr(unsafe.Pointer(tf)), uintptr(unsafe.Pointer(&obj)))
+	runtime.KeepAlive(&obj)
 	if hr.Failed() {
 		return nil, hr.Err("CreateEllipsisTrimmingSign")
 	}
@@ -225,77 +228,81 @@ func (f *IDWriteFactory) CreateEllipsisTrimmingSign(tf *IDWriteTextFormat) (*IDW
 
 // IDWriteRenderingParams methods
 func (rp *IDWriteRenderingParams) GetGamma() float32 {
-	_, fRet := CallFloat(unsafe.Pointer(rp), 3)
+	_, fRet := callNoCallbackFloat(unsafe.Pointer(rp), 3)
 	return math.Float32frombits(uint32(fRet))
 }
 
 func (rp *IDWriteRenderingParams) GetEnhancedContrast() float32 {
-	_, fRet := CallFloat(unsafe.Pointer(rp), 4)
+	_, fRet := callNoCallbackFloat(unsafe.Pointer(rp), 4)
 	return math.Float32frombits(uint32(fRet))
 }
 
 // IDWriteTextFormat methods
 func (tf *IDWriteTextFormat) SetTextAlignment(align uint32) HRESULT {
-	return CallHR(unsafe.Pointer(tf), 3, uintptr(align))
+	return callNoCallbackHR(unsafe.Pointer(tf), 3, uintptr(align))
 }
 
 func (tf *IDWriteTextFormat) SetParagraphAlignment(align uint32) HRESULT {
-	return CallHR(unsafe.Pointer(tf), 4, uintptr(align))
+	return callNoCallbackHR(unsafe.Pointer(tf), 4, uintptr(align))
 }
 
 func (tf *IDWriteTextFormat) SetWordWrapping(wrap uint32) HRESULT {
-	return CallHR(unsafe.Pointer(tf), 5, uintptr(wrap))
+	return callNoCallbackHR(unsafe.Pointer(tf), 5, uintptr(wrap))
 }
 
 func (tf *IDWriteTextFormat) SetTrimming(opt *DWRITE_TRIMMING, sign *IDWriteInlineObject) HRESULT {
-	return CallHR(unsafe.Pointer(tf), 9, uintptr(unsafe.Pointer(opt)), uintptr(unsafe.Pointer(sign)))
+	hr := callNoCallbackHR(unsafe.Pointer(tf), 9, uintptr(unsafe.Pointer(opt)), uintptr(unsafe.Pointer(sign)))
+	runtime.KeepAlive(opt)
+	return hr
 }
 
 func (tf *IDWriteTextFormat) SetLineSpacing(method uint32, lineSpacing, baseline float32) HRESULT {
-	return CallHR(unsafe.Pointer(tf), 10, uintptr(method), F32(lineSpacing), F32(baseline))
+	return callNoCallbackHR(unsafe.Pointer(tf), 10, uintptr(method), F32(lineSpacing), F32(baseline))
 }
 
 // IDWriteTextLayout methods
 func (tl *IDWriteTextLayout) SetMaxWidth(w float32) HRESULT {
-	return CallHR(unsafe.Pointer(tl), 28, F32(w))
+	return callNoCallbackHR(unsafe.Pointer(tl), 28, F32(w))
 }
 
 func (tl *IDWriteTextLayout) SetMaxHeight(h float32) HRESULT {
-	return CallHR(unsafe.Pointer(tl), 29, F32(h))
+	return callNoCallbackHR(unsafe.Pointer(tl), 29, F32(h))
 }
 
 func (tl *IDWriteTextLayout) SetFontWeight(weight, startPos, length uint32) HRESULT {
-	return CallHR(unsafe.Pointer(tl), 32, uintptr(weight), Pack2U32(startPos, length))
+	return callNoCallbackHR(unsafe.Pointer(tl), 32, uintptr(weight), Pack2U32(startPos, length))
 }
 
 func (tl *IDWriteTextLayout) SetUnderline(hasUnderline bool, startPos, length uint32) HRESULT {
-	return CallHR(unsafe.Pointer(tl), 36, BoolToU32(hasUnderline), Pack2U32(startPos, length))
+	return callNoCallbackHR(unsafe.Pointer(tl), 36, BoolToU32(hasUnderline), Pack2U32(startPos, length))
 }
 
 func (tl *IDWriteTextLayout) SetTypography(typo *IDWriteTypography, startPos, length uint32) HRESULT {
-	return CallHR(unsafe.Pointer(tl), 40, uintptr(unsafe.Pointer(typo)), Pack2U32(startPos, length))
+	return callNoCallbackHR(unsafe.Pointer(tl), 40, uintptr(unsafe.Pointer(typo)), Pack2U32(startPos, length))
 }
 
 func (tl *IDWriteTextLayout) GetMetrics() (DWRITE_TEXT_METRICS, error) {
 	var m DWRITE_TEXT_METRICS
-	hr := CallHR(unsafe.Pointer(tl), 60, uintptr(unsafe.Pointer(&m)))
+	hr := callNoCallbackHR(unsafe.Pointer(tl), 60, uintptr(unsafe.Pointer(&m)))
+	runtime.KeepAlive(&m)
 	if hr.Failed() {
 		return m, hr.Err("IDWriteTextLayout.GetMetrics")
 	}
 	return m, nil
 }
 
-
-
 func (tl *IDWriteTextLayout) HitTestPoint(x, y float32) (trailing, inside bool, m DWRITE_HIT_TEST_METRICS, err error) {
 	var tr, in int32
-	hr := CallHR(unsafe.Pointer(tl), 64,
+	hr := callNoCallbackHR(unsafe.Pointer(tl), 64,
 		F32(x),
 		F32(y),
 		uintptr(unsafe.Pointer(&tr)),
 		uintptr(unsafe.Pointer(&in)),
 		uintptr(unsafe.Pointer(&m)),
 	)
+	runtime.KeepAlive(&tr)
+	runtime.KeepAlive(&in)
+	runtime.KeepAlive(&m)
 	if hr.Failed() {
 		return false, false, m, hr.Err("HitTestPoint")
 	}
@@ -303,13 +310,16 @@ func (tl *IDWriteTextLayout) HitTestPoint(x, y float32) (trailing, inside bool, 
 }
 
 func (tl *IDWriteTextLayout) HitTestTextPosition(pos uint32, trailing bool) (x, y float32, m DWRITE_HIT_TEST_METRICS, err error) {
-	hr := CallHR(unsafe.Pointer(tl), 65,
+	hr := callNoCallbackHR(unsafe.Pointer(tl), 65,
 		uintptr(pos),
 		BoolToU32(trailing),
 		uintptr(unsafe.Pointer(&x)),
 		uintptr(unsafe.Pointer(&y)),
 		uintptr(unsafe.Pointer(&m)),
 	)
+	runtime.KeepAlive(&x)
+	runtime.KeepAlive(&y)
+	runtime.KeepAlive(&m)
 	if hr.Failed() {
 		return 0, 0, m, hr.Err("HitTestTextPosition")
 	}
@@ -321,7 +331,7 @@ func (tl *IDWriteTextLayout) HitTestTextRange(pos, length uint32, originX, origi
 		return nil, nil
 	}
 	var count uint32
-	CallHR(unsafe.Pointer(tl), 66,
+	callNoCallbackHR(unsafe.Pointer(tl), 66,
 		uintptr(pos),
 		uintptr(length),
 		F32(originX),
@@ -330,11 +340,12 @@ func (tl *IDWriteTextLayout) HitTestTextRange(pos, length uint32, originX, origi
 		0,
 		uintptr(unsafe.Pointer(&count)),
 	)
+	runtime.KeepAlive(&count)
 	if count == 0 {
 		return nil, nil
 	}
 	out := make([]DWRITE_HIT_TEST_METRICS, count)
-	hr := CallHR(unsafe.Pointer(tl), 66,
+	hr := callNoCallbackHR(unsafe.Pointer(tl), 66,
 		uintptr(pos),
 		uintptr(length),
 		F32(originX),
@@ -343,6 +354,8 @@ func (tl *IDWriteTextLayout) HitTestTextRange(pos, length uint32, originX, origi
 		uintptr(count),
 		uintptr(unsafe.Pointer(&count)),
 	)
+	runtime.KeepAlive(out)
+	runtime.KeepAlive(&count)
 	if hr.Failed() {
 		return nil, hr.Err("HitTestTextRange")
 	}
@@ -351,5 +364,5 @@ func (tl *IDWriteTextLayout) HitTestTextRange(pos, length uint32, originX, origi
 
 // IDWriteTypography slot 3: AddFontFeature(DWRITE_FONT_FEATURE{nameTag, parameter})
 func (t *IDWriteTypography) AddFontFeature(tag, param uint32) HRESULT {
-	return CallHR(unsafe.Pointer(t), 3, Pack2U32(tag, param))
+	return callNoCallbackHR(unsafe.Pointer(t), 3, Pack2U32(tag, param))
 }

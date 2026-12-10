@@ -73,6 +73,11 @@ type waveFormatExtensibleStruct struct {
 	SubFormat   guid
 }
 
+//go:uintptrescapes
+func vtblCall(fn uintptr, args ...uintptr) (uintptr, uintptr, syscall.Errno) {
+	return syscall.SyscallN(fn, args...)
+}
+
 func vtblMethod(obj unsafe.Pointer, idx uintptr) uintptr {
 	vtbl := *(**uintptr)(obj)
 	return *(*uintptr)(unsafe.Add(unsafe.Pointer(vtbl), idx*unsafe.Sizeof(uintptr(0))))
@@ -80,7 +85,7 @@ func vtblMethod(obj unsafe.Pointer, idx uintptr) uintptr {
 
 func comRelease(obj unsafe.Pointer) {
 	if obj != nil {
-		syscall.SyscallN(vtblMethod(obj, 2), uintptr(obj))
+		vtblCall(vtblMethod(obj, 2), uintptr(obj))
 	}
 }
 
@@ -212,7 +217,7 @@ func (t *WASAPITrack) run() {
 
 	// IMMDeviceEnumerator::GetDefaultAudioEndpoint (vtbl slot 4)
 	var devPtr unsafe.Pointer
-	hr, _, _ = syscall.SyscallN(vtblMethod(enumPtr, 4), uintptr(enumPtr), dataFlow, eConsole, uintptr(unsafe.Pointer(&devPtr)))
+	hr, _, _ = vtblCall(vtblMethod(enumPtr, 4), uintptr(enumPtr), dataFlow, eConsole, uintptr(unsafe.Pointer(&devPtr)))
 	if int32(hr) < 0 || devPtr == nil {
 		t.setErr(i18n.Errorf("未找到可用默认音频设备 (0x%08x)", uint32(hr)))
 		return
@@ -221,7 +226,7 @@ func (t *WASAPITrack) run() {
 
 	// IMMDevice::Activate (vtbl slot 3) -> IAudioClient
 	var clientPtr unsafe.Pointer
-	hr, _, _ = syscall.SyscallN(
+	hr, _, _ = vtblCall(
 		vtblMethod(devPtr, 3),
 		uintptr(devPtr),
 		uintptr(unsafe.Pointer(&iidIAudioClient)),
@@ -237,7 +242,7 @@ func (t *WASAPITrack) run() {
 
 	// IAudioClient::GetMixFormat (vtbl slot 8)
 	var fmtPtr *waveFormatEx
-	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 8), uintptr(clientPtr), uintptr(unsafe.Pointer(&fmtPtr)))
+	hr, _, _ = vtblCall(vtblMethod(clientPtr, 8), uintptr(clientPtr), uintptr(unsafe.Pointer(&fmtPtr)))
 	if int32(hr) < 0 || fmtPtr == nil {
 		t.setErr(i18n.Errorf("获取音频混音格式失败 (0x%08x)", uint32(hr)))
 		return
@@ -263,7 +268,7 @@ func (t *WASAPITrack) run() {
 
 	// IAudioClient::Initialize (vtbl slot 3): 100ms buffer (1,000,000 * 100ns)
 	hnsBuf := int64(1000000)
-	hr, _, _ = syscall.SyscallN(
+	hr, _, _ = vtblCall(
 		vtblMethod(clientPtr, 3),
 		uintptr(clientPtr),
 		audclntShareModeShared,
@@ -280,7 +285,7 @@ func (t *WASAPITrack) run() {
 
 	// IAudioClient::GetService (vtbl slot 14) -> IAudioCaptureClient
 	var capPtr unsafe.Pointer
-	hr, _, _ = syscall.SyscallN(
+	hr, _, _ = vtblCall(
 		vtblMethod(clientPtr, 14),
 		uintptr(clientPtr),
 		uintptr(unsafe.Pointer(&iidIAudioCaptureClient)),
@@ -300,12 +305,12 @@ func (t *WASAPITrack) run() {
 	defer f.Close()
 
 	// IAudioClient::Start (vtbl slot 10)
-	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 10), uintptr(clientPtr))
+	hr, _, _ = vtblCall(vtblMethod(clientPtr, 10), uintptr(clientPtr))
 	if int32(hr) < 0 {
 		t.setErr(i18n.Errorf("启动音频采集失败 (0x%08x)", uint32(hr)))
 		return
 	}
-	defer syscall.SyscallN(vtblMethod(clientPtr, 11), uintptr(clientPtr)) // Stop
+	defer vtblCall(vtblMethod(clientPtr, 11), uintptr(clientPtr)) // Stop
 
 	ticker := time.NewTicker(12 * time.Millisecond)
 	defer ticker.Stop()
@@ -319,7 +324,7 @@ func (t *WASAPITrack) run() {
 			for {
 				// IAudioCaptureClient::GetNextPacketSize (vtbl slot 5)
 				var pktFrames uint32
-				hr, _, _ = syscall.SyscallN(vtblMethod(capPtr, 5), uintptr(capPtr), uintptr(unsafe.Pointer(&pktFrames)))
+				hr, _, _ = vtblCall(vtblMethod(capPtr, 5), uintptr(capPtr), uintptr(unsafe.Pointer(&pktFrames)))
 				if int32(hr) < 0 {
 					t.setErr(i18n.Errorf("音频设备已断开或采集异常 (0x%08x)", uint32(hr)))
 					return
@@ -332,7 +337,7 @@ func (t *WASAPITrack) run() {
 				var numFrames uint32
 				var flags uint32
 				var devPos, qpcPos uint64
-				hr, _, _ = syscall.SyscallN(
+				hr, _, _ = vtblCall(
 					vtblMethod(capPtr, 3),
 					uintptr(capPtr),
 					uintptr(unsafe.Pointer(&dataPtr)),
@@ -368,7 +373,7 @@ func (t *WASAPITrack) run() {
 					}
 				}
 				// IAudioCaptureClient::ReleaseBuffer (vtbl slot 4)
-				syscall.SyscallN(vtblMethod(capPtr, 4), uintptr(capPtr), uintptr(numFrames))
+				vtblCall(vtblMethod(capPtr, 4), uintptr(capPtr), uintptr(numFrames))
 				if writeErr != nil {
 					t.setErr(writeErr)
 					return
@@ -569,7 +574,7 @@ func (m *AudioLevelMonitor) run() {
 		streamFlags = audclntStreamFlagsLoopbck
 	}
 	var devPtr unsafe.Pointer
-	hr, _, _ = syscall.SyscallN(vtblMethod(enumPtr, 4), uintptr(enumPtr), dataFlow, eConsole, uintptr(unsafe.Pointer(&devPtr)))
+	hr, _, _ = vtblCall(vtblMethod(enumPtr, 4), uintptr(enumPtr), dataFlow, eConsole, uintptr(unsafe.Pointer(&devPtr)))
 	if int32(hr) < 0 || devPtr == nil {
 		m.setErr(i18n.Tr("未检测到默认音频设备"))
 		return
@@ -577,7 +582,7 @@ func (m *AudioLevelMonitor) run() {
 	defer comRelease(devPtr)
 
 	var clientPtr unsafe.Pointer
-	hr, _, _ = syscall.SyscallN(vtblMethod(devPtr, 3), uintptr(devPtr), uintptr(unsafe.Pointer(&iidIAudioClient)), clsctxAll, 0, uintptr(unsafe.Pointer(&clientPtr)))
+	hr, _, _ = vtblCall(vtblMethod(devPtr, 3), uintptr(devPtr), uintptr(unsafe.Pointer(&iidIAudioClient)), clsctxAll, 0, uintptr(unsafe.Pointer(&clientPtr)))
 	if int32(hr) < 0 || clientPtr == nil {
 		m.setErr(i18n.Tr("无法打开音频设备"))
 		return
@@ -585,7 +590,7 @@ func (m *AudioLevelMonitor) run() {
 	defer comRelease(clientPtr)
 
 	var fmtPtr *waveFormatEx
-	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 8), uintptr(clientPtr), uintptr(unsafe.Pointer(&fmtPtr)))
+	hr, _, _ = vtblCall(vtblMethod(clientPtr, 8), uintptr(clientPtr), uintptr(unsafe.Pointer(&fmtPtr)))
 	if int32(hr) < 0 || fmtPtr == nil {
 		m.setErr(i18n.Tr("读取音频格式失败"))
 		return
@@ -610,25 +615,25 @@ func (m *AudioLevelMonitor) run() {
 	}
 
 	hnsBuf := int64(500000) // 50ms low-latency meter buffer
-	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 3), uintptr(clientPtr), audclntShareModeShared, streamFlags, uintptr(hnsBuf), 0, uintptr(unsafe.Pointer(fmtPtr)), 0)
+	hr, _, _ = vtblCall(vtblMethod(clientPtr, 3), uintptr(clientPtr), audclntShareModeShared, streamFlags, uintptr(hnsBuf), 0, uintptr(unsafe.Pointer(fmtPtr)), 0)
 	if int32(hr) < 0 {
 		m.setErr(i18n.Tr("初始化电平监测失败"))
 		return
 	}
 	var capPtr unsafe.Pointer
-	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 14), uintptr(clientPtr), uintptr(unsafe.Pointer(&iidIAudioCaptureClient)), uintptr(unsafe.Pointer(&capPtr)))
+	hr, _, _ = vtblCall(vtblMethod(clientPtr, 14), uintptr(clientPtr), uintptr(unsafe.Pointer(&iidIAudioCaptureClient)), uintptr(unsafe.Pointer(&capPtr)))
 	if int32(hr) < 0 || capPtr == nil {
 		m.setErr(i18n.Tr("获取采集接口失败"))
 		return
 	}
 	defer comRelease(capPtr)
 
-	hr, _, _ = syscall.SyscallN(vtblMethod(clientPtr, 10), uintptr(clientPtr))
+	hr, _, _ = vtblCall(vtblMethod(clientPtr, 10), uintptr(clientPtr))
 	if int32(hr) < 0 {
 		m.setErr(i18n.Tr("启动电平监测失败"))
 		return
 	}
-	defer syscall.SyscallN(vtblMethod(clientPtr, 11), uintptr(clientPtr))
+	defer vtblCall(vtblMethod(clientPtr, 11), uintptr(clientPtr))
 
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
@@ -649,7 +654,7 @@ func (m *AudioLevelMonitor) run() {
 			maxSample.Active = true
 			for {
 				var pktFrames uint32
-				hr, _, _ = syscall.SyscallN(vtblMethod(capPtr, 5), uintptr(capPtr), uintptr(unsafe.Pointer(&pktFrames)))
+				hr, _, _ = vtblCall(vtblMethod(capPtr, 5), uintptr(capPtr), uintptr(unsafe.Pointer(&pktFrames)))
 				if int32(hr) < 0 || pktFrames == 0 {
 					break
 				}
@@ -657,7 +662,7 @@ func (m *AudioLevelMonitor) run() {
 				var numFrames uint32
 				var flags uint32
 				var devPos, qpcPos uint64
-				hr, _, _ = syscall.SyscallN(vtblMethod(capPtr, 3), uintptr(capPtr),
+				hr, _, _ = vtblCall(vtblMethod(capPtr, 3), uintptr(capPtr),
 					uintptr(unsafe.Pointer(&dataPtr)),
 					uintptr(unsafe.Pointer(&numFrames)),
 					uintptr(unsafe.Pointer(&flags)),
@@ -678,7 +683,7 @@ func (m *AudioLevelMonitor) run() {
 						maxSample = cur
 					}
 				}
-				syscall.SyscallN(vtblMethod(capPtr, 4), uintptr(capPtr), uintptr(numFrames))
+				vtblCall(vtblMethod(capPtr, 4), uintptr(capPtr), uintptr(numFrames))
 			}
 			if gotPacket {
 				if maxSample.Peak >= smoothPeak {

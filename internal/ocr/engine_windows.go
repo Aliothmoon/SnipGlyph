@@ -150,7 +150,7 @@ func dllLoadError(name string, err error) error {
 }
 
 func (e *Engine) init(modelPath string) error {
-	if rc := call(e.p.CreateOcrInitOptions, ptr(&e.initOpts)); rc != 0 {
+	if rc := call(e.p.CreateOcrInitOptions, uintptr(unsafe.Pointer(&e.initOpts))); rc != 0 {
 		return &Error{Code: ErrCodePipelineInit, Arg: "CreateOcrInitOptions", Detail: fmt.Sprintf("%d", rc)}
 	}
 	if rc := call(e.p.OcrInitOptionsSetUseModelDelayLoad, e.initOpts, 0); rc != 0 {
@@ -161,7 +161,7 @@ func (e *Engine) init(modelPath string) error {
 		return err
 	}
 	key := append([]byte(modelKey), 0)
-	rc := call(e.p.CreateOcrPipeline, uintptr(unsafe.Pointer(&mp[0])), uintptr(unsafe.Pointer(&key[0])), e.initOpts, ptr(&e.pipeline))
+	rc := call(e.p.CreateOcrPipeline, uintptr(unsafe.Pointer(&mp[0])), uintptr(unsafe.Pointer(&key[0])), e.initOpts, uintptr(unsafe.Pointer(&e.pipeline)))
 	runtime.KeepAlive(mp)
 	runtime.KeepAlive(key)
 	switch rc {
@@ -173,7 +173,7 @@ func (e *Engine) init(modelPath string) error {
 	default:
 		return &Error{Code: ErrCodePipelineInit, Arg: "CreateOcrPipeline", Detail: fmt.Sprintf("%d", rc)}
 	}
-	if rc := call(e.p.CreateOcrProcessOptions, ptr(&e.procOpts)); rc != 0 {
+	if rc := call(e.p.CreateOcrProcessOptions, uintptr(unsafe.Pointer(&e.procOpts))); rc != 0 {
 		return &Error{Code: ErrCodePipelineInit, Arg: "CreateOcrProcessOptions", Detail: fmt.Sprintf("%d", rc)}
 	}
 	if rc := call(e.p.OcrProcessOptionsSetMaxRecognitionLineCount, e.procOpts, maxLines); rc != 0 {
@@ -209,51 +209,51 @@ func (e *Engine) run(img Image) (Result, error) {
 		Data:   uintptr(unsafe.Pointer(&img.Pix[0])),
 	}
 	var res uintptr
-	rc := call(e.p.RunOcrPipeline, e.pipeline, uintptr(unsafe.Pointer(oi)), e.procOpts, ptr(&res))
+	rc := call(e.p.RunOcrPipeline, e.pipeline, uintptr(unsafe.Pointer(oi)), e.procOpts, uintptr(unsafe.Pointer(&res)))
 	runtime.KeepAlive(oi)
 	if rc != 0 {
 		return Result{}, &Error{Code: ErrCodePipelineInit, Arg: "RunOcrPipeline", Detail: fmt.Sprintf("%d", rc)}
 	}
-	defer syscall.SyscallN(e.p.ReleaseOcrResult, res)
+	defer call(e.p.ReleaseOcrResult, res)
 
 	// Strings and boxes point into res; copy everything out before release.
 	var out Result
-	call(e.p.GetImageAngle, res, ptr(&out.Angle))
+	call(e.p.GetImageAngle, res, uintptr(unsafe.Pointer(&out.Angle)))
 	var n int64
-	if rc := call(e.p.GetOcrLineCount, res, ptr(&n)); rc != 0 {
+	if rc := call(e.p.GetOcrLineCount, res, uintptr(unsafe.Pointer(&n))); rc != 0 {
 		return Result{}, &Error{Code: ErrCodePipelineInit, Arg: "GetOcrLineCount", Detail: fmt.Sprintf("%d", rc)}
 	}
 	for i := int64(0); i < n; i++ {
 		var line uintptr
-		if call(e.p.GetOcrLine, res, uintptr(i), ptr(&line)) != 0 || line == 0 {
+		if call(e.p.GetOcrLine, res, uintptr(i), uintptr(unsafe.Pointer(&line))) != 0 || line == 0 {
 			continue
 		}
 		var l Line
 		var sp *byte
 		var bp *Quad
-		if call(e.p.GetOcrLineContent, line, ptr(&sp)) == 0 {
+		if call(e.p.GetOcrLineContent, line, uintptr(unsafe.Pointer(&sp))) == 0 {
 			l.Text = windows.BytePtrToString(sp)
 		}
-		if call(e.p.GetOcrLineBoundingBox, line, ptr(&bp)) == 0 && bp != nil {
+		if call(e.p.GetOcrLineBoundingBox, line, uintptr(unsafe.Pointer(&bp))) == 0 && bp != nil {
 			l.Box = *bp
 		}
 		var wc int64
-		call(e.p.GetOcrLineWordCount, line, ptr(&wc))
+		call(e.p.GetOcrLineWordCount, line, uintptr(unsafe.Pointer(&wc)))
 		for j := int64(0); j < wc; j++ {
 			var w uintptr
-			if call(e.p.GetOcrWord, line, uintptr(j), ptr(&w)) != 0 || w == 0 {
+			if call(e.p.GetOcrWord, line, uintptr(j), uintptr(unsafe.Pointer(&w))) != 0 || w == 0 {
 				continue
 			}
 			var wd Word
 			var wsp *byte
 			var wbp *Quad
-			if call(e.p.GetOcrWordContent, w, ptr(&wsp)) == 0 {
+			if call(e.p.GetOcrWordContent, w, uintptr(unsafe.Pointer(&wsp))) == 0 {
 				wd.Text = windows.BytePtrToString(wsp)
 			}
-			if call(e.p.GetOcrWordBoundingBox, w, ptr(&wbp)) == 0 && wbp != nil {
+			if call(e.p.GetOcrWordBoundingBox, w, uintptr(unsafe.Pointer(&wbp))) == 0 && wbp != nil {
 				wd.Box = *wbp
 			}
-			call(e.p.GetOcrWordConfidence, w, ptr(&wd.Confidence))
+			call(e.p.GetOcrWordConfidence, w, uintptr(unsafe.Pointer(&wd.Confidence)))
 			l.Words = append(l.Words, wd)
 		}
 		out.Lines = append(out.Lines, l)
@@ -278,9 +278,9 @@ func (e *Engine) Close() {
 }
 
 // call invokes a OneOCR function and returns its int32 status (0 = success).
+//
+//go:uintptrescapes
 func call(fn uintptr, args ...uintptr) int32 {
 	r, _, _ := syscall.SyscallN(fn, args...)
 	return int32(r)
 }
-
-func ptr[T any](p *T) uintptr { return uintptr(unsafe.Pointer(p)) }

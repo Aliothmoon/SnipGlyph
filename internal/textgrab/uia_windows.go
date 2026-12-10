@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
-	"syscall"
 	"unsafe"
 
+	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
@@ -55,9 +55,9 @@ func mustGUID(s string) windows.GUID {
 // to its vtable.
 type comObject struct{ vtbl *[64]uintptr }
 
+//go:uintptrescapes
 func (o *comObject) call(slot int, args ...uintptr) uintptr {
-	r, _, _ := syscall.SyscallN(o.vtbl[slot], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
-	return r
+	return com.Call(unsafe.Pointer(o), uintptr(slot), args...)
 }
 
 func (o *comObject) release() { o.call(slotRelease) }
