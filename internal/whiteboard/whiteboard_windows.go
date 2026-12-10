@@ -72,9 +72,9 @@ type Overlay struct {
 	passthrough bool
 	closed      bool
 
-	drawing    bool
-	draftItem  *annotate.Item
-	barHovered bool
+	drawing     bool
+	draftItem   *annotate.Item
+	barHovered  bool
 	barHits     []barHit
 	hotID       string
 	renderItems []*annotate.Item

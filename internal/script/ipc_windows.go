@@ -23,12 +23,12 @@ const PipeName = `\\.\pipe\SnipGlyph_ScriptIPC_v1`
 
 // IPCRequest is sent from a CLI invocation (`--pin-file`, `-r`, or `-f`) to the primary SnipGlyph instance.
 type IPCRequest struct {
-	PinFiles       []string `json:"pin_files,omitempty"`
-	ViewFiles      []string `json:"view_files,omitempty"`
-	ViewOpen       bool     `json:"view_open,omitempty"`
-	ViewFullscreen bool     `json:"view_fullscreen,omitempty"`
-	ViewNewWindow  bool     `json:"view_new_window,omitempty"`
-	ViewSlideshow  bool     `json:"view_slideshow,omitempty"`
+	PinFiles       []string        `json:"pin_files,omitempty"`
+	ViewFiles      []string        `json:"view_files,omitempty"`
+	ViewOpen       bool            `json:"view_open,omitempty"`
+	ViewFullscreen bool            `json:"view_fullscreen,omitempty"`
+	ViewNewWindow  bool            `json:"view_new_window,omitempty"`
+	ViewSlideshow  bool            `json:"view_slideshow,omitempty"`
 	InlineCode     string          `json:"inline_code,omitempty"`
 	FilePath       string          `json:"file_path,omitempty"`
 	MCPTool        string          `json:"mcp_tool,omitempty"`
@@ -43,10 +43,10 @@ type IPCResponse struct {
 }
 
 var (
-	procCreateNamedPip = winapi.Kernel32.NewProc("CreateNamedPipeW")
-	procConnectNamedP  = winapi.Kernel32.NewProc("ConnectNamedPipe")
-	procDisconnectNP   = winapi.Kernel32.NewProc("DisconnectNamedPipe")
-	procWaitNamedPipe         = winapi.Kernel32.NewProc("WaitNamedPipeW")
+	procCreateNamedPip       = winapi.Kernel32.NewProc("CreateNamedPipeW")
+	procConnectNamedP        = winapi.Kernel32.NewProc("ConnectNamedPipe")
+	procDisconnectNP         = winapi.Kernel32.NewProc("DisconnectNamedPipe")
+	procWaitNamedPipe        = winapi.Kernel32.NewProc("WaitNamedPipeW")
 	procSetNamedPipeHandleSt = winapi.Kernel32.NewProc("SetNamedPipeHandleState")
 )
 

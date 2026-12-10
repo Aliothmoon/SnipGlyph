@@ -166,16 +166,16 @@ type settingsPage struct {
 	aiBaseURL   *text.Editor
 	aiModel     *text.Editor
 	aiKey       *text.Editor
-	aiAppID       *text.Editor
-	aiAppSecret   *text.Editor
-	aiFetchBt     widget.Button
-	aiFetchMsg    string
-	aiFetchErr    bool
-	aiModelsDD    *widget.Dropdown
-	aiVisionTog   *widget.Toggle
-	aiReasonTog   *widget.Toggle
-	aiConcModes   []int
-	aiConcSeg     *widget.SegmentedControl
+	aiAppID     *text.Editor
+	aiAppSecret *text.Editor
+	aiFetchBt   widget.Button
+	aiFetchMsg  string
+	aiFetchErr  bool
+	aiModelsDD  *widget.Dropdown
+	aiVisionTog *widget.Toggle
+	aiReasonTog *widget.Toggle
+	aiConcModes []int
+	aiConcSeg   *widget.SegmentedControl
 	expConfBt   widget.Button
 	impConfBt   widget.Button
 	mcpTog      *widget.Toggle

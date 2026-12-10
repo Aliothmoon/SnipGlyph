@@ -169,10 +169,10 @@ type WebcamStream struct {
 	doneCh      chan struct{}
 	readyCh     chan error
 
-	mu      sync.RWMutex
-	latest  *camSlot // the newest frame; switched only under mu's write lock
-	seq     atomic.Uint64
-	frames  frameRing
+	mu     sync.RWMutex
+	latest *camSlot // the newest frame; switched only under mu's write lock
+	seq    atomic.Uint64
+	frames frameRing
 }
 
 var (

@@ -3699,7 +3699,7 @@ func (s *interactiveSession) paint() {
 					s.drawRuleOfThirds(dispSel.Add(ox, oy))
 				}
 				s.drawSelectedAnnotationGizmo(cv, dispSel, ox, oy)
-		s.drawSerialCursorPreview(cv, dispSel, ox, oy)
+				s.drawSerialCursorPreview(cv, dispSel, ox, oy)
 				s.drawActiveTextCaretBox(cv, dispSel, ox, oy)
 			}
 			s.drawPolyPreviews(ox, oy)

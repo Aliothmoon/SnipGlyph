@@ -126,9 +126,9 @@ func (a *App) ensureWorkspace() error {
 			})
 			return ""
 		},
-		OnTestHWAccel:     recorder.TestHardwareAccel,
-		MCPCallCount:      func() int64 { return a.mcpCalls.Load() },
-		TestCloudProfile:  testCloudProfile,
+		OnTestHWAccel:    recorder.TestHardwareAccel,
+		MCPCallCount:     func() int64 { return a.mcpCalls.Load() },
+		TestCloudProfile: testCloudProfile,
 		FetchAIModels: func(ctx context.Context, baseURL, apiKey, proxy string) ([]string, error) {
 			cli := ai.NewClient(ai.Config{Provider: ai.ProviderOpenAI, BaseURL: baseURL, APIKey: apiKey, Proxy: proxy, TimeoutSec: 15})
 			return cli.FetchModels(ctx)

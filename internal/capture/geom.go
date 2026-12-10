@@ -8,8 +8,8 @@ import (
 	"image/color"
 	"math"
 	"net/url"
-	"strings"
 	"slices"
+	"strings"
 )
 
 // Rect is a half-open pixel rectangle: Right and Bottom are exclusive.

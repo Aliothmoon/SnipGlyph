@@ -161,7 +161,7 @@ type ImageHistory struct {
 }
 
 type imageStep struct {
-	base               *image.NRGBA
+	base     *image.NRGBA
 	undoMark uint64 // undo step: the document's undo top it belongs to
 	redoMark uint64 // redo step: the document's redo top it belongs to; any new edit clears it
 }

@@ -142,21 +142,21 @@ func newSetup(rect capture.Rect, cfg Config, cb SetupCallbacks) *Setup {
 		wc.Enabled = cfg.Webcam.Enabled
 	}
 	s := &Setup{
-		rect:     rect,
-		bounds:   capture.VirtualScreen(),
-		cfg:      cfg,
-		cb:       cb,
-		fpsIdx:   nearestIndex(setupFPS, cfg.FPS),
-		qualIdx:  indexOf(setupQualities, cfg.Quality, 1),
-		delayIdx: nearestIndex(setupDelays, cfg.DelaySec),
-		modeIdx:  indexOf(setupModes, cfg.Mode, 0),
-		sysAudio: cfg.RecordSystemAudio,
-		mic:      cfg.RecordMic,
+		rect:        rect,
+		bounds:      capture.VirtualScreen(),
+		cfg:         cfg,
+		cb:          cb,
+		fpsIdx:      nearestIndex(setupFPS, cfg.FPS),
+		qualIdx:     indexOf(setupQualities, cfg.Quality, 1),
+		delayIdx:    nearestIndex(setupDelays, cfg.DelaySec),
+		modeIdx:     indexOf(setupModes, cfg.Mode, 0),
+		sysAudio:    cfg.RecordSystemAudio,
+		mic:         cfg.RecordMic,
 		input:       cfg.RecordInputEvents,
 		followMouse: cfg.FollowMouse,
-		sysGain:  EffectiveGain(cfg.SystemGain),
-		micGain:  EffectiveGain(cfg.MicGain),
-		webcam:   wc,
+		sysGain:     EffectiveGain(cfg.SystemGain),
+		micGain:     EffectiveGain(cfg.MicGain),
+		webcam:      wc,
 	}
 	// Rough metrics until OpenSetup measures the real text.
 	s.layout(func(text string, _ gfx.TextStyle) float32 { return float32(len([]rune(text))) * 12 })

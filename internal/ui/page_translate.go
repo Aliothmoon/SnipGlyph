@@ -37,11 +37,11 @@ type translatePage struct {
 	translBt    widget.Button
 
 	// Card controls
-	source    *text.Editor
-	result    *text.Editor
-	clearSrc  widget.Button
-	copySrc   widget.Button
-	copyRes   widget.Button
+	source      *text.Editor
+	result      *text.Editor
+	clearSrc    widget.Button
+	copySrc     widget.Button
+	copyRes     widget.Button
 	copySrcTm   *time.Timer
 	copyResTm   *time.Timer
 	autoTransBt widget.Button

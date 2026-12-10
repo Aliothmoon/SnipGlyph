@@ -275,9 +275,9 @@ func TestPIIAvatarDetectionAndBatchBoxMosaic(t *testing.T) {
 	for y := 28; y < 72; y++ {
 		for x := 16; x < 60; x++ {
 			off := y*img.Stride + x*4
-			img.Pix[off+0] = byte((x*9 + y*3) % 220 + 20)
-			img.Pix[off+1] = byte((x*4 + y*11) % 200 + 30)
-			img.Pix[off+2] = byte(((x ^ y) * 7) % 210 + 25)
+			img.Pix[off+0] = byte((x*9+y*3)%220 + 20)
+			img.Pix[off+1] = byte((x*4+y*11)%200 + 30)
+			img.Pix[off+2] = byte(((x^y)*7)%210 + 25)
 			img.Pix[off+3] = 255
 		}
 	}

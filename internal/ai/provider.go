@@ -37,12 +37,12 @@ const (
 
 // Config holds user-configured credentials and endpoints (encrypted at rest via DPAPI in config.Secret).
 type Config struct {
-	Provider   ProviderKind `json:"provider"`
-	BaseURL    string       `json:"base_url"`   // Default: https://api.openai.com/v1
-	APIKey     string       `json:"api_key"`    // OpenAI-compatible bearer token
-	Model      string       `json:"model"`      // Default: gpt-4o-mini (or qwen2.5-vl / llama3.2-vision on Ollama)
-	AppID      string       `json:"app_id"`     // Baidu / Youdao AppID
-	AppSecret  string       `json:"app_secret"` // Baidu / Youdao Secret Key
+	Provider       ProviderKind `json:"provider"`
+	BaseURL        string       `json:"base_url"`   // Default: https://api.openai.com/v1
+	APIKey         string       `json:"api_key"`    // OpenAI-compatible bearer token
+	Model          string       `json:"model"`      // Default: gpt-4o-mini (or qwen2.5-vl / llama3.2-vision on Ollama)
+	AppID          string       `json:"app_id"`     // Baidu / Youdao AppID
+	AppSecret      string       `json:"app_secret"` // Baidu / Youdao Secret Key
 	Proxy          string       `json:"proxy,omitempty"`
 	HTTP           *http.Client `json:"-"`
 	TimeoutSec     int          `json:"timeout_sec"`

@@ -22,9 +22,9 @@ import (
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/stitch"
-	"SnipGlyph/internal/updater"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/traymin"
+	"SnipGlyph/internal/updater"
 )
 
 // Page identifies one top-level page inside the unified Argus-style Workspace.

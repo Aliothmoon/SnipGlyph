@@ -83,9 +83,9 @@ func (a *App) buildEngines() []string {
 			model = "gpt-4o-mini"
 		}
 		cli := ai.NewClient(ai.Config{
-			Provider: ai.ProviderOpenAI,
-			BaseURL:  ac.BaseURL,
-			APIKey:   string(ac.APIKey),
+			Provider:       ai.ProviderOpenAI,
+			BaseURL:        ac.BaseURL,
+			APIKey:         string(ac.APIKey),
 			Model:          model,
 			Proxy:          t.Baidu.Proxy,
 			Vision:         ac.Vision,

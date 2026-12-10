@@ -19,6 +19,7 @@ import (
 
 	"github.com/tailscale/win"
 
+	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/filesearch"
 	"SnipGlyph/internal/history"
@@ -27,11 +28,10 @@ import (
 	"SnipGlyph/internal/input"
 	"SnipGlyph/internal/launcher"
 	"SnipGlyph/internal/ocr"
-	"SnipGlyph/internal/translate"
-	"SnipGlyph/internal/ui"
-	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/recorder"
 	"SnipGlyph/internal/toast"
+	"SnipGlyph/internal/translate"
+	"SnipGlyph/internal/ui"
 	"SnipGlyph/internal/updater"
 	"SnipGlyph/internal/viewer"
 	"SnipGlyph/internal/whiteboard"
@@ -224,7 +224,7 @@ type App struct {
 	ocrDir          atomic.Value // string; custom OneOCR dir read off UI thread
 	busy            atomic.Bool  // a screenshot flow is running
 
-	grabbing atomic.Bool // a selection is being read
+	grabbing atomic.Bool  // a selection is being read
 	mcpCalls atomic.Int64 // count of MCP tool calls served over named-pipe IPC
 
 	// Translation engines from the config, rebuilt on reload. UI thread only.

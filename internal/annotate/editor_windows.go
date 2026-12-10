@@ -37,8 +37,8 @@ type EditorOptions struct {
 var (
 	activeEditors atomic.Int32
 	edWinMu       sync.Mutex
-	edLastW = 960
-	edLastH = 640
+	edLastW       = 960
+	edLastH       = 640
 )
 
 // ActiveEditorCount returns the number of currently open standalone annotation editor windows.
@@ -1284,7 +1284,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 						tw, tht := MeasureTextBounds("", fontSize, false, false, 4)
 						capIt := &Item{
 							Tool: ToolText, Color: finished.Color, Opacity: 1,
-							Rect: RectF{X: finished.ArrowTip.X + 4, Y: finished.ArrowTip.Y - tht*0.5, W: tw, H: tht},
+							Rect:     RectF{X: finished.ArrowTip.X + 4, Y: finished.ArrowTip.Y - tht*0.5, W: tw, H: tht},
 							FontName: "Microsoft YaHei UI", FontSize: fontSize, Wrap: WrapWordOrAnywhere,
 						}
 						doc.Add(capIt)

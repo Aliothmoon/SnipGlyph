@@ -96,19 +96,19 @@ type PinWindow struct {
 	liveMirror *liveWindowMirror
 
 	// Visual & Interactive states
-	highlighted  bool // Default true on new pin; toggled via the first item of the right-click menu!
-	hovered      bool
-	prevZoom     float64
-	prevOpacity  float64
-	clickThrough bool
-	miniBar      *host.Window
-	roiMode      bool
-	roiRect      image.Rectangle
+	highlighted     bool // Default true on new pin; toggled via the first item of the right-click menu!
+	hovered         bool
+	prevZoom        float64
+	prevOpacity     float64
+	clickThrough    bool
+	miniBar         *host.Window
+	roiMode         bool
+	roiRect         image.Rectangle
 	ctrlDragPending bool
 	ctrlDragX       float32
 	ctrlDragY       float32
-	roiDragging  bool
-	roiStartX    float32
+	roiDragging     bool
+	roiStartX       float32
 	// In-place zero-switch background OCR text selection & quick text markup mini-bar
 	ocrSelectOn  bool
 	ocrRunning   bool
@@ -1365,7 +1365,9 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			if p.cropDragActive {
 				b := p.win.BoundsPx()
 				sc := float32(p.win.DPI()) / 96.0
-				if sc <= 0 { sc = 1 }
+				if sc <= 0 {
+					sc = 1
+				}
 				wDIP, hDIP := float32(b.Dx())/sc, float32(b.Dy())/sc
 				x0 := max(float32(0), min(wDIP, min(p.rightDragStartX, ev.X)))
 				y0 := max(float32(0), min(hDIP, min(p.rightDragStartY, ev.Y)))

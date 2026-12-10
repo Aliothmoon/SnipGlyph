@@ -19,11 +19,11 @@ import (
 )
 
 const (
-	webcamMinPx       = 50
-	webcamMaxPx       = 500
-	webcamBarH        = 32
-	webcamHandleSize  = 14
-	webcamBarGap      = 6
+	webcamMinPx      = 50
+	webcamMaxPx      = 500
+	webcamBarH       = 32
+	webcamHandleSize = 14
+	webcamBarGap     = 6
 )
 
 type camActionHit struct {
@@ -41,8 +41,8 @@ type webcamPreview struct {
 	stream  *WebcamStream
 	devices []WebcamDevice
 
-	win     *host.Window
-	barWin  *host.Window
+	win        *host.Window
+	barWin     *host.Window
 	frameBm    *com.ID2D1Bitmap1
 	previewImg *image.NRGBA
 	lastSeq    uint64
