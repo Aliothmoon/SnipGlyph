@@ -10,6 +10,7 @@ import (
 	"github.com/tailscale/win"
 
 	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/launcher"
 )
 
@@ -45,9 +46,6 @@ func TestLauncherStaysOpenWhenActionMenuOpens(t *testing.T) {
 // launcher that must not count as a click outside, which hides the launcher.
 func TestLauncherStaysOpenAfterMenuItemOutsideIt(t *testing.T) {
 	requireUITests(t)
-	var saved win.POINT
-	win.GetCursorPos(&saved)
-	defer win.SetCursorPos(saved.X, saved.Y)
 	var l *Launcher
 	Do(func() {
 		l = NewLauncher(LauncherOptions{})
@@ -71,7 +69,7 @@ func TestLauncherStaysOpenAfterMenuItemOutsideIt(t *testing.T) {
 		}
 		mb, scale := m.BoundsPx(), float32(m.DPI())/96
 		x, y := int32(60*scale), int32(21*scale) // first item
-		win.SetCursorPos(int32(mb.Min.X)+x, int32(mb.Min.Y)+y)
+		moveCursor(t, image.Pt(mb.Min.X+int(x), mb.Min.Y+int(y)))
 		lp := uintptr(y)<<16 | uintptr(x)
 		win.SendMessage(win.HWND(m.HWND()), win.WM_LBUTTONDOWN, 1, lp)
 		win.SendMessage(win.HWND(m.HWND()), win.WM_LBUTTONUP, 0, lp)
@@ -85,4 +83,17 @@ func TestLauncherStaysOpenAfterMenuItemOutsideIt(t *testing.T) {
 	if !ran || !launcherVisible {
 		t.Fatalf("after choosing a menu item: action ran = %v, launcher visible = %v; want both", ran, launcherVisible)
 	}
+}
+
+// moveCursor puts the cursor at pt (screen px): the virtual one on the private test desktop,
+// else the real one, put back when the test ends.
+func moveCursor(t *testing.T, pt image.Point) {
+	if host.OnPrivateDesktop() {
+		host.SetVirtualCursorPos(pt)
+		return
+	}
+	var saved win.POINT
+	win.GetCursorPos(&saved)
+	t.Cleanup(func() { win.SetCursorPos(saved.X, saved.Y) })
+	win.SetCursorPos(int32(pt.X), int32(pt.Y))
 }

@@ -17,6 +17,14 @@ func TestMain(m *testing.M) {
 	if os.Getenv("SNIPGLYPH_UI_TESTS") == "" {
 		os.Exit(m.Run())
 	}
+	// The windows live on a hidden desktop: they never cover the screen or take the
+	// foreground, and the user's mouse and keyboard cannot disturb them. Set
+	// SNIPGLYPH_UI_TESTS_VISIBLE=1 to watch them on the real desktop instead.
+	if os.Getenv("SNIPGLYPH_UI_TESTS_VISIBLE") == "" {
+		if err := host.UsePrivateDesktop(); err != nil {
+			panic(err)
+		}
+	}
 	if err := Init(); err != nil {
 		panic(err)
 	}

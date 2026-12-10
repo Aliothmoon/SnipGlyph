@@ -826,8 +826,7 @@ func (w *Window) Hide() {
 	w.cancelFadeForHide()
 	w.visible = false
 	w.animating = false
-	winapi.ShowWindow.
-		Call(w.hwnd, swHide)
+	hideWindow(w.hwnd)
 	scheduleIdleGPUSuspend()
 }
 

@@ -333,11 +333,9 @@ func (w *Window) finishFade(goal fadeGoal, onDone func()) {
 		w.fade.curAlpha = 0
 		w.visible = false
 		w.animating = false
-		winapi.
-			// Hide while DWM transitions are still suppressed so Windows does not
-			// play a competing close animation on the already-transparent window.
-			ShowWindow.
-			Call(w.hwnd, swHide)
+		// Hide while DWM transitions are still suppressed so Windows does not
+		// play a competing close animation on the already-transparent window.
+		hideWindow(w.hwnd)
 		w.endLayered()
 		w.restoreTransitionsAfterFade()
 		scheduleIdleGPUSuspend()

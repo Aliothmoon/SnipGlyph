@@ -7,7 +7,6 @@ import (
 
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx/host"
-	"SnipGlyph/internal/winapi"
 )
 
 func (l *Launcher) stopBlurWatch() {
@@ -33,19 +32,7 @@ func (l *Launcher) startBlurWatch() {
 		ticker := time.NewTicker(35 * time.Millisecond)
 		defer ticker.Stop()
 
-		const (
-			vkLButton = 0x01
-			vkRButton = 0x02
-			vkMButton = 0x04
-		)
-		anyMouseDown := func() bool {
-			for _, vk := range []uintptr{vkLButton, vkRButton, vkMButton} {
-				if s, _, _ := winapi.GetAsyncKeyState.Call(vk); s&0x8000 != 0 {
-					return true
-				}
-			}
-			return false
-		}
+		anyMouseDown := host.MouseButtonDown
 		// Wait until any mouse button held during trigger (e.g. clicking Settings/Tray button) is released.
 		prevDown := anyMouseDown()
 		mouseArmed := !prevDown

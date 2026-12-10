@@ -353,6 +353,9 @@ func monitorInfoAndDPI(hmon uintptr) (work image.Rectangle, dpi int) {
 }
 
 func CursorPos() image.Point {
+	if privDesk.on.Load() {
+		return virtualCursorPos()
+	}
 	var pt pointW
 	winapi.GetCursorPos.
 		Call(uintptr(unsafe.Pointer(&pt)))
@@ -397,11 +400,17 @@ func MonitorBoundsForWindow(hwnd uintptr) (image.Rectangle, int) {
 }
 
 func ForegroundWindow() uintptr {
+	if privDesk.on.Load() {
+		return privateForeground()
+	}
 	h, _, _ := winapi.GetForegroundWindow.Call()
 	return h
 }
 
 func SetForegroundWindow(hwnd uintptr) bool {
+	if privDesk.on.Load() {
+		return activateLocally(hwnd)
+	}
 	r1, _, _ := winapi.SetForegroundWindow.Call(hwnd)
 	return r1 != 0
 }
@@ -416,6 +425,10 @@ func DwmFlush() {
 // background system tray notification or Windows 11 tray overflow flyout.
 func ForceForeground(hwnd uintptr) {
 	if hwnd == 0 {
+		return
+	}
+	if privDesk.on.Load() {
+		activateLocally(hwnd)
 		return
 	}
 	fg := ForegroundWindow()
