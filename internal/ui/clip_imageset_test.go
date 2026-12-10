@@ -26,8 +26,13 @@ func TestClipboardImageSetGPU(t *testing.T) {
 	defer st.Close()
 	ctx := context.Background()
 
-	// Five pictures copied together from a chat, left in a temporary folder.
-	dir := t.TempDir()
+	// Five pictures copied together from a chat, left in the system temp folder (t.TempDir
+	// moves under GOTMPDIR when that is set, where they would not count as a chat's).
+	dir, err := os.MkdirTemp(os.TempDir(), "sg-imageset-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
 	var files []string
 	for i, c := range []color.NRGBA{{230, 80, 70, 255}, {70, 160, 230, 255}, {90, 190, 110, 255}, {240, 190, 60, 255}, {160, 100, 220, 255}} {
 		w, h := 320+i*60, 240
@@ -115,6 +120,10 @@ func TestClipboardImageSetGPU(t *testing.T) {
 	}
 	im, err := entries[4].Load()
 	if err != nil || im == nil || im.Rect.Dx() != 320+4*60 {
-		t.Errorf("fifth picture: %v (%v)", im.Bounds(), err)
+		var got image.Rectangle
+		if im != nil {
+			got = im.Bounds()
+		}
+		t.Errorf("fifth picture: %v (%v)", got, err)
 	}
 }

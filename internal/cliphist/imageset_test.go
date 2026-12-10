@@ -14,7 +14,7 @@ import (
 // pictures are copied.
 func writePictures(t *testing.T, n int) []string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := systemTempDir(t)
 	var paths []string
 	for i := range n {
 		p := filepath.Join(dir, string(rune('a'+i))+".png")
@@ -122,4 +122,17 @@ func TestUnpackImageSetRejectsDamagedBlobs(t *testing.T) {
 			t.Errorf("unpacked %q from a damaged blob", got)
 		}
 	}
+}
+
+// systemTempDir makes a folder under the system temp directory, which is what marks copied
+// files as a chat app's temporary ones. t.TempDir is not enough: with GOTMPDIR set (as
+// build.py does) it lives elsewhere.
+func systemTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(os.TempDir(), "sg-imageset-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
 }
