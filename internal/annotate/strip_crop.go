@@ -129,5 +129,72 @@ func (d *Document) ApplyStripCrop(vertical bool, start, end int) {
 		kept = append(kept, it)
 	}
 	d.Items = kept
+
+	// The auto-mosaic (PII) targets cover image content too: they move with it, and those
+	// inside the removed strip go.
+	keptTargets := d.AutoTargets[:0]
+	for _, tgt := range d.AutoTargets {
+		r := tgt.Rect.Normalized()
+		if vertical {
+			x0, x1 := remapCoord(r.X), remapCoord(r.X+r.W)
+			if x1-x0 <= 0 {
+				continue
+			}
+			tgt.Rect = RectF{X: x0, Y: r.Y, W: x1 - x0, H: r.H}
+		} else {
+			y0, y1 := remapCoord(r.Y), remapCoord(r.Y+r.H)
+			if y1-y0 <= 0 {
+				continue
+			}
+			tgt.Rect = RectF{X: r.X, Y: y0, W: r.W, H: y1 - y0}
+		}
+		keptTargets = append(keptTargets, tgt)
+	}
+	d.AutoTargets = keptTargets
 	d.SelectedID = 0
+}
+
+// ImageHistory keeps image edits (strip crops) in step with a Document's undo history. Each
+// crop is one document undo step, the annotations' positions, plus the image it replaced.
+type ImageHistory struct {
+	undo, redo []imageStep
+}
+
+type imageStep struct {
+	base               *image.NRGBA
+	undoMark uint64 // undo step: the document's undo top it belongs to
+	redoMark uint64 // redo step: the document's redo top it belongs to; any new edit clears it
+}
+
+// Replaced records that the image was replaced by an edit whose annotation changes went
+// into the document as its newest undo step (SaveUndo just before the edit).
+func (h *ImageHistory) Replaced(d *Document, old *image.NRGBA) {
+	h.undo = append(h.undo, imageStep{base: old, undoMark: d.UndoMark()})
+	h.redo = nil
+}
+
+// Undo undoes the newest step. If it was an image edit it returns the image to show again and
+// true; otherwise it undoes a document step and returns cur, false. ok reports whether there
+// was anything to undo.
+func (h *ImageHistory) Undo(d *Document, cur *image.NRGBA) (base *image.NRGBA, imageChanged, ok bool) {
+	if n := len(h.undo); n > 0 && h.undo[n-1].undoMark == d.UndoMark() {
+		st := h.undo[n-1]
+		h.undo = h.undo[:n-1]
+		d.Undo() // the annotations from before the edit; earlier history stays
+		h.redo = append(h.redo, imageStep{base: cur, redoMark: d.RedoMark()})
+		return st.base, true, true
+	}
+	return cur, false, d.Undo()
+}
+
+// Redo is Undo's counterpart.
+func (h *ImageHistory) Redo(d *Document, cur *image.NRGBA) (base *image.NRGBA, imageChanged, ok bool) {
+	if n := len(h.redo); n > 0 && h.redo[n-1].redoMark == d.RedoMark() {
+		st := h.redo[n-1]
+		h.redo = h.redo[:n-1]
+		d.Redo()
+		h.undo = append(h.undo, imageStep{base: cur, undoMark: d.UndoMark()})
+		return st.base, true, true
+	}
+	return cur, false, d.Redo()
 }

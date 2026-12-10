@@ -321,13 +321,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	btnCopy := widget.Button{Kind: widget.ButtonPrimary, Icon: icons.Copy, Text: i18n.Tr("复制")}
 
 	var compBuf *image.NRGBA
-	type baseDocSnap struct {
-		base     *image.NRGBA
-		doc      *Document
-		docDepth int
-	}
-	var baseUndo []baseDocSnap
-	var baseRedo []baseDocSnap
+	var imgHist ImageHistory // strip crops, in step with doc's undo history
 	var stripStartPt Pt
 	btnStrip.OnClick = func() {
 		commitText()
@@ -366,37 +360,24 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 
 	btnUndo.OnClick = func() {
 		commitText()
-		if len(baseUndo) > 0 && baseUndo[len(baseUndo)-1].docDepth == doc.UndoLen() {
-			snap := baseUndo[len(baseUndo)-1]
-			baseUndo = baseUndo[:len(baseUndo)-1]
-			baseRedo = append(baseRedo, baseDocSnap{base: opts.Base, doc: doc.Clone(), docDepth: doc.UndoLen()})
-			opts.Base = snap.base
-			doc = snap.doc
+		base, changed, ok := imgHist.Undo(doc, opts.Base)
+		if changed {
+			opts.Base = base
 			com.Release(&bmp)
-			bmpDirty = true
-			win.Invalidate()
-			return
 		}
-		if doc.Undo() {
-			baseRedo = nil
+		if ok {
 			bmpDirty = true
 			win.Invalidate()
 		}
 	}
 	btnRedo.OnClick = func() {
 		commitText()
-		if len(baseRedo) > 0 && baseRedo[len(baseRedo)-1].docDepth == doc.UndoLen() {
-			snap := baseRedo[len(baseRedo)-1]
-			baseRedo = baseRedo[:len(baseRedo)-1]
-			baseUndo = append(baseUndo, baseDocSnap{base: opts.Base, doc: doc.Clone(), docDepth: doc.UndoLen()})
-			opts.Base = snap.base
-			doc = snap.doc
+		base, changed, ok := imgHist.Redo(doc, opts.Base)
+		if changed {
+			opts.Base = base
 			com.Release(&bmp)
-			bmpDirty = true
-			win.Invalidate()
-			return
 		}
-		if doc.Redo() {
+		if ok {
 			bmpDirty = true
 			win.Invalidate()
 		}
@@ -1250,10 +1231,10 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 					if s1-s0 >= 2 {
 						cropped := StripCropNRGBA(opts.Base, stripVertical, s0, s1)
 						if cropped != nil {
-							baseUndo = append(baseUndo, baseDocSnap{base: opts.Base, doc: doc.Clone(), docDepth: doc.UndoLen()})
-							baseRedo = nil
-							opts.Base = cropped
+							doc.SaveUndo()
 							doc.ApplyStripCrop(stripVertical, s0, s1)
+							imgHist.Replaced(doc, opts.Base)
+							opts.Base = cropped
 							com.Release(&bmp)
 							bmpDirty = true
 						}

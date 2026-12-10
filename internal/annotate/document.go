@@ -42,6 +42,7 @@ type Document struct {
 }
 
 type docSnapshot struct {
+	seq       uint64 // unique per snapshot: identifies an undo step (see UndoMark)
 	items     []*Item
 	watermark *WatermarkSpec
 	targets   []AutoMosaicTarget
@@ -150,6 +151,7 @@ func (d *Document) cloneSnapshot() docSnapshot {
 	tgts := make([]AutoMosaicTarget, len(d.AutoTargets))
 	copy(tgts, d.AutoTargets)
 	return docSnapshot{
+		seq:       nextSnapSeq.Add(1),
 		items:     items,
 		watermark: wm,
 		targets:   tgts,
@@ -197,6 +199,27 @@ func (d *Document) SaveUndo() {
 // CanUndo reports whether Undo has a prior state.
 func (d *Document) CanUndo() bool { return len(d.undoStack) > 0 }
 func (d *Document) UndoLen() int  { return len(d.undoStack) }
+
+// nextSnapSeq numbers undo snapshots across all documents.
+var nextSnapSeq atomic.Uint64
+
+// UndoMark identifies the newest undo step, 0 when there is none. Unlike UndoLen, which
+// stops growing at the history cap, it changes with every step, so a caller keeping its own
+// steps alongside the document's (an image crop) can tell whether they still line up.
+func (d *Document) UndoMark() uint64 {
+	if len(d.undoStack) == 0 {
+		return 0
+	}
+	return d.undoStack[len(d.undoStack)-1].seq
+}
+
+// RedoMark identifies the newest redo step, 0 when there is none.
+func (d *Document) RedoMark() uint64 {
+	if len(d.redoStack) == 0 {
+		return 0
+	}
+	return d.redoStack[len(d.redoStack)-1].seq
+}
 
 // CanRedo reports whether Redo has a future state.
 func (d *Document) CanRedo() bool { return len(d.redoStack) > 0 }

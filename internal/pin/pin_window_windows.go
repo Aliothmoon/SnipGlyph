@@ -2798,7 +2798,7 @@ func (p *PinWindow) applyTwoStageCrop() {
 	}
 	if p.doc != nil {
 		// Ctrl+Z puts the whole crop back: the image, its size and the annotations' positions.
-		p.xformUndo = append(p.xformUndo, xformUndoEntry{state: p.rec.Transform, docDepth: p.doc.UndoLen(), crop: before})
+		p.xformUndo = append(p.xformUndo, xformUndoEntry{state: p.rec.Transform, undoMark: p.doc.UndoMark(), crop: before})
 		p.xformRedo = nil
 	}
 	if p.win != nil && !p.win.Closed() {
@@ -3657,9 +3657,19 @@ func (p *PinWindow) renderImageForGPU(now time.Time) *image.NRGBA {
 }
 
 type xformUndoEntry struct {
-	state    TransformState
-	docDepth int
-	crop     *pinCropState // set for a two-stage crop: the image state to switch to
+	state              TransformState
+	undoMark, redoMark uint64        // the document's undo/redo tops when recorded (annotate.Document.UndoMark)
+	crop               *pinCropState // set for a two-stage crop: the image state to switch to
+}
+
+// redoable reports whether a redo entry still lines up with the document's history: a crop
+// needs the document's redo top to be the crop's own step (any new edit clears it); a
+// transform, which has no document step, needs both tops unchanged.
+func (e xformUndoEntry) redoable(d *annotate.Document) bool {
+	if e.crop != nil {
+		return e.redoMark == d.RedoMark()
+	}
+	return e.undoMark == d.UndoMark() && e.redoMark == d.RedoMark()
 }
 
 func (p *PinWindow) pushTransformUndo() {
@@ -3668,7 +3678,7 @@ func (p *PinWindow) pushTransformUndo() {
 	}
 	p.xformUndo = append(p.xformUndo, xformUndoEntry{
 		state:    p.rec.Transform,
-		docDepth: p.doc.UndoLen(),
+		undoMark: p.doc.UndoMark(),
 	})
 	if len(p.xformUndo) > 64 {
 		p.xformUndo = p.xformUndo[len(p.xformUndo)-64:]
@@ -3680,14 +3690,14 @@ func (p *PinWindow) undoAction() {
 	if p == nil || p.doc == nil {
 		return
 	}
-	if n := len(p.xformUndo); n > 0 && p.xformUndo[n-1].docDepth == p.doc.UndoLen() {
+	if n := len(p.xformUndo); n > 0 && p.xformUndo[n-1].undoMark == p.doc.UndoMark() {
 		top := p.xformUndo[n-1]
 		p.xformUndo = p.xformUndo[:n-1]
 		if top.crop != nil {
 			cur := p.cropSnapshot()
 			p.restoreCrop(top.crop)
 			p.doc.Undo() // the annotations' positions from before the crop
-			p.xformRedo = append(p.xformRedo, xformUndoEntry{state: p.rec.Transform, docDepth: p.doc.UndoLen(), crop: cur})
+			p.xformRedo = append(p.xformRedo, xformUndoEntry{state: p.rec.Transform, undoMark: p.doc.UndoMark(), redoMark: p.doc.RedoMark(), crop: cur})
 			p.win.Invalidate()
 			if p.annotBar != nil {
 				p.annotBar.Invalidate()
@@ -3696,7 +3706,8 @@ func (p *PinWindow) undoAction() {
 		}
 		p.xformRedo = append(p.xformRedo, xformUndoEntry{
 			state:    p.rec.Transform,
-			docDepth: p.doc.UndoLen(),
+			undoMark: p.doc.UndoMark(),
+			redoMark: p.doc.RedoMark(),
 		})
 		p.rec.Transform = top.state
 		p.bmpDirty = true
@@ -3719,14 +3730,14 @@ func (p *PinWindow) redoAction() {
 	if p == nil || p.doc == nil {
 		return
 	}
-	if n := len(p.xformRedo); n > 0 && p.xformRedo[n-1].docDepth == p.doc.UndoLen() {
+	if n := len(p.xformRedo); n > 0 && p.xformRedo[n-1].redoable(p.doc) {
 		top := p.xformRedo[n-1]
 		p.xformRedo = p.xformRedo[:n-1]
 		if top.crop != nil {
 			cur := p.cropSnapshot()
 			p.restoreCrop(top.crop)
 			p.doc.Redo()
-			p.xformUndo = append(p.xformUndo, xformUndoEntry{state: p.rec.Transform, docDepth: p.doc.UndoLen(), crop: cur})
+			p.xformUndo = append(p.xformUndo, xformUndoEntry{state: p.rec.Transform, undoMark: p.doc.UndoMark(), crop: cur})
 			p.win.Invalidate()
 			if p.annotBar != nil {
 				p.annotBar.Invalidate()
@@ -3735,7 +3746,7 @@ func (p *PinWindow) redoAction() {
 		}
 		p.xformUndo = append(p.xformUndo, xformUndoEntry{
 			state:    p.rec.Transform,
-			docDepth: p.doc.UndoLen(),
+			undoMark: p.doc.UndoMark(),
 		})
 		p.rec.Transform = top.state
 		p.bmpDirty = true
