@@ -110,6 +110,17 @@ func (t *Tooltip) Dismiss() {
 	t.fade.SetImmediate(0)
 }
 
+// DrawOffset draws the tooltip with its anchor moved by (dx, dy): for a control drawn under a
+// translation, whose tooltip is drawn later, on top of everything and untranslated.
+func (t *Tooltip) DrawOffset(c *gfx.Canvas, th *theme.Theme, now time.Time, dx, dy float32) bool {
+	saved := t.anchor
+	t.anchor.X += dx
+	t.anchor.Y += dy
+	keep := t.Draw(c, th, now)
+	t.anchor = saved
+	return keep
+}
+
 func (t *Tooltip) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	if t.text == "" {
 		return false

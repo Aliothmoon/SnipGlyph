@@ -211,6 +211,40 @@ type FileSearchWindow struct {
 
 	tooltip  widget.Tooltip
 	disposed bool
+
+	// embed, when set, shows the search as a page of another window instead of in a window
+	// of its own: no title bar, drawn into and fed events from embed.rect.
+	embed *fsEmbed
+}
+
+// fsEmbed places a file search inside a host window (the workspace).
+type fsEmbed struct {
+	rect     gfx.Rect // in the host window's DIPs
+	active   bool     // the page is showing
+	onEscape func()   // Esc with nothing left to clear or close
+}
+
+// NewFileSearchPane makes a file search drawn as a page of hostWin. The host draws it with
+// drawEmbedded, routes events through handleEmbeddedEvent and calls activate / deactivate as
+// the page shows and hides; Esc with nothing left to clear calls onEscape.
+func NewFileSearchPane(opts FileSearchWindowOptions, hostWin *host.Window, onEscape func()) *FileSearchWindow {
+	w := NewFileSearchWindow(opts)
+	w.win = hostWin
+	w.embed = &fsEmbed{onEscape: onEscape}
+	return w
+}
+
+// shown reports whether the search is on screen: its window shown and, as a page, showing.
+func (w *FileSearchWindow) shown() bool {
+	return w.win != nil && w.win.Visible() && (w.embed == nil || w.embed.active)
+}
+
+// viewW is the width the search is laid out in (DIPs).
+func (w *FileSearchWindow) viewW() float32 {
+	if w.embed != nil {
+		return w.embed.rect.W
+	}
+	return w.win.WidthDIP()
 }
 
 // NewFileSearchWindow creates the dedicated secondary File Search window controller.
@@ -248,13 +282,13 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 		},
 	})
 	w.tooltip.OnWake = func() {
-		if w.win != nil && w.win.Visible() {
+		if w.shown() {
 			w.win.Invalidate()
 		}
 	}
 	w.initButtons()
 	w.icons, w.unregIcons = acquireSharedIconCache(func() {
-		if !w.disposed && w.win != nil && w.win.Visible() {
+		if !w.disposed && w.shown() {
 			w.win.Invalidate()
 		}
 	})
@@ -264,13 +298,13 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 		}
 		w.previewImg.Close()
 		w.previewKey = ""
-		if w.win != nil && w.win.ActuallyVisible() {
+		if w.shown() && w.win.ActuallyVisible() {
 			w.refreshPreview()
 		}
 	})
 	w.unsubTheme = theme.Subscribe(func(th *theme.Theme) {
 		Post(func() {
-			if w.win != nil && !w.win.Closed() {
+			if w.win != nil && !w.win.Closed() && w.embed == nil {
 				w.win.SetTheme(th.Dark, th.HostBackdrop, th.Palette.WindowBg)
 				w.win.Invalidate()
 			}
@@ -486,6 +520,12 @@ func (w *FileSearchWindow) takeReturnToLauncher() (bool, string) {
 // closeOrReturn hides the File Search window and, when opened from the built-in
 // Quick Launcher, cross-fades back to the Quick Launcher in its place.
 func (w *FileSearchWindow) closeOrReturn() {
+	if w.embed != nil {
+		if w.embed.onEscape != nil {
+			w.embed.onEscape()
+		}
+		return
+	}
 	shouldReturn, retQ := w.takeReturnToLauncher()
 	if !shouldReturn {
 		w.Hide()
@@ -548,6 +588,10 @@ func (w *FileSearchWindow) hide(fade bool) {
 		if dev := host.Device(); dev != nil {
 			dev.Trim()
 		}
+	}
+	if w.embed != nil {
+		w.clearPreviewBitmap() // the host window stays: let go only of what the page holds
+		return
 	}
 	if fade {
 		w.win.FadeHideCustom(rm, handoffFadeOutDur, nil, release)
@@ -613,10 +657,10 @@ func (w *FileSearchWindow) Dispose() {
 	if w.previewEd != nil {
 		w.previewEd.Close()
 	}
-	if w.win != nil && !w.win.Closed() {
+	if w.win != nil && !w.win.Closed() && w.embed == nil {
 		w.win.Close()
-		w.win = nil
 	}
+	w.win = nil
 }
 
 func (w *FileSearchWindow) refreshLabels() {
@@ -661,7 +705,7 @@ func (w *FileSearchWindow) refreshIndexStatusAsync() {
 			w.idxStatus = st
 			w.idxUsingFallback = fb
 			w.idxLoaded = true
-			if w.win != nil && w.win.Visible() {
+			if w.shown() {
 				w.win.Invalidate()
 			}
 		})
@@ -812,7 +856,7 @@ func (w *FileSearchWindow) storePage(p int, items []launcher.Item, meta filesear
 	if w.showPreview && w.selected/fsPageSize == p {
 		w.refreshPreview()
 	}
-	if w.win != nil && w.win.Visible() {
+	if w.shown() {
 		w.win.Invalidate()
 	}
 }
@@ -934,7 +978,7 @@ type fsRefreshDone struct {
 // to an entry matching the query, the visible pages are re-fetched in place.
 func (w *FileSearchWindow) startWatch() {
 	w.stopWatch()
-	if w.opts.Engine == nil || w.usingFB || w.listSeq == 0 || w.win == nil || !w.win.Visible() {
+	if w.opts.Engine == nil || w.usingFB || w.listSeq == 0 || !w.shown() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1072,7 +1116,7 @@ func (w *FileSearchWindow) applyLiveRefresh(seq, gen uint64, cur fsQuery, pages 
 	if it, ok := w.itemAt(w.selected); w.showPreview && (!ok || it.Key != prevKey) {
 		w.refreshPreview()
 	}
-	if w.win != nil && w.win.Visible() {
+	if w.shown() {
 		w.win.Invalidate()
 	}
 }
@@ -1148,7 +1192,7 @@ func (w *FileSearchWindow) desiredPreviewThumbDim() int {
 	}
 	pw := w.previewRect.W
 	if pw <= 0 && w.win != nil {
-		pw = w.computePreviewWidth(w.win.WidthDIP())
+		pw = w.computePreviewWidth(w.viewW())
 	}
 	ph := w.previewRect.H - 170
 	dim := int(math.Ceil(float64(max(pw-32, ph) * scale)))
@@ -1245,7 +1289,7 @@ func (w *FileSearchWindow) refreshPreviewNow(force bool) {
 					}
 				}
 			}
-			if w.win != nil && w.win.Visible() {
+			if w.shown() {
 				w.win.Invalidate()
 			}
 		})
@@ -1371,7 +1415,7 @@ func (w *FileSearchWindow) openContextMenu(idx int, anchorPx image.Point) {
 	}
 	_ = widget.ShowPopupMenu(anchorPx, items, func() {
 		Post(func() {
-			if w.win != nil && w.win.Visible() {
+			if w.shown() {
 				w.win.Activate()
 				w.win.Invalidate()
 			}
@@ -1589,7 +1633,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 	if w.dragSplitter {
 		switch ev.Kind {
 		case host.EventMouseMove:
-			winW := w.win.WidthDIP()
+			winW := w.viewW()
 			rawW := winW - (ev.X - w.dragGrabOffset)
 			if rawW < 120 {
 				// Dragged all the way to the right edge: snap preview closed cleanly.
@@ -1923,8 +1967,12 @@ func (w *FileSearchWindow) selectedMenuAnchorPx() image.Point {
 	}
 	rowY := w.listRect.Y + float32(w.selected*fsRowH) - w.scroller.Offset() + fsRowH*0.5
 	rowY = max(w.listRect.Y+16, min(rowY, w.listRect.Bottom()-16))
+	x := w.listRect.X + 220
+	if w.embed != nil {
+		x, rowY = x+w.embed.rect.X, rowY+w.embed.rect.Y
+	}
 	return image.Pt(
-		bounds.Min.X+int(math.Round(float64((w.listRect.X+220)*scale))),
+		bounds.Min.X+int(math.Round(float64(x*scale))),
 		bounds.Min.Y+int(math.Round(float64(rowY*scale))),
 	)
 }
@@ -2008,8 +2056,67 @@ func (w *FileSearchWindow) updateHover(x, y float32, now time.Time) {
 
 func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	th := theme.Current()
+	keep := w.renderView(c, c.Width(), c.Height(), now)
+	if w.tooltip.Draw(c, th, now) {
+		keep = true
+	}
+	return keep
+}
+
+// drawEmbedded draws the search as a page into r of its host window.
+func (w *FileSearchWindow) drawEmbedded(c *gfx.Canvas, r gfx.Rect, now time.Time) bool {
+	w.embed.rect = r
+	w.ed.SetIMEOffset(r.X, r.Y)
+	c.PushTransform(com.MatrixTranslation(r.X, r.Y))
+	defer c.PopTransform()
+	return w.renderView(c, r.W, r.H, now)
+}
+
+// drawEmbeddedOverlay draws the page's tooltip, once the host has drawn everything else.
+func (w *FileSearchWindow) drawEmbeddedOverlay(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
+	return w.tooltip.DrawOffset(c, th, now, w.embed.rect.X, w.embed.rect.Y)
+}
+
+// handleEmbeddedEvent takes an event of the host window, in its coordinates.
+func (w *FileSearchWindow) handleEmbeddedEvent(ev host.Event) {
+	w.ed.SetIMEOffset(w.embed.rect.X, w.embed.rect.Y)
+	ev.X -= w.embed.rect.X
+	ev.Y -= w.embed.rect.Y
+	w.handleEvent(ev)
+}
+
+// activate shows the page: it searches again and takes the keyboard.
+func (w *FileSearchWindow) activate() {
+	if w.disposed || w.embed == nil {
+		return
+	}
+	th := theme.Current()
+	if w.embed.active {
+		w.focusSearchBox(th)
+		return
+	}
+	w.embed.active = true
+	w.ed.SetPlaceholder(i18n.Tr("搜索文件名或路径…"))
+	w.refreshLabels()
+	w.refreshIndexStatusAsync()
+	w.focusSearchBox(th)
+	w.runSearch()
+}
+
+// deactivate hides the page: live updates stop and the keyboard goes back to the host.
+func (w *FileSearchWindow) deactivate() {
+	if w.embed == nil || !w.embed.active {
+		return
+	}
+	w.embed.active = false
+	w.hide(false)
+}
+
+// renderView draws the search into a width x height area at the canvas origin: on its own,
+// the window's backdrop and title bar; then the search bar, filters, results, preview and footer.
+func (w *FileSearchWindow) renderView(c *gfx.Canvas, width, height float32, now time.Time) bool {
+	th := theme.Current()
 	pal := th.Palette
-	width, height := c.Width(), c.Height()
 	keepAnim := false
 
 	// Reset dynamic preview & splitter bounds each frame
@@ -2021,50 +2128,23 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 		w.previewEd.SetBounds(gfx.Rect{})
 	}
 
-	// Root Fluent backdrop
-	if !th.Transparent {
-		c.FillRect(gfx.Rect{W: width, H: height}, pal.WindowBg)
-	} else {
-		c.FillRect(gfx.Rect{W: width, H: height}, pal.WindowBg.WithAlpha(0.80))
-	}
-	c.StrokeRoundedRect(gfx.Rect{X: 0.5, Y: 0.5, W: width - 1, H: height - 1}, theme.RadiusWindow, pal.StrokeStrong, 1)
-
-	// 1. Custom Fluent 2 Titlebar
-	titleLeft := float32(16)
-	// Start titlebar buttons at Y=6 to stay completely clear of the top 6 DIP Win32 resize border.
-	if w.fromLauncher && w.opts.OnReturnToLauncher != nil {
-		w.backBt.Bounds = gfx.Rect{X: 8, Y: 6, W: 32, H: 30}
-		if w.backBt.Draw(c, th, now) {
+	searchY := float32(0)
+	searchW := width - 32
+	if w.embed != nil {
+		// As a page, its preview toggle sits at the end of the search bar.
+		searchW -= 44
+		w.prevTogBt.Active = w.showPreview
+		w.prevTogBt.Bounds = gfx.Rect{X: width - 52, Y: searchY + 5, W: 36, H: fsSearchBarH - 10}
+		if w.prevTogBt.Draw(c, th, now) {
 			keepAnim = true
 		}
-		titleLeft = 44
 	} else {
-		w.backBt.Bounds = gfx.Rect{}
-	}
-	icons.Draw(c, icons.Search, gfx.Rect{X: titleLeft, Y: 13, W: 16, H: 16}, pal.Accent)
-	c.DrawText(i18n.Tr("本地文件搜索"), gfx.Rect{X: titleLeft + 22, Y: 1, W: 220, H: fsTitleBarH}, gfx.TextStyle{
-		Family: th.FontSans, Size: 13.5, Weight: 500, VAlign: gfx.VAlignCenter,
-	}, pal.Ink)
-
-	w.maxBt.Icon = icons.Maximize
-	if w.win != nil && w.win.Maximized() {
-		w.maxBt.Icon = icons.Restore
-	}
-	w.closeBt.Bounds = gfx.Rect{X: width - 42, Y: 6, W: 36, H: 30}
-	w.maxBt.Bounds = gfx.Rect{X: width - 80, Y: 6, W: 36, H: 30}
-	w.minBt.Bounds = gfx.Rect{X: width - 118, Y: 6, W: 36, H: 30}
-	c.Line(width-124, 12, width-124, 30, pal.Stroke, 1, false)
-	w.prevTogBt.Active = w.showPreview
-	w.prevTogBt.Bounds = gfx.Rect{X: width - 166, Y: 6, W: 36, H: 30}
-	for _, bt := range []*widget.Button{&w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt} {
-		if bt.Draw(c, th, now) {
-			keepAnim = true
-		}
+		keepAnim = w.drawWindowChrome(c, th, width, height, now)
+		searchY = fsTitleBarH
 	}
 
 	// 2. Search Bar
-	searchY := float32(fsTitleBarH)
-	w.ed.SetBounds(gfx.Rect{X: 16, Y: searchY + 4, W: width - 32, H: fsSearchBarH - 8})
+	w.ed.SetBounds(gfx.Rect{X: 16, Y: searchY + 4, W: searchW, H: fsSearchBarH - 8})
 	if w.ed.Draw(c, th, now) {
 		keepAnim = true
 	}
@@ -2129,11 +2209,54 @@ func (w *FileSearchWindow) render(c *gfx.Canvas, now time.Time) bool {
 	c.FillRect(gfx.Rect{X: 1, Y: footerY, W: width - 2, H: fsFooterH - 1}, pal.Layer.MulAlpha(0.55))
 	c.Line(0, footerY, width, footerY, pal.Stroke, 1, false)
 	w.drawFooter(c, th, gfx.Rect{X: 0, Y: footerY, W: width, H: fsFooterH})
+	return keepAnim
+}
 
-	if w.tooltip.Draw(c, th, now) {
-		keepAnim = true
+// drawWindowChrome draws the window's backdrop and title bar, when the search has a window
+// of its own.
+func (w *FileSearchWindow) drawWindowChrome(c *gfx.Canvas, th *theme.Theme, width, height float32, now time.Time) bool {
+	pal := th.Palette
+	keepAnim := false
+	// Root Fluent backdrop
+	if !th.Transparent {
+		c.FillRect(gfx.Rect{W: width, H: height}, pal.WindowBg)
+	} else {
+		c.FillRect(gfx.Rect{W: width, H: height}, pal.WindowBg.WithAlpha(0.80))
 	}
+	c.StrokeRoundedRect(gfx.Rect{X: 0.5, Y: 0.5, W: width - 1, H: height - 1}, theme.RadiusWindow, pal.StrokeStrong, 1)
 
+	// 1. Custom Fluent 2 Titlebar
+	titleLeft := float32(16)
+	// Start titlebar buttons at Y=6 to stay completely clear of the top 6 DIP Win32 resize border.
+	if w.fromLauncher && w.opts.OnReturnToLauncher != nil {
+		w.backBt.Bounds = gfx.Rect{X: 8, Y: 6, W: 32, H: 30}
+		if w.backBt.Draw(c, th, now) {
+			keepAnim = true
+		}
+		titleLeft = 44
+	} else {
+		w.backBt.Bounds = gfx.Rect{}
+	}
+	icons.Draw(c, icons.Search, gfx.Rect{X: titleLeft, Y: 13, W: 16, H: 16}, pal.Accent)
+	c.DrawText(i18n.Tr("本地文件搜索"), gfx.Rect{X: titleLeft + 22, Y: 1, W: 220, H: fsTitleBarH}, gfx.TextStyle{
+		Family: th.FontSans, Size: 13.5, Weight: 500, VAlign: gfx.VAlignCenter,
+	}, pal.Ink)
+
+	w.maxBt.Icon = icons.Maximize
+	if w.win != nil && w.win.Maximized() {
+		w.maxBt.Icon = icons.Restore
+	}
+	w.closeBt.Bounds = gfx.Rect{X: width - 42, Y: 6, W: 36, H: 30}
+	w.maxBt.Bounds = gfx.Rect{X: width - 80, Y: 6, W: 36, H: 30}
+	w.minBt.Bounds = gfx.Rect{X: width - 118, Y: 6, W: 36, H: 30}
+	c.Line(width-124, 12, width-124, 30, pal.Stroke, 1, false)
+	w.prevTogBt.Active = w.showPreview
+	w.prevTogBt.Bounds = gfx.Rect{X: width - 166, Y: 6, W: 36, H: 30}
+	for _, bt := range []*widget.Button{&w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt} {
+		if bt.Draw(c, th, now) {
+			keepAnim = true
+		}
+	}
 	return keepAnim
 }
 

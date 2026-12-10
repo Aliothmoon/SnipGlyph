@@ -140,19 +140,26 @@ func (a *App) ensureFileSearchUI() *ui.FileSearchWindow {
 	if a.fileSearchUI != nil {
 		return a.fileSearchUI
 	}
-	a.fileSearchUI = ui.NewFileSearchWindow(ui.FileSearchWindowOptions{
+	opts := a.fileSearchUIOptions()
+	opts.OnReturnToLauncher = func(returnQuery string, from image.Rectangle) {
+		if !a.cfg.Launcher.Enabled || a.launcherEng == nil {
+			return
+		}
+		l := a.ensureLauncherUI()
+		l.ShowFrom(returnQuery, from)
+	}
+	a.fileSearchUI = ui.NewFileSearchWindow(opts)
+	return a.fileSearchUI
+}
+
+// fileSearchUIOptions connects a file search, the window's or the workspace page's, to the app.
+func (a *App) fileSearchUIOptions() ui.FileSearchWindowOptions {
+	return ui.FileSearchWindowOptions{
 		Engine:         a.launcherEng,
 		OnActionResult: a.handleLauncherResult,
 		OnOpenShortcutReg: func(draft *launcher.ShortcutDraft) {
 			l := a.ensureLauncherUI()
 			l.ShowRegisterShortcut(draft)
-		},
-		OnReturnToLauncher: func(returnQuery string, from image.Rectangle) {
-			if !a.cfg.Launcher.Enabled || a.launcherEng == nil {
-				return
-			}
-			l := a.ensureLauncherUI()
-			l.ShowFrom(returnQuery, from)
 		},
 		OnViewImage: func(path string) {
 			a.openViewerFiles([]string{path}, viewer.OpenOptions{})
@@ -172,8 +179,7 @@ func (a *App) ensureFileSearchUI() *ui.FileSearchWindow {
 		CanInstallService: func() bool {
 			return a.fileSearch != nil && a.fileSearch.ServiceExePath() != ""
 		},
-	})
-	return a.fileSearchUI
+	}
 }
 
 // openFileSearchWindow opens the dedicated secondary File Search GPU window. UI thread.

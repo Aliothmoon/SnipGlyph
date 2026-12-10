@@ -56,6 +56,7 @@ func (a *App) ensureWorkspace() error {
 	}
 
 	ws, err := ui.NewWorkspace(ui.WorkspaceOptions{
+		FileSearch:    a.fileSearchUIOptions(),
 		ClipStore:     a.clip,
 		ClipRecording: a.cfg.Clipboard.Enabled,
 		PasteClip:     a.pasteClip,

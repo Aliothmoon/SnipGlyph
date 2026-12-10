@@ -85,6 +85,10 @@ type Editor struct {
 	imeComp   []rune
 	imeCursor int
 
+	// imeOffX/Y move the IME caret from the editor's coordinates to its window's, for an
+	// editor drawn under a translation.
+	imeOffX, imeOffY float32
+
 	// Visual & interaction state.
 	bounds       gfx.Rect
 	focused      bool
@@ -594,8 +598,15 @@ func (e *Editor) syncIMECaret(win *host.Window) {
 		return
 	}
 	x, y, h := e.caretOriginDIP(host.Device(), theme.Current())
-	win.SetIMECaretDIP(x, y, h)
+	win.SetIMECaretDIP(x+e.imeOffX, y+e.imeOffY, h)
 }
+
+// SetIMEOffset tells an editor drawn under a translation of (dx, dy) where it is in its window,
+// so the IME candidate window opens at the caret.
+func (e *Editor) SetIMEOffset(dx, dy float32) { e.imeOffX, e.imeOffY = dx, dy }
+
+// IMEOffset is the offset set by SetIMEOffset.
+func (e *Editor) IMEOffset() (dx, dy float32) { return e.imeOffX, e.imeOffY }
 
 func (e *Editor) pushUndo() {
 	if len(e.undoStack) >= 100 {

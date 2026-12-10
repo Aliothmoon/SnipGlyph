@@ -39,6 +39,7 @@ const (
 	PageBBox
 	PageCompress
 	PageTrayWindows
+	PageFileSearch
 	PageSettings
 )
 
@@ -129,6 +130,8 @@ type WorkspaceOptions struct {
 	OnUninstallIndexService func() error
 	OnOpenLauncher          func()
 	OnOpenLauncherRegister  func()
+	// FileSearch wires the file search page (its OnReturnToLauncher is not used).
+	FileSearch FileSearchWindowOptions
 }
 
 // LauncherIndexSummary reports live NTFS index service or portable fallback health for Settings.
@@ -172,6 +175,7 @@ type Workspace struct {
 	bboxP     *bboxPage
 	compressP *compressPage
 	trayP     *trayPage
+	fsP       *fileSearchPage
 	setP      *settingsPage
 
 	// Shell motion & mode state
@@ -272,6 +276,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		{Icon: icons.BBox, Label: tr.NavBBox},
 		{Icon: icons.Compress, Label: tr.NavCompress},
 		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
+		{Icon: icons.Search, Label: i18n.Tr("文件搜索")},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	})
 	ws.nav.OnSelect = func(i int) { ws.SelectPage(Page(i)) }
@@ -281,7 +286,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		WidthDIP:     workspaceDefaultW,
 		HeightDIP:    workspaceDefaultH,
 		MinWidthDIP:  660,
-		MinHeightDIP: 460,
+		MinHeightDIP: 520, // room for every page in the navigation rail
 		Resizable:    true,
 		Maximizable:  true,
 		Frameless:    true,
@@ -329,6 +334,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	ws.bboxP = newBBoxPage(ws)
 	ws.compressP = newCompressPage(ws)
 	ws.trayP = newTrayPage(ws)
+	ws.fsP = newFileSearchPage(ws)
 	ws.setP = newSettingsPage(ws)
 	if ws.opts.OnOpenBBox == nil {
 		ws.opts.OnOpenBBox = ws.OpenInBBox
@@ -404,6 +410,11 @@ func (ws *Workspace) editorTip(ed *text.Editor, ev host.Event, now time.Time) {
 	}
 }
 
+// pageShortcutDigit is the digit that, with Ctrl, opens the page at nav index i: 1 to 9, then 0.
+func pageShortcutDigit(i int) string {
+	return fmt.Sprint((i + 1) % 10)
+}
+
 func (ws *Workspace) toggleNavCollapse() {
 	ws.navCollapsed = !ws.navCollapsed
 	target := navWidthExpanded
@@ -427,6 +438,9 @@ func (ws *Workspace) SelectPage(p Page) {
 	}
 	if prev == PageTrayWindows && p != PageTrayWindows && ws.trayP != nil {
 		ws.trayP.hideLivePreview()
+	}
+	if prev == PageFileSearch && p != PageFileSearch {
+		ws.fsP.deactivate()
 	}
 	if p != PageClipboard {
 		ws.quickMode = false // browsing other pages keeps the workspace open
@@ -463,6 +477,9 @@ func (ws *Workspace) SelectPage(p Page) {
 	case PageTrayWindows:
 		ws.search.Focus(ws.win, false, true)
 		ws.trayP.refresh(ws.trayP.selectedID())
+	case PageFileSearch:
+		ws.search.Focus(ws.win, false, true)
+		ws.fsP.activate()
 	case PageSettings:
 		ws.search.Focus(ws.win, false, true)
 		ws.setP.reloadFromConfig()
@@ -518,6 +535,7 @@ func (ws *Workspace) OpenQuickClip() {
 	ws.clipP.onPrompt = nil
 	ws.clipP.query = ""
 	ws.clipP.clearInlineTranslate()
+	ws.fsP.deactivate() // Alt+V can come while the file search page shows
 	ws.page = PageClipboard
 	ws.nav.Select(int(PageClipboard), th)
 	ws.syncSearchForPage()
@@ -695,6 +713,7 @@ func (ws *Workspace) hideMode(immediate bool) {
 	if ws.trayP != nil {
 		ws.trayP.hideLivePreview()
 	}
+	ws.fsP.deactivate()
 	ws.search.Focus(ws.win, false, true)
 	ws.clipP.previewEd.Focus(ws.win, false, true)
 	ws.clipP.trResultEd.Focus(ws.win, false, true)
@@ -805,6 +824,7 @@ func (ws *Workspace) ReloadLabels() {
 		{Icon: icons.BBox, Label: tr.NavBBox},
 		{Icon: icons.Compress, Label: tr.NavCompress},
 		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
+		{Icon: icons.Search, Label: i18n.Tr("文件搜索")},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	}
 	ws.clipP.reloadLabels()
@@ -813,6 +833,7 @@ func (ws *Workspace) ReloadLabels() {
 	if ws.trayP != nil {
 		ws.trayP.reloadLabels()
 	}
+	ws.fsP.reloadLabels()
 	ws.setP.reloadLabels()
 	ws.syncSearchForPage()
 	ws.invalidate()
@@ -868,6 +889,7 @@ func (ws *Workspace) Dispose() {
 	if ws.trayP != nil {
 		ws.trayP.close()
 	}
+	ws.fsP.close()
 	ws.setP.close()
 	if ws.win != nil {
 		ws.win.Close()
@@ -956,6 +978,8 @@ func (ws *Workspace) layout(w, h float32) {
 		ws.compressP.layout(ws.pageR)
 	case PageTrayWindows:
 		ws.trayP.layout(ws.pageR)
+	case PageFileSearch:
+		ws.fsP.layout(ws.pageR)
 	case PageSettings:
 		ws.setP.layout(ws.pageR)
 	}
@@ -1033,7 +1057,7 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		return
 	}
 
-	// 3. Global workspace shortcuts: Ctrl+1..9 pick a page, Ctrl+Tab / Ctrl+Shift+Tab cycle
+	// 3. Global workspace shortcuts: Ctrl+1..9 and 0 pick a page, Ctrl+Tab / Ctrl+Shift+Tab cycle
 	// through them, Ctrl+F focuses search, Esc hides.
 	if ev.Kind == host.EventKeyDown {
 		if ev.Mods.Ctrl && !ev.Mods.Alt && ev.VK == 0x09 {
@@ -1076,6 +1100,9 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 				ws.SelectPage(PageTrayWindows)
 				return
 			case '9':
+				ws.SelectPage(PageFileSearch)
+				return
+			case '0':
 				ws.SelectPage(PageSettings)
 				return
 			case 'F':
@@ -1087,7 +1114,7 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 				}
 			}
 		}
-		if ev.VK == 0x1B && ws.clipP.editing == 0 && ws.clipP.onPrompt == nil {
+		if ev.VK == 0x1B && ws.page != PageFileSearch && ws.clipP.editing == 0 && ws.clipP.onPrompt == nil {
 			if ws.showSearchBar() && ws.search.Text() != "" {
 				ws.search.SetText("")
 				if ws.page == PageClipboard {
@@ -1140,7 +1167,7 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 	// 6. Left navigation rail; collapsed to icons, it names the hovered page in a tooltip.
 	navC, navD := ws.nav.HandleEvent(ws.win, ev, th)
 	if i, label, r, ok := ws.nav.HotHidden(); ok && ev.Kind == host.EventMouseMove {
-		ws.tooltip.SetTargetBeside(label, fmt.Sprintf("Ctrl+%d", i+1), r, now)
+		ws.tooltip.SetTargetBeside(label, "Ctrl+"+pageShortcutDigit(i), r, now)
 	}
 	if c, d := navC, navD; c {
 		ws.invalidate()
@@ -1168,6 +1195,8 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		pc, pd = ws.compressP.handleEvent(ev, th)
 	case PageTrayWindows:
 		pc, pd = ws.trayP.handleEvent(ev, th)
+	case PageFileSearch:
+		pc, pd = ws.fsP.handleEvent(ev, th)
 	case PageSettings:
 		pc, pd = ws.setP.handleEvent(ev, th)
 	}
@@ -1254,6 +1283,10 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		if ws.trayP.draw(c, th, now) {
 			keep = true
 		}
+	case PageFileSearch:
+		if ws.fsP.draw(c, th, now) {
+			keep = true
+		}
 	case PageSettings:
 		if ws.setP.draw(c, th, now) {
 			keep = true
@@ -1283,6 +1316,8 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		hint, count, isErr = ws.compressP.statusSummary()
 	case PageTrayWindows:
 		hint, count, isErr = ws.trayP.statusSummary()
+	case PageFileSearch:
+		hint, count, isErr = ws.fsP.statusSummary()
 	case PageSettings:
 		hint, count, isErr = ws.setP.statusSummary()
 	}
@@ -1329,6 +1364,9 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		keep = true
 	}
 	if ws.tooltip.Draw(c, th, now) {
+		keep = true
+	}
+	if ws.page == PageFileSearch && ws.fsP.drawOverlay(c, th, now) {
 		keep = true
 	}
 	return keep

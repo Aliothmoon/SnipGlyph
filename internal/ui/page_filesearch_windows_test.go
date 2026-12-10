@@ -1,0 +1,135 @@
+//go:build windows
+
+package ui
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"SnipGlyph/internal/config"
+	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/history"
+)
+
+// TestFileSearchPageGPU covers file search as a workspace page: Ctrl+9 opens it with the
+// keyboard in its search box, events reach it in its own coordinates, Esc clears the query
+// before it hides the window, and leaving the page lets go of it.
+func TestFileSearchPageGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			SearchHistory: func(context.Context, string, int) ([]history.Entry, int, error) { return nil, 0, nil },
+			Engines:       func() ([]string, int) { return []string{"百度翻译"}, 0 },
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageClipboard)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(350 * time.Millisecond)
+	ctrl := func(vk uint32) host.Event {
+		return host.Event{Kind: host.EventKeyDown, VK: vk, Mods: host.Modifiers{Ctrl: true}}
+	}
+	key := func(vk uint32) host.Event { return host.Event{Kind: host.EventKeyDown, VK: vk} }
+	char := func(r rune) host.Event { return host.Event{Kind: host.EventChar, Rune: r} }
+
+	// Ctrl+9 opens the page with the keyboard in its own search box, not the workspace's.
+	var page Page
+	var made, active, edFocused, wsSearchFocused bool
+	Do(func() {
+		ws.handleEvent(ctrl('9'))
+		page = ws.page
+		if v := ws.fsP.view; v != nil {
+			made, active, edFocused = true, v.embed.active, v.ed.Focused()
+		}
+		wsSearchFocused = ws.search.Focused()
+	})
+	if page != PageFileSearch || !made || !active {
+		t.Fatalf("Ctrl+9: page %d, view made=%v active=%v; want the file search page, active", page, made, active)
+	}
+	if !edFocused || wsSearchFocused {
+		t.Fatalf("Ctrl+9: search box focused=%v, workspace search focused=%v; want only the page's", edFocused, wsSearchFocused)
+	}
+	time.Sleep(350 * time.Millisecond) // let the page slide settle so pageR is final
+
+	// Typing goes into the page's search box, drawn inside the page area, and the IME caret
+	// is placed in window coordinates.
+	var text string
+	var edR, pageR, viewR struct{ X, Y float32 }
+	var imeX, imeY float32
+	Do(func() {
+		for _, r := range "abc" {
+			ws.handleEvent(char(r))
+		}
+		ws.win.RenderNow()
+		v := ws.fsP.view
+		text = v.ed.Text()
+		b := v.ed.Bounds()
+		edR.X, edR.Y = b.X, b.Y
+		pageR.X, pageR.Y = ws.pageR.X, ws.pageR.Y
+		viewR.X, viewR.Y = v.embed.rect.X, v.embed.rect.Y
+		imeX, imeY = v.ed.IMEOffset()
+		snapWindowIfRequested(t, ws.win, "workspace_file_search.png")
+	})
+	if text != "abc" {
+		t.Fatalf("typed %q into the page, want %q", text, "abc")
+	}
+	if viewR != pageR || imeX != pageR.X || imeY != pageR.Y {
+		t.Fatalf("view at %v, IME offset (%v, %v); want both at the page origin %v", viewR, imeX, imeY, pageR)
+	}
+	if edR.X > 40 || edR.Y > 20 {
+		t.Fatalf("search box at %v in page coordinates; want it at the page's top left", edR)
+	}
+
+	// Hovering the preview toggle, in window coordinates, shows its tooltip.
+	var tip string
+	Do(func() {
+		v := ws.fsP.view
+		r := v.prevTogBt.Bounds
+		ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: v.embed.rect.X + r.X + r.W*0.5, Y: v.embed.rect.Y + r.Y + r.H*0.5})
+		tip = v.tooltip.Text()
+	})
+	if tip == "" {
+		t.Fatal("hovering the page's preview toggle showed no tooltip")
+	}
+
+	// The first Esc clears the query and keeps the window; the second hides it.
+	var visible bool
+	Do(func() {
+		ws.handleEvent(key(0x1B))
+		text, visible = ws.fsP.view.ed.Text(), ws.win.Visible()
+	})
+	if text != "" || !visible {
+		t.Fatalf("first Esc: query %q, window visible=%v; want the query cleared, window kept", text, visible)
+	}
+
+	// Ctrl+0 is Settings now; leaving the page lets go of the search.
+	Do(func() {
+		ws.handleEvent(ctrl('0'))
+		page, active, edFocused = ws.page, ws.fsP.view.embed.active, ws.fsP.view.ed.Focused()
+	})
+	if page != PageSettings || active || edFocused {
+		t.Fatalf("Ctrl+0: page %d, file search active=%v focused=%v; want Settings and the search let go", page, active, edFocused)
+	}
+
+	// Back on the page with an empty query, Esc hides the window and the page lets go.
+	Do(func() {
+		ws.SelectPage(PageFileSearch)
+		ws.handleEvent(key(0x1B))
+		visible, active = ws.win.Visible(), ws.fsP.view.embed.active
+	})
+	if visible || active {
+		t.Fatalf("Esc on an empty query: window visible=%v, page active=%v; want the window hidden", visible, active)
+	}
+}
