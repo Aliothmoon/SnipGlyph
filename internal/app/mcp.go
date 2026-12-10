@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -207,21 +208,22 @@ func (a *App) dispatchMCPTool(ctx context.Context, name string, rawArgs json.Raw
 		if a.pinMgr == nil {
 			return mcpserver.ToolResult{}, fmt.Errorf("pin manager unavailable")
 		}
-		var pinErr error
-		ui.Do(func() {
+		pinErr, waitErr := onUIWithin(15*time.Second, func() error {
 			switch strings.ToLower(strings.TrimSpace(args.Kind)) {
 			case "formula", "latex":
-				pinErr = a.pinMgr.PinFormula(args.Text)
+				return a.pinMgr.PinFormula(args.Text)
 			case "file", "image":
 				if strings.TrimSpace(args.FilePath) != "" {
-					pinErr = a.pinMgr.PinPathsAuto([]string{args.FilePath})
-				} else {
-					pinErr = fmt.Errorf("file_path is required for kind=%q", args.Kind)
+					return a.pinMgr.PinPathsAuto([]string{args.FilePath})
 				}
+				return fmt.Errorf("file_path is required for kind=%q", args.Kind)
 			default:
-				pinErr = a.pinMgr.PinText(args.Text, args.HTML)
+				return a.pinMgr.PinText(args.Text, args.HTML)
 			}
 		})
+		if waitErr != nil {
+			pinErr = waitErr
+		}
 		if pinErr != nil {
 			return mcpserver.ToolResult{}, pinErr
 		}
@@ -281,4 +283,22 @@ func writeMCPTempPNG(prefix string, data []byte) (string, error) {
 		return "", err
 	}
 	return dst, nil
+}
+
+// errUIBusy: the UI thread did not get to a request from another process in time.
+var errUIBusy = errors.New("SnipGlyph is busy, try again")
+
+// onUIWithin runs f on the UI thread and waits at most timeout for its result, so a request
+// from another process cannot hang on a stuck UI thread. After a timeout f may still run;
+// its result is then dropped.
+func onUIWithin[T any](timeout time.Duration, f func() T) (T, error) {
+	ch := make(chan T, 1)
+	ui.Post(func() { ch <- f() })
+	select {
+	case v := <-ch:
+		return v, nil
+	case <-time.After(timeout):
+		var zero T
+		return zero, errUIBusy
+	}
 }

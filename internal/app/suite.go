@@ -214,18 +214,21 @@ func (a *App) initSuite() {
 	a.scriptEng = script.NewEngine(&appScriptHost{app: a})
 	a.stopIPC = script.StartIPCServer(func(req script.IPCRequest) script.IPCResponse {
 		if req.MCPTool != "" {
+			// The pipe serves several clients at once now; MCP tools still run one at a time.
+			a.mcpMu.Lock()
+			defer a.mcpMu.Unlock()
 			return a.handleMCPRequest(req)
 		}
-		var out string
-		var err error
-		done := make(chan struct{})
-		ui.Post(func() {
-			defer close(done)
+		type cliResult struct {
+			out string
+			err error
+		}
+		res, err := onUIWithin(time.Minute, func() (r cliResult) {
 			if req.ViewOpen || len(req.ViewFiles) > 0 {
 				if a.viewerMgr == nil {
-					err = fmt.Errorf("image viewer unavailable")
+					r.err = fmt.Errorf("image viewer unavailable")
 				} else {
-					_, err = a.viewerMgr.OpenFiles(req.ViewFiles, viewer.OpenOptions{
+					_, r.err = a.viewerMgr.OpenFiles(req.ViewFiles, viewer.OpenOptions{
 						Fullscreen:     req.ViewFullscreen,
 						ForceNewWindow: req.ViewNewWindow,
 						Slideshow:      req.ViewSlideshow,
@@ -233,17 +236,21 @@ func (a *App) initSuite() {
 				}
 			} else if len(req.PinFiles) > 0 {
 				if a.pinMgr == nil {
-					err = fmt.Errorf("pin manager unavailable")
+					r.err = fmt.Errorf("pin manager unavailable")
 				} else {
-					err = a.pinMgr.PinPathsAuto(req.PinFiles)
+					r.err = a.pinMgr.PinPathsAuto(req.PinFiles)
 				}
 			} else if req.FilePath != "" {
-				out, err = a.scriptEng.ExecFile(req.FilePath)
+				r.out, r.err = a.scriptEng.ExecFile(req.FilePath)
 			} else if req.InlineCode != "" {
-				out, err = a.scriptEng.ExecInline(req.InlineCode)
+				r.out, r.err = a.scriptEng.ExecInline(req.InlineCode)
 			}
+			return r
 		})
-		<-done
+		if err == nil {
+			err = res.err
+		}
+		out := res.out
 		if err != nil {
 			return script.IPCResponse{OK: false, Error: err.Error()}
 		}

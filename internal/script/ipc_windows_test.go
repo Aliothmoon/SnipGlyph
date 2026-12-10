@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,4 +79,64 @@ func sddlAllowsCurrentUserOnly(sddl, sid string) bool {
 		return true
 	}
 	return false
+}
+
+// A slow request (an MCP OCR call) must not keep another client from being served: the
+// second request arrives and is answered while the first is still running.
+func TestIPCServerServesWhileARequestIsSlow(t *testing.T) {
+	pipeName := fmt.Sprintf(`\\.\pipe\SnipGlyph_TestIPCSlow_%d_%d`, os.Getpid(), time.Now().UnixNano())
+	release := make(chan struct{})
+	stop, err := StartIPCServerNamed(pipeName, func(req IPCRequest) IPCResponse {
+		if req.MCPTool == "slow" {
+			<-release
+		}
+		return IPCResponse{OK: true, Output: req.MCPTool + "done"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	slowDone := make(chan IPCResponse, 1)
+	go func() {
+		resp, _ := SendIPCRequestNamed(pipeName, IPCRequest{MCPTool: "slow"})
+		slowDone <- resp
+	}()
+	time.Sleep(150 * time.Millisecond) // the slow request is now being handled
+
+	start := time.Now()
+	resp, err := SendIPCRequestNamed(pipeName, IPCRequest{PinFiles: []string{"a.png"}})
+	if err != nil || !resp.OK {
+		t.Fatalf("request during a slow one: %+v, %v", resp, err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("request during a slow one took %v", d)
+	}
+	close(release)
+	select {
+	case r := <-slowDone:
+		if r.Output != "slowdone" {
+			t.Fatalf("slow request answered %+v", r)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow request never answered")
+	}
+
+	// More clients than the server handles at once still all get through.
+	var wg sync.WaitGroup
+	errs := make(chan error, 10)
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if r, err := SendIPCRequestNamed(pipeName, IPCRequest{MCPTool: "x"}); err != nil || !r.OK {
+				errs <- fmt.Errorf("%+v %v", r, err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
 }

@@ -208,6 +208,7 @@ const ocrIdle = 10 * time.Minute
 type App struct {
 	opts            Options
 	cfgMu           sync.RWMutex
+	mcpMu           sync.Mutex // MCP tool calls run one at a time (OCR and capture engines)
 	cfg             config.Config
 	hk              *hotkey.Manager
 	tray            *ui.Tray

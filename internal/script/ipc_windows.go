@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"SnipGlyph/internal/winapi"
@@ -95,10 +96,20 @@ func SendIPCRequestNamed(pipeName string, req IPCRequest) (IPCResponse, error) {
 	if err != nil {
 		return IPCResponse{}, err
 	}
-	_, _, _ = procWaitNamedPipe.Call(uintptr(unsafe.Pointer(pName)), 500)
-	h, err := windows.CreateFile(pName, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		return IPCResponse{}, err
+	// While every instance is busy, wait for one to free up; a missing pipe (no primary
+	// instance) fails at once.
+	deadline := time.Now().Add(3 * time.Second)
+	var h windows.Handle
+	for {
+		h, err = windows.CreateFile(pName, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
+		if err == nil {
+			break
+		}
+		left := time.Until(deadline)
+		if !errors.Is(err, windows.ERROR_PIPE_BUSY) || left <= 0 {
+			return IPCResponse{}, err
+		}
+		_, _, _ = procWaitNamedPipe.Call(uintptr(unsafe.Pointer(pName)), uintptr(max(1, min(500, left.Milliseconds()))))
 	}
 	defer windows.CloseHandle(h)
 
@@ -158,9 +169,15 @@ func StartIPCServer(handler func(IPCRequest) IPCResponse) (stop func()) {
 	return stopFn
 }
 
-// StartIPCServerNamed creates a hardened single-instance named pipe (current-user-only DACL,
-// PIPE_REJECT_REMOTE_CLIENTS, FILE_FLAG_FIRST_PIPE_INSTANCE, maxInstances=1) and serves requests
-// until the returned stop function is called.
+// ipcMaxConns is how many requests the server handles at once; one more pipe instance
+// listens. A slow request (an MCP OCR call) no longer keeps a second instance's forwarded
+// --pin-file / --view waiting until its connect times out.
+const ipcMaxConns = 4
+
+// StartIPCServerNamed creates a hardened named pipe (current-user-only DACL,
+// PIPE_REJECT_REMOTE_CLIENTS; its first instance with FILE_FLAG_FIRST_PIPE_INSTANCE, so a
+// second process cannot take over the name) and serves requests, each connection on its own
+// goroutine, until the returned stop function is called.
 func StartIPCServerNamed(pipeName string, handler func(IPCRequest) IPCResponse) (stop func(), err error) {
 	pName, err := syscall.UTF16PtrFromString(pipeName)
 	if err != nil {
@@ -170,25 +187,35 @@ func StartIPCServerNamed(pipeName string, handler func(IPCRequest) IPCResponse) 
 	if err != nil {
 		return nil, err
 	}
-
-	hRaw, _, callErr := procCreateNamedPip.Call(
-		uintptr(unsafe.Pointer(pName)),
-		pipeAccessDuplex|fileFlagFirstPipeInstance|fileFlagOverlapped,
-		pipeTypeMessage|pipeReadModeMessage|pipeWait|pipeRejectRemoteClients,
-		1, // maxInstances = 1 prevents second-instance pipe squatting
-		ipcIOMaxBytes,
-		ipcIOMaxBytes,
-		0,
-		uintptr(unsafe.Pointer(sa)),
-	)
-	h := windows.Handle(hRaw)
-	if h == windows.InvalidHandle || h == 0 {
-		if callErr != nil {
-			return nil, fmt.Errorf("CreateNamedPipeW(%s): %w", pipeName, callErr)
+	newInstance := func(first bool) (windows.Handle, error) {
+		mode := uintptr(pipeAccessDuplex | fileFlagOverlapped)
+		if first {
+			mode |= fileFlagFirstPipeInstance
 		}
-		return nil, fmt.Errorf("CreateNamedPipeW(%s) failed", pipeName)
+		hRaw, _, callErr := procCreateNamedPip.Call(
+			uintptr(unsafe.Pointer(pName)),
+			mode,
+			pipeTypeMessage|pipeReadModeMessage|pipeWait|pipeRejectRemoteClients,
+			ipcMaxConns+1, // the same for every instance: those serving plus the listener
+			ipcIOMaxBytes,
+			ipcIOMaxBytes,
+			0,
+			uintptr(unsafe.Pointer(sa)),
+		)
+		h := windows.Handle(hRaw)
+		if h == windows.InvalidHandle || h == 0 {
+			if callErr != nil {
+				return 0, fmt.Errorf("CreateNamedPipeW(%s): %w", pipeName, callErr)
+			}
+			return 0, fmt.Errorf("CreateNamedPipeW(%s) failed", pipeName)
+		}
+		return h, nil
 	}
 
+	h, err := newInstance(true)
+	if err != nil {
+		return nil, err
+	}
 	stopEv, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		_ = windows.CloseHandle(h)
@@ -201,60 +228,118 @@ func StartIPCServerNamed(pipeName string, handler func(IPCRequest) IPCResponse) 
 		return nil, err
 	}
 
+	stopCh := make(chan struct{})
+	slots := make(chan struct{}, ipcMaxConns)
+	var conns sync.WaitGroup
 	doneCh := make(chan struct{})
 	go func() {
 		defer close(doneCh)
 		defer windows.CloseHandle(ioEv)
-		defer windows.CloseHandle(stopEv)
-		defer windows.CloseHandle(h)
+		// Connections still being served wait on stopEv; it goes once they finish.
+		defer func() {
+			go func() {
+				conns.Wait()
+				_ = windows.CloseHandle(stopEv)
+			}()
+		}()
 
-		buf := make([]byte, ipcIOMaxBytes)
 		for {
-			if err := windows.ResetEvent(ioEv); err != nil {
+			select {
+			case slots <- struct{}{}:
+			case <-stopCh:
+				_ = windows.CloseHandle(h)
 				return
 			}
-			var connOv windows.Overlapped
-			connOv.HEvent = ioEv
-			r, _, connErr := procConnectNamedP.Call(uintptr(h), uintptr(unsafe.Pointer(&connOv)))
-			if r == 0 {
-				if errors.Is(connErr, windows.ERROR_IO_PENDING) {
-					waitRes, wErr := windows.WaitForMultipleObjects([]windows.Handle{ioEv, stopEv}, false, windows.INFINITE)
-					if wErr != nil || waitRes != windows.WAIT_OBJECT_0 {
-						_ = windows.CancelIoEx(h, &connOv)
-						return
-					}
-					var dummy uint32
-					if err := windows.GetOverlappedResult(h, &connOv, &dummy, false); err != nil {
-						continue
-					}
-				} else if !errors.Is(connErr, windows.ERROR_PIPE_CONNECTED) {
+			if !connectPipe(h, ioEv, stopEv) {
+				<-slots
+				select {
+				case <-stopCh:
+					_ = windows.CloseHandle(h)
 					return
+				default:
+				}
+				_, _, _ = procDisconnectNP.Call(uintptr(h))
+				continue
+			}
+			conn := h
+			conns.Add(1)
+			go func() {
+				defer conns.Done()
+				defer func() { <-slots }()
+				serveIPCConn(conn, handler, stopEv)
+			}()
+			// The next client gets a fresh instance while this one is served.
+			for {
+				if h, err = newInstance(false); err == nil {
+					break
+				}
+				slog.Warn("ipc: create pipe instance", "err", err)
+				select {
+				case <-stopCh:
+					return
+				case <-time.After(200 * time.Millisecond):
 				}
 			}
-
-			payload, rErr := readPipeMessageOverlapped(h, buf, ioEv, stopEv)
-			if rErr == nil && len(payload) > 0 {
-				var req IPCRequest
-				resp := IPCResponse{OK: false, Error: "invalid request"}
-				if uErr := json.Unmarshal(payload, &req); uErr == nil && handler != nil {
-					resp = handler(req)
-				}
-				if out, mErr := json.Marshal(resp); mErr == nil {
-					_ = writePipeOverlapped(h, out, ioEv, stopEv)
-					_ = windows.FlushFileBuffers(h)
-				}
-			}
-			_, _, _ = procDisconnectNP.Call(uintptr(h))
 		}
 	}()
 
 	var stopOnce sync.Once
 	return func() {
 		stopOnce.Do(func() {
+			close(stopCh)
 			_ = windows.SetEvent(stopEv)
 			<-doneCh
 		})
 	}, nil
+}
+
+// connectPipe waits for a client on h; false when stopped or the connect failed.
+func connectPipe(h, ioEv, stopEv windows.Handle) bool {
+	if err := windows.ResetEvent(ioEv); err != nil {
+		return false
+	}
+	var ov windows.Overlapped
+	ov.HEvent = ioEv
+	r, _, connErr := procConnectNamedP.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)))
+	if r != 0 || errors.Is(connErr, windows.ERROR_PIPE_CONNECTED) {
+		return true
+	}
+	if !errors.Is(connErr, windows.ERROR_IO_PENDING) {
+		return false
+	}
+	waitRes, wErr := windows.WaitForMultipleObjects([]windows.Handle{ioEv, stopEv}, false, windows.INFINITE)
+	if wErr != nil || waitRes != windows.WAIT_OBJECT_0 {
+		_ = windows.CancelIoEx(h, &ov)
+		var n uint32
+		_ = windows.GetOverlappedResult(h, &ov, &n, true) // the cancelled I/O must finish before ov goes
+		return false
+	}
+	var n uint32
+	return windows.GetOverlappedResult(h, &ov, &n, false) == nil
+}
+
+// serveIPCConn reads one request from a connected instance, answers it and closes the instance.
+func serveIPCConn(h windows.Handle, handler func(IPCRequest) IPCResponse, stopEv windows.Handle) {
+	defer windows.CloseHandle(h)
+	ioEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(ioEv)
+	buf := make([]byte, ipcIOMaxBytes)
+	payload, rErr := readPipeMessageOverlapped(h, buf, ioEv, stopEv)
+	if rErr == nil && len(payload) > 0 {
+		var req IPCRequest
+		resp := IPCResponse{OK: false, Error: "invalid request"}
+		if uErr := json.Unmarshal(payload, &req); uErr == nil && handler != nil {
+			resp = handler(req)
+		}
+		if out, mErr := json.Marshal(resp); mErr == nil {
+			_ = writePipeOverlapped(h, out, ioEv, stopEv)
+			_ = windows.FlushFileBuffers(h)
+		}
+	}
+	_, _, _ = procDisconnectNP.Call(uintptr(h))
 }
 
 func readPipeMessageOverlapped(h windows.Handle, buf []byte, ioEv, stopEv windows.Handle) ([]byte, error) {
