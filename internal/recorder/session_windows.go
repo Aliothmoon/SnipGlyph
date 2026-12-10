@@ -71,6 +71,34 @@ type LiveSession struct {
 	hudWinY      int
 	restartArmAt time.Time
 	retireOld    []*SessionArchive
+
+	// follow is the follow-mouse camera while recording with it (guarded by mu). followAt is
+	// when it was last stepped.
+	follow   *FollowMouseTracker
+	followAt time.Time
+}
+
+// stepFollow advances the follow-mouse camera to now, towards cursor, and moves the recorded
+// region with it. The capture loop steps it for each frame and the region mask for each display
+// frame, so the region glides at the display's refresh rate rather than the recording's frame
+// rate, and each frame is grabbed where the camera is at that moment. It returns the region
+// and whether the camera is still moving.
+func (s *LiveSession) stepFollow(now time.Time, cursor image.Point) (rect capture.Rect, moving bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.follow == nil || s.stopped {
+		return s.rect, false
+	}
+	dt := now.Sub(s.followAt).Seconds()
+	if dt <= 0 {
+		return s.rect, s.follow.Moving() // stepped already, by the other caller
+	}
+	s.followAt = now
+	if s.paused {
+		return s.rect, false // the camera holds still, and resumes from here
+	}
+	s.rect = s.follow.Step(cursor.X, cursor.Y, dt)
+	return s.rect, s.follow.Moving()
 }
 
 // StartRecording starts a new Normal or Quick MP4 screen recording for `rect`.
@@ -273,9 +301,10 @@ func (s *LiveSession) recordLoop() {
 	if grabber != nil {
 		defer grabber.Close()
 	}
-	var follower *FollowMouseTracker
 	if s.cfg.FollowMouse {
-		follower = NewFollowMouseTracker(s.rect, capture.VirtualScreen())
+		s.mu.Lock()
+		s.follow, s.followAt = NewFollowMouseTracker(s.rect, capture.VirtualScreen()), time.Now()
+		s.mu.Unlock()
 	}
 	var camStream *WebcamStream
 	if s.cfg.Webcam.Enabled {
@@ -382,17 +411,13 @@ func (s *LiveSession) recordLoop() {
 				err error
 			)
 			curRect := prevRect
-			if follower != nil {
-				cur := host.CursorPos()
-				curRect = follower.Step(cur.X, cur.Y, interval.Seconds())
+			if s.cfg.FollowMouse {
+				curRect, _ = s.stepFollow(time.Now(), host.CursorPos())
 				if curRect != prevRect {
 					prevRect = curRect
 					if grabber != nil {
 						grabber.SetOrigin(curRect.Left, curRect.Top)
 					}
-					s.mu.Lock()
-					s.rect = curRect
-					s.mu.Unlock()
 					if s.inputRec != nil {
 						s.inputRec.SetOrigin(curRect.Left, curRect.Top)
 					}
@@ -1610,10 +1635,11 @@ func (pe *PlaybackEditor) render(c *gfx.Canvas, now time.Time) bool {
 	return keep
 }
 
-func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
+func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, now time.Time) bool {
 	if s.maskWin == nil {
 		return false
 	}
+	_, following := s.stepFollow(now, host.CursorPos())
 	s.mu.Lock()
 	rem := s.countdownRem
 	paused := s.paused
@@ -1643,7 +1669,7 @@ func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, _ time.Time) bool {
 			gfx.TextStyle{Family: th.FontSans, Size: 42, Weight: 500, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true},
 			gfx.RGBA(255, 255, 255, 1))
 	}
-	return false
+	return following // the region still gliding after the cursor: draw it again next frame
 }
 
 // regionAccentBlue frames the region before recording starts (setup and countdown).
