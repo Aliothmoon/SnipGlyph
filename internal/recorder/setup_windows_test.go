@@ -146,7 +146,9 @@ func TestSetupBarStartsOnEnterAndCancelsOnEsc(t *testing.T) {
 			if h := s.win.HeightDIP(); h < setupBarH-1 || h > setupBarH+1 {
 				t.Errorf("bar height = %v DIP, want %d", h, setupBarH)
 			}
-			if w := s.win.WidthDIP(); w > 640 {
+			// One row of four chips, five toggles, start and cancel; it must still fit
+			// above a region on a 1280-px-wide screen at 175% (731 DIP).
+			if w := s.win.WidthDIP(); w > 700 {
 				t.Errorf("bar width = %v DIP, want a compact bar", w)
 			}
 			mic := s.mic
