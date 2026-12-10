@@ -166,6 +166,7 @@ type PinWindow struct {
 	lockToast    time.Time
 	xformUndo    []xformUndoEntry
 	xformRedo    []xformUndoEntry
+	cropBlobs    []string // blobs written by crops; the ones no longer shown go when the window does
 	hudText      string
 	hudUntil     time.Time
 
@@ -327,6 +328,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 			}
 			p.closeMiniBar()
 			p.closeAnnotBar()
+			p.removeStaleCropBlobs()
 		},
 	})
 	if err != nil {
@@ -2650,30 +2652,127 @@ func (p *PinWindow) adjustZoomAround(delta float64, xDIP, yDIP float32) {
 	p.persistPin("zoom")
 }
 
+// cropRectToBase maps a crop box in window DIPs to a pixel rectangle of baseImg: through
+// the region-of-interest offset, then back through the pin's rotation and flips. The result
+// lies inside the image and is at least 4 px on each side unless the image is smaller.
+func (p *PinWindow) cropRectToBase(box gfx.Rect) image.Rectangle {
+	b := p.baseImg.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	tr := p.rec.Transform
+	dw, dh := sw, sh
+	if rot := ((tr.Rot90 % 4) + 4) % 4; rot == 1 || rot == 3 {
+		dw, dh = sh, sw
+	}
+	view := image.Rect(0, 0, dw, dh)
+	if p.roiMode && !p.roiRect.Empty() {
+		if r := p.roiRect.Intersect(view); !r.Empty() {
+			view = r
+		}
+	}
+	wD, hD := max(1, p.win.WidthDIP()), max(1, p.win.HeightDIP())
+	toSource := func(x, y float32) (float32, float32) {
+		vx := float32(view.Min.X) + x/wD*float32(view.Dx())
+		vy := float32(view.Min.Y) + y/hD*float32(view.Dy())
+		return DisplayToSource(vx, vy, sw, sh, tr)
+	}
+	ax, ay := toSource(box.X, box.Y)
+	bx, by := toSource(box.X+box.W, box.Y+box.H)
+	clampSpan := func(a, c float32, n int) (int, int) {
+		lo := max(0, min(n, int(math.Round(float64(min(a, c))))))
+		hi := max(0, min(n, int(math.Round(float64(max(a, c))))))
+		if hi-lo < 4 { // too thin: widen inside the image
+			hi = min(n, lo+4)
+			lo = max(0, hi-4)
+		}
+		return lo, hi
+	}
+	x0, x1 := clampSpan(ax, bx, sw)
+	y0, y1 := clampSpan(ay, by, sh)
+	return image.Rect(b.Min.X+x0, b.Min.Y+y0, b.Min.X+x1, b.Min.Y+y1)
+}
+
+// pinCropState is what a two-stage crop changes besides the annotations.
+type pinCropState struct {
+	base    *image.NRGBA
+	w, h    int
+	blob    string
+	roiMode bool
+	roiRect image.Rectangle
+	bounds  image.Rectangle // window, screen px
+	x, y    int
+}
+
+func (p *PinWindow) cropSnapshot() *pinCropState {
+	st := &pinCropState{base: p.baseImg, w: p.rec.Width, h: p.rec.Height, blob: p.rec.BlobPath,
+		roiMode: p.roiMode, roiRect: p.roiRect, x: p.rec.X, y: p.rec.Y}
+	if p.win != nil && !p.win.Closed() {
+		st.bounds = p.win.BoundsPx()
+	}
+	return st
+}
+
+// restoreCrop puts back a state from cropSnapshot (undoing or redoing a crop).
+func (p *PinWindow) restoreCrop(st *pinCropState) {
+	p.baseImg = st.base
+	p.rec.Width, p.rec.Height = st.w, st.h
+	p.rec.BlobPath = st.blob
+	p.roiMode, p.roiRect = st.roiMode, st.roiRect
+	p.rec.X, p.rec.Y = st.x, st.y
+	p.resetAfterBaseChange()
+	if p.win != nil && !p.win.Closed() && !st.bounds.Empty() {
+		p.inProgResize = true
+		p.win.SetBoundsPx(st.bounds.Min.X, st.bounds.Min.Y, st.bounds.Dx(), st.bounds.Dy())
+		p.inProgResize = false
+		p.repositionCompanionBars()
+	}
+	if p.ocrSelectOn {
+		p.triggerBackgroundOCR()
+	}
+	p.syncAnnotRecord()
+	p.persistPin("crop")
+}
+
+// resetAfterBaseChange drops what was derived from the previous base image.
+func (p *PinWindow) resetAfterBaseChange() {
+	p.ocrGen++
+	p.ocrRunning = false
+	p.ocrReady = false
+	p.ocrWords = nil
+	p.clearOCRSelection()
+	p.bmpDirty = true
+}
+
+// removeStaleCropBlobs deletes the crop blobs the pin no longer shows. Only files in the
+// pin store's own blob folder are touched.
+func (p *PinWindow) removeStaleCropBlobs() {
+	if p.mgr == nil || p.mgr.store == nil || p.mgr.store.blobDir == "" {
+		p.cropBlobs = nil
+		return
+	}
+	dir := filepath.Clean(p.mgr.store.blobDir) + string(filepath.Separator)
+	for _, blob := range p.cropBlobs {
+		if blob != p.rec.BlobPath && strings.HasPrefix(filepath.Clean(blob), dir) {
+			_ = os.Remove(blob)
+		}
+	}
+	p.cropBlobs = nil
+}
+
 func (p *PinWindow) applyTwoStageCrop() {
 	p.cropConfirm = false
 	if p.baseImg == nil || p.cropBoxDIP.W < 8 || p.cropBoxDIP.H < 8 {
 		p.win.Invalidate()
 		return
 	}
-	bx0, by0 := p.mapPinToBaseCoords(p.cropBoxDIP.X, p.cropBoxDIP.Y)
-	bx1, by1 := p.mapPinToBaseCoords(p.cropBoxDIP.X+p.cropBoxDIP.W, p.cropBoxDIP.Y+p.cropBoxDIP.H)
-	if bx0 > bx1 {
-		bx0, bx1 = bx1, bx0
-	}
-	if by0 > by1 {
-		by0, by1 = by1, by0
-	}
 	b := p.baseImg.Bounds()
-	x0 := max(b.Min.X, min(b.Max.X-1, int(math.Round(float64(bx0)))))
-	y0 := max(b.Min.Y, min(b.Max.Y-1, int(math.Round(float64(by0)))))
-	x1 := max(x0+4, min(b.Max.X, int(math.Round(float64(bx1)))))
-	y1 := max(y0+4, min(b.Max.Y, int(math.Round(float64(by1)))))
+	r := p.cropRectToBase(p.cropBoxDIP)
+	x0, y0, x1, y1 := r.Min.X, r.Min.Y, r.Max.X, r.Max.Y
 	cw, ch := x1-x0, y1-y0
 	if cw < 4 || ch < 4 {
 		p.win.Invalidate()
 		return
 	}
+	before := p.cropSnapshot()
 	cropped := image.NewNRGBA(image.Rect(0, 0, cw, ch))
 	for y := 0; y < ch; y++ {
 		srcOff := (y0+y-b.Min.Y)*p.baseImg.Stride + (x0-b.Min.X)*4
@@ -2683,23 +2782,24 @@ func (p *PinWindow) applyTwoStageCrop() {
 	p.baseImg = cropped
 	if p.doc != nil {
 		p.doc.SaveUndo()
-		p.doc.TranslateAll(float32(-x0), float32(-y0))
+		p.doc.TranslateAll(float32(b.Min.X-x0), float32(b.Min.Y-y0))
 	}
 	p.roiMode = false
 	p.roiRect = image.Rectangle{}
 	p.rec.Width, p.rec.Height = cw, ch
-	p.ocrGen++
-	p.ocrRunning = false
-	p.ocrReady = false
-	p.ocrWords = nil
-	p.clearOCRSelection()
-	p.bmpDirty = true
+	p.resetAfterBaseChange()
 	if p.mgr != nil && p.mgr.store != nil {
 		if pngBytes, err := save.Encode(cropped, save.FormatPNG, save.EncodeOptions{Quality: 100}); err == nil {
 			if blob, err := p.mgr.store.SaveBlob(".png", pngBytes); err == nil {
 				p.rec.BlobPath = blob
+				p.cropBlobs = append(p.cropBlobs, blob)
 			}
 		}
+	}
+	if p.doc != nil {
+		// Ctrl+Z puts the whole crop back: the image, its size and the annotations' positions.
+		p.xformUndo = append(p.xformUndo, xformUndoEntry{state: p.rec.Transform, docDepth: p.doc.UndoLen(), crop: before})
+		p.xformRedo = nil
 	}
 	if p.win != nil && !p.win.Closed() {
 		sc := float32(p.win.DPI()) / 96.0
@@ -3559,6 +3659,7 @@ func (p *PinWindow) renderImageForGPU(now time.Time) *image.NRGBA {
 type xformUndoEntry struct {
 	state    TransformState
 	docDepth int
+	crop     *pinCropState // set for a two-stage crop: the image state to switch to
 }
 
 func (p *PinWindow) pushTransformUndo() {
@@ -3582,6 +3683,17 @@ func (p *PinWindow) undoAction() {
 	if n := len(p.xformUndo); n > 0 && p.xformUndo[n-1].docDepth == p.doc.UndoLen() {
 		top := p.xformUndo[n-1]
 		p.xformUndo = p.xformUndo[:n-1]
+		if top.crop != nil {
+			cur := p.cropSnapshot()
+			p.restoreCrop(top.crop)
+			p.doc.Undo() // the annotations' positions from before the crop
+			p.xformRedo = append(p.xformRedo, xformUndoEntry{state: p.rec.Transform, docDepth: p.doc.UndoLen(), crop: cur})
+			p.win.Invalidate()
+			if p.annotBar != nil {
+				p.annotBar.Invalidate()
+			}
+			return
+		}
 		p.xformRedo = append(p.xformRedo, xformUndoEntry{
 			state:    p.rec.Transform,
 			docDepth: p.doc.UndoLen(),
@@ -3610,6 +3722,17 @@ func (p *PinWindow) redoAction() {
 	if n := len(p.xformRedo); n > 0 && p.xformRedo[n-1].docDepth == p.doc.UndoLen() {
 		top := p.xformRedo[n-1]
 		p.xformRedo = p.xformRedo[:n-1]
+		if top.crop != nil {
+			cur := p.cropSnapshot()
+			p.restoreCrop(top.crop)
+			p.doc.Redo()
+			p.xformUndo = append(p.xformUndo, xformUndoEntry{state: p.rec.Transform, docDepth: p.doc.UndoLen(), crop: cur})
+			p.win.Invalidate()
+			if p.annotBar != nil {
+				p.annotBar.Invalidate()
+			}
+			return
+		}
 		p.xformUndo = append(p.xformUndo, xformUndoEntry{
 			state:    p.rec.Transform,
 			docDepth: p.doc.UndoLen(),

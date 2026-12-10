@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/native"
 )
@@ -114,14 +116,14 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 						imgPin.annotating, imgPin.annotBar != nil, imgPin.highlighted)
 					return
 				}
-				// Step C: Context menu item[0] is "✓ 高亮边框" and toggles permanent highlight off & back on!
+				// Step C: Context menu item[0] is the checked "高亮边框" and toggles permanent highlight off & back on!
 				menuItems := imgPin.buildContextMenuItems()
-				if len(menuItems) == 0 || menuItems[0].Text != "✓ 高亮边框" {
-					verifyErr = fmt.Errorf("expected menu item 0 to be '✓ 高亮边框', got %+v", menuItems)
+				if len(menuItems) == 0 || menuItems[0].Text != "高亮边框" || !menuItems[0].Checked {
+					verifyErr = fmt.Errorf("expected menu item 0 to be a checked '高亮边框', got %+v", menuItems)
 					return
 				}
 				menuItems[0].OnClick()
-				if imgPin.highlighted || imgPin.buildContextMenuItems()[0].Text != "高亮边框" {
+				if first := imgPin.buildContextMenuItems()[0]; imgPin.highlighted || first.Text != "高亮边框" || first.Checked {
 					verifyErr = fmt.Errorf("expected menu item 0 click to disable highlight border")
 					return
 				}
@@ -156,5 +158,116 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 
 	if err := <-done; err != nil {
 		t.Fatalf("live pin GPU test failed: %v", err)
+	}
+}
+
+// A two-stage crop stays inside the image even for a sliver at the edge of a zoomed pin,
+// follows the pin's rotation, and Ctrl+Z / Ctrl+Y switch the whole crop back and forth.
+func TestPinTwoStageCropBoundsRotationAndUndo(t *testing.T) {
+	if os.Getenv("SNIPGLYPH_UI_TESTS") == "" {
+		t.Skip("set SNIPGLYPH_UI_TESTS=1 to run live GPU pin window tests")
+	}
+	done := make(chan error, 1)
+	go func() {
+		if err := host.Init(); err != nil {
+			done <- err
+			return
+		}
+		defer host.Shutdown()
+		mgr, err := NewManager(ManagerOptions{StorePath: filepath.Join(t.TempDir(), "pins.db")})
+		if err != nil {
+			done <- err
+			return
+		}
+		// Each pixel carries its own coordinates, so a crop shows which source pixels it took.
+		img := image.NewNRGBA(image.Rect(0, 0, 120, 80))
+		for y := 0; y < 80; y++ {
+			for x := 0; x < 120; x++ {
+				img.SetNRGBA(x, y, color.NRGBA{uint8(x), uint8(y), 0, 255})
+			}
+		}
+		if err := mgr.PinImage(img, capture.Rect{Left: 100, Top: 100, Right: 220, Bottom: 180}, nil); err != nil {
+			done <- err
+			return
+		}
+		var verifyErr error
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			host.Do(func() {
+				defer func() {
+					if r := recover(); r != nil {
+						verifyErr = fmt.Errorf("crop panicked: %v", r)
+					}
+					mgr.CloseAll()
+					mgr.Close()
+					host.Exit(0)
+				}()
+				var p *PinWindow
+				mgr.mu.Lock()
+				for _, pw := range mgr.pins {
+					if pw.rec.Kind == KindImage {
+						p = pw
+					}
+				}
+				mgr.mu.Unlock()
+				if p == nil {
+					verifyErr = fmt.Errorf("no image pin")
+					return
+				}
+				orig := p.baseImg
+				p.doc.Add(&annotate.Item{Tool: annotate.ToolGeometry, Rect: annotate.RectF{X: 100, Y: 60, W: 10, H: 10}})
+
+				// 1. At 8x zoom an 8 DIP box in the bottom-right corner covers about one pixel.
+				p.setZoom(8)
+				wD, hD := p.win.WidthDIP(), p.win.HeightDIP()
+				p.cropBoxDIP = gfx.Rect{X: wD - 9, Y: hD - 9, W: 9, H: 9}
+				p.applyTwoStageCrop()
+				if got := p.baseImg.Bounds(); got.Dx() != 4 || got.Dy() != 4 {
+					verifyErr = fmt.Errorf("corner crop is %v, want 4x4 inside the image", got)
+					return
+				}
+				if c := p.baseImg.NRGBAAt(3, 3); c.R != 119 || c.G != 79 {
+					verifyErr = fmt.Errorf("corner crop ends at source pixel (%d,%d), want (119,79)", c.R, c.G)
+					return
+				}
+				moved := p.doc.Items[0].Rect
+
+				// 2. Ctrl+Z restores the image, its size and the annotation together; Ctrl+Y redoes.
+				p.undoAction()
+				if p.baseImg != orig || p.rec.Width != 120 || p.rec.Height != 80 {
+					verifyErr = fmt.Errorf("undo left the image %v (%dx%d), want the original", p.baseImg.Bounds(), p.rec.Width, p.rec.Height)
+					return
+				}
+				if r := p.doc.Items[0].Rect; r.X != 100 || r.Y != 60 {
+					verifyErr = fmt.Errorf("undo left the annotation at %+v, want (100,60)", r)
+					return
+				}
+				p.redoAction()
+				if p.baseImg.Bounds().Dx() != 4 || p.doc.Items[0].Rect != moved {
+					verifyErr = fmt.Errorf("redo did not bring the crop back: %v, annotation %+v", p.baseImg.Bounds(), p.doc.Items[0].Rect)
+					return
+				}
+				p.undoAction()
+
+				// 3. Rotated 90 degrees clockwise, the top-left quarter of the pin shows the source's
+				//    bottom-left: x 0..60, y 40..80.
+				p.setZoom(1)
+				p.rec.Transform = TransformState{Rot90: 1}
+				p.setZoom(1)
+				wD, hD = p.win.WidthDIP(), p.win.HeightDIP()
+				p.cropBoxDIP = gfx.Rect{X: 0, Y: 0, W: wD / 2, H: hD / 2}
+				p.applyTwoStageCrop()
+				first, last := p.baseImg.NRGBAAt(0, 0), p.baseImg.NRGBAAt(p.baseImg.Bounds().Dx()-1, p.baseImg.Bounds().Dy()-1)
+				if first.R != 0 || first.G != 40 || last.R != 59 || last.G != 79 {
+					verifyErr = fmt.Errorf("rotated crop spans source (%d,%d)..(%d,%d), want (0,40)..(59,79)", first.R, first.G, last.R, last.G)
+					return
+				}
+			})
+		}()
+		host.Run()
+		done <- verifyErr
+	}()
+	if err := <-done; err != nil {
+		t.Fatalf("pin crop: %v", err)
 	}
 }

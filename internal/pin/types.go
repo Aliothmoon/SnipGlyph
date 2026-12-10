@@ -137,6 +137,30 @@ func AutoClassifyClipboard(plainText, htmlText string, img *image.NRGBA, files [
 	return ""
 }
 
+// DisplayToSource maps a point of the transformed image (continuous pixel coordinates)
+// back to the sw x sh source image, undoing ApplyImageTransform's rotation and flips.
+func DisplayToSource(x, y float32, sw, sh int, tr TransformState) (float32, float32) {
+	w, h := float32(sw), float32(sh)
+	var tx, ty float32
+	switch ((tr.Rot90 % 4) + 4) % 4 {
+	case 0:
+		tx, ty = x, y
+	case 1: // 90 CW
+		tx, ty = y, h-x
+	case 2:
+		tx, ty = w-x, h-y
+	case 3: // 90 CCW
+		tx, ty = w-y, x
+	}
+	if tr.FlipH {
+		tx = w - tx
+	}
+	if tr.FlipV {
+		ty = h - ty
+	}
+	return tx, ty
+}
+
 // ApplyImageTransform applies `1..8/0` image processing transforms cleanly.
 // IsIdentity reports whether tr leaves pixels and orientation unchanged.
 func (tr TransformState) IsIdentity() bool {
