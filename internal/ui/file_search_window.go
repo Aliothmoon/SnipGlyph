@@ -219,19 +219,48 @@ type FileSearchWindow struct {
 
 // fsEmbed places a file search inside a host window (the workspace).
 type fsEmbed struct {
-	rect     gfx.Rect // in the host window's DIPs
-	active   bool     // the page is showing
-	onEscape func()   // Esc with nothing left to clear or close
+	rect     gfx.Rect        // in the host window's DIPs
+	active   bool            // the page is showing
+	onEscape func()          // Esc with nothing left to clear or close
+	tooltip  *widget.Tooltip // host window's shared tooltip so page & host tooltips never overlap
 }
 
 // NewFileSearchPane makes a file search drawn as a page of hostWin. The host draws it with
 // drawEmbedded, routes events through handleEmbeddedEvent and calls activate / deactivate as
 // the page shows and hides; Esc with nothing left to clear calls onEscape.
-func NewFileSearchPane(opts FileSearchWindowOptions, hostWin *host.Window, onEscape func()) *FileSearchWindow {
+func NewFileSearchPane(opts FileSearchWindowOptions, hostWin *host.Window, hostTip *widget.Tooltip, onEscape func()) *FileSearchWindow {
 	w := NewFileSearchWindow(opts)
 	w.win = hostWin
-	w.embed = &fsEmbed{onEscape: onEscape}
+	w.embed = &fsEmbed{onEscape: onEscape, tooltip: hostTip}
 	return w
+}
+
+func (w *FileSearchWindow) setTip(text string, r gfx.Rect, now time.Time) {
+	if w.embed != nil && w.embed.tooltip != nil {
+		r.X += w.embed.rect.X
+		r.Y += w.embed.rect.Y
+		w.embed.tooltip.SetTarget(text, r, now)
+		return
+	}
+	w.tooltip.SetTarget(text, r, now)
+}
+
+func (w *FileSearchWindow) setTipWithShortcut(text, key string, r gfx.Rect, now time.Time) {
+	if w.embed != nil && w.embed.tooltip != nil {
+		r.X += w.embed.rect.X
+		r.Y += w.embed.rect.Y
+		w.embed.tooltip.SetTargetWithShortcut(text, key, r, now)
+		return
+	}
+	w.tooltip.SetTargetWithShortcut(text, key, r, now)
+}
+
+func (w *FileSearchWindow) dismissTip() {
+	if w.embed != nil && w.embed.tooltip != nil {
+		w.embed.tooltip.Dismiss()
+		return
+	}
+	w.tooltip.Dismiss()
 }
 
 // shown reports whether the search is on screen: its window shown and, as a page, showing.
@@ -564,7 +593,7 @@ func (w *FileSearchWindow) hide(fade bool) {
 		return
 	}
 	widget.DismissActiveMenu()
-	w.tooltip.Dismiss()
+	w.dismissTip()
 	if w.dragSplitter {
 		w.win.ReleaseCapture()
 	}
@@ -664,6 +693,9 @@ func (w *FileSearchWindow) Dispose() {
 }
 
 func (w *FileSearchWindow) refreshLabels() {
+	if w.ed != nil {
+		w.ed.SetPlaceholder(i18n.Tr("搜索文件名或路径…"))
+	}
 	w.previewViewBt.Text = i18n.Tr("看图器打开")
 	w.previewPinBt.Text = i18n.Tr("贴到屏幕")
 }
@@ -901,7 +933,7 @@ func (w *FileSearchWindow) runSearch() {
 				return
 			}
 			Post(func() {
-				if w.disposed || w.searchSeq != seq {
+				if w.disposed || w.searchSeq != seq || !w.shown() {
 					return
 				}
 				w.loading = false
@@ -912,7 +944,7 @@ func (w *FileSearchWindow) runSearch() {
 			return
 		}
 		Post(func() {
-			if w.disposed || w.searchSeq != seq {
+			if w.disposed || w.searchSeq != seq || !w.shown() {
 				return
 			}
 			prevKey := ""
@@ -1747,12 +1779,12 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		if _, d := w.ed.HandleEvent(w.win, ev, th); d {
 			dirty = true
 		}
-		if tip, r, ok := w.ed.TrailingTip(); ok {
-			w.tooltip.SetTarget(tip, r, now)
+		if tip, r, ok := w.ed.TrailingTip(); ok && r.Contains(ev.X, ev.Y) {
+			w.setTip(tip, r, now)
 		}
 
 	case host.EventMouseLeave:
-		w.tooltip.Dismiss()
+		w.dismissTip()
 		_, d := w.scroller.HandlePointer(2, false, ev.X, ev.Y, w.listRect, now, th.ReducedMotion, nil)
 		if d || w.hovered != -1 || w.hoverFilter != -1 || w.hoverCol != 0 || w.hoverSort || w.hoverInst || w.hoverSplitter {
 			w.hovered = -1
@@ -1980,27 +2012,27 @@ func (w *FileSearchWindow) selectedMenuAnchorPx() image.Point {
 func (w *FileSearchWindow) updateChromeTooltip(x, y float32, now time.Time) {
 	switch {
 	case !w.backBt.Bounds.Empty() && w.backBt.Bounds.Contains(x, y):
-		w.tooltip.SetTargetWithShortcut(i18n.Tr("返回启动器"), "Alt+←", w.backBt.Bounds, now)
+		w.setTipWithShortcut(i18n.Tr("返回启动器"), "Alt+←", w.backBt.Bounds, now)
 	case !w.prevTogBt.Bounds.Empty() && w.prevTogBt.Bounds.Contains(x, y):
-		w.tooltip.SetTargetWithShortcut(i18n.Tr("切换预览"), "Ctrl+P", w.prevTogBt.Bounds, now)
+		w.setTipWithShortcut(i18n.Tr("切换预览"), "Ctrl+P", w.prevTogBt.Bounds, now)
 	case !w.previewCloseBt.Bounds.Empty() && w.previewCloseBt.Bounds.Contains(x, y):
-		w.tooltip.SetTargetWithShortcut(i18n.Tr("关闭预览"), "Ctrl+P", w.previewCloseBt.Bounds, now)
+		w.setTipWithShortcut(i18n.Tr("关闭预览"), "Ctrl+P", w.previewCloseBt.Bounds, now)
 	case !w.minBt.Bounds.Empty() && w.minBt.Bounds.Contains(x, y):
-		w.tooltip.SetTarget(i18n.Tr("最小化"), w.minBt.Bounds, now)
+		w.setTip(i18n.Tr("最小化"), w.minBt.Bounds, now)
 	case !w.maxBt.Bounds.Empty() && w.maxBt.Bounds.Contains(x, y):
 		lbl := i18n.Tr("最大化")
 		if w.win != nil && w.win.Maximized() {
 			lbl = i18n.Tr("还原")
 		}
-		w.tooltip.SetTarget(lbl, w.maxBt.Bounds, now)
+		w.setTip(lbl, w.maxBt.Bounds, now)
 	case !w.closeBt.Bounds.Empty() && w.closeBt.Bounds.Contains(x, y):
 		lbl := i18n.Tr("关闭")
 		if w.fromLauncher {
 			lbl = i18n.Tr("返回启动器")
 		}
-		w.tooltip.SetTarget(lbl, w.closeBt.Bounds, now)
+		w.setTip(lbl, w.closeBt.Bounds, now)
 	default:
-		w.tooltip.Dismiss()
+		w.dismissTip()
 	}
 }
 
@@ -2072,8 +2104,11 @@ func (w *FileSearchWindow) drawEmbedded(c *gfx.Canvas, r gfx.Rect, now time.Time
 	return w.renderView(c, r.W, r.H, now)
 }
 
-// drawEmbeddedOverlay draws the page's tooltip, once the host has drawn everything else.
+// drawEmbeddedOverlay draws the page's own tooltip only when it does not share the host's tooltip.
 func (w *FileSearchWindow) drawEmbeddedOverlay(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
+	if w.embed != nil && w.embed.tooltip != nil {
+		return false
+	}
 	return w.tooltip.DrawOffset(c, th, now, w.embed.rect.X, w.embed.rect.Y)
 }
 
@@ -2096,7 +2131,6 @@ func (w *FileSearchWindow) activate() {
 		return
 	}
 	w.embed.active = true
-	w.ed.SetPlaceholder(i18n.Tr("搜索文件名或路径…"))
 	w.refreshLabels()
 	w.refreshIndexStatusAsync()
 	w.focusSearchBox(th)

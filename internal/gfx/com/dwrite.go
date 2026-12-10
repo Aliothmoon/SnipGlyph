@@ -5,6 +5,7 @@ package com
 import (
 	"math"
 	"runtime"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -198,14 +199,13 @@ func (f *IDWriteFactory) CreateTextLayoutUTF16(u16 []uint16, tf *IDWriteTextForm
 		strPtr = unsafe.Pointer(&u16[0])
 	}
 	var tl *IDWriteTextLayout
-	hr := callNoCallbackHR(unsafe.Pointer(f), 18,
-		uintptr(strPtr),
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(f), 18), uintptr(unsafe.Pointer(f)), uintptr(strPtr),
 		uintptr(len(u16)),
 		uintptr(unsafe.Pointer(tf)),
 		F32(maxW),
 		F32(maxH),
-		uintptr(unsafe.Pointer(&tl)),
-	)
+		uintptr(unsafe.Pointer(&tl)))
+	hr := HRESULT(r1)
 	runtime.KeepAlive(u16)
 	runtime.KeepAlive(&empty)
 	runtime.KeepAlive(&tl)
@@ -218,7 +218,8 @@ func (f *IDWriteFactory) CreateTextLayoutUTF16(u16 []uint16, tf *IDWriteTextForm
 // CreateEllipsisTrimmingSign creates the standard "..." inline object (slot 20).
 func (f *IDWriteFactory) CreateEllipsisTrimmingSign(tf *IDWriteTextFormat) (*IDWriteInlineObject, error) {
 	var obj *IDWriteInlineObject
-	hr := callNoCallbackHR(unsafe.Pointer(f), 20, uintptr(unsafe.Pointer(tf)), uintptr(unsafe.Pointer(&obj)))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(f), 20), uintptr(unsafe.Pointer(f)), uintptr(unsafe.Pointer(tf)), uintptr(unsafe.Pointer(&obj)))
+	hr := HRESULT(r1)
 	runtime.KeepAlive(&obj)
 	if hr.Failed() {
 		return nil, hr.Err("CreateEllipsisTrimmingSign")
@@ -228,62 +229,73 @@ func (f *IDWriteFactory) CreateEllipsisTrimmingSign(tf *IDWriteTextFormat) (*IDW
 
 // IDWriteRenderingParams methods
 func (rp *IDWriteRenderingParams) GetGamma() float32 {
-	_, fRet := callNoCallbackFloat(unsafe.Pointer(rp), 3)
+	_, fRet, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(rp), 3), uintptr(unsafe.Pointer(rp)))
 	return math.Float32frombits(uint32(fRet))
 }
 
 func (rp *IDWriteRenderingParams) GetEnhancedContrast() float32 {
-	_, fRet := callNoCallbackFloat(unsafe.Pointer(rp), 4)
+	_, fRet, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(rp), 4), uintptr(unsafe.Pointer(rp)))
 	return math.Float32frombits(uint32(fRet))
 }
 
 // IDWriteTextFormat methods
 func (tf *IDWriteTextFormat) SetTextAlignment(align uint32) HRESULT {
-	return callNoCallbackHR(unsafe.Pointer(tf), 3, uintptr(align))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tf), 3), uintptr(unsafe.Pointer(tf)), uintptr(align))
+	return HRESULT(r1)
 }
 
 func (tf *IDWriteTextFormat) SetParagraphAlignment(align uint32) HRESULT {
-	return callNoCallbackHR(unsafe.Pointer(tf), 4, uintptr(align))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tf), 4), uintptr(unsafe.Pointer(tf)), uintptr(align))
+	return HRESULT(r1)
 }
 
 func (tf *IDWriteTextFormat) SetWordWrapping(wrap uint32) HRESULT {
-	return callNoCallbackHR(unsafe.Pointer(tf), 5, uintptr(wrap))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tf), 5), uintptr(unsafe.Pointer(tf)), uintptr(wrap))
+	return HRESULT(r1)
 }
 
 func (tf *IDWriteTextFormat) SetTrimming(opt *DWRITE_TRIMMING, sign *IDWriteInlineObject) HRESULT {
-	hr := callNoCallbackHR(unsafe.Pointer(tf), 9, uintptr(unsafe.Pointer(opt)), uintptr(unsafe.Pointer(sign)))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tf), 9), uintptr(unsafe.Pointer(tf)), uintptr(unsafe.Pointer(opt)), uintptr(unsafe.Pointer(sign)))
+	hr := HRESULT(r1)
 	runtime.KeepAlive(opt)
 	return hr
 }
 
 func (tf *IDWriteTextFormat) SetLineSpacing(method uint32, lineSpacing, baseline float32) HRESULT {
-	return callNoCallbackHR(unsafe.Pointer(tf), 10, uintptr(method), F32(lineSpacing), F32(baseline))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tf), 10), uintptr(unsafe.Pointer(tf)), uintptr(method), F32(lineSpacing), F32(baseline))
+	return HRESULT(r1)
 }
 
 // IDWriteTextLayout methods
 func (tl *IDWriteTextLayout) SetMaxWidth(w float32) HRESULT {
-	return callNoCallbackHR(unsafe.Pointer(tl), 28, F32(w))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tl), 28), uintptr(unsafe.Pointer(tl)), F32(w))
+	return HRESULT(r1)
 }
 
 func (tl *IDWriteTextLayout) SetMaxHeight(h float32) HRESULT {
-	return callNoCallbackHR(unsafe.Pointer(tl), 29, F32(h))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tl), 29), uintptr(unsafe.Pointer(tl)), F32(h))
+	return HRESULT(r1)
 }
 
 func (tl *IDWriteTextLayout) SetFontWeight(weight, startPos, length uint32) HRESULT {
-	return callNoCallbackHR(unsafe.Pointer(tl), 32, uintptr(weight), Pack2U32(startPos, length))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tl), 32), uintptr(unsafe.Pointer(tl)), uintptr(weight), Pack2U32(startPos, length))
+	return HRESULT(r1)
 }
 
 func (tl *IDWriteTextLayout) SetUnderline(hasUnderline bool, startPos, length uint32) HRESULT {
-	return callNoCallbackHR(unsafe.Pointer(tl), 36, BoolToU32(hasUnderline), Pack2U32(startPos, length))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tl), 36), uintptr(unsafe.Pointer(tl)), BoolToU32(hasUnderline), Pack2U32(startPos, length))
+	return HRESULT(r1)
 }
 
 func (tl *IDWriteTextLayout) SetTypography(typo *IDWriteTypography, startPos, length uint32) HRESULT {
-	return callNoCallbackHR(unsafe.Pointer(tl), 40, uintptr(unsafe.Pointer(typo)), Pack2U32(startPos, length))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tl), 40), uintptr(unsafe.Pointer(tl)), uintptr(unsafe.Pointer(typo)), Pack2U32(startPos, length))
+	return HRESULT(r1)
 }
 
 func (tl *IDWriteTextLayout) GetMetrics() (DWRITE_TEXT_METRICS, error) {
 	var m DWRITE_TEXT_METRICS
-	hr := callNoCallbackHR(unsafe.Pointer(tl), 60, uintptr(unsafe.Pointer(&m)))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tl), 60), uintptr(unsafe.Pointer(tl)), uintptr(unsafe.Pointer(&m)))
+	hr := HRESULT(r1)
 	runtime.KeepAlive(&m)
 	if hr.Failed() {
 		return m, hr.Err("IDWriteTextLayout.GetMetrics")
@@ -293,13 +305,12 @@ func (tl *IDWriteTextLayout) GetMetrics() (DWRITE_TEXT_METRICS, error) {
 
 func (tl *IDWriteTextLayout) HitTestPoint(x, y float32) (trailing, inside bool, m DWRITE_HIT_TEST_METRICS, err error) {
 	var tr, in int32
-	hr := callNoCallbackHR(unsafe.Pointer(tl), 64,
-		F32(x),
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tl), 64), uintptr(unsafe.Pointer(tl)), F32(x),
 		F32(y),
 		uintptr(unsafe.Pointer(&tr)),
 		uintptr(unsafe.Pointer(&in)),
-		uintptr(unsafe.Pointer(&m)),
-	)
+		uintptr(unsafe.Pointer(&m)))
+	hr := HRESULT(r1)
 	runtime.KeepAlive(&tr)
 	runtime.KeepAlive(&in)
 	runtime.KeepAlive(&m)
@@ -310,13 +321,12 @@ func (tl *IDWriteTextLayout) HitTestPoint(x, y float32) (trailing, inside bool, 
 }
 
 func (tl *IDWriteTextLayout) HitTestTextPosition(pos uint32, trailing bool) (x, y float32, m DWRITE_HIT_TEST_METRICS, err error) {
-	hr := callNoCallbackHR(unsafe.Pointer(tl), 65,
-		uintptr(pos),
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tl), 65), uintptr(unsafe.Pointer(tl)), uintptr(pos),
 		BoolToU32(trailing),
 		uintptr(unsafe.Pointer(&x)),
 		uintptr(unsafe.Pointer(&y)),
-		uintptr(unsafe.Pointer(&m)),
-	)
+		uintptr(unsafe.Pointer(&m)))
+	hr := HRESULT(r1)
 	runtime.KeepAlive(&x)
 	runtime.KeepAlive(&y)
 	runtime.KeepAlive(&m)
@@ -331,29 +341,26 @@ func (tl *IDWriteTextLayout) HitTestTextRange(pos, length uint32, originX, origi
 		return nil, nil
 	}
 	var count uint32
-	callNoCallbackHR(unsafe.Pointer(tl), 66,
-		uintptr(pos),
+	_, _, _ = syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tl), 66), uintptr(unsafe.Pointer(tl)), uintptr(pos),
 		uintptr(length),
 		F32(originX),
 		F32(originY),
 		0,
 		0,
-		uintptr(unsafe.Pointer(&count)),
-	)
+		uintptr(unsafe.Pointer(&count)))
 	runtime.KeepAlive(&count)
 	if count == 0 {
 		return nil, nil
 	}
 	out := make([]DWRITE_HIT_TEST_METRICS, count)
-	hr := callNoCallbackHR(unsafe.Pointer(tl), 66,
-		uintptr(pos),
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tl), 66), uintptr(unsafe.Pointer(tl)), uintptr(pos),
 		uintptr(length),
 		F32(originX),
 		F32(originY),
 		uintptr(unsafe.Pointer(&out[0])),
 		uintptr(count),
-		uintptr(unsafe.Pointer(&count)),
-	)
+		uintptr(unsafe.Pointer(&count)))
+	hr := HRESULT(r1)
 	runtime.KeepAlive(out)
 	runtime.KeepAlive(&count)
 	if hr.Failed() {
@@ -364,5 +371,6 @@ func (tl *IDWriteTextLayout) HitTestTextRange(pos, length uint32, originX, origi
 
 // IDWriteTypography slot 3: AddFontFeature(DWRITE_FONT_FEATURE{nameTag, parameter})
 func (t *IDWriteTypography) AddFontFeature(tag, param uint32) HRESULT {
-	return callNoCallbackHR(unsafe.Pointer(t), 3, Pack2U32(tag, param))
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(t), 3), uintptr(unsafe.Pointer(t)), Pack2U32(tag, param))
+	return HRESULT(r1)
 }

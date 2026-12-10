@@ -730,6 +730,8 @@ func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area
 				if ev.Kind == host.EventMouseMove {
 					wmTip, wmR, _ := v.wmEd.TrailingTip()
 					v.tip.SetTarget(wmTip, wmR, now) // "" takes a button's tooltip down
+				} else if ev.Kind == host.EventMouseDown || ev.Kind == host.EventMouseLeave || ev.Kind == host.EventKeyDown {
+					v.tip.Dismiss()
 				}
 				return true, d
 			}

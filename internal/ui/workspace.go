@@ -267,18 +267,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		},
 	})
 
-	ws.nav = widget.NewNavRail([]widget.NavItem{
-		{Icon: icons.Clipboard, Label: tr.NavClipboard},
-		{Icon: icons.History, Label: tr.NavHistory},
-		{Icon: icons.Translate, Label: tr.NavTranslate},
-		{Icon: icons.Image, Label: tr.NavWorkbench, Section: i18n.Tr("工具")},
-		{Icon: icons.Formula, Label: tr.NavFormula},
-		{Icon: icons.BBox, Label: tr.NavBBox},
-		{Icon: icons.Compress, Label: tr.NavCompress},
-		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
-		{Icon: icons.Search, Label: i18n.Tr("文件搜索")},
-		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
-	})
+	ws.nav = widget.NewNavRail(workspaceNavItems(tr))
 	ws.nav.OnSelect = func(i int) { ws.SelectPage(Page(i)) }
 
 	w, err := host.NewWindow(host.WindowConfig{
@@ -391,10 +380,25 @@ func (ws *Workspace) invalidate() {
 	}
 }
 
-// buttonTip shows bt's tooltip while the pointer rests on it. Call it straight after
-// bt.HandleEvent: a hovered button consumes the move, so a later call would never run.
-func (ws *Workspace) buttonTip(bt *widget.Button, now time.Time) {
-	if bt.Hovered() && bt.Tooltip != "" {
+func workspaceNavItems(tr *i18n.Catalog) []widget.NavItem {
+	return []widget.NavItem{
+		{Icon: icons.Clipboard, Label: tr.NavClipboard},
+		{Icon: icons.History, Label: tr.NavHistory},
+		{Icon: icons.Translate, Label: tr.NavTranslate},
+		{Icon: icons.Image, Label: tr.NavWorkbench, Section: i18n.Tr("工具")},
+		{Icon: icons.Formula, Label: tr.NavFormula},
+		{Icon: icons.BBox, Label: tr.NavBBox},
+		{Icon: icons.Compress, Label: tr.NavCompress},
+		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
+		{Icon: icons.Search, Label: i18n.Tr("文件搜索")},
+		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
+	}
+}
+
+// buttonTip shows bt's tooltip while the pointer rests on it (including disabled buttons,
+// so icon-only buttons still name themselves). Call straight after bt.HandleEvent.
+func (ws *Workspace) buttonTip(bt *widget.Button, ev host.Event, now time.Time) {
+	if ev.Kind == host.EventMouseMove && bt.Tooltip != "" && !bt.Bounds.Empty() && bt.Bounds.Contains(ev.X, ev.Y) {
 		ws.tooltip.SetTargetWithShortcut(bt.Tooltip, bt.Shortcut, bt.Bounds, now)
 	}
 }
@@ -405,7 +409,7 @@ func (ws *Workspace) editorTip(ed *text.Editor, ev host.Event, now time.Time) {
 	if ev.Kind != host.EventMouseMove {
 		return
 	}
-	if tip, r, ok := ed.TrailingTip(); ok {
+	if tip, r, ok := ed.TrailingTip(); ok && r.Contains(ev.X, ev.Y) {
 		ws.tooltip.SetTarget(tip, r, now)
 	}
 }
@@ -815,18 +819,7 @@ func (ws *Workspace) ReloadLabels() {
 	tr := i18n.Current()
 	ws.navToggleBt.Tooltip = tr.WorkspaceToggleNavTip
 	ws.pinBt.Tooltip = tr.PopupPinTip
-	ws.nav.Items = []widget.NavItem{
-		{Icon: icons.Clipboard, Label: tr.NavClipboard},
-		{Icon: icons.History, Label: tr.NavHistory},
-		{Icon: icons.Translate, Label: tr.NavTranslate},
-		{Icon: icons.Image, Label: tr.NavWorkbench, Section: i18n.Tr("工具")},
-		{Icon: icons.Formula, Label: tr.NavFormula},
-		{Icon: icons.BBox, Label: tr.NavBBox},
-		{Icon: icons.Compress, Label: tr.NavCompress},
-		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
-		{Icon: icons.Search, Label: i18n.Tr("文件搜索")},
-		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
-	}
+	ws.nav.Items = workspaceNavItems(tr)
 	ws.clipP.reloadLabels()
 	ws.histP.reloadLabels()
 	ws.transP.reloadLabels()
@@ -1140,7 +1133,7 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 	// 4. Titlebar buttons
 	for _, bt := range []*widget.Button{&ws.navToggleBt, &ws.pinBt, &ws.minBt, &ws.maxBt, &ws.closeBt} {
 		c, d := bt.HandleEvent(ws.win, ev, th)
-		ws.buttonTip(bt, now)
+		ws.buttonTip(bt, ev, now)
 		if c {
 			ws.invalidate()
 			return

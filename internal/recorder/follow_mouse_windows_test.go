@@ -102,3 +102,43 @@ func TestFollowTrackerZeroStepStaysPut(t *testing.T) {
 		t.Fatalf("a zero-length step moved the region to %v", r)
 	}
 }
+
+func TestTogglePauseResumesFollowWithoutJump(t *testing.T) {
+	bounds := capture.Rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080}
+	initR := capture.Rect{Left: 200, Top: 200, Right: 600, Bottom: 500}
+	s := &LiveSession{
+		rect:     initR,
+		follow:   NewFollowMouseTracker(initR, bounds),
+		followAt: time.Now().Add(-5 * time.Second),
+	}
+	// Build up velocity before pausing.
+	t0 := time.Now().Add(-3 * time.Second)
+	s.followAt = t0
+	beforePause, _ := s.stepFollow(t0.Add(40*time.Millisecond), image.Pt(1800, 950))
+
+	// Pause via TogglePause; no stepFollow calls occur while paused (real session behavior).
+	s.TogglePause()
+	if !s.paused {
+		t.Fatal("expected session paused")
+	}
+	// Simulate an elapsed pause gap before resuming.
+	s.mu.Lock()
+	s.followAt = time.Now().Add(-2 * time.Second)
+	s.mu.Unlock()
+
+	// Resume via TogglePause; followAt must reset to now and velocity must zero.
+	s.TogglePause()
+	if s.paused {
+		t.Fatal("expected session resumed")
+	}
+
+	// First frame 16ms after resume toward far cursor must glide gently, not jump by maxFollowStep (0.1s).
+	s.mu.Lock()
+	resumeAt := s.followAt
+	s.mu.Unlock()
+	afterResume, _ := s.stepFollow(resumeAt.Add(16*time.Millisecond), image.Pt(1800, 950))
+	dx := afterResume.Left - beforePause.Left
+	if dx < 0 || dx > 25 {
+		t.Fatalf("first 16ms frame after TogglePause resume jumped unexpectedly: dx=%d (before=%v after=%v)", dx, beforePause, afterResume)
+	}
+}

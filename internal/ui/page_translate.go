@@ -521,7 +521,7 @@ func (p *translatePage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool)
 	now := time.Now()
 	for _, bt := range []*widget.Button{&p.ocrBt, &p.shotTrBt, &p.translBt, &p.autoTransBt, &p.clearSrc, &p.copySrc, &p.copyRes} {
 		c, d := bt.HandleEvent(p.ws.win, ev, th)
-		p.ws.buttonTip(bt, now)
+		p.ws.buttonTip(bt, ev, now)
 		if c {
 			return true, true
 		} else if d {

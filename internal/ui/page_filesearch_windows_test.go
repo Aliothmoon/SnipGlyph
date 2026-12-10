@@ -92,16 +92,24 @@ func TestFileSearchPageGPU(t *testing.T) {
 		t.Fatalf("search box at %v in page coordinates; want it at the page's top left", edR)
 	}
 
-	// Hovering the preview toggle, in window coordinates, shows its tooltip.
-	var tip string
+	// Hovering the preview toggle, in window coordinates, shows its tooltip in the workspace's shared tooltip,
+	// and moving onto workspace chrome replaces/clears it cleanly without overlap.
+	var tip, chromeTip, stalePageTip string
 	Do(func() {
 		v := ws.fsP.view
 		r := v.prevTogBt.Bounds
 		ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: v.embed.rect.X + r.X + r.W*0.5, Y: v.embed.rect.Y + r.Y + r.H*0.5})
-		tip = v.tooltip.Text()
+		tip = ws.tooltip.Text()
+		cb := ws.closeBt.Bounds
+		ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: cb.X + cb.W*0.5, Y: cb.Y + cb.H*0.5})
+		chromeTip = ws.tooltip.Text()
+		stalePageTip = v.tooltip.Text()
 	})
 	if tip == "" {
 		t.Fatal("hovering the page's preview toggle showed no tooltip")
+	}
+	if chromeTip == "" || chromeTip == tip || stalePageTip != "" {
+		t.Fatalf("moving to close button: wsTip=%q (prev=%q) pageTip=%q; want clean handoff with no overlap", chromeTip, tip, stalePageTip)
 	}
 
 	// The first Esc clears the query and keeps the window; the second hides it.

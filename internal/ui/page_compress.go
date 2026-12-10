@@ -55,7 +55,7 @@ func (p *compressPage) handleEvent(ev host.Event, _ *theme.Theme) (bool, bool) {
 	}
 	c, d := p.view.HandleEvent(p.ws.win, ev, p.bounds)
 	if ev.Kind == host.EventMouseMove {
-		if tip, r, ok := p.view.HoveredTip(); ok {
+		if tip, r, ok := p.view.HoveredTip(ev.X, ev.Y); ok {
 			p.ws.tooltip.SetTarget(tip, r, time.Now())
 		}
 	}

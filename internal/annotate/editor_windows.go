@@ -758,6 +758,8 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 						if ev.Kind == host.EventMouseMove {
 							wmTip, wmR, _ := wmEd.TrailingTip()
 							tip.SetTarget(wmTip, wmR, now) // "" takes a button's tooltip down
+						} else if ev.Kind == host.EventMouseDown || ev.Kind == host.EventMouseLeave || ev.Kind == host.EventKeyDown {
+							tip.Dismiss()
 						}
 						return
 					}

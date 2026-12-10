@@ -307,12 +307,33 @@ func (v *BatchView) AddPaths(paths []string) int {
 	return n
 }
 
-// HoveredTip is the tooltip of the button under the pointer, for the hosting window to show.
-func (v *BatchView) HoveredTip() (tip string, r gfx.Rect, ok bool) {
-	btns := append([]*widget.Button{&v.btnCloseDraw, &v.btnPickOut, &v.btnOpenOut, &v.btnUndo, &v.btnPause, &v.btnCancel, &v.btnStart}, v.topBtns...)
-	for _, b := range append(btns, v.presetBtns...) {
-		if b != nil && b.Hovered() && b.Tooltip != "" {
+// HoveredTip is the tooltip of the visible button under (x, y), for the hosting window to show.
+func (v *BatchView) HoveredTip(x, y float32) (tip string, r gfx.Rect, ok bool) {
+	check := func(b *widget.Button) (string, gfx.Rect, bool) {
+		if b != nil && b.Tooltip != "" && !b.Bounds.Empty() && b.Bounds.Contains(x, y) {
 			return b.Tooltip, b.Bounds, true
+		}
+		return "", gfx.Rect{}, false
+	}
+	if v.drawerOpen {
+		if tip, r, ok = check(&v.btnCloseDraw); ok {
+			return tip, r, true
+		}
+	}
+	fixed := [...]*widget.Button{&v.btnPickOut, &v.btnOpenOut, &v.btnUndo, &v.btnPause, &v.btnCancel, &v.btnStart}
+	for _, b := range fixed {
+		if tip, r, ok = check(b); ok {
+			return tip, r, true
+		}
+	}
+	for _, b := range v.topBtns {
+		if tip, r, ok = check(b); ok {
+			return tip, r, true
+		}
+	}
+	for _, b := range v.presetBtns {
+		if tip, r, ok = check(b); ok {
+			return tip, r, true
 		}
 	}
 	return "", gfx.Rect{}, false
@@ -457,9 +478,14 @@ func (v *BatchView) wireHandlers() {
 		v.cfg.ExportOpts.ConvertSRGB = on
 	}
 
+	closeDrawer := func() {
+		v.drawerOpen = false
+		v.btnCloseDraw.Bounds = gfx.Rect{}
+		v.btnCloseDraw.HandleEvent(nil, host.Event{Kind: host.EventMouseLeave}, theme.Current())
+	}
 	v.btnClear.OnClick = func() {
 		if v.engine.Clear() {
-			v.drawerOpen = false
+			closeDrawer()
 			v.selectedID = 0
 			v.splitView.Close()
 			if v.invalidate != nil {
@@ -468,7 +494,7 @@ func (v *BatchView) wireHandlers() {
 		}
 	}
 	v.btnCloseDraw.OnClick = func() {
-		v.drawerOpen = false
+		closeDrawer()
 		if v.invalidate != nil {
 			v.invalidate()
 		}

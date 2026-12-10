@@ -457,10 +457,10 @@ func TestCallSurvivesCallbackStackGrowth(t *testing.T) {
 	})
 }
 
-// The no-callback fast paths hand the callee pointers into the caller's stack. A stack
-// growth in their own prologue, after the caller converted those pointers, would leave the
-// callee writing to the freed old stack; they are //go:nosplit so it cannot happen. The
-// callee here is native code that never calls back: FileTimeToSystemTime(this, out).
+// The direct no-callback fast path invokes syscall.SyscallN(directTrampoline, vtblSlot(...), ...)
+// directly without any Go wrapper frame. Because stdlib syscall.SyscallN is //go:nosplit and
+// //go:uintptrkeepalive, stack out-params stay valid across every goroutine stack depth (both in
+// optimized and -gcflags="all=-N -l" debug builds).
 func TestNoCallbackPathKeepsStackOutParamsAcrossStackGrowth(t *testing.T) {
 	fn := windows.NewLazySystemDLL("kernel32.dll").NewProc("FileTimeToSystemTime").Addr()
 	vtbl := [1]uintptr{fn}
@@ -468,28 +468,19 @@ func TestNoCallbackPathKeepsStackOutParamsAcrossStackGrowth(t *testing.T) {
 		vtbl *uintptr
 		ft   uint64 // unused: the vtbl pointer itself is read as the FILETIME
 	}{vtbl: &vtbl[0]})
-	calls := map[string]func(unsafe.Pointer) ([8]uint16, uintptr){
-		"callNoCallback":      noCallbackProbe,
-		"callNoCallbackHR":    noCallbackHRProbe,
-		"callNoCallbackFloat": noCallbackFloatProbe,
+	lost := 0
+	for depth := range 1500 {
+		ch := make(chan bool)
+		go func() {
+			st, ok := probeAtDepth(depth, obj, directTrampolineProbe)
+			ch <- ok != 0 && st[0] == 0 // the call succeeded but the year never arrived
+		}()
+		if <-ch {
+			lost++
+		}
 	}
-	for name, call := range calls {
-		lost := 0
-		// Each depth starts a fresh goroutine, so the stack's growth points fall at a
-		// different place in the call each time, including inside the fast path's prologue.
-		for depth := range 1500 {
-			ch := make(chan bool)
-			go func() {
-				st, ok := probeAtDepth(depth, obj, call)
-				ch <- ok != 0 && st[0] == 0 // the call succeeded but the year never arrived
-			}()
-			if <-ch {
-				lost++
-			}
-		}
-		if lost > 0 {
-			t.Errorf("%s lost its out-param at %d of 1500 stack depths", name, lost)
-		}
+	if lost > 0 {
+		t.Errorf("directTrampoline lost its out-param at %d of 1500 stack depths", lost)
 	}
 }
 
@@ -502,22 +493,8 @@ func probeAtDepth(d int, obj unsafe.Pointer, call func(unsafe.Pointer) ([8]uint1
 }
 
 //go:noinline
-func noCallbackProbe(obj unsafe.Pointer) ([8]uint16, uintptr) {
+func directTrampolineProbe(obj unsafe.Pointer) ([8]uint16, uintptr) {
 	var st [8]uint16
-	r := callNoCallback(obj, 0, uintptr(unsafe.Pointer(&st)))
-	return st, r
-}
-
-//go:noinline
-func noCallbackHRProbe(obj unsafe.Pointer) ([8]uint16, uintptr) {
-	var st [8]uint16
-	hr := callNoCallbackHR(obj, 0, uintptr(unsafe.Pointer(&st)))
-	return st, uintptr(hr)
-}
-
-//go:noinline
-func noCallbackFloatProbe(obj unsafe.Pointer) ([8]uint16, uintptr) {
-	var st [8]uint16
-	r, _ := callNoCallbackFloat(obj, 0, uintptr(unsafe.Pointer(&st)))
+	r, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(obj, 0), uintptr(obj), uintptr(unsafe.Pointer(&st)))
 	return st, r
 }

@@ -8,7 +8,6 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
-	"SnipGlyph/internal/i18n"
 )
 
 // fileSearchPage is local file search as a workspace page: a file search of its own, separate
@@ -26,7 +25,7 @@ func newFileSearchPage(ws *Workspace) *fileSearchPage {
 // ensureView makes the search the first time the page shows.
 func (p *fileSearchPage) ensureView() *FileSearchWindow {
 	if p.view == nil && p.ws.win != nil {
-		p.view = NewFileSearchPane(p.ws.opts.FileSearch, p.ws.win, p.ws.Hide)
+		p.view = NewFileSearchPane(p.ws.opts.FileSearch, p.ws.win, &p.ws.tooltip, p.ws.Hide)
 		p.view.embed.rect = p.bounds
 	}
 	return p.view
@@ -54,7 +53,6 @@ func (p *fileSearchPage) close() {
 // reloadLabels follows a change of language.
 func (p *fileSearchPage) reloadLabels() {
 	if p.view != nil {
-		p.view.ed.SetPlaceholder(i18n.Tr("搜索文件名或路径…"))
 		p.view.refreshLabels()
 	}
 }

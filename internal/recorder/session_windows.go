@@ -86,6 +86,10 @@ type LiveSession struct {
 func (s *LiveSession) stepFollow(now time.Time, cursor image.Point) (rect capture.Rect, moving bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.stepFollowLocked(now, cursor)
+}
+
+func (s *LiveSession) stepFollowLocked(now time.Time, cursor image.Point) (rect capture.Rect, moving bool) {
 	if s.follow == nil || s.stopped {
 		return s.rect, false
 	}
@@ -141,8 +145,16 @@ func (s *LiveSession) TogglePause() {
 	s.paused = !s.paused
 	if s.paused {
 		s.pauseAt = time.Now()
+		if s.follow != nil {
+			s.follow.Stop()
+		}
 	} else {
-		s.pausedAccum += time.Since(s.pauseAt)
+		now := time.Now()
+		s.pausedAccum += now.Sub(s.pauseAt)
+		s.followAt = now
+		if s.follow != nil {
+			s.follow.Stop()
+		}
 	}
 	if s.sysAudio != nil {
 		s.sysAudio.SetPaused(s.paused)
@@ -297,14 +309,15 @@ func (s *LiveSession) recordLoop() {
 		}
 	})
 
-	grabber, _ := capture.NewRegionGrabber(s.rect)
+	s.mu.Lock()
+	initRect := s.rect
+	if s.cfg.FollowMouse {
+		s.follow, s.followAt = NewFollowMouseTracker(initRect, capture.VirtualScreen()), time.Now()
+	}
+	s.mu.Unlock()
+	grabber, _ := capture.NewRegionGrabber(initRect)
 	if grabber != nil {
 		defer grabber.Close()
-	}
-	if s.cfg.FollowMouse {
-		s.mu.Lock()
-		s.follow, s.followAt = NewFollowMouseTracker(s.rect, capture.VirtualScreen()), time.Now()
-		s.mu.Unlock()
 	}
 	var camStream *WebcamStream
 	if s.cfg.Webcam.Enabled {
@@ -329,7 +342,7 @@ func (s *LiveSession) recordLoop() {
 		retired    []*SessionArchive
 	}
 	const poolSize = 4
-	rw, rh := s.rect.Right-s.rect.Left, s.rect.Bottom-s.rect.Top
+	rw, rh := initRect.Right-initRect.Left, initRect.Bottom-initRect.Top
 	freeCh := make(chan *image.NRGBA, poolSize)
 	for range poolSize {
 		freeCh <- image.NewNRGBA(image.Rect(0, 0, rw, rh))
@@ -372,7 +385,7 @@ func (s *LiveSession) recordLoop() {
 	defer ticker.Stop()
 
 	manifestTick := 0
-	prevRect := s.rect
+	prevRect := initRect
 	for {
 		select {
 		case <-s.stopCh:
@@ -713,6 +726,10 @@ func (s *LiveSession) restartRecording() {
 	s.startedAt = now
 	s.pausedAccum = 0
 	s.paused = false
+	s.followAt = now
+	if s.follow != nil {
+		s.follow.Stop()
+	}
 	if old != nil {
 		// Hand old archive to the writer goroutine (or stopAndFinish) so Cleanup never races with an in-flight AppendFrame.
 		s.retireOld = append(s.retireOld, old)
@@ -1639,11 +1656,11 @@ func (s *LiveSession) renderMaskOverlay(c *gfx.Canvas, now time.Time) bool {
 	if s.maskWin == nil {
 		return false
 	}
-	_, following := s.stepFollow(now, host.CursorPos())
+	cur := host.CursorPos()
 	s.mu.Lock()
+	rect, following := s.stepFollowLocked(now, cur)
 	rem := s.countdownRem
 	paused := s.paused
-	rect := s.rect
 	s.mu.Unlock()
 
 	accent := gfx.RGBA(239, 68, 68, 1) // Recording Red

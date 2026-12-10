@@ -53,12 +53,18 @@ type callFrame struct {
 	args [12]uintptr
 }
 
-var trampoline = comTrampolineAddr()
+var (
+	trampoline       = comTrampolineAddr()
+	directTrampoline = comDirectTrampolineAddr()
+)
 
-// comTrampolineAddr is implemented in call_amd64.s.
+// comTrampolineAddr and comDirectTrampolineAddr are implemented in call_amd64.s.
 func comTrampolineAddr() uintptr
+func comDirectTrampolineAddr() uintptr
 
 // vtblSlot returns the function pointer at slot idx in obj's COM vtable.
+//
+//go:nosplit
 func vtblSlot(obj unsafe.Pointer, idx uintptr) uintptr {
 	vtbl := *(**uintptr)(obj)
 	return *(*uintptr)(unsafe.Add(unsafe.Pointer(vtbl), idx*unsafe.Sizeof(uintptr(0))))
@@ -105,42 +111,11 @@ func CallHR(obj unsafe.Pointer, idx uintptr, args ...uintptr) HRESULT {
 	return HRESULT(Call(obj, idx, args...))
 }
 
-// callNoCallback / callNoCallbackHR / callNoCallbackFloat are package-internal
-// fast paths strictly for non-reentrant pure-C++ Direct2D / DirectWrite GPU
-// command-buffer and text-measurement leaf calls that can never invoke Go
-// callbacks or pump Windows messages. Callers passing Go pointers must call
-// runtime.KeepAlive on them after the call returns.
-//
-// They are //go:nosplit (like syscall.SyscallN): their pointer arguments may point to
-// the caller's stack, and a stack growth in their prologue would move it after the
-// caller converted the pointers, so the callee would read and write the old copy.
-//
-//go:nosplit
-func callNoCallback(obj unsafe.Pointer, idx uintptr, args ...uintptr) uintptr {
-	var f callFrame
-	f.fn = vtblSlot(obj, idx)
-	f.args[0] = uintptr(obj)
-	copy(f.args[1:], args)
-	r1, _, _ := syscall.SyscallN(trampoline, uintptr(unsafe.Pointer(&f)))
-	runtime.KeepAlive(&f)
-	return r1
-}
-
-//go:nosplit
-func callNoCallbackHR(obj unsafe.Pointer, idx uintptr, args ...uintptr) HRESULT {
-	return HRESULT(callNoCallback(obj, idx, args...))
-}
-
-//go:nosplit
-func callNoCallbackFloat(obj unsafe.Pointer, idx uintptr, args ...uintptr) (uintptr, uint64) {
-	var f callFrame
-	f.fn = vtblSlot(obj, idx)
-	f.args[0] = uintptr(obj)
-	copy(f.args[1:], args)
-	r1, r2, _ := syscall.SyscallN(trampoline, uintptr(unsafe.Pointer(&f)))
-	runtime.KeepAlive(&f)
-	return r1, uint64(r2)
-}
+// Package-internal pure-C++ GPU leaf calls (d2d1.go, dwrite.go) invoke
+// syscall.SyscallN(directTrampoline, vtblSlot(obj, idx), uintptr(obj), ...) directly.
+// Because syscall.SyscallN is stdlib //go:nosplit + //go:uintptrkeepalive, stack
+// pointers stay off the heap without risking a stack split in a custom Go wrapper
+// (which would exceed the 792-byte nosplit limit under -gcflags="all=-N -l").
 
 // F32 encodes a float32 argument for Call.
 func F32(v float32) uintptr { return uintptr(math.Float32bits(v)) }

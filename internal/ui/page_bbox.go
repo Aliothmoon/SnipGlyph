@@ -604,7 +604,7 @@ func (p *bboxPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 			continue
 		}
 		c, d := bt.HandleEvent(win, ev, th)
-		p.ws.buttonTip(bt, now)
+		p.ws.buttonTip(bt, ev, now)
 		if c {
 			return true, true
 		} else if d {

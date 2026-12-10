@@ -1974,7 +1974,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		for i := range p.rows {
 			r := &p.rows[i]
 			for _, b := range r.btns {
-				p.ws.buttonTip(b, now)
+				p.ws.buttonTip(b, ev, now)
 			}
 			if r.ed != nil {
 				p.ws.editorTip(r.ed, ev, now)

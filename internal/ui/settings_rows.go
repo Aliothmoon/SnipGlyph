@@ -317,10 +317,32 @@ func handleSettingRows(rows []settingRow, win *host.Window, ev host.Event, th *t
 		}
 		return c
 	}
+	clearRestHover := func(skipRow int, skipCtl any) {
+		if ev.Kind != host.EventMouseMove {
+			return
+		}
+		leave := host.Event{Kind: host.EventMouseLeave}
+		for j := skipRow; j < len(rows); j++ {
+			r := &rows[j]
+			for _, b := range r.btns {
+				if any(b) != skipCtl {
+					if _, d := b.HandleEvent(win, leave, th); d {
+						dirty = true
+					}
+				}
+			}
+			if r.ed != nil && any(r.ed) != skipCtl {
+				if _, d := r.ed.HandleEvent(win, leave, th); d {
+					dirty = true
+				}
+			}
+		}
+	}
 	for i := range rows {
 		r := &rows[i]
 		for _, b := range r.btns {
 			if try(b) {
+				clearRestHover(i, any(b))
 				return true, true
 			}
 		}
@@ -336,9 +358,11 @@ func handleSettingRows(rows []settingRow, win *host.Window, ev host.Event, th *t
 			ctl = r.hk
 		}
 		if ctl != nil && try(ctl) {
+			clearRestHover(i, any(ctl))
 			return true, true
 		}
 		if r.tog != nil && try(r.tog) {
+			clearRestHover(i, any(r.tog))
 			return true, true
 		}
 	}

@@ -124,22 +124,22 @@ type clipPage struct {
 	loadingMore  bool
 
 	// Full selected item detail for right preview pane
-	detailID        int64
-	detailItem      *cliphist.Item
+	detailID            int64
+	detailItem          *cliphist.Item
 	detailBmp           *com.ID2D1Bitmap1
 	detailEpoch         uint64
 	detailNeedsRedecode bool
-	detailW         int
-	detailH         int
-	detailOrigW     int
-	detailOrigH     int
-	detailImgR      gfx.Rect
-	detailImgHot    bool
-	detailFrames    []*image.NRGBA
-	detailDelays    []time.Duration
-	detailFrameIdx  int
-	detailLastTick  time.Time
-	detailAnimTimer *time.Timer
+	detailW             int
+	detailH             int
+	detailOrigW         int
+	detailOrigH         int
+	detailImgR          gfx.Rect
+	detailImgHot        bool
+	detailFrames        []*image.NRGBA
+	detailDelays        []time.Duration
+	detailFrameIdx      int
+	detailLastTick      time.Time
+	detailAnimTimer     *time.Timer
 
 	// Sub-modes
 	editing     int64
@@ -266,11 +266,16 @@ func newClipPage(ws *Workspace) *clipPage {
 	return cp
 }
 
-func stripMenuShortcut(s string) string {
+func splitMenuShortcut(s string) (label, key string) {
 	if i := strings.IndexByte(s, '\t'); i >= 0 {
-		return s[:i]
+		return s[:i], s[i+1:]
 	}
-	return s
+	return s, ""
+}
+
+func stripMenuShortcut(s string) string {
+	label, _ := splitMenuShortcut(s)
+	return label
 }
 
 func (p *clipPage) reloadLabels() {
@@ -1307,27 +1312,21 @@ func (p *clipPage) rowActionRects(it cliphist.Summary, rowR gfx.Rect) (pinR, trR
 // rowActionTip names row quick action act (1 pin, 2 translate, 3 edit, 4 delete) of it.
 func (p *clipPage) rowActionTip(it cliphist.Summary, act int, pinR, trR, editR, delR gfx.Rect) (tip, key string, r gfx.Rect) {
 	tr := i18n.Current()
-	split := func(s string) (string, string) {
-		if i := strings.IndexByte(s, '	'); i >= 0 {
-			return s[:i], s[i+1:]
-		}
-		return s, ""
-	}
 	switch act {
 	case 1:
 		label := tr.ClipMenuPin
 		if it.Pinned {
 			label = tr.ClipMenuUnpin
 		}
-		tip, key = split(label)
+		tip, key = splitMenuShortcut(label)
 		return tip, key, pinR
 	case 2:
 		return tr.ClipMenuTranslate, "Ctrl+T", trR
 	case 3:
-		tip, key = split(tr.ClipMenuEdit)
+		tip, key = splitMenuShortcut(tr.ClipMenuEdit)
 		return tip, key, editR
 	default:
-		tip, key = split(tr.ClipMenuDelete)
+		tip, key = splitMenuShortcut(tr.ClipMenuDelete)
 		return tip, key, delR
 	}
 }
@@ -2061,7 +2060,7 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 	if p.onPrompt != nil {
 		for _, bt := range []*widget.Button{&p.promptOkBt, &p.promptCancelBt} {
 			c, d := bt.HandleEvent(win, ev, th)
-			p.ws.buttonTip(bt, now)
+			p.ws.buttonTip(bt, ev, now)
 			if c {
 				return true, true
 			} else if d {
@@ -2179,7 +2178,7 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 		}
 	}
 	c, d := p.exportBt.HandleEvent(win, ev, th)
-	p.ws.buttonTip(&p.exportBt, now)
+	p.ws.buttonTip(&p.exportBt, ev, now)
 	if c {
 		return true, true
 	} else if d {
@@ -2226,7 +2225,7 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 
 	for _, bt := range []*widget.Button{&p.copyBt, &p.translateBt, &p.copyTrBt, &p.openTrBt, &p.closeTrBt, &p.pasteBt, &p.pastePlainBt, &p.noteBt, &p.editBt, &p.viewImgBt, &p.pinItemBt} {
 		c, d := bt.HandleEvent(win, ev, th)
-		p.ws.buttonTip(bt, now)
+		p.ws.buttonTip(bt, ev, now)
 		if c {
 			return true, true
 		} else if d {

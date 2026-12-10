@@ -32,6 +32,13 @@ func NewFollowMouseTracker(initial, bounds capture.Rect) *FollowMouseTracker {
 // the region; the spring is stable at any step length.
 const maxFollowStep = 0.1
 
+// Stop zeroes the spring's velocity and anchors its target at the current position
+// so pausing and resuming starts smoothly from rest without a jump.
+func (t *FollowMouseTracker) Stop() {
+	t.vx, t.vy = 0, 0
+	t.tx, t.ty = t.x, t.y
+}
+
 // Moving reports whether the camera has not yet settled, so its display needs another frame.
 func (t *FollowMouseTracker) Moving() bool {
 	const eps = 0.25 // px, px/s
