@@ -261,17 +261,15 @@ func (a *App) saveLauncherShortcut(sc launcher.CustomShortcut) error {
 		WorkDir:  sc.WorkDir,
 		IconPath: sc.IconPath,
 	}
-	updated := false
-	for i := range a.cfg.Launcher.Shortcuts {
-		if a.cfg.Launcher.Shortcuts[i].ID == sc.ID {
-			a.cfg.Launcher.Shortcuts[i] = cfgSc
-			updated = true
-			break
+	a.mutateConfig(func(c *config.Config) {
+		for i := range c.Launcher.Shortcuts {
+			if c.Launcher.Shortcuts[i].ID == sc.ID {
+				c.Launcher.Shortcuts[i] = cfgSc
+				return
+			}
 		}
-	}
-	if !updated {
-		a.cfg.Launcher.Shortcuts = append(a.cfg.Launcher.Shortcuts, cfgSc)
-	}
+		c.Launcher.Shortcuts = append(c.Launcher.Shortcuts, cfgSc)
+	})
 	if err := config.SaveAsync(a.opts.ConfigPath, a.cfg, func(err error) {
 		if err != nil {
 			slog.Warn("save launcher shortcut failed", "err", err)
@@ -293,7 +291,7 @@ func (a *App) deleteLauncherShortcut(id string) error {
 			filtered = append(filtered, s)
 		}
 	}
-	a.cfg.Launcher.Shortcuts = filtered
+	a.mutateConfig(func(c *config.Config) { c.Launcher.Shortcuts = filtered })
 	if err := config.SaveAsync(a.opts.ConfigPath, a.cfg, func(err error) {
 		if err != nil {
 			slog.Warn("save launcher shortcut delete failed", "err", err)

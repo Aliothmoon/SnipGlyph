@@ -379,7 +379,7 @@ func (a *App) loadConfig() error {
 	if firstRun && err == nil && i18n.SystemLang() != i18n.ZhCN {
 		cfg.Translate.TargetLang = string(translate.English)
 	}
-	a.cfg = cfg
+	a.mutateConfig(func(c *config.Config) { *c = cfg })
 	i18n.Set(i18n.Parse(cfg.Language))
 	ui.ApplyAppearance(cfg.Appearance)
 	a.ocrDir.Store(cfg.OCR.Dir)
@@ -684,10 +684,20 @@ func (a *App) closeWhiteboard() {
 
 // scheduleQuietUpdateCheck runs a single quiet GitHub Releases check shortly after launch
 // when enabled by the user. Results are cached for the Settings page with zero popup banners.
+// configSnapshot returns a deep copy of the settings for goroutines off the UI thread.
 func (a *App) configSnapshot() config.Config {
 	a.cfgMu.RLock()
 	defer a.cfgMu.RUnlock()
-	return a.cfg
+	return a.cfg.Clone()
+}
+
+// mutateConfig changes the settings under the write lock, so configSnapshot readers on other
+// goroutines never see a half-written value. Every write to a.cfg goes through here (UI
+// thread); reads on the UI thread need no lock.
+func (a *App) mutateConfig(f func(c *config.Config)) {
+	a.cfgMu.Lock()
+	defer a.cfgMu.Unlock()
+	f(&a.cfg)
 }
 
 func (a *App) scheduleQuietUpdateCheck() {

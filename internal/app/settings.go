@@ -231,7 +231,7 @@ func (a *App) ensureWorkspace() error {
 		TrayMin:         a.trayMin,
 		OnPinLiveWindow: a.pinLiveTrayWindow,
 		OnToggleTrayLivePreview: func(on bool) {
-			a.cfg.Suite.TrayMin.LivePreview = on
+			a.mutateConfig(func(c *config.Config) { c.Suite.TrayMin.LivePreview = on })
 			if a.trayMin != nil {
 				a.trayMin.SetLivePreviewAndConvert(on)
 			}
@@ -318,9 +318,7 @@ func (a *App) saveSettings(cfg config.Config, autostartOn bool) ([]string, error
 
 	prevLang := i18n.Active()
 	prevOCRDir := a.cfg.OCR.Dir
-	a.cfgMu.Lock()
-	a.cfg = cfg
-	a.cfgMu.Unlock()
+	a.mutateConfig(func(c *config.Config) { *c = cfg })
 	i18n.Set(i18n.Parse(cfg.Language))
 	ui.ApplyAppearance(cfg.Appearance)
 	a.ocrDir.Store(cfg.OCR.Dir)

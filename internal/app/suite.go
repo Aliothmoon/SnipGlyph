@@ -149,7 +149,7 @@ func (a *App) initSuite() {
 			a.routeFloatBallDrop(paths)
 		},
 		OnConfigChange: func(fc floatball.Config) {
-			a.cfg.Suite.FloatBall = fc
+			a.mutateConfig(func(c *config.Config) { c.Suite.FloatBall = fc })
 			if a.opts.ConfigPath != "" {
 				_ = config.Save(a.opts.ConfigPath, a.cfg)
 			}
@@ -200,8 +200,10 @@ func (a *App) initSuite() {
 			OnToast:        func(msg string) { toast.Show(msg, image.Rectangle{}) },
 			OnWindowSizeSave: func(wDIP, hDIP int) {
 				if wDIP >= 640 && hDIP >= 440 && (a.cfg.Suite.Viewer.WindowWidth != wDIP || a.cfg.Suite.Viewer.WindowHeight != hDIP) {
-					a.cfg.Suite.Viewer.WindowWidth = wDIP
-					a.cfg.Suite.Viewer.WindowHeight = hDIP
+					a.mutateConfig(func(c *config.Config) {
+						c.Suite.Viewer.WindowWidth = wDIP
+						c.Suite.Viewer.WindowHeight = hDIP
+					})
 					_ = config.Save(a.opts.ConfigPath, a.cfg)
 				}
 			},
@@ -429,7 +431,7 @@ func (a *App) defaultCaptureOptions() capture.SessionOptions {
 		OnWatermarkTextChange: func(txt string) {
 			ui.Post(func() {
 				if a.cfg.Suite.Capture.WatermarkText != txt {
-					a.cfg.Suite.Capture.WatermarkText = txt
+					a.mutateConfig(func(c *config.Config) { c.Suite.Capture.WatermarkText = txt })
 					if a.opts.ConfigPath != "" {
 						_ = config.Save(a.opts.ConfigPath, a.cfg)
 					}
@@ -908,24 +910,26 @@ func (a *App) beginRecording(r capture.Rect, rc recorder.Config) {
 
 // rememberRecorderConfig saves the settings chosen in the setup panel as the defaults.
 func (a *App) rememberRecorderConfig(rc recorder.Config) {
-	rs := &a.cfg.Suite.Recorder
-	rs.FPS = rc.FPS
-	rs.DelaySec = rc.DelaySec
-	rs.RecordSystemAudio = rc.RecordSystemAudio
-	rs.RecordMic = rc.RecordMic
-	rs.RecordInputEvents = rc.RecordInputEvents
-	rs.Mode = "normal"
-	if rc.Mode == recorder.ModeQuickMP4 {
-		rs.Mode = "quick_mp4"
-	}
-	switch rc.Quality {
-	case recorder.QualityLight:
-		rs.Quality = "light"
-	case recorder.QualityOriginal:
-		rs.Quality = "original"
-	default:
-		rs.Quality = "standard"
-	}
+	a.mutateConfig(func(c *config.Config) {
+		rs := &c.Suite.Recorder
+		rs.FPS = rc.FPS
+		rs.DelaySec = rc.DelaySec
+		rs.RecordSystemAudio = rc.RecordSystemAudio
+		rs.RecordMic = rc.RecordMic
+		rs.RecordInputEvents = rc.RecordInputEvents
+		rs.Mode = "normal"
+		if rc.Mode == recorder.ModeQuickMP4 {
+			rs.Mode = "quick_mp4"
+		}
+		switch rc.Quality {
+		case recorder.QualityLight:
+			rs.Quality = "light"
+		case recorder.QualityOriginal:
+			rs.Quality = "original"
+		default:
+			rs.Quality = "standard"
+		}
+	})
 	if a.opts.ConfigPath == "" {
 		return
 	}
