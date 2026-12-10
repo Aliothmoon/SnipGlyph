@@ -170,10 +170,9 @@ type WebcamStream struct {
 	readyCh     chan error
 
 	mu      sync.RWMutex
-	latest  *image.NRGBA
+	latest  *camSlot // the newest frame; switched only under mu's write lock
 	seq     atomic.Uint64
-	ring    [3]*image.NRGBA
-	ringIdx int
+	frames  frameRing
 }
 
 var (
@@ -238,15 +237,50 @@ func OpenWebcamStream(deviceIndex int, onFrame func()) (*WebcamStream, error) {
 	}
 }
 
-// LatestFrame returns the most recently decoded webcam frame (nil before first frame arrives).
-func (ws *WebcamStream) LatestFrame() *image.NRGBA {
+// AcquireFrame returns the newest webcam frame (nil before the first one) and a release
+// func to call when done reading it; until then the decoder does not reuse its buffer.
+func (ws *WebcamStream) AcquireFrame() (*image.NRGBA, func()) {
 	if ws == nil {
-		return nil
+		return nil, func() {}
 	}
 	ws.mu.RLock()
-	f := ws.latest
+	s := ws.latest
+	if s != nil {
+		s.readers.Add(1)
+	}
 	ws.mu.RUnlock()
-	return f
+	if s == nil {
+		return nil, func() {}
+	}
+	var once sync.Once
+	return s.img, func() { once.Do(func() { s.readers.Add(-1) }) }
+}
+
+// camSlot is one reusable frame buffer and how many readers hold it.
+type camSlot struct {
+	img     *image.NRGBA
+	readers atomic.Int32
+}
+
+// frameRing hands the decoder a buffer that is neither the newest frame nor held by a
+// reader. Readers only ever acquire the newest frame, under the stream's read lock, and the
+// newest frame changes only under its write lock, so a slot the decoder picks cannot gain a
+// reader while it is written.
+type frameRing struct {
+	slots [3]camSlot
+	next  int
+}
+
+// free returns a writable slot, or nil when all are in use (the frame is then dropped).
+func (r *frameRing) free(latest *camSlot) *camSlot {
+	for i := range r.slots {
+		s := &r.slots[(r.next+i)%len(r.slots)]
+		if s != latest && s.readers.Load() == 0 {
+			r.next = (r.next + i + 1) % len(r.slots)
+			return s
+		}
+	}
+	return nil
 }
 
 // Close stops webcam capture and waits for Media Foundation resources to shut down cleanly.
@@ -432,21 +466,22 @@ func (ws *WebcamStream) run() {
 		hr, _, _ = syscall.SyscallN(vtblMethod(bufPtr, 3), uintptr(bufPtr), uintptr(unsafe.Pointer(&dataPtr)), uintptr(unsafe.Pointer(&maxLen)), uintptr(unsafe.Pointer(&curLen)))
 		if int32(hr) >= 0 && dataPtr != nil && curLen > 0 {
 			raw := unsafe.Slice(dataPtr, curLen)
-			slot := ws.ring[ws.ringIdx]
 			var img *image.NRGBA
-			switch sub {
-			case mfVideoFormatYUY2:
-				img = yuy2ToNRGBAInto(slot, raw, width, height, stride)
-			case mfVideoFormatNV12:
-				img = nv12ToNRGBAInto(slot, raw, width, height, stride)
-			default:
-				img = bgrxToNRGBAInto(slot, raw, width, height, stride)
+			slot := ws.frames.free(ws.latest) // ws.latest is only written on this goroutine
+			if slot != nil {
+				switch sub {
+				case mfVideoFormatYUY2:
+					img = yuy2ToNRGBAInto(slot.img, raw, width, height, stride)
+				case mfVideoFormatNV12:
+					img = nv12ToNRGBAInto(slot.img, raw, width, height, stride)
+				default:
+					img = bgrxToNRGBAInto(slot.img, raw, width, height, stride)
+				}
 			}
 			if img != nil {
-				ws.ring[ws.ringIdx] = img
-				ws.ringIdx = (ws.ringIdx + 1) % len(ws.ring)
+				slot.img = img
 				ws.mu.Lock()
-				ws.latest = img
+				ws.latest = slot
 				ws.mu.Unlock()
 				ws.seq.Add(1)
 				if ws.onFrame != nil {

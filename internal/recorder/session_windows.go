@@ -423,9 +423,11 @@ func (s *LiveSession) recordLoop() {
 				continue
 			}
 			if camStream != nil && s.cfg.Webcam.Enabled {
-				if camFrame := camStream.LatestFrame(); camFrame != nil {
+				camFrame, release := camStream.AcquireFrame()
+				if camFrame != nil {
 					drawWebcamOverlay(img, camFrame, s.cfg.Webcam)
 				}
+				release()
 			}
 
 			manifestTick++

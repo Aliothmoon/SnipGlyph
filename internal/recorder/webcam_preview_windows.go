@@ -446,7 +446,8 @@ func (wp *webcamPreview) render(c *gfx.Canvas, _ time.Time) bool {
 	pal := th.Palette
 	w, h := c.Width(), c.Height()
 	wc := wp.owner.webcam
-	frame := wp.stream.LatestFrame()
+	frame, release := wp.stream.AcquireFrame()
+	defer release()
 	if frame != nil {
 		// Compose the preview using the exact same drawWebcamOverlay transform as recording.
 		pw := max(32, wc.Width)
