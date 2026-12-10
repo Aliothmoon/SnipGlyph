@@ -110,6 +110,12 @@ func CallHR(obj unsafe.Pointer, idx uintptr, args ...uintptr) HRESULT {
 // command-buffer and text-measurement leaf calls that can never invoke Go
 // callbacks or pump Windows messages. Callers passing Go pointers must call
 // runtime.KeepAlive on them after the call returns.
+//
+// They are //go:nosplit (like syscall.SyscallN): their pointer arguments may point to
+// the caller's stack, and a stack growth in their prologue would move it after the
+// caller converted the pointers, so the callee would read and write the old copy.
+//
+//go:nosplit
 func callNoCallback(obj unsafe.Pointer, idx uintptr, args ...uintptr) uintptr {
 	var f callFrame
 	f.fn = vtblSlot(obj, idx)
@@ -120,10 +126,12 @@ func callNoCallback(obj unsafe.Pointer, idx uintptr, args ...uintptr) uintptr {
 	return r1
 }
 
+//go:nosplit
 func callNoCallbackHR(obj unsafe.Pointer, idx uintptr, args ...uintptr) HRESULT {
 	return HRESULT(callNoCallback(obj, idx, args...))
 }
 
+//go:nosplit
 func callNoCallbackFloat(obj unsafe.Pointer, idx uintptr, args ...uintptr) (uintptr, uint64) {
 	var f callFrame
 	f.fn = vtblSlot(obj, idx)
