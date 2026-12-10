@@ -350,3 +350,51 @@ func TestFileSearchWindowPreviewSplitterAndClose(t *testing.T) {
 		t.Fatalf("expected closePreview() to clear previewKey, got %q", w.previewKey)
 	}
 }
+
+// Typing moves the selection back to the first result; refreshing the same query keeps
+// the selected item.
+func TestLauncherNewQuerySelectsFirstResult(t *testing.T) {
+	l := NewLauncher(LauncherOptions{})
+	grid := func(q string, keys ...string) launcher.QueryResponse {
+		r := launcher.QueryResponse{Mode: launcher.ModeAll, RawQuery: q}
+		for _, k := range keys {
+			r.Items = append(r.Items, launcher.Item{Key: k, ProviderID: launcher.ProviderApps, Title: k})
+		}
+		return r
+	}
+	key := func() string {
+		it, _ := l.activeSelectedItem()
+		return it.Key
+	}
+	l.applyResponse(grid("q", "app:a", "app:b", "app:c"))
+	l.moveSelectionLinear(1)
+	if key() != "app:b" {
+		t.Fatalf("selected %q, want app:b", key())
+	}
+	// app:b is still a result for the longer text, but the first result is selected.
+	l.applyResponse(grid("qq", "app:x", "app:b"))
+	if key() != "app:x" {
+		t.Fatalf("after typing, selected %q, want the first result app:x", key())
+	}
+	// A refresh of the same text keeps the selected item, wherever it moved.
+	l.moveSelectionLinear(1)
+	l.applyResponse(grid("qq", "app:z", "app:x", "app:b"))
+	if key() != "app:b" {
+		t.Fatalf("after a refresh, selected %q, want app:b", key())
+	}
+
+	// Instant answers in the row list behave the same way.
+	answers := func(q string, keys ...string) launcher.QueryResponse {
+		r := launcher.QueryResponse{Mode: launcher.ModeAll, RawQuery: q}
+		for _, k := range keys {
+			r.Items = append(r.Items, launcher.Item{Key: k, ProviderID: launcher.ProviderSmart, Title: k})
+		}
+		return r
+	}
+	l.applyResponse(answers("1+", "smart:a", "smart:b"))
+	l.moveSelectionLinear(1)
+	l.applyResponse(answers("1+1", "smart:c", "smart:b"))
+	if key() != "smart:c" {
+		t.Fatalf("after typing, selected answer %q, want smart:c", key())
+	}
+}

@@ -370,6 +370,7 @@ func (l *Launcher) show(initialQuery string, from image.Rectangle) {
 	l.recentHovered = -1
 	l.scroller.SetImmediate(0)
 	l.recentScroller.SetImmediate(0)
+	l.resp = launcher.QueryResponse{} // a new session never keeps the last one's selection
 
 	// Run initial query synchronously so the first frame is populated immediately
 	l.runQuery(initialQuery)
@@ -728,8 +729,10 @@ func (l *Launcher) runQuery(raw string) {
 }
 
 func (l *Launcher) applyResponse(resp launcher.QueryResponse) {
+	// New text starts at the first result. Only a refresh of the same query (after removing
+	// a recent item or editing a shortcut) keeps the selected item where it now is.
 	prevKey := ""
-	if cur, ok := l.activeSelectedItem(); ok {
+	if cur, ok := l.activeSelectedItem(); ok && resp.RawQuery == l.resp.RawQuery {
 		prevKey = cur.Key
 	}
 	l.resp = resp
