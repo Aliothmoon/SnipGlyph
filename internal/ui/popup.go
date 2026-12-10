@@ -101,6 +101,7 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 		OnClick: func() { p.setPinned(!p.pinned) },
 	}
 	p.titleBar = widget.NewTitleBar(opts.Title, icons.Translate)
+	p.titleBar.Tip = &p.tooltip
 	if opts.OnOpenMain != nil {
 		openMainBt := &widget.Button{
 			Kind:    widget.ButtonIcon,
@@ -560,7 +561,6 @@ func (p *Popup) handleEvent(ev host.Event) {
 		return
 	}
 	th := theme.Current()
-	now := time.Now()
 	p.layout(p.win.WidthDIP(), p.win.HeightDIP())
 
 	if ev.Kind == host.EventDeactivate {
@@ -593,9 +593,6 @@ func (p *Popup) handleEvent(ev host.Event) {
 	if c, d := p.titleBar.HandleEvent(p.win, ev, th); c {
 		if d && !p.disposed {
 			p.win.Invalidate()
-		}
-		if tip, ar, ok := p.titleBar.HoveredTooltip(); ok {
-			p.tooltip.SetTarget(tip, ar, now)
 		}
 		return
 	} else if d {

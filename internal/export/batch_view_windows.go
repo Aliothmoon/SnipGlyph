@@ -307,6 +307,17 @@ func (v *BatchView) AddPaths(paths []string) int {
 	return n
 }
 
+// HoveredTip is the tooltip of the button under the pointer, for the hosting window to show.
+func (v *BatchView) HoveredTip() (tip string, r gfx.Rect, ok bool) {
+	btns := append([]*widget.Button{&v.btnCloseDraw, &v.btnPickOut, &v.btnOpenOut, &v.btnUndo, &v.btnPause, &v.btnCancel, &v.btnStart}, v.topBtns...)
+	for _, b := range append(btns, v.presetBtns...) {
+		if b != nil && b.Hovered() && b.Tooltip != "" {
+			return b.Tooltip, b.Bounds, true
+		}
+	}
+	return "", gfx.Rect{}, false
+}
+
 // StatusSummary returns bottom status bar hint & counter text for Workspace.
 func (v *BatchView) StatusSummary() (hint, count string, isErr bool) {
 	st := v.engine.Stats()

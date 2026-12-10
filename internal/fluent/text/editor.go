@@ -19,6 +19,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -389,6 +390,23 @@ func (e *Editor) textViewport() gfx.Rect {
 
 func (e *Editor) hasClearBtn() bool {
 	return e.cfg.ClearButton && !e.cfg.ReadOnly && len(e.runes) > 0
+}
+
+// TrailingTip names the clear or show-password button while the pointer is on it, for the
+// owner's tooltip.
+func (e *Editor) TrailingTip() (tip string, r gfx.Rect, ok bool) {
+	switch {
+	case e.hasClearBtn():
+		if e.clearHot {
+			return i18n.Tr("清除"), e.trailingBtnRect(), true
+		}
+	case e.cfg.PasswordEye && e.eyeHot:
+		if e.revealPwd {
+			return i18n.Tr("隐藏密码"), e.trailingBtnRect(), true
+		}
+		return i18n.Tr("显示密码"), e.trailingBtnRect(), true
+	}
+	return "", gfx.Rect{}, false
 }
 
 func (e *Editor) trailingBtnRect() gfx.Rect {

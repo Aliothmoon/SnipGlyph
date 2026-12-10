@@ -3,6 +3,7 @@
 package widget
 
 import (
+	"image"
 	"time"
 
 	"SnipGlyph/internal/fluent/icons"
@@ -10,27 +11,32 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/i18n"
 )
 
 // TitleBar is an Argus-style 44 DIP integrated frameless title bar with
 // continuous drag region, optional brand icon/subtitle, custom action buttons
 // (e.g. pin), and native-style minimize/maximize/close controls.
 type TitleBar struct {
-	Title       string
-	Subtitle    string
-	Icon        icons.ID
-	ShowMin     bool
-	ShowMax     bool
-	Height      float32
-	Extra       []*Button
-	OnMinimize  func()
-	OnMaximize  func()
-	OnClose     func()
+	Title      string
+	Subtitle   string
+	Icon       icons.ID
+	ShowMin    bool
+	ShowMax    bool
+	Height     float32
+	Extra      []*Button
+	OnMinimize func()
+	OnMaximize func()
+	OnClose    func()
+	// Tip, when set, is the window's own tooltip; the title bar aims it at the button under
+	// the pointer. Without one the title bar shows the shared floating tooltip instead.
+	Tip *Tooltip
 
 	minBtn   Button
 	maxBtn   Button
 	closeBtn Button
 	bounds   gfx.Rect
+	tipOn    bool // a tooltip of ours is up
 }
 
 func NewTitleBar(title string, icon icons.ID) *TitleBar {
@@ -65,13 +71,15 @@ func (tb *TitleBar) Layout(winW float32, maximized bool) {
 		tb.closeBtn.Bounds = gfx.Rect{X: x, Y: btnY, W: btnW, H: btnH}
 	}
 	tb.closeBtn.OnClick = tb.OnClose
+	tb.closeBtn.Tooltip = i18n.Tr("关闭")
+	tb.minBtn.Tooltip = i18n.Tr("最小化")
 
 	if tb.ShowMax {
 		x -= btnW + 2
 		if maximized {
-			tb.maxBtn.Icon = icons.Restore
+			tb.maxBtn.Icon, tb.maxBtn.Tooltip = icons.Restore, i18n.Tr("还原")
 		} else {
-			tb.maxBtn.Icon = icons.Maximize
+			tb.maxBtn.Icon, tb.maxBtn.Tooltip = icons.Maximize, i18n.Tr("最大化")
 		}
 		tb.maxBtn.Bounds = gfx.Rect{X: x, Y: btnY, W: btnW, H: btnH}
 		tb.maxBtn.OnClick = tb.OnMaximize
@@ -115,7 +123,7 @@ func (tb *TitleBar) HitTest(x, y float32) host.HitResult {
 	return host.HitCaption
 }
 
-func (tb *TitleBar) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (consumed, dirty bool) {
+func (tb *TitleBar) buttons() []*Button {
 	buttons := []*Button{&tb.closeBtn}
 	if tb.ShowMax {
 		buttons = append(buttons, &tb.maxBtn)
@@ -123,9 +131,11 @@ func (tb *TitleBar) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme
 	if tb.ShowMin {
 		buttons = append(buttons, &tb.minBtn)
 	}
-	buttons = append(buttons, tb.Extra...)
+	return append(buttons, tb.Extra...)
+}
 
-	for _, b := range buttons {
+func (tb *TitleBar) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (consumed, dirty bool) {
+	for _, b := range tb.buttons() {
 		c, d := b.HandleEvent(win, ev, th)
 		if d {
 			dirty = true
@@ -134,13 +144,61 @@ func (tb *TitleBar) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme
 			consumed = true
 		}
 	}
+	tb.updateTip(win, ev)
 	return consumed, dirty
 }
 
+// updateTip names the button under the pointer, and takes the name down again once the
+// pointer moves off, leaves, clicks, scrolls or types.
+func (tb *TitleBar) updateTip(win *host.Window, ev host.Event) {
+	switch ev.Kind {
+	case host.EventMouseMove:
+		if b := tb.buttonAt(ev.X, ev.Y); b != nil {
+			tb.tipOn = true
+			if tb.Tip != nil {
+				tb.Tip.SetTargetWithShortcut(b.Tooltip, b.Shortcut, b.Bounds, time.Now())
+			} else if win != nil {
+				ShowPopupTooltip(screenRect(win, b.Bounds), b.Tooltip, b.Shortcut)
+			}
+			return
+		}
+	case host.EventMouseLeave, host.EventMouseDown, host.EventMouseDoubleClick, host.EventMouseWheel,
+		host.EventKeyDown, host.EventDeactivate, host.EventBlur, host.EventResize:
+	default:
+		return
+	}
+	if !tb.tipOn {
+		return
+	}
+	tb.tipOn = false
+	if tb.Tip != nil {
+		tb.Tip.Dismiss()
+	} else {
+		HidePopupTooltip()
+	}
+}
+
+// buttonAt is the title-bar button with a tooltip under (x, y), disabled or not.
+func (tb *TitleBar) buttonAt(x, y float32) *Button {
+	for _, b := range tb.buttons() {
+		if b.Tooltip != "" && b.Bounds.Contains(x, y) {
+			return b
+		}
+	}
+	return nil
+}
+
+// screenRect converts r from win's client DIPs to screen pixels.
+func screenRect(win *host.Window, r gfx.Rect) image.Rectangle {
+	wb := win.BoundsPx()
+	sc := float32(win.DPI()) / 96
+	return image.Rect(wb.Min.X+int(r.X*sc), wb.Min.Y+int(r.Y*sc), wb.Min.X+int(r.Right()*sc), wb.Min.Y+int(r.Bottom()*sc))
+}
+
 func (tb *TitleBar) HoveredTooltip() (string, gfx.Rect, bool) {
-	for _, eb := range tb.Extra {
-		if eb.Hovered() && eb.Tooltip != "" {
-			return eb.Tooltip, eb.Bounds, true
+	for _, b := range tb.buttons() {
+		if b.Hovered() && b.Tooltip != "" {
+			return b.Tooltip, b.Bounds, true
 		}
 	}
 	return "", gfx.Rect{}, false

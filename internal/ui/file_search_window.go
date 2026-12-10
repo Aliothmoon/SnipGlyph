@@ -1703,6 +1703,9 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		if _, d := w.ed.HandleEvent(w.win, ev, th); d {
 			dirty = true
 		}
+		if tip, r, ok := w.ed.TrailingTip(); ok {
+			w.tooltip.SetTarget(tip, r, now)
+		}
 
 	case host.EventMouseLeave:
 		w.tooltip.Dismiss()

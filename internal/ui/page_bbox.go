@@ -620,15 +620,14 @@ func (p *bboxPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 			p.xywhEd.Focus(win, false, th.ReducedMotion)
 		}
 	}
-	if c, d := p.xyEd.HandleEvent(win, ev, th); c {
-		return true, true
-	} else if d {
-		dirty = true
-	}
-	if c, d := p.xywhEd.HandleEvent(win, ev, th); c {
-		return true, true
-	} else if d {
-		dirty = true
+	for _, ed := range []*text.Editor{p.xyEd, p.xywhEd} {
+		c, d := ed.HandleEvent(win, ev, th)
+		p.ws.editorTip(ed, ev, now)
+		if c {
+			return true, true
+		} else if d {
+			dirty = true
+		}
 	}
 
 	switch ev.Kind {

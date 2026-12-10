@@ -111,6 +111,7 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 	tb := widget.NewTitleBar(title, icons.Edit)
 	tb.ShowMin = true
 	tb.ShowMax = true
+	tb.Tip = &tip
 
 	toolSpecs := []struct {
 		ic   icons.ID
@@ -754,6 +755,10 @@ func OpenImageEditor(opts EditorOptions) (*host.Window, error) {
 						win.Invalidate()
 					}
 					if c {
+						if ev.Kind == host.EventMouseMove {
+							wmTip, wmR, _ := wmEd.TrailingTip()
+							tip.SetTarget(wmTip, wmR, now) // "" takes a button's tooltip down
+						}
 						return
 					}
 				}

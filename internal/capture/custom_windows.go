@@ -84,6 +84,7 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 
 	var win *host.Window
 	var tip widget.Tooltip
+	tb.Tip = &tip
 	tip.OnWake = func() {
 		if win != nil && !win.Closed() {
 			win.Invalidate()

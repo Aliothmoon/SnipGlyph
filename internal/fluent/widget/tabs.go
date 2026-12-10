@@ -16,13 +16,14 @@ import (
 // TabStrip is an Argus-style horizontal tab strip with a 250ms ease-out-cubic
 // sliding accent underline indicator and an optional trailing '+' add button.
 type TabStrip struct {
-	Labels        []string
-	Active        int
-	ShowAdd       bool
-	Bounds        gfx.Rect
-	OnSelect      func(index int)
-	OnAdd         func()
-	OnRightClick  func(index int, xDIP, yDIP float32) // index < 0 if off any tab
+	Labels       []string
+	Active       int
+	ShowAdd      bool
+	Bounds       gfx.Rect
+	OnSelect     func(index int)
+	OnAdd        func()
+	OnRightClick func(index int, xDIP, yDIP float32) // index < 0 if off any tab
+	AddTip       string                              // tooltip of the '+' button
 
 	hot     int // len(Labels) means the '+' button
 	rects   []gfx.Rect
@@ -108,6 +109,17 @@ func (t *TabStrip) hit(x, y float32) int {
 		return len(t.Labels)
 	}
 	return -1
+}
+
+// AddBounds is where the '+' button sits (empty without one).
+func (t *TabStrip) AddBounds() gfx.Rect { return t.addRect }
+
+// HoveredTip is the tooltip of the '+' button while the pointer is on it.
+func (t *TabStrip) HoveredTip() (string, gfx.Rect, bool) {
+	if t.ShowAdd && t.hot == len(t.Labels) && t.AddTip != "" {
+		return t.AddTip, t.addRect, true
+	}
+	return "", gfx.Rect{}, false
 }
 
 func (t *TabStrip) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (consumed, dirty bool) {

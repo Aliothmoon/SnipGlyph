@@ -248,6 +248,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 	splitView.SetBefore(beforeDec)
 
 	tb := widget.NewTitleBar(i18n.Tr("导出与压缩 · SnipGlyph"), icons.Save)
+	tb.Tip = &tip
 	pinBtn := widget.Button{Kind: widget.ButtonIcon, Icon: icons.Pin, Active: topMost, Tooltip: i18n.Tr("置顶窗口")}
 	tb.Extra = []*widget.Button{&pinBtn}
 

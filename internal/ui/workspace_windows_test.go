@@ -749,6 +749,38 @@ func TestTooltipsFollowPointerGPU(t *testing.T) {
 		t.Fatalf("hovering the export button: tooltip %q, want %q", tip, want)
 	}
 
+	// Icon-only controls name themselves: the close button, a row's delete action, the
+	// new-tab button and the search box's clear button.
+	type iconCase struct {
+		name string
+		at   func() gfx.Rect
+		want string
+	}
+	for _, c := range []iconCase{
+		{"close", func() gfx.Rect { return ws.closeBt.Bounds }, "关闭"},
+		{"row delete", func() gfx.Rect {
+			_, _, _, delR := ws.clipP.rowActionRects(ws.clipP.items[0], ws.clipP.rowRectInView(0))
+			return delR
+		}, "删除"},
+		{"new tab", func() gfx.Rect { return ws.clipP.tabs.AddBounds() }, "新建标签"},
+		{"search clear", func() gfx.Rect {
+			ws.search.SetText("x")
+			r := ws.search.Bounds()
+			return gfx.Rect{X: r.Right() - 29, Y: r.Y + (r.H-24)*0.5, W: 24, H: 24}
+		}, "清除"},
+	} {
+		Do(func() {
+			r := c.at()
+			ws.handleEvent(move(r.X+r.W*0.5, r.Y+r.H*0.5))
+			tip = ws.tooltip.Text()
+			ws.handleEvent(move(ws.pageR.X+ws.pageR.W*0.5, ws.pageR.Bottom()-4))
+		})
+		if tip != c.want {
+			t.Fatalf("hovering %s: tooltip %q, want %q", c.name, tip, c.want)
+		}
+	}
+	Do(func() { ws.search.SetText("") })
+
 	// Collapsed to icons, the rail names the hovered page beside it, with its shortcut.
 	Do(func() { ws.toggleNavCollapse() })
 	time.Sleep(350 * time.Millisecond)

@@ -389,7 +389,18 @@ func (ws *Workspace) invalidate() {
 // bt.HandleEvent: a hovered button consumes the move, so a later call would never run.
 func (ws *Workspace) buttonTip(bt *widget.Button, now time.Time) {
 	if bt.Hovered() && bt.Tooltip != "" {
-		ws.tooltip.SetTarget(bt.Tooltip, bt.Bounds, now)
+		ws.tooltip.SetTargetWithShortcut(bt.Tooltip, bt.Shortcut, bt.Bounds, now)
+	}
+}
+
+// editorTip shows the tooltip of ed's clear or show-password button while the pointer rests
+// on it. Call it straight after ed.HandleEvent, like buttonTip.
+func (ws *Workspace) editorTip(ed *text.Editor, ev host.Event, now time.Time) {
+	if ev.Kind != host.EventMouseMove {
+		return
+	}
+	if tip, r, ok := ed.TrailingTip(); ok {
+		ws.tooltip.SetTarget(tip, r, now)
 	}
 }
 
@@ -883,10 +894,12 @@ func (ws *Workspace) layout(w, h float32) {
 		rx -= btnW + 2
 	}
 	if ws.win.Maximized() {
-		ws.maxBt.Icon = icons.Restore
+		ws.maxBt.Icon, ws.maxBt.Tooltip = icons.Restore, i18n.Tr("还原")
 	} else {
-		ws.maxBt.Icon = icons.Maximize
+		ws.maxBt.Icon, ws.maxBt.Tooltip = icons.Maximize, i18n.Tr("最大化")
 	}
+	ws.minBt.Tooltip = i18n.Tr("最小化")
+	ws.closeBt.Tooltip, ws.closeBt.Shortcut = i18n.Tr("关闭"), "Esc"
 	ws.maxBt.Bounds = gfx.Rect{X: rx, Y: btnY, W: btnW, H: btnH}
 	rx -= btnW + 2
 	ws.minBt.Bounds = gfx.Rect{X: rx, Y: btnY, W: btnW, H: btnH}
@@ -1114,7 +1127,9 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && !ws.search.Bounds().Contains(ev.X, ev.Y) {
 			ws.search.Focus(ws.win, false, th.ReducedMotion)
 		}
-		if c, d := ws.search.HandleEvent(ws.win, ev, th); c {
+		c, d := ws.search.HandleEvent(ws.win, ev, th)
+		ws.editorTip(ws.search, ev, now)
+		if c {
 			ws.invalidate()
 			return
 		} else if d {

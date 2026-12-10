@@ -165,6 +165,7 @@ func newTranslatePage(ws *Workspace) *translatePage {
 	p.clearSrc = widget.Button{
 		Kind:     widget.ButtonIcon,
 		Icon:     icons.Clear,
+		Tooltip:  i18n.Tr("清空"),
 		Disabled: true,
 		OnClick: func() {
 			p.cancelInFlight()
@@ -244,6 +245,7 @@ func (p *translatePage) reloadLabels() {
 	p.ocrBt.Text = tr.ActionScreenshotOCR
 	p.shotTrBt.Text = tr.ActionScreenshotTranslate
 	p.translBt.Text = tr.PopupTranslate
+	p.clearSrc.Tooltip = i18n.Tr("清空")
 	p.source.SetPlaceholder(tr.InputHintEmpty)
 	if p.copySrc.Icon == icons.None {
 		p.copySrc.Text = tr.PopupCopy
@@ -516,8 +518,11 @@ func (p *translatePage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool)
 		}
 	}
 
+	now := time.Now()
 	for _, bt := range []*widget.Button{&p.ocrBt, &p.shotTrBt, &p.translBt, &p.autoTransBt, &p.clearSrc, &p.copySrc, &p.copyRes} {
-		if c, d := bt.HandleEvent(p.ws.win, ev, th); c {
+		c, d := bt.HandleEvent(p.ws.win, ev, th)
+		p.ws.buttonTip(bt, now)
+		if c {
 			return true, true
 		} else if d {
 			dirty = true

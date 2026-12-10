@@ -1396,6 +1396,9 @@ func (l *Launcher) handleEvent(ev host.Event) {
 		if _, dirty := l.ed.HandleEvent(l.win, ev, th); dirty {
 			l.win.Invalidate()
 		}
+		if tip, r, ok := l.ed.TrailingTip(); ok {
+			l.tooltip.SetTarget(tip, r, now)
+		}
 		return
 
 	case host.EventMouseLeave:

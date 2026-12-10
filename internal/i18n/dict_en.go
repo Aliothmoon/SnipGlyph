@@ -1895,4 +1895,8 @@ var enDict = map[string]string{
 	"上移":        "Move up",
 	"下移":        "Move down",
 	"移除这张图":     "Remove this image",
+	"清除":        "Clear",
+	"显示密码":      "Show password",
+	"隐藏密码":      "Hide password",
+	"关闭翻译":      "Close translation",
 }

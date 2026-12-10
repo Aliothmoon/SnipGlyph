@@ -202,6 +202,7 @@ func newClipPage(ws *Workspace) *clipPage {
 	cp.tabs.ShowAdd = true
 	cp.tabs.OnSelect = func(i int) { cp.switchTab(i) }
 	cp.tabs.OnAdd = func() { cp.addTab() }
+	cp.tabs.AddTip = strings.TrimSuffix(stripMenuShortcut(tr.ClipTabNew), "…")
 	cp.tabs.OnRightClick = func(i int, x, y float32) { cp.openTabMenu(i) }
 
 	cp.promptEd = text.New(text.Config{
@@ -240,7 +241,7 @@ func newClipPage(ws *Workspace) *clipPage {
 	}}
 	cp.copyTrBt = widget.Button{Kind: widget.ButtonLink, Text: tr.PopupCopy, Disabled: true, OnClick: cp.copyInlineTranslation}
 	cp.openTrBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.PanelLeft, Tooltip: tr.ClipMenuOpenTranslate, OnClick: cp.openInlineInWorkbench}
-	cp.closeTrBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Close, OnClick: func() {
+	cp.closeTrBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Close, Tooltip: i18n.Tr("关闭翻译"), OnClick: func() {
 		cp.clearInlineTranslate()
 		ws.invalidate()
 	}}
@@ -289,6 +290,8 @@ func (p *clipPage) reloadLabels() {
 	p.saveEdBt.Text = tr.CommonSave
 	p.cancelEdBt.Text = tr.SettingsCancel
 	p.promptCancelBt.Tooltip = tr.SettingsCancel
+	p.closeTrBt.Tooltip = i18n.Tr("关闭翻译")
+	p.tabs.AddTip = strings.TrimSuffix(stripMenuShortcut(tr.ClipTabNew), "…")
 	_ = p.loadTabs(p.tabID())
 }
 
@@ -1301,6 +1304,34 @@ func (p *clipPage) rowActionRects(it cliphist.Summary, rowR gfx.Rect) (pinR, trR
 	return
 }
 
+// rowActionTip names row quick action act (1 pin, 2 translate, 3 edit, 4 delete) of it.
+func (p *clipPage) rowActionTip(it cliphist.Summary, act int, pinR, trR, editR, delR gfx.Rect) (tip, key string, r gfx.Rect) {
+	tr := i18n.Current()
+	split := func(s string) (string, string) {
+		if i := strings.IndexByte(s, '	'); i >= 0 {
+			return s[:i], s[i+1:]
+		}
+		return s, ""
+	}
+	switch act {
+	case 1:
+		label := tr.ClipMenuPin
+		if it.Pinned {
+			label = tr.ClipMenuUnpin
+		}
+		tip, key = split(label)
+		return tip, key, pinR
+	case 2:
+		return tr.ClipMenuTranslate, "Ctrl+T", trR
+	case 3:
+		tip, key = split(tr.ClipMenuEdit)
+		return tip, key, editR
+	default:
+		tip, key = split(tr.ClipMenuDelete)
+		return tip, key, delR
+	}
+}
+
 func (p *clipPage) switchTab(i int) {
 	if p.onPrompt != nil {
 		p.endPrompt(false)
@@ -2029,7 +2060,9 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 
 	if p.onPrompt != nil {
 		for _, bt := range []*widget.Button{&p.promptOkBt, &p.promptCancelBt} {
-			if c, d := bt.HandleEvent(win, ev, th); c {
+			c, d := bt.HandleEvent(win, ev, th)
+			p.ws.buttonTip(bt, now)
+			if c {
 				return true, true
 			} else if d {
 				dirty = true
@@ -2131,6 +2164,9 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 	}
 
 	if c, d := p.tabs.HandleEvent(win, ev, th); c {
+		if tip, r, ok := p.tabs.HoveredTip(); ok && ev.Kind == host.EventMouseMove {
+			p.ws.tooltip.SetTarget(tip, r, now)
+		}
 		return true, d
 	} else if d {
 		dirty = true
@@ -2312,7 +2348,8 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 		act := 0
 		if row >= 0 {
 			win.SetCursor(host.CursorHand)
-			pinR, trR, editR, delR := p.rowActionRects(p.items[row], p.rowRectInView(row))
+			it := p.items[row]
+			pinR, trR, editR, delR := p.rowActionRects(it, p.rowRectInView(row))
 			switch {
 			case pinR.Contains(ev.X, ev.Y):
 				act = 1
@@ -2322,6 +2359,10 @@ func (p *clipPage) handleEvent(ev host.Event, th *theme.Theme) (consumed, dirty 
 				act = 3
 			case delR.Contains(ev.X, ev.Y):
 				act = 4
+			}
+			if act != 0 {
+				tip, key, r := p.rowActionTip(it, act, pinR, trR, editR, delR)
+				p.ws.tooltip.SetTargetWithShortcut(tip, key, r, now)
 			}
 		}
 		if row != p.hot || act != p.hotAct {

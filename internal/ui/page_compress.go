@@ -53,7 +53,13 @@ func (p *compressPage) handleEvent(ev host.Event, _ *theme.Theme) (bool, bool) {
 	if p.view == nil {
 		return false, false
 	}
-	return p.view.HandleEvent(p.ws.win, ev, p.bounds)
+	c, d := p.view.HandleEvent(p.ws.win, ev, p.bounds)
+	if ev.Kind == host.EventMouseMove {
+		if tip, r, ok := p.view.HoveredTip(); ok {
+			p.ws.tooltip.SetTarget(tip, r, time.Now())
+		}
+	}
+	return c, d
 }
 
 func (p *compressPage) draw(c *gfx.Canvas, _ *theme.Theme, now time.Time) bool {

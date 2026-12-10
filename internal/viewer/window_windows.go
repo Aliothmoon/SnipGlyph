@@ -373,6 +373,7 @@ func (v *Window) initButtons() {
 	v.tb = widget.NewTitleBar(i18n.Tr("SnipGlyph 看图器"), icons.Image)
 	v.tb.ShowMin = true
 	v.tb.ShowMax = true
+	v.tb.Tip = &v.tip
 
 	mkIcon := func(ic icons.ID, tip, sc string, fn func()) widget.Button {
 		return widget.Button{Kind: widget.ButtonIcon, Icon: ic, IconSize: 19, Tooltip: tip, Shortcut: sc, OnClick: fn}
@@ -2415,9 +2416,6 @@ func (v *Window) onEvent(ev host.Event) {
 		if consumed, dirty := v.tb.HandleEvent(v.win, ev, th); consumed || dirty {
 			v.win.Invalidate()
 			if consumed {
-				if ev.Kind == host.EventMouseMove {
-					v.tip.Dismiss()
-				}
 				return
 			}
 		}
