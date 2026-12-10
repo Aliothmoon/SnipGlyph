@@ -2,13 +2,14 @@
 package config
 
 import (
-	"sync"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 )
 
 // FileName is the settings file inside the roaming app directory.
@@ -195,9 +196,24 @@ func Load(path string) (Config, error) {
 // it from the file too.
 var ErrSecretUnreadable = errors.New("a stored secret cannot be decrypted and must be entered again")
 
-// secrets lists every Secret field of c.
+// secrets lists every Secret field of c, including each cloud upload profile's keys.
 func (c *Config) secrets() []*Secret {
-	return []*Secret{&c.Translate.Baidu.Key, &c.Suite.AI.APIKey, &c.Suite.AI.AppSecret}
+	s := []*Secret{&c.Translate.Baidu.Key, &c.Suite.AI.APIKey, &c.Suite.AI.AppSecret}
+	for i := range c.Suite.Cloud.Profiles {
+		p := &c.Suite.Cloud.Profiles[i]
+		s = append(s, &p.SecretKey, &p.SessionToken)
+	}
+	return s
+}
+
+// withoutSecrets returns c with every secret empty. The slices that hold secrets are
+// copied first, so the caller's Config keeps its own.
+func (c Config) withoutSecrets() Config {
+	c.Suite.Cloud.Profiles = slices.Clone(c.Suite.Cloud.Profiles)
+	for _, s := range c.secrets() {
+		*s = ""
+	}
+	return c
 }
 
 // Save writes c to path atomically, creating the directory if needed.

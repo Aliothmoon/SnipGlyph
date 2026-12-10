@@ -1,6 +1,9 @@
 package config
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -126,5 +129,52 @@ func TestNonDefaultPathsExcludesSecrets(t *testing.T) {
 	diff2 := NonDefaultPaths(cfg)
 	if len(diff2) != 1 {
 		t.Fatalf("expected 1 non-default path after changing ElementMarginPx, got %v", diff2)
+	}
+}
+
+// Cloud upload keys are secrets like the others: kept out of exports and the settings diff,
+// cleared by Load when they cannot be decrypted, and not wiped when an export is imported back.
+func TestCloudProfileKeysAreSecrets(t *testing.T) {
+	cfg := Default()
+	cfg.Suite.Cloud.Profiles = []CloudProfile{{ID: "r2", Name: "R2", Bucket: "b", AccessKey: "AK", SecretKey: "cloud-secret-key", SessionToken: "cloud-session"}}
+
+	exported, err := ExportSparseConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(exported); strings.Contains(s, "cloud-secret-key") || strings.Contains(s, "cloud-session") || strings.Contains(s, "dpapi:") {
+		t.Fatalf("export carries a cloud secret: %s", s)
+	}
+	if cfg.Suite.Cloud.Profiles[0].SecretKey != "cloud-secret-key" {
+		t.Fatal("exporting cleared the live config's key")
+	}
+	for p := range NonDefaultPaths(cfg) {
+		if strings.Contains(p, "secret_key") || strings.Contains(p, "session_token") {
+			t.Errorf("settings diff lists secret %s", p)
+		}
+	}
+
+	back, err := ImportSparseConfig(cfg, exported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := back.Suite.Cloud.Profiles; len(got) != 1 || got[0].SecretKey != "cloud-secret-key" || got[0].SessionToken != "cloud-session" {
+		t.Fatalf("importing the export wiped the profile's keys: %+v", got)
+	}
+	fresh, err := ImportSparseConfig(Default(), exported)
+	if err != nil || len(fresh.Suite.Cloud.Profiles) != 1 || fresh.Suite.Cloud.Profiles[0].SecretKey != "" {
+		t.Fatalf("on a new machine the profile comes without keys: %+v, %v", fresh.Suite.Cloud.Profiles, err)
+	}
+
+	path := filepath.Join(t.TempDir(), FileName)
+	if err := os.WriteFile(path, []byte(`{"suite":{"cloud":{"profiles":[{"id":"r2","bucket":"b","secret_key":"dpapi:AAAA"}]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if !errors.Is(err, ErrSecretUnreadable) {
+		t.Fatalf("Load with an undecryptable cloud key: err = %v, want ErrSecretUnreadable", err)
+	}
+	if p := got.Suite.Cloud.Profiles; len(p) != 1 || p[0].SecretKey != "" || p[0].Bucket != "b" {
+		t.Fatalf("undecryptable cloud key not cleared, or the profile lost: %+v", p)
 	}
 }

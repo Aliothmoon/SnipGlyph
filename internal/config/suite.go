@@ -592,12 +592,7 @@ func DetectShortcutConflicts(list []BuiltInShortcut) []ShortcutConflict {
 func ExportSparseConfig(cfg Config) ([]byte, error) {
 	def := Default()
 	// Strip secrets before diffing so encrypted DPAPI blobs never leak into portable exports.
-	cleanCfg := cfg
-	cleanCfg.Translate.Baidu.Key = ""
-	cleanCfg.Suite.AI.APIKey = ""
-	cleanCfg.Suite.AI.AppSecret = ""
-
-	curMap, err := structToMap(cleanCfg)
+	curMap, err := structToMap(cfg.withoutSecrets())
 	if err != nil {
 		return nil, err
 	}
@@ -639,8 +634,24 @@ func ImportSparseConfig(base Config, data []byte) (Config, error) {
 		return base, err
 	}
 	out := base
+	out.Suite.Cloud.Profiles = nil // decoded afresh, not over base's elements
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return base, fmt.Errorf("apply sgconf: %w", err)
+	}
+	// Exports carry no secrets: an imported cloud profile that matches one already here
+	// keeps that profile's keys instead of wiping them.
+	for i := range out.Suite.Cloud.Profiles {
+		p := &out.Suite.Cloud.Profiles[i]
+		for _, old := range base.Suite.Cloud.Profiles {
+			if old.ID != "" && old.ID == p.ID {
+				if p.SecretKey == "" {
+					p.SecretKey = old.SecretKey
+				}
+				if p.SessionToken == "" {
+					p.SessionToken = old.SessionToken
+				}
+			}
+		}
 	}
 	return out, nil
 }
@@ -648,22 +659,14 @@ func ImportSparseConfig(base Config, data []byte) (Config, error) {
 // NonDefaultPaths returns dot-separated JSON paths whose value differs from Default()
 // (drives SnipGlyph's bold non-default indicator in Settings UI!).
 var cachedDefaultConfigMap = sync.OnceValue(func() map[string]any {
-	def := Default()
-	def.Translate.Baidu.Key = ""
-	def.Suite.AI.APIKey = ""
-	def.Suite.AI.AppSecret = ""
-	m, _ := structToMap(def)
+	m, _ := structToMap(Default().withoutSecrets())
 	return m
 })
 
 // NonDefaultPaths returns dot-separated JSON paths whose non-secret value differs from Default()
 // (drives SnipGlyph's modified-settings counter in Settings UI without invoking Windows DPAPI).
 func NonDefaultPaths(cfg Config) map[string]bool {
-	cleanCfg := cfg
-	cleanCfg.Translate.Baidu.Key = ""
-	cleanCfg.Suite.AI.APIKey = ""
-	cleanCfg.Suite.AI.AppSecret = ""
-	curMap, _ := structToMap(cleanCfg)
+	curMap, _ := structToMap(cfg.withoutSecrets())
 	diff := sparseDiffMap(curMap, cachedDefaultConfigMap())
 	out := map[string]bool{}
 	collectLeafPaths("", diff, out)
