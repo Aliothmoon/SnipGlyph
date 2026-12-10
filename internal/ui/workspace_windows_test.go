@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -1021,5 +1022,84 @@ func TestClipNotesGPU(t *testing.T) {
 	Do(func() { note, _ = noteOf(ids["rich"]) })
 	if note != "" {
 		t.Fatalf("note after clearing = %q, want none", note)
+	}
+}
+
+// Auto-translate keeps up with typing: text added while a slow translation runs is
+// translated too, instead of the result staying on the old text.
+func TestAutoTranslateFollowsTextTypedDuringARequest(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	firstGate := make(chan struct{})
+	var mu sync.Mutex
+	var calls []string
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			SearchHistory: func(context.Context, string, int) ([]history.Entry, int, error) { return nil, 0, nil },
+			Engines:       func() ([]string, int) { return []string{"百度翻译"}, 0 },
+			TranslateText: func(ctx context.Context, text string, _ int) (string, string, error) {
+				mu.Lock()
+				calls = append(calls, text)
+				first := len(calls) == 1
+				mu.Unlock()
+				if first {
+					select { // the first request is slow
+					case <-firstGate:
+					case <-ctx.Done():
+						return "", "", ctx.Err()
+					}
+				}
+				return "", "译文：" + text, nil
+			},
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenInTranslate("", "")
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	defer close(firstGate)
+	time.Sleep(300 * time.Millisecond)
+
+	Do(func() {
+		ws.transP.autoTransOn = true
+		ws.transP.source.SetText("Hello")
+		ws.transP.scheduleAutoTranslate() // what typing does through OnChange
+	})
+	time.Sleep(800 * time.Millisecond) // debounce, then the first request hangs
+	Do(func() {
+		ws.transP.source.SetText("Hello world")
+		ws.transP.scheduleAutoTranslate()
+	})
+	time.Sleep(900 * time.Millisecond)
+
+	var result string
+	Do(func() { result = ws.transP.result.Text() })
+	mu.Lock()
+	got := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(got) != 2 || got[1] != "Hello world" {
+		t.Fatalf("requests = %q, want Hello then Hello world", got)
+	}
+	if result != "译文：Hello world" {
+		t.Fatalf("result = %q, want the translation of the new text", result)
+	}
+
+	// Nothing changed: the debounce does not send the same text again.
+	Do(func() { ws.transP.scheduleAutoTranslate() })
+	time.Sleep(800 * time.Millisecond)
+	mu.Lock()
+	n := len(calls)
+	mu.Unlock()
+	if n != 2 {
+		t.Fatalf("%d requests after an unchanged debounce, want 2", n)
 	}
 }

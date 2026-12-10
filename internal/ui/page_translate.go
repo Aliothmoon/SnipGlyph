@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -46,6 +47,7 @@ type translatePage struct {
 	autoTransBt widget.Button
 	autoTransOn bool
 	debounceTm  *time.Timer
+	startedKey  string // source, engine and target of the latest translation started
 
 	// Request state
 	seq           int
@@ -305,6 +307,7 @@ func (p *translatePage) startTranslate() {
 	}
 
 	p.cancelInFlight()
+	p.startedKey = p.autoKey()
 	seq := p.seq
 	ctx, cancel := context.WithTimeout(Context(), 60*time.Second)
 	p.cancel = cancel
@@ -656,6 +659,11 @@ func (p *translatePage) drawOverlay(c *gfx.Canvas, th *theme.Theme, now time.Tim
 	return false
 }
 
+// autoKey identifies what a translation would be for: the source text, engine and target.
+func (p *translatePage) autoKey() string {
+	return fmt.Sprintf("%d\x00%s\x00%s", p.engineDD.Selected, p.selectedTarget(), strings.TrimSpace(lf(p.source.Text())))
+}
+
 // scheduleAutoTranslate debounces live typing translation by 550ms and defers automatically
 // while the user is actively composing CJK text in an IME.
 func (p *translatePage) scheduleAutoTranslate() {
@@ -677,7 +685,9 @@ func (p *translatePage) scheduleAutoTranslate() {
 				p.scheduleAutoTranslate()
 				return
 			}
-			if strings.TrimSpace(p.source.Text()) != "" && !p.translating {
+			// Text typed while a translation runs still gets translated: a new request
+			// replaces the one in flight. The same text is not sent twice.
+			if strings.TrimSpace(p.source.Text()) != "" && p.autoKey() != p.startedKey {
 				p.startTranslate()
 			}
 		})
