@@ -98,14 +98,16 @@ func TestConfirmDialogKeyboard(t *testing.T) {
 		d.Open("t", "m", "OK", "Cancel", danger, func() { confirmed++ }, th)
 		d.layout(gfx.Rect{W: 800, H: 600}, th)
 	}
+	// Closed: still fading out, or already gone when the system turns animations off.
+	closing := func() bool { return d.presence.Exiting() || !d.presence.Visible() }
 
 	open(true)
 	if d.focus.Current() != Focusable(&d.cancelBt) || !d.focus.Visible() {
 		t.Fatal("a destructive dialog must open with the ring on Cancel")
 	}
 	d.HandleEvent(nil, key(vkEnter, false), th)
-	if confirmed != 0 || !d.presence.Exiting() {
-		t.Fatalf("Enter on Cancel: confirmed=%d closing=%v, want the dialog closed unconfirmed", confirmed, d.presence.Exiting())
+	if confirmed != 0 || !closing() {
+		t.Fatalf("Enter on Cancel: confirmed=%d closing=%v, want the dialog closed unconfirmed", confirmed, closing())
 	}
 
 	open(true)
@@ -134,7 +136,7 @@ func TestConfirmDialogKeyboard(t *testing.T) {
 
 	open(false)
 	d.HandleEvent(nil, key(0x1B, false), th)
-	if confirmed != 2 || !d.presence.Exiting() {
+	if confirmed != 2 || !closing() {
 		t.Fatal("Esc must close the dialog without confirming")
 	}
 }
