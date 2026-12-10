@@ -320,8 +320,10 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 			i18n.Current().SettingsCancel,
 			true,
 			func() {
+				// A downloaded, verified update (or one downloading) is not a cache to throw away.
+				keepUpdates := p.updDownloading || p.updStagedPath != ""
 				go func() {
-					_ = ws.opts.ClearTempCaches()
+					_ = ws.opts.ClearTempCaches(keepUpdates)
 					Post(func() {
 						if ws.disposed {
 							return

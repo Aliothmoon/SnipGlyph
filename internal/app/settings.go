@@ -137,8 +137,8 @@ func (a *App) ensureWorkspace() error {
 			st := ComputeStorageStats(a.dataDir(), a.opts.ClipboardPath, a.opts.HistoryPath)
 			return FormatByteSize(st.ClipBytes), FormatByteSize(st.PinBytes), FormatByteSize(st.HistoryBytes), FormatByteSize(st.CacheBytes)
 		},
-		ClearTempCaches: func() error {
-			return ClearTempCaches(a.dataDir())
+		ClearTempCaches: func(keepUpdates bool) error {
+			return ClearTempCaches(a.dataDir(), keepUpdates)
 		},
 		CopyDiagnostics: func() error {
 			cfgSnap := a.configSnapshot()

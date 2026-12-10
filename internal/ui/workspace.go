@@ -101,7 +101,7 @@ type WorkspaceOptions struct {
 	FetchAIModels           func(ctx context.Context, baseURL, apiKey, proxy string) ([]string, error)
 	TriggerHotkeyAction     func(rowIdx int)
 	StorageSummary          func() (clip, pin, hist, cache string)
-	ClearTempCaches         func() error
+	ClearTempCaches         func(keepUpdates bool) error
 	CopyDiagnostics         func() error
 	AppVersion              string
 	CachedUpdate            func() *updater.CheckResult

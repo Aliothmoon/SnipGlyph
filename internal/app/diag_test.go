@@ -46,7 +46,21 @@ func TestStorageStatsAndRedactedDiagnosticsNeverLeakSecrets(t *testing.T) {
 		t.Fatalf("diagnostics missing expected summary fields:\n%s", diag)
 	}
 
-	if err := ClearTempCaches(dir); err != nil {
+	// While an update waits to be applied its download stays.
+	staged := filepath.Join(dir, "updates", "SnipGlyph-new.exe")
+	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("exe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearTempCaches(dir, true); err != nil {
+		t.Fatalf("ClearTempCaches failed: %v", err)
+	}
+	if _, err := os.Stat(staged); err != nil {
+		t.Fatalf("clearing caches removed the staged update: %v", err)
+	}
+	if err := ClearTempCaches(dir, false); err != nil {
 		t.Fatalf("ClearTempCaches failed: %v", err)
 	}
 	st2 := ComputeStorageStats(dir, clipDB, histDB)

@@ -87,13 +87,18 @@ func ComputeStorageStats(dataDir, clipPath, histPath string) StorageStats {
 }
 
 // ClearTempCaches removes non-essential stitch recovery and temporary recorder/update caches
-// without touching saved pins, clipboard history, or translation history.
-func ClearTempCaches(dataDir string) error {
+// without touching saved pins, clipboard history, or translation history. keepUpdates leaves
+// the update downloads alone while one is downloading or waiting to be applied.
+func ClearTempCaches(dataDir string, keepUpdates bool) error {
 	if dataDir == "" {
 		return nil
 	}
+	subs := []string{"stitch_recovery", "recorder_cache"}
+	if !keepUpdates {
+		subs = append(subs, "updates")
+	}
 	var firstErr error
-	for _, sub := range []string{"stitch_recovery", "recorder_cache", "updates"} {
+	for _, sub := range subs {
 		p := filepath.Join(dataDir, sub)
 		if err := os.RemoveAll(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
 			firstErr = err
