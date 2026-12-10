@@ -166,3 +166,27 @@ func TestBakeTransformAndRoundtrip(t *testing.T) {
 		t.Fatalf("PremulBGRA <-> NRGBA opaque roundtrip mismatch")
 	}
 }
+
+// An animation's placeholder has a size but no pixels; HasPixels must say so, or the
+// viewer's palette and histogram workers slice an empty buffer and crash.
+func TestHasPixels(t *testing.T) {
+	full := &DecodedImage{Width: 3, Height: 2, Stride: 12, PremulBGRA: make([]byte, 24)}
+	padded := &DecodedImage{Width: 3, Height: 2, Stride: 16, PremulBGRA: make([]byte, 16+12)}
+	for _, tc := range []struct {
+		name string
+		d    *DecodedImage
+		want bool
+	}{
+		{"nil", nil, false},
+		{"full", full, true},
+		{"padded rows, short last row", padded, true},
+		{"animation placeholder", &DecodedImage{Width: 320, Height: 200}, false},
+		{"stride without pixels", &DecodedImage{Width: 3, Height: 2, Stride: 12}, false},
+		{"short buffer", &DecodedImage{Width: 3, Height: 2, Stride: 12, PremulBGRA: make([]byte, 23)}, false},
+		{"stride below a row", &DecodedImage{Width: 3, Height: 2, Stride: 8, PremulBGRA: make([]byte, 24)}, false},
+	} {
+		if got := tc.d.HasPixels(); got != tc.want {
+			t.Errorf("%s: HasPixels = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

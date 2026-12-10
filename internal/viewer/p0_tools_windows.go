@@ -432,7 +432,7 @@ func (v *Window) cachedEditors() []ExternalEditor {
 func (v *Window) refreshDominantPaletteAsync(gen uint64, dec *imgcodec.DecodedImage) {
 	v.paletteColors = nil
 	v.paletteRects = nil
-	if dec == nil || dec.Width <= 0 || dec.Height <= 0 || len(dec.PremulBGRA) < dec.Height*dec.Stride || !native.Available() {
+	if !dec.HasPixels() || !native.Available() {
 		return
 	}
 	// Subsample directly from immutable PremulBGRA inside a background goroutine (<=80 KB, 0 ms UI stall!).

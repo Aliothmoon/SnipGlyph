@@ -336,7 +336,7 @@ type Histogram struct {
 // ComputeHistogram computes a fast stride-sampled 256-bin RGB + Luma histogram from a DecodedImage.
 func ComputeHistogram(dec *imgcodec.DecodedImage) Histogram {
 	var h Histogram
-	if dec == nil || dec.Width <= 0 || dec.Height <= 0 || len(dec.PremulBGRA) < dec.Height*dec.Stride {
+	if !dec.HasPixels() {
 		return h
 	}
 	w, ht := dec.Width, dec.Height

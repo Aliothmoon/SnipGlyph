@@ -151,3 +151,13 @@ func TestHistogramAndAdjustmentsPipeline(t *testing.T) {
 		t.Fatalf("ApplyToNRGBA failed")
 	}
 }
+
+// The histogram of an animation's pixel-less placeholder is empty, not a panic.
+func TestComputeHistogramSkipsPlaceholder(t *testing.T) {
+	for _, alpha := range []bool{false, true} {
+		dec := &imgcodec.DecodedImage{Width: 320, Height: 200, Meta: imgcodec.Meta{HasAlpha: alpha}}
+		if h := ComputeHistogram(dec); h != (Histogram{}) {
+			t.Errorf("hasAlpha=%v: histogram of a placeholder is not empty", alpha)
+		}
+	}
+}

@@ -70,6 +70,13 @@ type DecodedImage struct {
 	Meta       Meta
 }
 
+// HasPixels reports whether d carries a whole pixel buffer. An animation's placeholder,
+// whose frames come from an AnimStream, has a size but no pixels and no stride.
+func (d *DecodedImage) HasPixels() bool {
+	return d != nil && d.Width > 0 && d.Height > 0 && d.Stride >= d.Width*4 &&
+		len(d.PremulBGRA) >= (d.Height-1)*d.Stride+d.Width*4
+}
+
 // FromNRGBA converts a straight-alpha *image.NRGBA into a premultiplied BGRA8888 DecodedImage via AVX2 SIMD.
 func FromNRGBA(src *image.NRGBA) *DecodedImage {
 	if src == nil || src.Bounds().Empty() {

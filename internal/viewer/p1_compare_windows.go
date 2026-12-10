@@ -180,7 +180,7 @@ func (v *Window) rebuildCompareDiffHeatmapAsync(gen uint64) {
 	go func() {
 		var pixA, pixB []byte
 		var strideA, strideB, w, h int
-		if !d0.Meta.HasAlpha && !d1.Meta.HasAlpha && len(d0.PremulBGRA) >= d0.Height*d0.Stride && len(d1.PremulBGRA) >= d1.Height*d1.Stride {
+		if !d0.Meta.HasAlpha && !d1.Meta.HasAlpha && d0.HasPixels() && d1.HasPixels() {
 			// Opaque fast path: PremulBGRA holds exact B,G,R bytes — skip both ToNRGBA() copies (saves 16-66 MB)!
 			w = min(d0.Width, d1.Width)
 			h = min(d0.Height, d1.Height)
