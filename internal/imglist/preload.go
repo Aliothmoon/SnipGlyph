@@ -229,6 +229,14 @@ func (p *SpiralPreloader) ScheduleAround(col *Collection, centerIdx int, forward
 			if ent.Path != "" {
 				img, err = imgcodec.DecodeFile(ctx, ent.Path, imgcodec.DecodeOptions{FastPreview: true})
 			} else if ent.Load != nil {
+				if isAnimatedRaw(ctx, ent) {
+					// Load gives one still frame of it. Cached, the viewer would show that
+					// frame instead of playing the picture, so it loads it itself.
+					p.mu.Lock()
+					delete(p.inFlight, ent.Key)
+					p.mu.Unlock()
+					continue
+				}
 				img, err = ent.Load()
 			}
 
@@ -243,4 +251,17 @@ func (p *SpiralPreloader) ScheduleAround(col *Collection, centerIdx int, forward
 			}
 		}
 	}()
+}
+
+// isAnimatedRaw reports whether an in-memory entry's original bytes are an animated picture.
+func isAnimatedRaw(ctx context.Context, ent Entry) bool {
+	if ent.LoadRaw == nil {
+		return false
+	}
+	raw, err := ent.LoadRaw()
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	probe, err := imgcodec.ProbeBytes(ctx, raw, "")
+	return err == nil && probe.Kind == imgcodec.MediaAnimated
 }
