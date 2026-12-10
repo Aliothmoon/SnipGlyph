@@ -1103,3 +1103,52 @@ func TestAutoTranslateFollowsTextTypedDuringARequest(t *testing.T) {
 		t.Fatalf("%d requests after an unchanged debounce, want 2", n)
 	}
 }
+
+// Switching image-host profiles shows the chosen profile in the dropdown as well as in the
+// editors, and keeps the edits made to the profile left behind.
+func TestS3ProfileSwitchShowsTheChosenProfile(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	cfg.Suite.Cloud.Profiles = []config.CloudProfile{{ID: "a", Name: "Alpha", Bucket: "ba"}, {ID: "b", Name: "Beta", Bucket: "bb"}}
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			SearchHistory: func(context.Context, string, int) ([]history.Entry, int, error) { return nil, 0, nil },
+			Engines:       func() ([]string, int) { return []string{"百度翻译"}, 0 },
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageSettings)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(300 * time.Millisecond)
+	Do(func() {
+		p := ws.setP
+		if len(p.s3Profiles) != 2 {
+			t.Errorf("settings loaded %d profiles, want 2", len(p.s3Profiles))
+			return
+		}
+		p.s3BucketEd.SetText("edited-a")
+		p.s3ProfDD.Selected = 1
+		p.s3ProfDD.OnChange(1)
+		if p.s3ProfDD.Selected != 1 || p.s3NameEd.Text() != "Beta" {
+			t.Errorf("after choosing Beta the dropdown shows %d and the editor %q, want 1 and Beta", p.s3ProfDD.Selected, p.s3NameEd.Text())
+		}
+		if p.s3Profiles[0].Bucket != "edited-a" {
+			t.Errorf("the edit to Alpha was lost: %+v", p.s3Profiles[0])
+		}
+		p.s3ProfDD.Selected = 0
+		p.s3ProfDD.OnChange(0)
+		if p.s3ProfDD.Selected != 0 || p.s3NameEd.Text() != "Alpha" || p.s3BucketEd.Text() != "edited-a" {
+			t.Errorf("switching back shows %d / %q / %q", p.s3ProfDD.Selected, p.s3NameEd.Text(), p.s3BucketEd.Text())
+		}
+	})
+}

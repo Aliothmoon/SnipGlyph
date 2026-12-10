@@ -712,9 +712,10 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.mcpTog = newTog(false)
 	p.s3ProfDD = widget.NewDropdown(nil, 0)
 	p.s3ProfDD.OnChange = func(idx int) {
-		p.syncS3EditorsToProfile()
+		p.syncS3EditorsToProfile() // saves the edits to the profile being left; resets Selected
 		if idx >= 0 && idx < len(p.s3Profiles) {
 			p.s3Idx = idx
+			p.rebuildS3Dropdown() // shows the profile now being edited
 			p.loadS3EditorsFromProfile()
 			soon()
 		}
