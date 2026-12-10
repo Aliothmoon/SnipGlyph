@@ -1888,4 +1888,11 @@ var enDict = map[string]string{
 	"下载失败: ": "Download failed: ",
 	"当前正在录屏或存在未保存编辑，请先完成后再重启更新": "Recording or an active capture is in progress; finish it before restarting to update",
 	"正在应用更新并重启…": "Applying update and restarting…",
+
+	// Icon-only button tooltips
+	"关闭调色面板":    "Close adjustments panel",
+	"（超长截图不支持）": " (not available for ultra-long captures)",
+	"上移":        "Move up",
+	"下移":        "Move down",
+	"移除这张图":     "Remove this image",
 }

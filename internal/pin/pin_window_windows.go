@@ -44,13 +44,14 @@ import (
 )
 
 type pinBarHit struct {
-	id      string
-	tip     string
-	hk      string
-	rect    gfx.Rect
-	tool    annotate.ToolKind
-	isColor bool
-	swatch  color.NRGBA
+	id       string
+	tip      string
+	hk       string
+	rect     gfx.Rect
+	tool     annotate.ToolKind
+	isColor  bool
+	swatch   color.NRGBA
+	disabled bool // still names itself on hover, but ignores clicks
 }
 
 // PinWindow is one GPU-composited floating pin window with default accent highlight
@@ -815,9 +816,7 @@ func (p *PinWindow) renderAnnotBar(c *gfx.Canvas, ab *host.Window) bool {
 	}
 	for _, ac := range acts {
 		r := gfx.Rect{X: x, Y: 4, W: 30, H: 28}
-		if !ac.dis {
-			p.barHits = append(p.barHits, pinBarHit{id: ac.id, tip: ac.tip, hk: ac.hk, rect: r})
-		}
+		p.barHits = append(p.barHits, pinBarHit{id: ac.id, tip: ac.tip, hk: ac.hk, rect: r, disabled: ac.dis})
 		if !ac.dis && p.barHot == ac.id {
 			c.FillRoundedRect(r, 5, pal.HoverStrong)
 		}
@@ -893,7 +892,7 @@ func (p *PinWindow) handleAnnotBarEvent(ab *host.Window, ev host.Event) {
 				break
 			}
 		}
-		if p.barHot != "" {
+		if p.barHot != "" && !hit.disabled {
 			ab.SetCursor(host.CursorHand)
 		} else {
 			ab.SetCursor(host.CursorArrow)
@@ -929,6 +928,9 @@ func (p *PinWindow) handleAnnotBarEvent(ab *host.Window, ev host.Event) {
 		for _, h := range p.barHits {
 			if !h.rect.Contains(ev.X, ev.Y) {
 				continue
+			}
+			if h.disabled {
+				return
 			}
 			if h.isColor {
 				p.annotColor = h.swatch

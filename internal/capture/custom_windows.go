@@ -419,27 +419,9 @@ func OpenCustomDialog(opts CustomDialogOptions) (*host.Window, error) {
 					}
 				}
 			}
-			var hovTip string
-			var hovRect gfx.Rect
-			for _, b := range allBtns {
-				if c, d := b.HandleEvent(win, ev, curTh); c || d {
-					if d {
-						win.Invalidate()
-					}
-					if c {
-						tip.Dismiss()
-						return
-					}
-				}
-				if !b.Disabled && b.Tooltip != "" && b.Bounds.Contains(ev.X, ev.Y) {
-					hovTip = b.Tooltip
-					hovRect = b.Bounds
-				}
-			}
-			if ev.Kind == host.EventMouseMove {
-				tip.SetTarget(hovTip, hovRect, now)
-			} else if ev.Kind == host.EventMouseLeave {
-				tip.Dismiss()
+			btnConsumed, _ := widget.HandleButtons(win, ev, curTh, allBtns, &tip, now)
+			if btnConsumed {
+				return
 			}
 		},
 		OnRender: func(c *gfx.Canvas, now time.Time) bool {

@@ -2202,9 +2202,9 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 		c.StrokeRoundedRect(rowR, 5, pal.Stroke, 1)
 		c.DrawText(fmt.Sprintf("%d. %s", i+1, it.Label), gfx.Rect{X: rowR.X + 6, Y: rowR.Y, W: rowR.W - 72, H: rowR.H},
 			gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink)
-		addBtn("item_up", i, gfx.Rect{X: rowR.X + rowR.W - 64, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.ChevronUp, false, false, false, i == 0)
-		addBtn("item_dn", i, gfx.Rect{X: rowR.X + rowR.W - 43, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.ChevronDown, false, false, false, i == len(itemsCopy)-1)
-		addBtn("item_del", i, gfx.Rect{X: rowR.X + rowR.W - 22, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.Close, false, false, true, false)
+		addBtnTip("item_up", i, gfx.Rect{X: rowR.X + rowR.W - 64, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.ChevronUp, i18n.Tr("上移"), false, false, false, i == 0)
+		addBtnTip("item_dn", i, gfx.Rect{X: rowR.X + rowR.W - 43, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.ChevronDown, i18n.Tr("下移"), false, false, false, i == len(itemsCopy)-1)
+		addBtnTip("item_del", i, gfx.Rect{X: rowR.X + rowR.W - 22, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.Close, i18n.Tr("移除这张图"), false, false, true, false)
 		ly += 32
 	}
 

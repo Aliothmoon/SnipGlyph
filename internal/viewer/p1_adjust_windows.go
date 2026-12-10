@@ -86,7 +86,7 @@ func (v *Window) ensureAdjustPanel() {
 		v.win.Invalidate()
 	}
 
-	ap.btnClose = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Close, IconSize: 14, OnClick: func() { v.toggleAdjustPanel() }}
+	ap.btnClose = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Close, IconSize: 14, Tooltip: i18n.Tr("关闭调色面板"), Shortcut: "A", OnClick: func() { v.toggleAdjustPanel() }}
 	ap.btnAuto = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Sparkles, Text: i18n.Tr("自动增强"), OnClick: func() {
 		p := imgview.AutoEnhanceFromHistogram(v.curHist)
 		v.xform.Adjust = p

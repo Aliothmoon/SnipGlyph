@@ -1769,6 +1769,14 @@ func (v *Window) updateTooltip(mx, my float32, now time.Time) {
 			}
 		}
 	}
+	if v.showAdjust {
+		for _, b := range v.adjPanel.allButtons {
+			if !b.Bounds.Empty() && b.Bounds.Contains(mx, my) && b.Tooltip != "" {
+				v.tip.SetTargetWithShortcut(b.Tooltip, b.Shortcut, b.Bounds, now)
+				return
+			}
+		}
+	}
 	if !v.edgePrevRect.Empty() && v.edgePrevRect.Contains(mx, my) {
 		v.tip.SetTargetWithShortcut(i18n.Tr("上一张图像"), v.shortcutFor("viewer.prev", "←"), v.edgePrevRect, now)
 		return

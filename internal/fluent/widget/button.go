@@ -107,6 +107,37 @@ func (b *Button) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 	return false, dirty
 }
 
+// HandleButtons feeds ev to btns in order until one consumes it, and keeps tip on the button
+// under the pointer: aimed at it on a move, dismissed on a consumed click or when the pointer
+// leaves. A hovered button consumes the move itself, so a loop that reads tooltips only after
+// HandleEvent comes back unconsumed never shows one. Disabled buttons ignore input but still
+// name themselves. It reports whether a button consumed ev, and the tooltip under the pointer.
+func HandleButtons(win *host.Window, ev host.Event, th *theme.Theme, btns []*Button, tip *Tooltip, now time.Time) (consumed bool, hover string) {
+	var hoverRect gfx.Rect
+	var hoverKey string
+	for _, b := range btns {
+		c, d := b.HandleEvent(win, ev, th)
+		if d && win != nil {
+			win.Invalidate()
+		}
+		if b.Tooltip != "" && b.Bounds.Contains(ev.X, ev.Y) {
+			hover, hoverKey, hoverRect = b.Tooltip, b.Shortcut, b.Bounds
+		}
+		if c {
+			consumed = true
+			break
+		}
+	}
+	if tip != nil {
+		if ev.Kind == host.EventMouseMove {
+			tip.SetTargetWithShortcut(hover, hoverKey, hoverRect, now)
+		} else if consumed || ev.Kind == host.EventMouseLeave {
+			tip.Dismiss()
+		}
+	}
+	return consumed, hover
+}
+
 func (b *Button) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	if b.Bounds.Empty() {
 		return false

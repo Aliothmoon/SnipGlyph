@@ -128,10 +128,11 @@ type Callbacks struct {
 }
 
 type btnHit struct {
-	id   string
-	tip  string
-	hk   string
-	rect gfx.Rect
+	id       string
+	tip      string
+	hk       string
+	rect     gfx.Rect
+	disabled bool // still names itself on hover, but ignores clicks
 }
 
 // Session manages an interactive live long-screenshot capture with floating control bar
@@ -576,7 +577,7 @@ func (s *Session) handleControlEvent(ev host.Event) {
 		if s.ctrlWin != nil {
 			if s.hot == "grip" {
 				s.ctrlWin.SetCursor(host.CursorSizeAll)
-			} else if s.hot != "" {
+			} else if s.hot != "" && !hit.disabled {
 				s.ctrlWin.SetCursor(host.CursorHand)
 			} else {
 				s.ctrlWin.SetCursor(host.CursorArrow)
@@ -611,6 +612,9 @@ func (s *Session) handleControlEvent(ev host.Event) {
 		}
 		for _, b := range s.hits {
 			if b.rect.Contains(ev.X, ev.Y) {
+				if b.disabled {
+					return
+				}
 				if b.id == "grip" && s.ctrlWin != nil {
 					cur := host.CursorPos()
 					wb := s.ctrlWin.BoundsPx()
@@ -949,9 +953,11 @@ func (s *Session) renderControlBar(c *gfx.Canvas, _ time.Time) bool {
 			continue
 		}
 		r := gfx.Rect{X: x, Y: y, W: it.w, H: bh}
-		if !it.disabled {
-			s.hits = append(s.hits, btnHit{id: it.id, tip: it.tip, hk: it.hk, rect: r})
+		hitTip := it.tip
+		if it.disabled {
+			hitTip += i18n.Tr("（超长截图不支持）")
 		}
+		s.hits = append(s.hits, btnHit{id: it.id, tip: hitTip, hk: it.hk, rect: r, disabled: it.disabled})
 		fg := pal.Ink
 		if it.primary {
 			c.FillRoundedRect(r, 5, pal.Accent)
