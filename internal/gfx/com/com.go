@@ -67,6 +67,9 @@ func vtblSlot(obj unsafe.Pointer, idx uintptr) uintptr {
 
 // Call invokes COM vtable method at slot idx on obj with up to 11 extra arguments.
 // Float arguments encoded via F32/F64 work in any slot.
+// Pointer arguments may point to the goroutine stack only if the callee cannot call back
+// into Go: a Go callback can grow the stack and move it, leaving the callee writing to the
+// old copy. Out-params for Go-implemented COM objects must be heap-allocated.
 func Call(obj unsafe.Pointer, idx uintptr, args ...uintptr) uintptr {
 	var f callFrame
 	f.fn = vtblSlot(obj, idx)
