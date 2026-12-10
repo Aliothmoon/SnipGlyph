@@ -127,6 +127,9 @@ type settingsPage struct {
 	testStatus string
 	testErr    bool
 	testing    bool
+	indexTog   *widget.Toggle
+	indexURL   *text.Editor
+	indexModel *text.Editor
 
 	// Capture, pin, long shot, desktop and recorder
 	uiaTog        *widget.Toggle
@@ -589,6 +592,9 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		soon()
 	}
 	p.testBt = widget.Button{Kind: widget.ButtonStandard, OnClick: p.runTestBaidu}
+	p.indexTog = newTog(false)
+	p.indexURL = newEd(text.Config{Placeholder: translate.IndexDefaultBaseURL})
+	p.indexModel = newEd(text.Config{Placeholder: translate.IndexDefaultModel})
 
 	// Capture, pin, long shot, desktop and recorder
 	p.uiaTog = newTog(true)
@@ -1029,6 +1035,9 @@ func (p *settingsPage) reloadFromConfig() {
 	}
 	p.proxySeg.SetSelected(proxyIdx, instant)
 	p.proxyURL.SetText(customURL)
+	p.indexTog.SetChecked(cfg.Translate.Index.Enabled, instant)
+	p.indexURL.SetText(cfg.Translate.Index.BaseURL)
+	p.indexModel.SetText(cfg.Translate.Index.Model)
 
 	p.uiaTog.SetChecked(cfg.Suite.Capture.AutoDetectElements, instant)
 	p.incCurTog.SetChecked(cfg.Suite.Capture.IncludeCursor, instant)
@@ -1233,6 +1242,11 @@ func (p *settingsPage) collect() (config.Config, []string) {
 		} else {
 			problems = append(problems, tr.SettingsNeedProxy)
 		}
+	}
+	cfg.Translate.Index = config.IndexTranslate{
+		Enabled: p.indexTog.Checked,
+		BaseURL: strings.TrimSpace(p.indexURL.Text()),
+		Model:   strings.TrimSpace(p.indexModel.Text()),
 	}
 	cfg.Suite.Capture.AutoDetectElements = p.uiaTog.Checked
 	cfg.Suite.Capture.IncludeCursor = p.incCurTog.Checked
@@ -1460,7 +1474,7 @@ func parseFolderList(s string) []string {
 
 func (p *settingsPage) allEditors() []*text.Editor {
 	return []*text.Editor{
-		p.clipLimitEd, p.fsExcludeEd, p.baiduID, p.baiduKey, p.proxyURL, p.ignoreProcEd,
+		p.clipLimitEd, p.fsExcludeEd, p.baiduID, p.baiduKey, p.proxyURL, p.indexURL, p.indexModel, p.ignoreProcEd,
 		p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret,
 		p.s3NameEd, p.s3EndpointEd, p.s3RegionEd, p.s3BucketEd, p.s3AKEd, p.s3SKEd, p.s3PrefixEd, p.s3CDNEd,
 	}
@@ -1728,7 +1742,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		header(tr.BaiduName, &p.applyKeyBt)
 		add(settingRow{icon: icons.Document, title: tr.BaiduAppID, desc: i18n.Tr("在百度翻译开放平台的管理控制台中查看"), ed: p.baiduID, ctrlW: 260})
 		add(settingRow{icon: icons.Key, title: tr.BaiduKey, ed: p.baiduKey, ctrlW: 260})
-		add(settingRow{icon: icons.Globe, title: tr.SettingsProxy, desc: i18n.Tr("访问百度翻译接口时使用的网络代理"), seg: p.proxySeg})
+		add(settingRow{icon: icons.Globe, title: tr.SettingsProxy, desc: i18n.Tr("访问百度翻译与 Index-Translate 接口时使用的网络代理"), seg: p.proxySeg})
 		if p.proxySeg.Selected == 2 {
 			add(settingRow{icon: icons.Edit, title: i18n.Tr("代理地址"), ed: p.proxyURL, ctrlW: 260})
 		}
@@ -1745,6 +1759,12 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			}
 		}
 		add(testRow)
+		header("Index-Translate")
+		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("启用 Index-Translate"), desc: i18n.Tr("哔哩哔哩开源的翻译大模型，官方接口免费且无需密钥；开启后待翻译文本会发送到该接口"), tog: p.indexTog})
+		if p.indexTog.Checked {
+			add(settingRow{icon: icons.Globe, title: i18n.Tr("接口地址"), desc: i18n.Tr("留空使用官方免费接口，也可填写自部署的 vLLM / SGLang 地址"), ed: p.indexURL, ctrlW: 280})
+			add(settingRow{icon: icons.Document, title: i18n.Tr("模型"), ed: p.indexModel, ctrlW: 220})
+		}
 
 	case 4: // Capture & pin
 		if n := len(p.shortcutConflicts); n > 0 {

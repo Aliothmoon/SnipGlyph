@@ -1648,7 +1648,7 @@ var enDict = map[string]string{
 	"索引服务": "Index service",
 	"缩放与性能": "Zoom & performance",
 	"记录复制过的文本、图片与文件": "Record copied text, images and files",
-	"访问百度翻译接口时使用的网络代理": "Network proxy used to reach Baidu Translate",
+	"访问百度翻译与 Index-Translate 接口时使用的网络代理": "Network proxy used to reach Baidu Translate and Index-Translate",
 	"跟随系统时，遵从 Windows 的「动画效果」开关": "When following the system, uses the Windows \"Animation effects\" switch",
 	"跟随系统，或指定界面显示的语言": "Follow the system, or pick the display language",
 	"连接测试": "Connection test",
@@ -1899,4 +1899,13 @@ var enDict = map[string]string{
 	"显示密码":      "Show password",
 	"隐藏密码":      "Hide password",
 	"关闭翻译":      "Close translation",
+
+	// Index-Translate engine
+	"启用 Index-Translate": "Enable Index-Translate",
+	"哔哩哔哩开源的翻译大模型，官方接口免费且无需密钥；开启后待翻译文本会发送到该接口": "Bilibili's open-source translation model; its official API is free and needs no key. When on, the text to translate is sent to this API",
+	"留空使用官方免费接口，也可填写自部署的 vLLM / SGLang 地址":        "Leave empty for the free official API, or enter a self-hosted vLLM / SGLang address",
+	"Index-Translate 的代理设置有误：%s": "Invalid Index-Translate proxy setting: %s",
+	"Index-Translate 不支持目标语言 %s":  "Index-Translate does not support the target language %s",
+	"请求 Index-Translate 失败：%w":     "Index-Translate request failed: %w",
+	"Index-Translate 返回了空译文":       "Index-Translate returned an empty translation",
 }

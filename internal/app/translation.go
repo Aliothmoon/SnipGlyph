@@ -56,8 +56,8 @@ func (e *aiTranslateEngine) Translate(ctx context.Context, req translate.Request
 	return translate.Result{Text: out, From: req.From}, nil
 }
 
-// buildEngines creates the configured engines (Baidu, OpenAI-compatible LLM with SSE streaming,
-// and Youdao) and returns any configuration problems.
+// buildEngines creates the configured engines (Baidu, Index-Translate, OpenAI-compatible LLM
+// with SSE streaming, and Youdao) and returns any configuration problems.
 func (a *App) buildEngines() []string {
 	a.engines, a.engineIDs = nil, nil
 	t := a.cfg.Translate
@@ -69,6 +69,15 @@ func (a *App) buildEngines() []string {
 		} else {
 			a.engines = append(a.engines, &translate.Baidu{AppID: t.Baidu.AppID, Key: string(t.Baidu.Key), HTTP: hc})
 			a.engineIDs = append(a.engineIDs, "baidu")
+		}
+	}
+	if t.Index.Enabled {
+		hc, err := netx.Client(t.Baidu.Proxy)
+		if err != nil {
+			problems = append(problems, i18n.Trf("Index-Translate 的代理设置有误：%s", err.Error()))
+		} else {
+			a.engines = append(a.engines, &translate.IndexTranslate{BaseURL: t.Index.BaseURL, Model: t.Index.Model, HTTP: hc})
+			a.engineIDs = append(a.engineIDs, "index")
 		}
 	}
 

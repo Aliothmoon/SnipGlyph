@@ -473,6 +473,72 @@ func TestSettingsAutosaveGPU(t *testing.T) {
 	}
 }
 
+// Turning Index-Translate on reveals its address and model rows and saves all three.
+func TestSettingsIndexTranslateGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			CurrentConfig: func() config.Config { return cfg },
+			SaveSettings: func(c config.Config, _ bool) ([]string, error) {
+				cfg = c
+				return nil, nil
+			},
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageSettings)
+			ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 3, theme.Current())
+			ws.setP.subTabs.OnSelect(3)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+
+	hasRow := func(ed any) bool {
+		for _, r := range ws.setP.buildRows(nil) {
+			if r.ed == ed {
+				return true
+			}
+		}
+		return false
+	}
+	var hiddenOff bool
+	Do(func() {
+		hiddenOff = !hasRow(ws.setP.indexURL) && !hasRow(ws.setP.indexModel)
+		tg := ws.setP.indexTog
+		tg.SetChecked(true, theme.Current())
+		tg.OnChange(true)
+		ws.setP.indexModel.SetText("Index-Translate-9B")
+	})
+	if !hiddenOff {
+		t.Fatal("address/model rows shown while Index-Translate is off")
+	}
+	time.Sleep(3 * settingsSaveTyped)
+	var got config.IndexTranslate
+	var shownOn bool
+	Do(func() {
+		got = cfg.Translate.Index
+		shownOn = hasRow(ws.setP.indexURL) && hasRow(ws.setP.indexModel)
+		ws.setP.scroller.SetImmediate(10000)
+		ws.invalidate()
+	})
+	if !shownOn {
+		t.Fatal("address/model rows missing while Index-Translate is on")
+	}
+	if want := (config.IndexTranslate{Enabled: true, Model: "Index-Translate-9B"}); got != want {
+		t.Fatalf("saved %+v, want %+v", got, want)
+	}
+	time.Sleep(300 * time.Millisecond)
+	Do(func() { snapWindowIfRequested(t, ws.win, "workspace_settings_index_translate.png") })
+}
+
 func TestTrayPopupMenuUnifiedGPU(t *testing.T) {
 	requireUITests(t)
 	tr := i18n.Current()
