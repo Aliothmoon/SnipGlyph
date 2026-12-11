@@ -1,15 +1,16 @@
 <div align="center">
 
-<img src="winres/icon.png" width="76" alt="SnipGlyph" />
+<img src="winres/icon.png" width="128" alt="SnipGlyph" />
 
 # SnipGlyph
 
-**高性能、单文件 Windows 10/11 GPU 托盘工具集：截图、标注、贴图、长截图、录屏、拼图工作台、离线 OCR、AI 流式翻译、剪贴板历史与窗口托盘收纳。**
+**高性能、单文件 Windows 10/11 GPU 托盘工具集：截图、标注、贴图、长截图、录屏、图片工作台、离线 OCR、AI 流式翻译、剪贴板历史与窗口托盘收纳。**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Aliothmoon/SnipGlyph/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Aliothmoon/SnipGlyph/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Aliothmoon/SnipGlyph?style=flat-square&color=2563eb)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078d4?style=flat-square)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
 [![Go](https://img.shields.io/badge/Go-1.27%2B-00add8?style=flat-square)](go.mod)
+[![License](https://img.shields.io/badge/license-MIT-16a34a?style=flat-square)](LICENSE)
 
 [English](README.md) · **简体中文**
 
@@ -20,7 +21,7 @@
 ## 核心亮点
 
 - **单文件、原生 GPU Fluent 界面、零外部运行库** — Go 1.27+ 静态链接 Rust 原生核心（`libsnipglyph_native.a`），自研 **Direct3D 11 / DirectComposition / Direct2D / DirectWrite** Mica/Acrylic 材质 UI 与 **AVX2 / SSSE3 SIMD** 像素处理管线。
-- **全能视觉截图与创作套件** — 交互截图（智能窗口吸附、圆角/阴影、丰富矢量与光栅标注）、悬浮贴图（图片 / 动态 GIF / 文本 / HTML / 实时窗口画中画）、纵向/横向长截图（吸顶去重、反向自动裁剪、超长磁盘溢出）、硬件 H.264 MP4 / GIF / WebP 录屏（双轨 WASAPI 混音 + WSOLA 同步），以及多图拼接工作台。
+- **全能视觉截图与创作套件** — 交互截图（智能窗口吸附、圆角/阴影、丰富矢量与光栅标注）、悬浮贴图（图片 / 动态 GIF / 文本 / HTML / 实时窗口画中画）、纵向/横向长截图（吸顶去重、反向自动裁剪、超长磁盘溢出）、硬件 H.264 MP4 / GIF / WebP 录屏（双轨 WASAPI 混音 + WSOLA 同步），以及集拼图、切图、PDF 与像素坐标于一体的图片工作台。
 - **离线 OneOCR + AI 识别与流式翻译** — 独立子进程运行离线 OneOCR（空闲自动卸载释放内存），支持表格、数学公式（LaTeX / Typst / MathML / OMML）与 BBox 坐标检查；翻译同时支持 **OpenAI 兼容大模型（默认预填 DeepSeek，支持 SSE 流式输出及 Ollama / LM Studio 本地模型）**、**百度** 与 **有道**，支持按引擎独立配置代理与临时切换目标语言。
 - **支持截图文字搜索的极速剪贴板历史** — SQLite + FTS5 垂直分表存储（默认 20,000 条上限可手动调整）、首屏按需懒加载、后台 OneOCR 自动索引截图文字（直接按报错码搜回历史截图）、按类型/链接/来源应用/跨标签筛选、动态 GIF 播放、Markdown/JSON 导出，并支持密码管理器与应用忽略名单。
 - **托盘收纳任意窗口（Traymond 风格）** — 按 `Win+Shift+Z` 将当前活动窗口收纳到系统托盘，单击托盘图标立即还原，支持在主面板中通过 DWM 实时预览后台画面或转为画中画贴图。
@@ -52,7 +53,7 @@
    - **标准版**：`snipglyph-v*-windows-amd64.exe`（配置存 `%APPDATA%\SnipGlyph`，数据存 `%LOCALAPPDATA%\SnipGlyph`）
    - **便携版**：`snipglyph-v*-windows-amd64-portable.zip`（解压即用，全部文件保存在同目录 `data\` 下）
 2. 双击运行 `snipglyph.exe`。由于可执行文件未签名，首次运行可能触发 Windows SmartScreen 提示，点击 **更多信息 → 仍要运行** 即可。
-3. 点击系统托盘图标即可打开统一工作台（**剪贴板**、**翻译**、**公式**、**BBox**、**拼图工作台**、**托盘窗口**、**历史记录**、**设置**）。
+3. 点击系统托盘图标即可打开统一工作台（**剪贴板**、**文件搜索**、**快捷翻译**、**历史记录**、**图片工作台**（拼图 / 切图 / PDF / 坐标）、**图片压缩**、**公式**、**后台窗口**、**设置**）。
 
 ## OneOCR 引擎配置
 
@@ -116,7 +117,7 @@ SnipGlyph/
 | `F2` | 编辑文本内容（`Ctrl+S` 保存，`Esc` 取消） |
 | `Del`（搜索时 `Shift+Del`） | 删除条目 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换标签页 |
-| 右键菜单 | 图片提取并复制 OCR 文字、贴图、发送到拼图工作台、跨标签移动/复制及标签管理 |
+| 右键菜单 | 图片提取并复制 OCR 文字、贴图、发送到图片工作台、跨标签移动/复制及标签管理 |
 
 </details>
 
@@ -144,3 +145,7 @@ go generate ./cmd/snipglyph
 ## 免责声明
 
 本仓库及发行版**不包含**也不会再分发任何微软专有文件。OneOCR 归微软所有，程序仅在运行时加载用户本地放置的文件或系统已安装的 Windows 11 截图工具中的组件。本项目与微软无任何隶属或背书关系。
+
+## 许可证
+
+SnipGlyph 基于 [MIT 许可证](LICENSE) 开源。

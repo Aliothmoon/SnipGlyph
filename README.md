@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="winres/icon.png" width="76" alt="SnipGlyph" />
+<img src="winres/icon.png" width="128" alt="SnipGlyph" />
 
 # SnipGlyph
 
@@ -10,6 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/Aliothmoon/SnipGlyph?style=flat-square&color=2563eb)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078d4?style=flat-square)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
 [![Go](https://img.shields.io/badge/Go-1.27%2B-00add8?style=flat-square)](go.mod)
+[![License](https://img.shields.io/badge/license-MIT-16a34a?style=flat-square)](LICENSE)
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -20,7 +21,7 @@
 ## Highlights
 
 - **Single binary, GPU Fluent UI, zero external runtime DLLs** — Go 1.27+ statically linked with a Rust native core (`libsnipglyph_native.a`), custom **Direct3D 11 / DirectComposition / Direct2D / DirectWrite** Mica & Acrylic UI, and **AVX2 / SSSE3 SIMD** pixel pipelines.
-- **All-in-one visual capture suite** — Interactive capture with smart window snapping, rich vector/raster annotations, floating pin windows (image, animated GIF, text, HTML, live DWM PiP), vertical & horizontal scrolling screenshots, MP4/GIF/WebP screen recorder, and multi-image stitch workbench.
+- **All-in-one visual capture suite** — Interactive capture with smart window snapping, rich vector/raster annotations, floating pin windows (image, animated GIF, text, HTML, live DWM PiP), vertical & horizontal scrolling screenshots, MP4/GIF/WebP screen recorder, and an image workbench for stitching, slicing, PDF and pixel coordinates.
 - **Offline OneOCR + AI recognition & streaming translation** — Isolated OneOCR child worker (auto-unloads after idle), table / formula (LaTeX, Typst, MathML, OMML) / BBox inspection, plus **OpenAI-compatible LLM (DeepSeek prefilled by default, SSE streaming & local Ollama/LM Studio)**, **Baidu**, and **Youdao** translation with per-engine proxy routing.
 - **Searchable clipboard history with screenshot OCR indexing** — Vertically partitioned SQLite + FTS5 store (20,000 configurable cap), first-screen lazy paging, background OneOCR indexing so you can search screenshots by text inside them, type/link/source-app/cross-tab filters, animated GIF playback, and Markdown/JSON export.
 - **Minimize any window to tray (Traymond-style)** — Hide any window to the system tray with `Win+Shift+Z`, restore on single click, and preview live background content via DWM inside the workspace.
@@ -52,7 +53,7 @@ All hotkeys, rebindable built-in capture/pin shortcuts & mouse gestures, UI lang
    - **Standard**: `snipglyph-v*-windows-amd64.exe` (stores settings in `%APPDATA%\SnipGlyph` and data in `%LOCALAPPDATA%\SnipGlyph`)
    - **Portable**: `snipglyph-v*-windows-amd64-portable.zip` (extract and run; keeps everything inside `data\`)
 2. Run `snipglyph.exe`. Since the binary is unsigned, Windows SmartScreen may show a prompt on first launch — click **More info → Run anyway**.
-3. Click the tray icon to open the unified workspace (**Clipboard**, **Translate**, **Formula**, **BBox**, **Image Workbench**, **Tray Windows**, **History**, **Settings**).
+3. Click the tray icon to open the unified workspace (**Clipboard**, **File Search**, **Translate**, **History**, **Workbench** — stitch / split / PDF / coordinates, **Image Compression**, **Formula**, **Tray Windows**, **Settings**).
 
 ## OneOCR Setup
 
@@ -144,3 +145,7 @@ go generate ./cmd/snipglyph
 ## Disclaimer
 
 This repository and its releases do **not** include or redistribute any Microsoft files. OneOCR belongs to Microsoft and is loaded at runtime from local files you provide or from your installed Windows Snipping Tool. This project is not affiliated with or endorsed by Microsoft.
+
+## License
+
+SnipGlyph is released under the [MIT License](LICENSE).
