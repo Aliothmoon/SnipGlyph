@@ -1786,10 +1786,14 @@ func (s *interactiveSession) hover(x, y int) {
 		chain = wins
 	} else if s.uia != nil {
 		sx, sy := x+s.vs.Left, y+s.vs.Top
-		if cached, ok := s.uia.cachedAt(sx, sy); ok && len(cached) > 0 {
-			chain = dedupSortRects(append(cached, chain...))
-		} else if targetHWND := s.lay.windowHWNDAt(x, y); targetHWND != 0 && s.hwnd != 0 {
-			s.uia.requestAsync(sx, sy, targetHWND, s.hwnd, wmUIAReady)
+		if targetHWND := s.lay.windowHWNDAt(x, y); targetHWND != 0 {
+			rects, fresh := s.uia.lookup(targetHWND, sx, sy)
+			if len(rects) > 0 {
+				chain = dedupSortRects(append(rects, chain...))
+			}
+			if !fresh && s.hwnd != 0 {
+				s.uia.requestAsync(sx, sy, targetHWND, s.hwnd, wmUIAReady)
+			}
 		}
 	}
 	if m := s.opts.ElementMargin; m != 0 {
@@ -1816,8 +1820,8 @@ func (s *interactiveSession) onUIAResultReady() {
 		return
 	}
 	sx, sy := s.mouseX+s.vs.Left, s.mouseY+s.vs.Top
-	uiaRects, ok := s.uia.cachedAt(sx, sy)
-	if !ok || len(uiaRects) == 0 {
+	uiaRects, _ := s.uia.lookup(s.lay.windowHWNDAt(s.mouseX, s.mouseY), sx, sy)
+	if len(uiaRects) == 0 {
 		return
 	}
 	chain := dedupSortRects(append(uiaRects, s.lay.chainAt(s.mouseX, s.mouseY)...))
@@ -1832,6 +1836,11 @@ func (s *interactiveSession) onUIAResultReady() {
 	}
 	if len(chain) == 0 {
 		return
+	}
+	// A subtree snapshot can replace the walk's chain with a deeper one; a wheel level
+	// picked on the old chain would then point at an unrelated element.
+	if len(s.chain) == 0 || chain[0] != s.chain[0] {
+		s.level = 0
 	}
 	s.chain = chain
 	s.level = min(max(s.level, 0), len(chain)-1)
@@ -3333,6 +3342,8 @@ func (s *interactiveSession) stepShotHistory(delta int) {
 }
 
 func (s *interactiveSession) refreshScreenFrame() {
+	// Element boxes were snapshotted against the old frame.
+	s.uia.invalidate()
 	// Zero-flicker in-place recapture: the overlay is excluded from capture just for the
 	// grab, so it never blinks locally yet stays visible to RustDesk / screen sharing.
 	if nf, ok, err := grabBehind(s.hwnd, s.vs); ok {
