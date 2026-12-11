@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
@@ -182,3 +183,11 @@ jobs:
             dist/SnipGlyph-${{ steps.meta.outputs.tag }}-windows-amd64.zip
             dist/SnipGlyph-${{ steps.meta.outputs.tag }}-windows-amd64-portable.zip
             dist/SHA256SUMS.txt
+
+      - name: Trigger MirrorChyanUploading
+        shell: bash
+        run: |
+          gh workflow run --repo $GITHUB_REPOSITORY mirrorchyan_release.yml -f tag=${{ steps.meta.outputs.tag }}
+          gh workflow run --repo $GITHUB_REPOSITORY mirrorchyan_release_note.yml -f tag=${{ steps.meta.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
