@@ -73,5 +73,13 @@ func (p *stitchPage) statusSummary() (hint, count string, isErr bool) {
 	if caps.Width == 0 {
 		return i18n.Tr("Ctrl+V 粘贴或拖入图片"), i18n.Tr("0 张"), false
 	}
-	return i18n.Trf("画布 %d × %d px", caps.Width, caps.Height), i18n.Trf("%d 张", len(p.view.Document().Items)), false
+	// The status bar is the canvas's one readout of its size, annotations and limits.
+	hint = i18n.Trf("画布 %d × %d px", caps.Width, caps.Height)
+	if ann := p.view.AnnotDocument(); ann != nil && len(ann.Items) > 0 {
+		hint += i18n.Trf(" · %d 处标注", len(ann.Items))
+	}
+	if !caps.CanCopyEdit {
+		hint += i18n.Tr(" (超 29,000 px 仅支持保存)")
+	}
+	return hint, i18n.Trf("%d 张", len(p.view.Document().Items)), false
 }

@@ -768,7 +768,6 @@ var enDict = map[string]string{
 	"画中画":                    "PiP",
 	"画中画监控":                  "PiP Monitor",
 	"画布 %d × %d px":          "Canvas %d × %d px",
-	"画布 %d × %d px · %d 张图片": "Canvas %d × %d px · %d images",
 	"画布外边距: %d px":           "Canvas Padding: %d px",
 	"画布背景":                   "Canvas Background",
 	"画笔擦除":                   "Brush Eraser",

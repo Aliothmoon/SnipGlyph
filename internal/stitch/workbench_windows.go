@@ -2554,7 +2554,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 		if caps.Width > 0 && caps.Height > 0 {
 			pad := float32(14)
 			availW := max(1, centerRect.W-pad*2)
-			availH := max(1, centerRect.H-pad*2-22)
+			availH := max(1, centerRect.H-pad*2)
 			sc := float32(math.Min(float64(availW)/float64(caps.Width), float64(availH)/float64(caps.Height)))
 			if sc > 1.0 && v.wbMode != wbModeCoords {
 				sc = 1.0 // coordinate mode enlarges small images so single pixels can be picked
@@ -2562,7 +2562,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			dw := float32(caps.Width) * sc
 			dh := float32(caps.Height) * sc
 			ox := centerRect.X + (centerRect.W-dw)*0.5
-			oy := centerRect.Y + 10 + (availH-dh)*0.5
+			oy := centerRect.Y + pad + (availH-dh)*0.5
 			v.previewRect = gfx.Rect{X: ox, Y: oy, W: dw, H: dh}
 			v.previewScale = sc
 
@@ -2767,16 +2767,6 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 				v.drawCoordsOverlay(c, th, centerRect.Inset(2, 2))
 			}
 		}
-
-		footer := i18n.Trf("画布 %d × %d px · %d 张图片", caps.Width, caps.Height, len(itemsCopy))
-		if nAnn := len(v.annotDoc.Items); nAnn > 0 {
-			footer += i18n.Trf(" · %d 处标注", nAnn)
-		}
-		if !caps.CanCopyEdit {
-			footer += i18n.Tr(" (超 29,000 px 仅支持保存)")
-		}
-		c.DrawText(footer, gfx.Rect{X: centerRect.X + 10, Y: centerRect.Y + centerRect.H - 22, W: centerRect.W - 20, H: 18},
-			gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true}, pal.Ink2)
 	}
 
 	// ---- Right pane: Scrollable Inspector + Pinned Bottom Export Bar ----
