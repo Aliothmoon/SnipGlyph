@@ -19,6 +19,14 @@ import (
 	"SnipGlyph/internal/splitter"
 )
 
+// SetMode switches the workbench to stitching (0), slicing (1) or PDF (2).
+func (v *WorkbenchView) SetMode(idx int) {
+	if v.modeSeg != nil && idx >= 0 && idx < len(v.modeSeg.Items) {
+		v.modeSeg.SetSelected(idx, theme.Current())
+	}
+	v.setWorkbenchMode(idx)
+}
+
 func (v *WorkbenchView) setWorkbenchMode(idx int) {
 	if idx < 0 || idx > 2 {
 		return
@@ -222,12 +230,12 @@ func (v *WorkbenchView) renderSplitInspector(
 	rx, ry, rw, bw2, bw3, footerTop float32, hasCanvas bool,
 	addBtn func(string, int, gfx.Rect, string, icons.ID, bool, bool, bool, bool),
 	addInspBtn func(string, gfx.Rect, string, bool),
-	secTitle func(string),
-) {
+	secTitle func(txt string, y float32) float32,
+) float32 {
 	_ = footerTop
 	_ = addBtn
 	_ = hasCanvas
-	secTitle(i18n.Tr("切分方式"))
+	ry = secTitle(i18n.Tr("切分方式"), ry)
 	addInspBtn("sp_smart", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, i18n.Tr("智能防断行"), v.splitOpts.Mode == splitter.ModeSmart)
 	addInspBtn("sp_equal", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, i18n.Tr("均等"), v.splitOpts.Mode == splitter.ModeEqual)
 	ry += 29
@@ -236,7 +244,7 @@ func (v *WorkbenchView) renderSplitInspector(
 	ry += 32
 
 	if v.splitOpts.Mode != splitter.ModeGrid {
-		secTitle(i18n.Tr("切分方向"))
+		ry = secTitle(i18n.Tr("切分方向"), ry)
 		addInspBtn("sp_axis_v", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, i18n.Tr("纵向切"), v.splitOpts.Axis == splitter.AxisVertical)
 		addInspBtn("sp_axis_h", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, i18n.Tr("横向切"), v.splitOpts.Axis == splitter.AxisHorizontal)
 		ry += 32
@@ -244,23 +252,23 @@ func (v *WorkbenchView) renderSplitInspector(
 
 	switch v.splitOpts.Mode {
 	case splitter.ModeEqual:
-		secTitle(fmt.Sprintf("%s: %d", i18n.Tr("均等"), max(2, v.splitOpts.Count)))
+		ry = secTitle(fmt.Sprintf("%s: %d", i18n.Tr("均等"), max(2, v.splitOpts.Count)), ry)
 		addInspBtn("sp_cnt_dec", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, "- 1", false)
 		addInspBtn("sp_cnt_inc", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, "+ 1", false)
 		ry += 32
 	case splitter.ModeGrid:
-		secTitle(fmt.Sprintf("%s: %d × %d", i18n.Tr("网格"), max(1, v.splitOpts.GridRows), max(1, v.splitOpts.GridCols)))
+		ry = secTitle(fmt.Sprintf("%s: %d × %d", i18n.Tr("网格"), max(1, v.splitOpts.GridRows), max(1, v.splitOpts.GridCols)), ry)
 		addInspBtn("sp_grid_r", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, fmt.Sprintf("行 %d +", v.splitOpts.GridRows), false)
 		addInspBtn("sp_grid_c", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, fmt.Sprintf("列 %d +", v.splitOpts.GridCols), false)
 		ry += 32
 	default:
-		secTitle(fmt.Sprintf("%d px", max(200, v.splitOpts.FixedPx)))
+		ry = secTitle(fmt.Sprintf("%d px", max(200, v.splitOpts.FixedPx)), ry)
 		addInspBtn("sp_px_dec", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, "- 200px", false)
 		addInspBtn("sp_px_inc", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, "+ 200px", false)
 		ry += 32
 	}
 
-	secTitle(i18n.Trf("重叠宽度: %d px", v.splitOpts.OverlapPx))
+	ry = secTitle(i18n.Trf("重叠宽度: %d px", v.splitOpts.OverlapPx), ry)
 	addInspBtn("sp_ov_0", gfx.Rect{X: rx, Y: ry, W: bw3, H: 25}, "0", v.splitOpts.OverlapPx == 0)
 	addInspBtn("sp_ov_48", gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 25}, "48", v.splitOpts.OverlapPx == 48)
 	addInspBtn("sp_ov_96", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 25}, "96", v.splitOpts.OverlapPx == 96)
@@ -269,6 +277,7 @@ func (v *WorkbenchView) renderSplitInspector(
 	c.DrawText(i18n.Trf("将切为 %d 张 · 单击画布加线，拖线微调，右键删线", v.splitSliceCount()),
 		gfx.Rect{X: rx, Y: ry, W: rw, H: 36},
 		gfx.TextStyle{Family: th.FontSans, Size: 11, Wrap: true, LineSpacing: 15, Tabular: true}, pal.Ink3)
+	return ry + 36
 }
 
 func (v *WorkbenchView) renderSplitFooter(c *gfx.Canvas, pal theme.Palette, rx, rw, bw2, footerTop float32, hasCanvas bool, addBtn func(string, int, gfx.Rect, string, icons.ID, bool, bool, bool, bool)) {
@@ -286,12 +295,12 @@ func (v *WorkbenchView) renderPDFInspector(
 	rx, ry, rw, bw2, bw3, footerTop float32, hasCanvas bool,
 	addBtn func(string, int, gfx.Rect, string, icons.ID, bool, bool, bool, bool),
 	addInspBtn func(string, gfx.Rect, string, bool),
-	secTitle func(string),
-) {
+	secTitle func(txt string, y float32) float32,
+) float32 {
 	_ = footerTop
 	_ = addBtn
 	_ = hasCanvas
-	secTitle(i18n.Tr("纸张尺寸"))
+	ry = secTitle(i18n.Tr("纸张尺寸"), ry)
 	addInspBtn("pdf_a4", gfx.Rect{X: rx, Y: ry, W: bw3, H: 25}, "A4", v.pdfOpts.Preset == save.PDFA4)
 	addInspBtn("pdf_a3", gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 25}, "A3", v.pdfOpts.Preset == save.PDFA3)
 	addInspBtn("pdf_a5", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 25}, "A5", v.pdfOpts.Preset == save.PDFA5)
@@ -301,12 +310,12 @@ func (v *WorkbenchView) renderPDFInspector(
 	addInspBtn("pdf_orig", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 25}, i18n.Tr("原图"), v.pdfOpts.Preset == save.PDFOriginal)
 	ry += 32
 
-	secTitle(i18n.Tr("页面方向"))
+	ry = secTitle(i18n.Tr("页面方向"), ry)
 	addInspBtn("pdf_port", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, i18n.Tr("竖向"), !v.pdfOpts.Landscape)
 	addInspBtn("pdf_land", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, i18n.Tr("横向"), v.pdfOpts.Landscape)
 	ry += 32
 
-	secTitle(i18n.Tr("排版模板"))
+	ry = secTitle(i18n.Tr("排版模板"), ry)
 	addInspBtn("pdf_t1", gfx.Rect{X: rx, Y: ry, W: bw3, H: 25}, i18n.Tr("单页"), v.pdfOpts.Template == save.PDFSingle)
 	addInspBtn("pdf_t2", gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 25}, i18n.Tr("2 格"), v.pdfOpts.Template == save.PDFGrid2)
 	addInspBtn("pdf_t4", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 25}, i18n.Tr("4 格"), v.pdfOpts.Template == save.PDFGrid4)
@@ -316,13 +325,13 @@ func (v *WorkbenchView) renderPDFInspector(
 	addInspBtn("pdf_tid", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 25}, i18n.Tr("证件正反"), v.pdfOpts.Template == save.PDFIDCard)
 	ry += 32
 
-	secTitle(i18n.Trf("页边距: %.0f mm", v.pdfOpts.MarginMM))
+	ry = secTitle(i18n.Trf("页边距: %.0f mm", v.pdfOpts.MarginMM), ry)
 	addInspBtn("pdf_m0", gfx.Rect{X: rx, Y: ry, W: bw3, H: 25}, "0", v.pdfOpts.MarginMM == 0)
 	addInspBtn("pdf_m10", gfx.Rect{X: rx + bw3 + 4, Y: ry, W: bw3, H: 25}, "10", v.pdfOpts.MarginMM == 10)
 	addInspBtn("pdf_m20", gfx.Rect{X: rx + (bw3+4)*2, Y: ry, W: bw3, H: 25}, "20", v.pdfOpts.MarginMM == 20)
 	ry += 32
 
-	secTitle(i18n.Tr("输出方式"))
+	ry = secTitle(i18n.Tr("输出方式"), ry)
 	addInspBtn("pdf_merge", gfx.Rect{X: rx, Y: ry, W: bw2, H: 25}, i18n.Tr("合并单个"), !v.pdfSeparate)
 	addInspBtn("pdf_sep", gfx.Rect{X: rx + bw2 + 6, Y: ry, W: bw2, H: 25}, i18n.Tr("逐页独立"), v.pdfSeparate)
 	ry += 32
@@ -330,6 +339,7 @@ func (v *WorkbenchView) renderPDFInspector(
 	c.DrawText(i18n.Trf("待排版图片: %d 张", len(v.pdfSourceImages())),
 		gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
 		gfx.TextStyle{Family: th.FontSans, Size: 11, Tabular: true}, pal.Ink3)
+	return ry + 18
 }
 
 func (v *WorkbenchView) renderPDFFooter(c *gfx.Canvas, pal theme.Palette, rx, rw, bw2, footerTop float32, hasCanvas bool, addBtn func(string, int, gfx.Rect, string, icons.ID, bool, bool, bool, bool)) {

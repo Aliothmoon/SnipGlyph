@@ -158,6 +158,7 @@ type WorkbenchView struct {
 	layerScroll int
 	rightScroll float32
 	rightMaxScr float32
+	rightConH   float32 // how tall the inspector's content was when last drawn
 	leftRect    gfx.Rect
 	rightRect   gfx.Rect
 	lastWin     *host.Window
@@ -2674,10 +2675,8 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	inspTop := rightRect.Y + 42
 	inspClip := gfx.Rect{X: rightRect.X + 2, Y: inspTop, W: rightRect.W - 4, H: max(40, footerTop-inspTop-4)}
 
-	contentH := float32(340)
-	if v.opts.OnRequestClose != nil {
-		contentH += 32
-	}
+	// The inspector scrolls over what it took last frame; each mode lays out a different height.
+	contentH := max(v.rightConH, 120)
 	v.rightMaxScr = max(0, contentH-inspClip.H)
 	v.rightScroll = max(0, min(v.rightMaxScr, v.rightScroll))
 
@@ -2695,14 +2694,17 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			widget.DrawPillButton(c, th, r, label, icons.None, isHot, active, false, false, false)
 		}
 	}
-	secTitle := func(txt string) {
-		c.DrawText(txt, gfx.Rect{X: rx, Y: ry, W: rw, H: 18},
+	contentTop := ry
+	// secTitleAt draws a section title at y and returns where the section's controls start.
+	secTitleAt := func(txt string, y float32) float32 {
+		c.DrawText(txt, gfx.Rect{X: rx, Y: y, W: rw, H: 18},
 			gfx.TextStyle{Family: th.FontSans, Size: 11.5, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink2)
-		ry += 21
+		return y + 21
 	}
+	secTitle := func(txt string) { ry = secTitleAt(txt, ry) }
 
 	if v.wbMode == 1 {
-		v.renderSplitInspector(c, th, pal, rx, ry, rw, bw2, bw3, footerTop, hasCanvas, addBtn, addInspBtn, secTitle)
+		v.rightConH = v.renderSplitInspector(c, th, pal, rx, ry, rw, bw2, bw3, footerTop, hasCanvas, addBtn, addInspBtn, secTitleAt) - contentTop + 6
 		c.PopClip()
 		v.renderSplitFooter(c, pal, rx, rw, bw2, footerTop, hasCanvas, addBtn)
 		if v.tip.Draw(c, th, now) {
@@ -2711,7 +2713,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 		return anim
 	}
 	if v.wbMode == 2 {
-		v.renderPDFInspector(c, th, pal, rx, ry, rw, bw2, bw3, footerTop, hasCanvas, addBtn, addInspBtn, secTitle)
+		v.rightConH = v.renderPDFInspector(c, th, pal, rx, ry, rw, bw2, bw3, footerTop, hasCanvas, addBtn, addInspBtn, secTitleAt) - contentTop + 6
 		c.PopClip()
 		v.renderPDFFooter(c, pal, rx, rw, bw2, footerTop, hasCanvas, addBtn)
 		if v.tip.Draw(c, th, now) {
@@ -2763,7 +2765,9 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			closeLbl = i18n.Tr("导出后关闭: 开")
 		}
 		addInspBtn("close_after", gfx.Rect{X: rx, Y: ry, W: rw, H: 26}, closeLbl, v.doc.CloseAfterExport)
+		ry += 32
 	}
+	v.rightConH = ry - contentTop + 6
 	c.PopClip()
 
 	// Subtle divider + Pinned bottom export action bar
