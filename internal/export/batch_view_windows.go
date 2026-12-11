@@ -595,20 +595,21 @@ func (v *BatchView) openInlineCompare(it BatchItem) {
 func (v *BatchView) layout(r gfx.Rect) {
 	v.lastBounds = r
 	st, _ := v.syncSnapshot()
-	const pad = float32(14)
-	const topH = float32(44)
-	const footH = float32(48)
+	// Flush with the page edges like every other Workspace page; gap separates the columns.
+	const gap = float32(12)
+	const topH = float32(34)
+	const footH = float32(46)
 	const inspW = float32(292)
 
 	// Top bar
-	topY := r.Y + 8
-	v.btnAddFiles.Bounds = gfx.Rect{X: r.X + pad, Y: topY, W: 96, H: 30}
+	topY := r.Y + 2
+	v.btnAddFiles.Bounds = gfx.Rect{X: r.X, Y: topY, W: 96, H: 30}
 	v.btnAddFolder.Bounds = gfx.Rect{X: v.btnAddFiles.Bounds.Right() + 6, Y: topY, W: 108, H: 30}
 	v.btnClear.Bounds = gfx.Rect{X: v.btnAddFolder.Bounds.Right() + 6, Y: topY, W: 64, H: 30}
 	v.btnClear.Disabled = st.Running || st.Total == 0
 
 	kpiX := v.btnClear.Bounds.Right() + 12
-	kpiW := max(140, r.Right()-pad-kpiX)
+	kpiW := max(140, r.Right()-kpiX)
 	v.progBar.Bounds = gfx.Rect{X: kpiX + 10, Y: topY + 24, W: max(40, kpiW-20), H: 4}
 	if st.Total > 0 {
 		v.progBar.Progress = float32(st.Completed) / float32(st.Total)
@@ -618,10 +619,10 @@ func (v *BatchView) layout(r gfx.Rect) {
 	v.progBar.Indeterminate = st.Running && st.Completed == 0
 
 	// Main body: left queue (+ optional inline compare drawer) + right inspector
-	bodyY := r.Y + topH + 6
-	bodyH := max(120, r.H-topH-footH-12)
-	leftX := r.X + pad
-	leftW := max(260, r.W-inspW-pad*3)
+	bodyY := r.Y + topH + 10
+	bodyH := max(120, r.H-topH-10-footH-8)
+	leftX := r.X
+	leftW := max(260, r.W-inspW-gap)
 
 	if v.drawerOpen && bodyH >= 320 {
 		drawH := min(float32(220), bodyH*0.46)
@@ -642,7 +643,7 @@ func (v *BatchView) layout(r gfx.Rect) {
 	v.listScroller.SetBounds(float32(len(items))*rowH, max(1, v.listRect.H-headerH))
 
 	// Right inspector
-	v.inspRect = gfx.Rect{X: leftX + leftW + pad, Y: bodyY, W: inspW, H: bodyH}
+	v.inspRect = gfx.Rect{X: leftX + leftW + gap, Y: bodyY, W: inspW, H: bodyH}
 	ix := v.inspRect.X + 10
 	iw := motion.ContentRect(v.inspRect).W - 10
 	y := v.inspRect.Y + 8 - v.inspScroller.Offset()
@@ -745,8 +746,8 @@ func (v *BatchView) layout(r gfx.Rect) {
 	v.inspScroller.SetBounds((y-startY)+12, v.inspRect.H)
 
 	// Footer buttons
-	footY := r.Bottom() - footH + 8
-	v.btnOpenOut.Bounds = gfx.Rect{X: r.X + pad, Y: footY, W: 112, H: 32}
+	footY := r.Bottom() - 33
+	v.btnOpenOut.Bounds = gfx.Rect{X: r.X, Y: footY, W: 112, H: 32}
 	v.btnOpenOut.Disabled = st.Total == 0
 
 	if st.UndoCount > 0 && !st.Running {
@@ -758,7 +759,7 @@ func (v *BatchView) layout(r gfx.Rect) {
 
 	if st.Running {
 		v.btnStart.Bounds = gfx.Rect{}
-		v.btnCancel.Bounds = gfx.Rect{X: r.Right() - pad - 82, Y: footY, W: 82, H: 32}
+		v.btnCancel.Bounds = gfx.Rect{X: r.Right() - 82, Y: footY, W: 82, H: 32}
 		if st.Paused {
 			v.btnPause.Icon = icons.Play
 			v.btnPause.Text = i18n.Tr("继续")
@@ -771,7 +772,7 @@ func (v *BatchView) layout(r gfx.Rect) {
 		v.btnPause.Bounds = gfx.Rect{}
 		v.btnCancel.Bounds = gfx.Rect{}
 		v.btnStart.Disabled = st.Total == 0
-		v.btnStart.Bounds = gfx.Rect{X: r.Right() - pad - 114, Y: footY, W: 114, H: 34}
+		v.btnStart.Bounds = gfx.Rect{X: r.Right() - 114, Y: footY - 1, W: 114, H: 34}
 	}
 }
 
@@ -954,7 +955,7 @@ func (v *BatchView) Render(c *gfx.Canvas, surf *gfx.Surface, bounds gfx.Rect, no
 
 	// KPI Summary Card
 	kpiX := v.btnClear.Bounds.Right() + 12
-	kpiR := gfx.Rect{X: kpiX, Y: bounds.Y + 6, W: max(140, bounds.Right()-14-kpiX), H: 34}
+	kpiR := gfx.Rect{X: kpiX, Y: v.btnAddFiles.Bounds.Y - 2, W: max(140, bounds.Right()-kpiX), H: 34}
 	c.FillRoundedRect(kpiR, 7, pal.Layer)
 	c.StrokeRoundedRect(kpiR, 7, pal.Stroke, 1)
 
@@ -1175,7 +1176,7 @@ func (v *BatchView) Render(c *gfx.Canvas, surf *gfx.Surface, bounds gfx.Rect, no
 	c.PopClip()
 
 	// Footer Bar
-	c.Line(bounds.X, bounds.Bottom()-48, bounds.Right(), bounds.Bottom()-48, pal.Stroke, 1, false)
+	c.Line(bounds.X, bounds.Bottom()-46, bounds.Right(), bounds.Bottom()-46, pal.Stroke, 1, false)
 	for _, b := range []*widget.Button{&v.btnOpenOut, &v.btnUndo, &v.btnPause, &v.btnCancel, &v.btnStart} {
 		if !b.Bounds.Empty() && b.Draw(c, th, now) {
 			anim = true

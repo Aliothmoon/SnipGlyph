@@ -2151,12 +2151,13 @@ func (w *FileSearchWindow) renderView(c *gfx.Canvas, width, height float32, now 
 	}
 
 	searchY := float32(0)
-	searchW := width - 32
+	edge := w.edgeInset()
+	searchW := width - 2*edge
 	if w.embed != nil {
 		// As a page, its preview toggle sits at the end of the search bar.
 		searchW -= 44
 		w.prevTogBt.Active = w.showPreview
-		w.prevTogBt.Bounds = gfx.Rect{X: width - 52, Y: searchY + 5, W: 36, H: fsSearchBarH - 10}
+		w.prevTogBt.Bounds = gfx.Rect{X: width - edge - 36, Y: searchY + 5, W: 36, H: fsSearchBarH - 10}
 		if w.prevTogBt.Draw(c, th, now) {
 			keepAnim = true
 		}
@@ -2166,7 +2167,7 @@ func (w *FileSearchWindow) renderView(c *gfx.Canvas, width, height float32, now 
 	}
 
 	// 2. Search Bar
-	w.ed.SetBounds(gfx.Rect{X: 16, Y: searchY + 4, W: searchW, H: fsSearchBarH - 8})
+	w.ed.SetBounds(gfx.Rect{X: edge, Y: searchY + 4, W: searchW, H: fsSearchBarH - 8})
 	if w.ed.Draw(c, th, now) {
 		keepAnim = true
 	}
@@ -2174,7 +2175,7 @@ func (w *FileSearchWindow) renderView(c *gfx.Canvas, width, height float32, now 
 	// 3. Filter Chips & Sort Bar
 	fltY := searchY + fsSearchBarH
 	w.drawFilterBar(c, th, fltY, width)
-	c.Line(12, fltY+fsFilterBarH, width-12, fltY+fsFilterBarH, pal.Stroke, 1, false)
+	c.Line(max(edge-4, 0), fltY+fsFilterBarH, width-max(edge-4, 0), fltY+fsFilterBarH, pal.Stroke, 1, false)
 
 	// 4. Split Body: Left Multi-Column File Table + Right Partial Preview Pane
 	bodyTop := fltY + fsFilterBarH
@@ -2232,6 +2233,16 @@ func (w *FileSearchWindow) renderView(c *gfx.Canvas, width, height float32, now 
 	c.Line(0, footerY, width, footerY, pal.Stroke, 1, false)
 	w.drawFooter(c, th, gfx.Rect{X: 0, Y: footerY, W: width, H: fsFooterH})
 	return keepAnim
+}
+
+// edgeInset is the horizontal margin of the search and filter bars: a standalone window
+// keeps one off its border, while a Workspace page sits flush with the page edges like
+// every other page.
+func (w *FileSearchWindow) edgeInset() float32 {
+	if w.embed != nil {
+		return 0
+	}
+	return 16
 }
 
 // drawWindowChrome draws the window's backdrop and title bar, when the search has a window
@@ -2306,7 +2317,7 @@ func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, widt
 	}
 	totalW += 2
 
-	trackR := gfx.Rect{X: 16, Y: y + 4, W: totalW, H: 30}
+	trackR := gfx.Rect{X: w.edgeInset(), Y: y + 4, W: totalW, H: 30}
 	c.FillRoundedRect(trackR, 8, pal.Layer)
 	c.StrokeRoundedRect(trackR, 8, pal.Stroke.MulAlpha(0.75), 1)
 
@@ -2354,7 +2365,7 @@ func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, widt
 	}
 	sw, _ := c.Device().MeasureText(sortLbl, baseStyle, 140, 24)
 	pw := sw + 18
-	sr := gfx.Rect{X: width - pw - 16, Y: y + 4, W: pw, H: 30}
+	sr := gfx.Rect{X: width - pw - w.edgeInset(), Y: y + 4, W: pw, H: 30}
 	w.sortRect = sr
 	bg := pal.Layer
 	fg := pal.Ink2

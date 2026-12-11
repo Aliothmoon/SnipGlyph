@@ -451,8 +451,8 @@ func (p *trayPage) statusSummary() (hint, count string, isErr bool) {
 
 func (p *trayPage) layout(area gfx.Rect) {
 	p.subBarR = gfx.Rect{X: area.X, Y: area.Y, W: area.W, H: 34}
-	p.liveToggle.Bounds = gfx.Rect{X: p.subBarR.X + 4, Y: p.subBarR.Y + 6, W: 40, H: 20}
-	p.liveToggleHitR = gfx.Rect{X: p.subBarR.X + 48, Y: p.subBarR.Y + 2, W: 112, H: 28}
+	p.liveToggle.Bounds = gfx.Rect{X: p.subBarR.X, Y: p.subBarR.Y + 6, W: 40, H: 20}
+	p.liveToggleHitR = gfx.Rect{X: p.subBarR.X + 50, Y: p.subBarR.Y + 2, W: 112, H: 28}
 	p.restoreAllBt.Bounds = gfx.Rect{X: p.subBarR.Right() - 104, Y: p.subBarR.Y + 2, W: 104, H: 30}
 
 	y := area.Y + 40

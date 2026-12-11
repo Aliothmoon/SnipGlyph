@@ -1594,8 +1594,8 @@ func (p *settingsPage) layoutControls() {
 	}
 	p.rows = p.buildRows(p.rows[:0])
 	r := p.contentRect
-	x := r.X + 2
-	w := max(220, motion.ContentRect(r).W-2) // cards stop at the scrollbar gutter
+	x := r.X                               // flush with the page edge, like the other pages
+	w := max(220, motion.ContentRect(r).W) // cards stop at the scrollbar gutter
 	y := r.Y + 6 - p.scroller.Offset() + p.tabSlide.Value()
 	h := placeSettingRows(p.rows, x, y, w, dev, theme.Current())
 	p.scroller.SetBounds(h+20, r.H)
@@ -2057,7 +2057,8 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 	if p.subTabs.Draw(c, th, now) {
 		keep = true
 	}
-	c.PushClip(p.contentRect)
+	// The clip reaches 1 DIP past the left edge so the cards' outer hairline survives.
+	c.PushClip(gfx.Rect{X: p.contentRect.X - 1, Y: p.contentRect.Y, W: p.contentRect.W + 1, H: p.contentRect.H})
 	if drawSettingRows(c, th, p.rows, p.contentRect, &p.ws.clipTips, now) {
 		keep = true
 	}

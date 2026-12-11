@@ -2151,15 +2151,17 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	v.swatchHits = v.swatchHits[:0]
 	anim := false
 
-	leftW := float32(184)
-	rightW := float32(226)
+	// Columns sit flush with the page edges, like every other Workspace page.
+	const gap = float32(12)
+	leftW := float32(176)
+	rightW := float32(218)
 	if area.W < 820 {
-		leftW = 150
-		rightW = 192
+		leftW = 142
+		rightW = 184
 	}
-	centerCol := gfx.Rect{X: area.X + leftW + 8, Y: area.Y + 8, W: max(160, area.W-leftW-rightW-16), H: max(140, area.H-16)}
-	leftRect := gfx.Rect{X: area.X + 8, Y: area.Y + 8, W: leftW - 8, H: area.H - 16}
-	rightRect := gfx.Rect{X: area.X + area.W - rightW, Y: area.Y + 8, W: rightW - 8, H: area.H - 16}
+	leftRect := gfx.Rect{X: area.X, Y: area.Y, W: leftW, H: area.H}
+	rightRect := gfx.Rect{X: area.Right() - rightW, Y: area.Y, W: rightW, H: area.H}
+	centerCol := gfx.Rect{X: leftRect.Right() + gap, Y: area.Y, W: max(160, area.W-leftW-rightW-2*gap), H: max(140, area.H)}
 	v.leftRect = leftRect
 	v.rightRect = rightRect
 
