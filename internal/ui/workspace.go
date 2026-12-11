@@ -114,10 +114,10 @@ type WorkspaceOptions struct {
 	OnExplorerMenu          func(enable bool) error
 	OnOpenViewer            func(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int)
 	OnOpenViewerFiles       func(paths []string)
-	OnRegisterViewerAssoc   func() error
-	OnUnregisterViewerAssoc func() error
+	ViewerAssocFormats      func() []ViewerAssocFormat // how Windows opens each image format; slow, so off the UI thread
+	OnSetViewerAssociations func(exts []string, on bool) error
 	OnOpenDefaultApps       func() error
-	ViewerAssocStatus       func() (registered bool, owned int, total int)
+	ViewerAssocStatus       func() (associated, defaults int)
 	OnToast                 func(msg string)
 
 	// Tray-minimized background windows (Traymond-style)
@@ -180,6 +180,7 @@ type Workspace struct {
 	trayP     *trayPage
 	fsP       *fileSearchPage
 	setP      *settingsPage
+	assocWin  *viewerAssocWindow // the image viewer's file association manager, while open
 
 	// Shell motion & mode state
 	navWidthAnim   motion.FloatTween
@@ -931,6 +932,10 @@ func (ws *Workspace) Dispose() {
 	}
 	ws.fsP.close()
 	ws.setP.close()
+	if a := ws.assocWin; a != nil && a.win != nil && !a.win.Closed() {
+		a.win.Close()
+	}
+	ws.assocWin = nil
 	com.Release(&ws.brandBmp)
 	if ws.win != nil {
 		ws.win.Close()

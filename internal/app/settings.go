@@ -16,6 +16,7 @@ import (
 	"SnipGlyph/internal/hook"
 	"SnipGlyph/internal/hotkey"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgcodec"
 	"SnipGlyph/internal/netx"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/recorder"
@@ -215,18 +216,25 @@ func (a *App) ensureWorkspace() error {
 		OnExplorerMenu:    func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },
 		OnOpenViewer:      a.openViewerMemory,
 		OnOpenViewerFiles: func(paths []string) { a.openViewerFiles(paths, viewer.OpenOptions{}) },
-		OnRegisterViewerAssoc: func() error {
-			if err := hook.RegisterImageViewerAssociations(a.opts.Exe, nil); err != nil {
-				return err
+		ViewerAssocFormats: func() []ui.ViewerAssocFormat {
+			infos := hook.QueryImageAssociations(imgcodec.CommonAssociationExtensions())
+			out := make([]ui.ViewerAssocFormat, len(infos))
+			for i, in := range infos {
+				out[i] = ui.ViewerAssocFormat{Ext: in.Ext, Associated: in.Associated, IsDefault: in.IsDefault, DefaultApp: in.DefaultApp}
 			}
-			return hook.OpenDefaultAppsSettings()
+			return out
 		},
-		OnUnregisterViewerAssoc: func() error { return hook.UnregisterImageViewerAssociations(nil) },
-		OnOpenDefaultApps:       hook.OpenDefaultAppsSettings,
-		ViewerAssocStatus: func() (bool, int, int) {
-			reg := hook.IsImageViewerRegistered()
-			owned, total := hook.QueryDefaultAssociationCount(nil)
-			return reg, owned, total
+		OnSetViewerAssociations: func(exts []string, on bool) error {
+			return hook.SetImageAssociations(a.opts.Exe, exts, on)
+		},
+		OnOpenDefaultApps: hook.OpenDefaultAppsSettings,
+		ViewerAssocStatus: func() (int, int) {
+			if !hook.IsImageViewerRegistered() {
+				return 0, 0
+			}
+			exts := hook.AssociatedImageExtensions()
+			defaults, _ := hook.QueryDefaultAssociationCount(exts)
+			return len(exts), defaults
 		},
 		OnToast:         func(msg string) { toast.Show(msg, image.Rectangle{}) },
 		TrayMin:         a.trayMin,

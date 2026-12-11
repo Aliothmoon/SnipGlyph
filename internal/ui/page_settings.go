@@ -219,12 +219,10 @@ type settingsPage struct {
 	viewerWheelSeg     *widget.SegmentedControl
 	viewerCacheVals    []int
 	viewerCacheDD      *widget.Dropdown
-	viewerRegBt        widget.Button
-	viewerUnregBt      widget.Button
+	viewerAssocBt      widget.Button
 	viewerOpenBt       widget.Button
-	viewerAssocReg     bool
-	viewerAssocOwned   int
-	viewerAssocTotal   int
+	viewerAssocCount   int // formats SnipGlyph is registered for
+	viewerAssocDefault int // formats SnipGlyph opens now
 
 	// Autosave and status (shown in the workspace status bar)
 	pending           bool // a change waits for its autosave
@@ -881,22 +879,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.viewerWheelSeg = newSeg(nil)
 	p.viewerCacheVals = []int{128, 256, 512, 1024}
 	p.viewerCacheDD = newDD([]string{"128 MB", "256 MB", "512 MB", "1024 MB"}, 1)
-	p.viewerRegBt = widget.Button{Kind: widget.ButtonPrimary, OnClick: func() {
-		if ws.opts.OnRegisterViewerAssoc == nil {
-			return
-		}
-		err := ws.opts.OnRegisterViewerAssoc()
-		p.refreshViewerAssoc()
-		setStatusFromErr(i18n.Tr("注册失败："), err, i18n.Tr("已注册，请在系统默认应用中确认"))
-	}}
-	p.viewerUnregBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
-		if ws.opts.OnUnregisterViewerAssoc == nil {
-			return
-		}
-		err := ws.opts.OnUnregisterViewerAssoc()
-		p.refreshViewerAssoc()
-		setStatusFromErr(i18n.Tr("取消关联失败："), err, i18n.Tr("已取消看图器文件关联"))
-	}}
+	p.viewerAssocBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() { ws.openViewerAssoc() }}
 	p.viewerOpenBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
 		if ws.opts.OnOpenViewerFiles != nil {
 			ws.opts.OnOpenViewerFiles(nil)
@@ -936,7 +919,7 @@ func (p *settingsPage) refreshCachedStats(cfg config.Config) {
 
 func (p *settingsPage) refreshViewerAssoc() {
 	if p.ws != nil && p.ws.opts.ViewerAssocStatus != nil {
-		p.viewerAssocReg, p.viewerAssocOwned, p.viewerAssocTotal = p.ws.opts.ViewerAssocStatus()
+		p.viewerAssocCount, p.viewerAssocDefault = p.ws.opts.ViewerAssocStatus()
 	}
 }
 
@@ -1166,8 +1149,7 @@ func (p *settingsPage) reloadLabels() {
 		i18n.Tr("填充窗口"), i18n.Tr("适应宽度"), i18n.Tr("适应高度"), i18n.Tr("实际像素 1:1"),
 	}
 	p.viewerWheelSeg.Items = []string{i18n.Tr("缩放视图"), i18n.Tr("切换上下张")}
-	p.viewerRegBt.Text = i18n.Tr("设为默认看图器")
-	p.viewerUnregBt.Text = i18n.Tr("取消关联")
+	p.viewerAssocBt.Text = i18n.Tr("管理文件关联…")
 	p.viewerOpenBt.Text = i18n.Tr("打开看图器")
 	p.launcherOpenBt.Text = i18n.Tr("打开启动器")
 	p.syncIndexServiceButton()
@@ -1910,11 +1892,12 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 
 	case 6: // Image viewer
 		header(i18n.Tr("文件关联"))
-		assocRow := settingRow{icon: icons.Image, title: i18n.Tr("Windows 默认看图器"), desc: i18n.Tr("尚未关联；设为默认无需管理员权限"), dot: pal.Ink3, btns: btns(&p.viewerOpenBt, &p.viewerRegBt)}
-		if p.viewerAssocReg {
-			assocRow.desc = i18n.Trf("已关联 · 默认打开 %d/%d 种常见格式", p.viewerAssocOwned, p.viewerAssocTotal)
+		p.viewerAssocBt.Kind = widget.ButtonPrimary
+		assocRow := settingRow{icon: icons.Image, title: i18n.Tr("Windows 默认看图器"), desc: i18n.Tr("尚未关联；可按格式逐项设置，无需管理员权限"), dot: pal.Ink3, btns: btns(&p.viewerOpenBt, &p.viewerAssocBt)}
+		if p.viewerAssocCount > 0 {
+			p.viewerAssocBt.Kind = widget.ButtonStandard
+			assocRow.desc = i18n.Trf("已关联 %d 种格式 · %d 种默认用 SnipGlyph 打开", p.viewerAssocCount, p.viewerAssocDefault)
 			assocRow.dot = pal.Success
-			assocRow.btns = btns(&p.viewerOpenBt, &p.viewerUnregBt, &p.viewerRegBt)
 		}
 		add(assocRow)
 		header(i18n.Tr("浏览"))
