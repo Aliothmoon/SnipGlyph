@@ -10,6 +10,7 @@ import (
 
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/fluent/icons"
+	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/i18n"
@@ -90,8 +91,20 @@ type tbSurfaceTheme struct {
 	success    gfx.Color
 }
 
+// accent is the theme's accent, so the capture overlay matches the rest of the app.
+func (s *interactiveSession) accent() gfx.Color {
+	if s.th != nil {
+		return s.th.Palette.Accent
+	}
+	return gfx.Hex(0x0485F7, 1)
+}
+
+// hudAccent is the accent tuned for the HUD pills that stay dark in the light theme too.
+func (s *interactiveSession) hudAccent() gfx.Color { return theme.AccentOnDark(s.accent()) }
+
 func (s *interactiveSession) toolbarTheme(alpha float32) tbSurfaceTheme {
 	m := func(c gfx.Color) gfx.Color { return c.MulAlpha(alpha) }
+	acc := s.accent()
 	if s.th != nil && !s.th.Dark {
 		return tbSurfaceTheme{
 			cardBg:     m(gfx.RGBA(255, 255, 255, 0.97)),
@@ -101,8 +114,8 @@ func (s *interactiveSession) toolbarTheme(alpha float32) tbSurfaceTheme {
 			fgMuted:    m(gfx.Hex(0x71717A, 1)),
 			fgDisabled: m(gfx.Hex(0xC4C4CC, 1)),
 			hoverBg:    m(gfx.RGBA(0, 0, 0, 0.065)),
-			activeBg:   m(gfx.RGBA(4, 133, 247, 0.14)),
-			accent:     m(gfx.Hex(0x0485F7, 1)),
+			activeBg:   m(acc.WithAlpha(0.14)),
+			accent:     m(acc),
 			danger:     m(gfx.Hex(0xE53935, 1)),
 			success:    m(gfx.Hex(0x12A150, 1)),
 		}
@@ -115,8 +128,8 @@ func (s *interactiveSession) toolbarTheme(alpha float32) tbSurfaceTheme {
 		fgMuted:    m(gfx.Hex(0xA1A1AA, 1)),
 		fgDisabled: m(gfx.Hex(0x52525B, 1)),
 		hoverBg:    m(gfx.RGBA(255, 255, 255, 0.10)),
-		activeBg:   m(gfx.RGBA(4, 133, 247, 0.22)),
-		accent:     m(gfx.Hex(0x389BFF, 1)),
+		activeBg:   m(acc.WithAlpha(0.22)),
+		accent:     m(acc),
 		danger:     m(gfx.Hex(0xFF5252, 1)),
 		success:    m(gfx.Hex(0x22C55E, 1)),
 	}
@@ -127,7 +140,9 @@ func (s *interactiveSession) toolbarTheme(alpha float32) tbSurfaceTheme {
 // hide what is being framed.
 const DragHUDOpacity = 0.18
 
-func (s *interactiveSession) hudOpacity() float32 {
+// hudOpacityTarget is the opacity the HUD is heading to: DragHUDOpacity while the region
+// is dragged or drawn in, else opaque. Hit tests go by it; drawing eases toward it.
+func (s *interactiveSession) hudOpacityTarget() float32 {
 	if s.drawingAnn {
 		if !(s.activeTool == annotate.ToolBrokenLine && s.linePolyMode && !s.pressed) {
 			return DragHUDOpacity
@@ -140,7 +155,7 @@ func (s *interactiveSession) hudOpacity() float32 {
 }
 
 func (s *interactiveSession) anyPanelContains(x, y int) bool {
-	if s.hudOpacity() < 0.5 {
+	if s.hudOpacityTarget() < 0.5 {
 		return false
 	}
 	return (!s.infoPanelR.Empty() && s.infoPanelR.Contains(x, y)) ||
@@ -206,7 +221,7 @@ func (s *interactiveSession) drawIconCell(cv *gfx.Canvas, r Rect, ox, oy int, ic
 // Sub-bar (Layer 1), open Split/More Popover, and Hover Tooltip with strict active-monitor
 // clamping and zero overlap!
 func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) {
-	alpha := s.hudOpacity()
+	alpha := s.hudDrawOpacity()
 	tt := s.toolbarTheme(alpha)
 	mon := s.monitorForRect(sel)
 	sc := s.scale
@@ -559,7 +574,8 @@ func (s *interactiveSession) drawInfoBar(cv *gfx.Canvas, sel, mon Rect, ox, oy i
 		// Inside dark translucent ShotInfoBar pill, keep icons crisp white!
 		darkInfoTheme.fg = gfx.RGBA(248, 250, 252, 0.95*alpha)
 		darkInfoTheme.hoverBg = gfx.RGBA(255, 255, 255, 0.15*alpha)
-		darkInfoTheme.activeBg = gfx.RGBA(4, 133, 247, 0.32*alpha)
+		darkInfoTheme.activeBg = s.hudAccent().WithAlpha(0.32 * alpha)
+		darkInfoTheme.accent = s.hudAccent().MulAlpha(alpha)
 	}
 	for _, sp := range iconPills {
 		br := Rect{cx, y + (h-cellSz)/2, cx + cellSz, y + (h+cellSz)/2}
@@ -1183,10 +1199,14 @@ func (s *interactiveSession) drawModeSwitcherHUD(ox, oy int) {
 		fr := gfx.Rect{X: float32(x + ox), Y: float32(cy + int(5*sc) + oy), W: float32(itemW - int(4*sc)), H: float32(h - int(10*sc))}
 		if s.mode == m {
 			pr := fr.Rounded(6 * sc)
-			s.setColor(gfx.Hex(0x0485F7, 1))
+			s.setColor(s.hudAccent())
 			s.rt.FillRoundedRectangle(&pr, s.brush)
 		}
-		s.drawText(m.Label(), s.tfSmall, fr, gfx.Hex(0xFFFFFF, 1))
+		fg := gfx.Hex(0xFFFFFF, 1)
+		if s.mode == m {
+			fg = theme.OnAccentFor(s.hudAccent())
+		}
+		s.drawText(m.Label(), s.tfSmall, fr, fg)
 		x += itemW
 	}
 }
@@ -1211,7 +1231,7 @@ func (s *interactiveSession) drawShortcutCheatSheet(ox, oy int) {
 		col := gfx.RGBA(226, 232, 240, 0.94)
 		if i == 0 {
 			tf = s.tfIcon
-			col = gfx.Hex(0x389BFF, 1)
+			col = s.hudAccent()
 		}
 		s.drawText(ln, tf, gfx.Rect{X: float32(x+ox) + 12*sc, Y: ly, W: float32(w) - 24*sc, H: 24 * sc}, col)
 		ly += 27 * sc
@@ -1239,7 +1259,7 @@ func (s *interactiveSession) drawToastBanner(ox, oy int) {
 // ---------- Hit Testing & Button Dispatch ----------
 
 func (s *interactiveSession) hitTestButtons(x, y int) (hitButton, bool) {
-	if s.hudOpacity() < 0.5 {
+	if s.hudOpacityTarget() < 0.5 {
 		return hitButton{}, false
 	}
 	// Priority order matches visual z-order (Popover -> Toolbar -> PropBar -> InfoBar)!

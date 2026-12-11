@@ -42,19 +42,8 @@ func TestResolveLightDarkAndFallbacks(t *testing.T) {
 	}
 }
 
-func luminance(c gfx.Color) float64 {
-	lin := func(v float32) float64 {
-		x := float64(v)
-		if x <= 0.04045 {
-			return x / 12.92
-		}
-		return math.Pow((x+0.055)/1.055, 2.4)
-	}
-	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
-}
-
 func contrast(a, b gfx.Color) float64 {
-	la, lb := luminance(a), luminance(b)
+	la, lb := relLuminance(a), relLuminance(b)
 	return (math.Max(la, lb) + 0.05) / (math.Min(la, lb) + 0.05)
 }
 
@@ -135,5 +124,25 @@ func TestInterfaceTextStaysAtLabelWeight(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The light theme's deep accent is lifted for the capture HUD pills, which stay dark.
+func TestAccentOnDarkReadsOnDarkHUD(t *testing.T) {
+	hud := gfx.RGBA(24, 26, 32, 1)
+	for _, accent := range []gfx.Color{gfx.Hex(0x0067C0, 1), gfx.Hex(0x4CC2FF, 1), gfx.Hex(0x8A2BE2, 1), gfx.Hex(0x107C10, 1)} {
+		a := AccentOnDark(accent)
+		if got := contrast(a, hud); got < 3 {
+			t.Errorf("accent %+v on the dark HUD: contrast %.2f, want >= 3", accent, got)
+		}
+		// Text on the pill takes whichever of white and navy reads better; mid-tone accents
+		// such as purple can't reach 4.5:1 with either, so only the Windows blues must.
+		got := contrast(a, OnAccentFor(a))
+		if other := max(contrast(a, gfx.Hex(0xFFFFFF, 1)), contrast(a, gfx.Hex(0x00213B, 1))); got < other {
+			t.Errorf("accent %+v: text contrast %.2f, but the other colour reads at %.2f", accent, got, other)
+		}
+		if blue := accent.B > 0.7 && accent.R < 0.35; blue && got < 4.5 {
+			t.Errorf("accent %+v: text on the filled pill contrast %.2f, want >= 4.5", accent, got)
+		}
 	}
 }

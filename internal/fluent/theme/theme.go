@@ -430,6 +430,16 @@ func tuneAccentForMode(r, g, b uint8, dark bool) gfx.Color {
 	return gfx.Color{R: float32(rf), G: float32(gf), B: float32(bf), A: 1}
 }
 
+// AccentOnDark tunes accent the way the dark theme does, for surfaces that stay dark in the
+// light theme too (the capture overlay's HUD pills), so the accent stays readable on them.
+func AccentOnDark(accent gfx.Color) gfx.Color {
+	b := func(v float32) uint8 { return uint8(math.Round(float64(max(0, min(1, v))) * 255)) }
+	return tuneAccentForMode(b(accent.R), b(accent.G), b(accent.B), true)
+}
+
+// OnAccentFor is the text colour that reads on a fill of accent.
+func OnAccentFor(accent gfx.Color) gfx.Color { return onAccentText(accent) }
+
 func adjustLightness(c gfx.Color, delta float64) gfx.Color {
 	h, s, l := rgbToHSL(float64(c.R), float64(c.G), float64(c.B))
 	l = math.Max(0.05, math.Min(0.95, l+delta))
@@ -437,13 +447,26 @@ func adjustLightness(c gfx.Color, delta float64) gfx.Color {
 	return gfx.Color{R: float32(r), G: float32(g), B: float32(b), A: c.A}
 }
 
+// onAccentText picks white or dark navy for text on accent, whichever contrasts more.
 func onAccentText(accent gfx.Color) gfx.Color {
-	// Relative luminance check for white vs dark-navy foreground on accent.
-	lum := 0.2126*float64(accent.R) + 0.7152*float64(accent.G) + 0.0722*float64(accent.B)
-	if lum > 0.56 {
-		return gfx.Hex(0x00213B, 1)
+	white, navy := gfx.Hex(0xFFFFFF, 1), gfx.Hex(0x00213B, 1)
+	l := relLuminance(accent)
+	if (relLuminance(white)+0.05)/(l+0.05) >= (l+0.05)/(relLuminance(navy)+0.05) {
+		return white
 	}
-	return gfx.Hex(0xFFFFFF, 1)
+	return navy
+}
+
+// relLuminance is the WCAG relative luminance of c.
+func relLuminance(c gfx.Color) float64 {
+	lin := func(v float32) float64 {
+		x := float64(v)
+		if x <= 0.04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
 }
 
 func rgbToHSL(r, g, b float64) (h, s, l float64) {

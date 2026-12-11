@@ -284,6 +284,10 @@ type interactiveSession struct {
 	dispInit                   bool
 	animTimerOn                bool
 
+	// HUD opacity easing between opaque and DragHUDOpacity
+	hudAlpha     motion.FloatTween
+	hudAlphaInit bool
+
 	// Completion
 	done      bool
 	canceled  bool
@@ -3554,6 +3558,25 @@ func (s *interactiveSession) currentDispSel(now time.Time) Rect {
 	return Rect{int(math.Round(float64(l))), int(math.Round(float64(t))), int(math.Round(float64(r))), int(math.Round(float64(b)))}
 }
 
+// hudFadeDur is how long the HUD takes to fade out of a drag's way and back.
+const hudFadeDur = 120 * time.Millisecond
+
+// hudDrawOpacity eases the HUD toward hudOpacityTarget over hudFadeDur, so the toolbars
+// fade out of the way of a drag and back instead of blinking.
+func (s *interactiveSession) hudDrawOpacity() float32 {
+	target := s.hudOpacityTarget()
+	if !s.hudAlphaInit {
+		s.hudAlpha.SetImmediate(target)
+		s.hudAlphaInit = true
+	}
+	s.hudAlpha.To(target, hudFadeDur, motion.FluentDecel, s.th == nil || s.th.ReducedMotion)
+	v, active := s.hudAlpha.Sample(time.Now())
+	if active {
+		s.startAnimTimer()
+	}
+	return v
+}
+
 func (s *interactiveSession) startAnimTimer() {
 	if !s.animTimerOn && s.hwnd != 0 {
 		procSetTimer.Call(uintptr(s.hwnd), sessAnimTimerID, 8, 0)
@@ -3574,8 +3597,9 @@ func (s *interactiveSession) tickAnim() {
 	_, a2 := s.dispT.Sample(now)
 	_, a3 := s.dispR.Sample(now)
 	_, a4 := s.dispB.Sample(now)
+	_, a5 := s.hudAlpha.Sample(now)
 	s.invalidateAll()
-	if !a1 && !a2 && !a3 && !a4 {
+	if !a1 && !a2 && !a3 && !a4 && !a5 {
 		s.stopAnimTimer()
 	}
 }
@@ -3786,7 +3810,7 @@ func (s *interactiveSession) measureTextWidth(txt string, tf *com.IDWriteTextFor
 }
 
 func (s *interactiveSession) drawSelectionFrame(r Rect) {
-	accent := gfx.Hex(0x0485F7, 1)
+	accent := s.accent()
 	t := float32(s.border)
 	outer := com.D2D1_RECT_F{Left: float32(r.Left) - t - 0.5, Top: float32(r.Top) - t - 0.5, Right: float32(r.Right) + t + 0.5, Bottom: float32(r.Bottom) + t + 0.5}
 	s.setColor(gfx.RGBA(0, 0, 0, 0.45))
@@ -3981,7 +4005,7 @@ func (s *interactiveSession) drawPolyPreviews(ox, oy int) {
 		}
 	}
 	for i, p := range s.polys {
-		col := gfx.Hex(0x0485F7, 0.95)
+		col := s.accent().WithAlpha(0.95)
 		if i < len(s.polySubtract) && s.polySubtract[i] {
 			col = gfx.RGBA(232, 60, 60, 0.9)
 		}
@@ -4028,9 +4052,9 @@ func (s *interactiveSession) drawAutoMosaicBoxes(sel Rect, ox, oy int) {
 			Right:  float32(sel.Left+ox) + b.X + b.W,
 			Bottom: float32(sel.Top+oy) + b.Y + b.H,
 		}
-		s.setColor(gfx.Hex(0x0485F7, 0.22))
+		s.setColor(s.accent().WithAlpha(0.22))
 		s.rt.FillRectangle(&dr, s.brush)
-		s.setColor(gfx.Hex(0x0485F7, 0.95))
+		s.setColor(s.accent().WithAlpha(0.95))
 		s.rt.DrawRectangle(&dr, s.brush, 1.5*s.scale, nil)
 	}
 }
