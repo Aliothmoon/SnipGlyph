@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode"
 
+	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/netx"
 )
 
@@ -521,6 +522,37 @@ func (c *Client) RecognizeDocument(ctx context.Context, img *image.NRGBA) (Docum
 
 // ---------- OpenAI-Compatible Multimodal Chat Completions ----------
 
+// uploadPNGEffort picks the oxipng preset for an image about to be sent to a model. Up to
+// a full-HD screen, preset 1 takes UI screenshots about 40% under a fast PNG in ~0.1 s
+// (preset 2 saves barely more at twice the time); larger images get preset 0, which
+// still saves about a third without holding the request back for seconds.
+func uploadPNGEffort(b image.Rectangle) uint8 {
+	if b.Dx()*b.Dy() <= 1920*1080 {
+		return 1
+	}
+	return 0
+}
+
+// encodeUploadPNG encodes img as a lossless PNG as small as is quick to make, since it
+// travels base64-encoded inside the request. The native engine re-filters and
+// recompresses the stream when it is linked in; otherwise Go's default level is used.
+func encodeUploadPNG(img *image.NRGBA) ([]byte, error) {
+	level := png.DefaultCompression
+	if native.Available() {
+		level = png.BestSpeed // oxipng redoes filtering and deflate, so this pass only needs to be fast
+	}
+	var buf bytes.Buffer
+	if err := (&png.Encoder{CompressionLevel: level}).Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	if native.Available() {
+		if opt, err := native.OptimizePNG(buf.Bytes(), uploadPNGEffort(img.Bounds()), true, "strip", 0); err == nil && len(opt) > 0 && len(opt) < buf.Len() {
+			return opt, nil
+		}
+	}
+	return buf.Bytes(), nil
+}
+
 func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.NRGBA) (string, error) {
 	if img != nil && c.cfg.DisableVision {
 		return "", ErrVisionDisabled
@@ -540,11 +572,11 @@ func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.N
 
 	var userContent any
 	if img != nil {
-		var pngBuf bytes.Buffer
-		if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&pngBuf, img); err != nil {
+		pngData, err := encodeUploadPNG(img)
+		if err != nil {
 			return "", err
 		}
-		dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+		dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngData)
 		userContent = []map[string]any{
 			{"type": "text", "text": prompt},
 			{"type": "image_url", "image_url": map[string]string{"url": dataURI}},
