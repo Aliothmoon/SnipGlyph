@@ -324,7 +324,7 @@ func (a *viewerAssocWindow) render(c *gfx.Canvas, now time.Time) bool {
 	case a.loading && len(a.rows) == 0:
 		c.DrawText(i18n.Tr("正在读取系统关联…"), a.listR, gfx.TextStyle{Family: th.FontSans, Size: 12.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink3)
 	default:
-		badgeSt := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: com.DWRITE_FONT_WEIGHT_SEMI_BOLD, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
+		badgeSt := gfx.TextStyle{Family: th.FontSans, Size: 11, Weight: theme.LabelWeight, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
 		extSt := gfx.TextStyle{Family: th.FontMono, Size: 11.5, VAlign: gfx.VAlignCenter}
 		appSt := gfx.TextStyle{Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter, Ellipsis: true}
 		for i, r := range a.rows {

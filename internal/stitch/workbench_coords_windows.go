@@ -485,7 +485,7 @@ func (v *WorkbenchView) renderCoordsInspector(
 		readout = fmt.Sprintf("%d, %d", co.hover.X, co.hover.Y)
 	}
 	c.DrawText(readout, gfx.Rect{X: rx, Y: ry, W: rw, H: 24}, gfx.TextStyle{
-		Family: th.FontMono, Size: 16, Weight: 600, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
+		Family: th.FontMono, Size: 16, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter, Tabular: true, Ellipsis: true,
 	}, pal.Accent)
 	ry += 24
 	size := i18n.Tr("尚未载入图片")
