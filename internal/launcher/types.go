@@ -92,7 +92,6 @@ type Preview struct {
 	Subtitle  string
 	Body      string
 	ImagePath string
-	Meta      [][2]string
 }
 
 // Canonical ProviderID values shared across providers, engine, recent-history store, UI, and tests.

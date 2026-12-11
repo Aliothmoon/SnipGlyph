@@ -173,7 +173,7 @@ func (p *FilesProvider) hitToItem(h filesearch.SearchHit) Item {
 }
 
 // BuildFilePreview loads lightweight on-demand preview metadata/content for the file search window.
-func BuildFilePreview(fullPath string, isDir bool, size uint64, mtime uint32) *Preview {
+func BuildFilePreview(fullPath string, isDir bool, size uint64) *Preview {
 	ext := strings.ToUpper(strings.TrimPrefix(filepath.Ext(fullPath), "."))
 	typeLabel := "文件"
 	if isDir {
@@ -181,28 +181,19 @@ func BuildFilePreview(fullPath string, isDir bool, size uint64, mtime uint32) *P
 	} else if ext != "" {
 		typeLabel = ext + " 文件"
 	}
-	meta := [][2]string{
-		{"类型", typeLabel},
-		{"路径", filepath.Dir(fullPath)},
-	}
-	if !isDir {
-		meta = append(meta, [2]string{"大小", formatFileSize(size)})
-	}
-	if mtime > 0 {
-		meta = append(meta, [2]string{"修改时间", time.Unix(int64(mtime), 0).Format("2006-01-02 15:04:05")})
-	}
-
+	// The result list already shows the path, size and modified time, so the preview header
+	// carries only what the list does not.
 	if isDir {
 		body, childCount := readDirSnippet(fullPath, 18)
+		sub := typeLabel
 		if childCount >= 0 {
-			meta = append(meta, [2]string{"包含项目", fmt.Sprintf("%d 项", childCount)})
+			sub += fmt.Sprintf("  ·  %d 项", childCount)
 		}
 		return &Preview{
 			Kind:     PreviewText,
 			Title:    filepath.Base(fullPath),
-			Subtitle: filepath.Dir(fullPath),
+			Subtitle: sub,
 			Body:     body,
-			Meta:     meta,
 		}
 	}
 
@@ -212,7 +203,6 @@ func BuildFilePreview(fullPath string, isDir bool, size uint64, mtime uint32) *P
 			Title:     filepath.Base(fullPath),
 			Subtitle:  formatFileSize(size),
 			ImagePath: fullPath,
-			Meta:      meta,
 		}
 	}
 	if (isPreviewableText(fullPath) && size <= 8*1024*1024) || (size > 0 && size <= 256*1024 && !isKnownBinaryExt(fullPath)) {
@@ -226,15 +216,13 @@ func BuildFilePreview(fullPath string, isDir bool, size uint64, mtime uint32) *P
 				Title:    filepath.Base(fullPath),
 				Subtitle: formatFileSize(size),
 				Body:     body,
-				Meta:     meta,
 			}
 		}
 	}
 	return &Preview{
 		Kind:     PreviewFileMeta,
 		Title:    filepath.Base(fullPath),
-		Subtitle: filepath.Dir(fullPath),
-		Meta:     meta,
+		Subtitle: typeLabel + "  ·  " + formatFileSize(size),
 	}
 }
 

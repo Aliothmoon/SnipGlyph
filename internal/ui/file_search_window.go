@@ -197,7 +197,6 @@ type FileSearchWindow struct {
 	previewReqSeq  uint64
 	previewTimer   *time.Timer
 	previewImg     previewImageSurface
-	previewCloseBt widget.Button
 	previewViewBt  widget.Button
 	previewPinBt   widget.Button
 
@@ -384,14 +383,6 @@ func (w *FileSearchWindow) initButtons() {
 		},
 	}
 
-	w.previewCloseBt = widget.Button{
-		Kind:     widget.ButtonIcon,
-		Icon:     icons.Close,
-		IconSize: 12,
-		OnClick: func() {
-			w.closePreview()
-		},
-	}
 	w.previewViewBt = widget.Button{
 		Kind:     widget.ButtonStandard,
 		Icon:     icons.Image,
@@ -1291,7 +1282,7 @@ func (w *FileSearchWindow) refreshPreviewNow(force bool) {
 
 	itemCopy := it
 	go func() {
-		p := launcher.BuildFilePreview(itemCopy.CopyFilePath, itemCopy.IsDir, itemCopy.FileSize, itemCopy.FileMtime)
+		p := launcher.BuildFilePreview(itemCopy.CopyFilePath, itemCopy.IsDir, itemCopy.FileSize)
 		var thumb *image.NRGBA
 		var ow, oh int
 		if p != nil && p.Kind == launcher.PreviewImage && p.ImagePath != "" {
@@ -1972,7 +1963,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 func (w *FileSearchWindow) allButtons() []*widget.Button {
 	return []*widget.Button{
 		&w.backBt, &w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt,
-		&w.previewCloseBt, &w.previewViewBt, &w.previewPinBt,
+		&w.previewViewBt, &w.previewPinBt,
 	}
 }
 
@@ -2015,8 +2006,6 @@ func (w *FileSearchWindow) updateChromeTooltip(x, y float32, now time.Time) {
 		w.setTipWithShortcut(i18n.Tr("返回启动器"), "Alt+←", w.backBt.Bounds, now)
 	case !w.prevTogBt.Bounds.Empty() && w.prevTogBt.Bounds.Contains(x, y):
 		w.setTipWithShortcut(i18n.Tr("切换预览"), "Ctrl+P", w.prevTogBt.Bounds, now)
-	case !w.previewCloseBt.Bounds.Empty() && w.previewCloseBt.Bounds.Contains(x, y):
-		w.setTipWithShortcut(i18n.Tr("关闭预览"), "Ctrl+P", w.previewCloseBt.Bounds, now)
 	case !w.minBt.Bounds.Empty() && w.minBt.Bounds.Contains(x, y):
 		w.setTip(i18n.Tr("最小化"), w.minBt.Bounds, now)
 	case !w.maxBt.Bounds.Empty() && w.maxBt.Bounds.Contains(x, y):
@@ -2154,7 +2143,6 @@ func (w *FileSearchWindow) renderView(c *gfx.Canvas, width, height float32, now 
 	keepAnim := false
 
 	// Reset dynamic preview & splitter bounds each frame
-	w.previewCloseBt.Bounds = gfx.Rect{}
 	w.previewViewBt.Bounds = gfx.Rect{}
 	w.previewPinBt.Bounds = gfx.Rect{}
 	w.splitterX = 0
@@ -2554,15 +2542,9 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	keep := false
 	pad := r.Inset(16, 14)
 
-	// Always expose a crisp top-right close button inside the preview pane itself.
-	w.previewCloseBt.Bounds = gfx.Rect{X: pad.Right() - 26, Y: pad.Y + 2, W: 26, H: 26}
-
 	p := w.preview
 	it, ok := w.itemAt(w.selected)
 	if p == nil || !ok {
-		if w.previewCloseBt.Draw(c, th, now) {
-			keep = true
-		}
 		cx := pad.X + pad.W*0.5
 		cy := pad.Y + pad.H*0.44
 		c.FillCircle(cx, cy-18, 20, pal.Layer)
@@ -2587,33 +2569,21 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	if !hasShellBmp {
 		drawBuiltInAppBadge(c, th, iconSlot, it.IconKind)
 	}
-	hdrTextW := max(40, w.previewCloseBt.Bounds.X-iconSlot.Right()-14)
+	hdrTextW := max(40, pad.Right()-iconSlot.Right()-10)
 	c.DrawText(p.Title, gfx.Rect{X: iconSlot.Right() + 10, Y: y, W: hdrTextW, H: 20}, gfx.TextStyle{
 		Family: th.FontSans, Size: 13.5, Weight: 500, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink)
 	sub := p.Subtitle
 	if p.Kind == launcher.PreviewImage && w.previewImg.origW > 0 && w.previewImg.origH > 0 {
 		sub = fmt.Sprintf("%d × %d  ·  %s", w.previewImg.origW, w.previewImg.origH, formatFileBytesShort(it.FileSize))
-	} else if p.Kind == launcher.PreviewFileMeta && len(p.Meta) > 0 {
-		// Avoid duplicating the directory path that is already displayed in the Meta "路径" row below.
-		typeLbl := p.Meta[0][1]
-		if !it.IsDir && it.FileSize > 0 {
-			sub = typeLbl + "  ·  " + formatFileBytesShort(it.FileSize)
-		} else {
-			sub = typeLbl
-		}
 	}
 	c.DrawText(sub, gfx.Rect{X: iconSlot.Right() + 10, Y: y + 21, W: hdrTextW, H: 16}, gfx.TextStyle{
 		Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
 	}, pal.Ink2)
-	if w.previewCloseBt.Draw(c, th, now) {
-		keep = true
-	}
 	y += 46
 
 	// Maximize vertical space for preview content; file actions live cleanly in the right-click / Tab menu.
-	metaH := float32(len(p.Meta)*21 + 12)
-	availContentH := max(130, pad.Bottom()-y-metaH-4)
+	availContentH := max(130, pad.Bottom()-y)
 
 	// Content preview area
 	switch p.Kind {
@@ -2635,7 +2605,6 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		if w.previewPinBt.Draw(c, th, now) {
 			keep = true
 		}
-		y += 38
 
 	case launcher.PreviewCode, launcher.PreviewText:
 		// Full-height native selectable & scrollable GPU text viewer (drag, double/triple click, Ctrl+A, Ctrl+C)
@@ -2647,25 +2616,6 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 				keep = true
 			}
 		}
-		y = bodyBox.Bottom() + 10
-	}
-
-	// Metadata key-value rows anchored cleanly below preview content
-	if len(p.Meta) > 0 {
-		c.Line(pad.X, y-4, pad.Right(), y-4, pal.Stroke.MulAlpha(0.75), 1, false)
-		y += 4
-	}
-	for _, kv := range p.Meta {
-		if y+19 > pad.Bottom() {
-			break
-		}
-		c.DrawText(kv[0], gfx.Rect{X: pad.X, Y: y, W: 64, H: 19}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, Weight: 500, VAlign: gfx.VAlignCenter, Ellipsis: true,
-		}, pal.Ink3)
-		c.DrawText(kv[1], gfx.Rect{X: pad.X + 68, Y: y, W: max(40, pad.W-68), H: 19}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
-		}, pal.Ink2)
-		y += 21
 	}
 	return keep
 }
