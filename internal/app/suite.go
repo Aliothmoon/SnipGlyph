@@ -1189,10 +1189,10 @@ func (a *App) buildAIClient() *ai.Client {
 	ac := a.cfg.Suite.AI
 	prov := ai.ProviderKind(ac.Provider)
 	if prov == "" {
-		prov = ai.ProviderDeepSeek
+		prov = ai.ProviderOpenAI
 	}
 	// Seamless fallback to configured Baidu translate credentials if AI key is empty.
-	if prov.IsOpenAICompatible() && ac.APIKey == "" && !isLocalURL(ac.BaseURL) && a.cfg.Translate.Baidu.Configured() {
+	if prov == ai.ProviderOpenAI && ac.APIKey == "" && !isLocalURL(ac.BaseURL) && a.cfg.Translate.Baidu.Configured() {
 		return ai.NewClient(ai.Config{
 			Provider:  ai.ProviderBaidu,
 			AppID:     a.cfg.Translate.Baidu.AppID,
@@ -1201,7 +1201,7 @@ func (a *App) buildAIClient() *ai.Client {
 		})
 	}
 	baseURL := ""
-	if prov.IsOpenAICompatible() {
+	if prov == ai.ProviderOpenAI {
 		baseURL = ac.BaseURL
 	}
 	return ai.NewClient(ai.Config{

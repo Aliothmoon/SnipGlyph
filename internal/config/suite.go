@@ -110,7 +110,7 @@ type RecorderSettings struct {
 
 // AISettings configures pluggable zero-paywall multimodal VLM / translation providers.
 type AISettings struct {
-	Provider     string `json:"provider"` // deepseek, openai, baidu, youdao
+	Provider     string `json:"provider"` // openai, baidu, youdao
 	BaseURL      string `json:"base_url"`
 	APIKey       Secret `json:"api_key"`
 	Model        string `json:"model"`
@@ -293,9 +293,9 @@ func DefaultSuiteConfig() SuiteConfig {
 		FloatBall:   floatball.DefaultConfig(),
 		GlobalMouse: hook.DefaultConfig(),
 		AI: AISettings{
-			Provider:     string(ai.ProviderDeepSeek),
-			BaseURL:      ai.DeepSeekDefaultBaseURL,
-			Model:        ai.DeepSeekDefaultModel,
+			Provider:     string(ai.ProviderOpenAI),
+			BaseURL:      ai.DefaultBaseURL,
+			Model:        ai.DefaultModel,
 			PrimaryLang:  "zh",
 			FallbackLang: "en",
 			Vision:       true,

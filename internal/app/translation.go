@@ -84,20 +84,19 @@ func (a *App) buildEngines() []string {
 	ac := a.cfg.Suite.AI
 	prov := ai.ProviderKind(ac.Provider)
 	if prov == "" {
-		prov = ai.ProviderDeepSeek
+		prov = ai.ProviderOpenAI
 	}
-	if prov.IsOpenAICompatible() && (strings.TrimSpace(string(ac.APIKey)) != "" || ai.IsLocalEndpoint(ac.BaseURL)) {
-		defURL, defModel := prov.DefaultEndpoint()
+	if prov == ai.ProviderOpenAI && (strings.TrimSpace(string(ac.APIKey)) != "" || ai.IsLocalEndpoint(ac.BaseURL)) {
 		baseURL := strings.TrimSpace(ac.BaseURL)
 		if baseURL == "" {
-			baseURL = defURL
+			baseURL = ai.DefaultBaseURL
 		}
 		model := strings.TrimSpace(ac.Model)
 		if model == "" {
-			model = defModel
+			model = ai.DefaultModel
 		}
 		cli := ai.NewClient(ai.Config{
-			Provider:       prov,
+			Provider:       ai.ProviderOpenAI,
 			BaseURL:        baseURL,
 			APIKey:         string(ac.APIKey),
 			Model:          model,

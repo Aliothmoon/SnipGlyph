@@ -661,31 +661,10 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	}}
 
 	// AI providers and .sgconf migration
-	p.aiProvModes = []string{string(ai.ProviderDeepSeek), string(ai.ProviderOpenAI), string(ai.ProviderBaidu), string(ai.ProviderYoudao)}
+	p.aiProvModes = []string{"openai", "baidu", "youdao"}
 	p.aiProvDD = newDD(nil, 0)
-	p.aiBaseURL = newEd(text.Config{Placeholder: ai.DeepSeekDefaultBaseURL})
-	p.aiModel = newEd(text.Config{Placeholder: ai.DeepSeekDefaultModel})
-	p.aiProvDD.OnChange = func(idx int) {
-		prov := ai.ProviderKind(pickMode(p.aiProvModes, idx))
-		if prov.IsOpenAICompatible() {
-			defURL, defModel := prov.DefaultEndpoint()
-			curURL := strings.TrimRight(strings.TrimSpace(p.aiBaseURL.Text()), "/")
-			if curURL == "" || curURL == ai.OpenAIDefaultBaseURL || curURL == ai.DeepSeekDefaultBaseURL || curURL == ai.DeepSeekDefaultBaseURL+"/v1" {
-				p.aiBaseURL.SetText(defURL)
-			}
-			curModel := strings.TrimSpace(p.aiModel.Text())
-			if curModel == "" || curModel == ai.OpenAIDefaultModel || curModel == ai.DeepSeekDefaultModel {
-				p.aiModel.SetText(defModel)
-			}
-			p.syncAIPlaceholders(prov)
-		}
-		p.aiModelsDD.Items = nil
-		p.aiModelsDD.Selected = 0
-		p.aiFetchMsg = ""
-		p.aiFetchErr = false
-		p.layoutControls()
-		soon()
-	}
+	p.aiBaseURL = newEd(text.Config{Placeholder: ai.DefaultBaseURL})
+	p.aiModel = newEd(text.Config{Placeholder: ai.DefaultModel})
 	p.aiKey = newEd(text.Config{Placeholder: i18n.Tr("API Key（本地服务可留空）"), Password: true, PasswordEye: true})
 	p.aiAppID = newEd(text.Config{Placeholder: i18n.Tr("应用 App ID（有道智云 / 百度）")})
 	p.aiAppSecret = newEd(text.Config{Placeholder: i18n.Tr("应用密钥 App Secret"), Password: true, PasswordEye: true})
@@ -709,9 +688,6 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		p.aiFetchErr = false
 		ws.invalidate()
 		baseURL := strings.TrimSpace(p.aiBaseURL.Text())
-		if baseURL == "" {
-			baseURL, _ = ai.ProviderKind(pickMode(p.aiProvModes, p.aiProvDD.Selected)).DefaultEndpoint()
-		}
 		apiKey := strings.TrimSpace(p.aiKey.Text())
 		curCfg, _ := p.collect()
 		proxy := curCfg.Translate.Baidu.Proxy
@@ -1086,12 +1062,7 @@ func (p *settingsPage) reloadFromConfig() {
 	pickSeg(p.pinOrderSeg, p.pinOrderModes, cfg.Suite.Pin.RestoreOrder)
 	pickSeg(p.pinZoomSeg, p.pinZoomModes, cfg.Suite.Pin.ZoomAnchor)
 	p.ignoreProcEd.SetText(strings.Join(cfg.Suite.ProcessIgnoreList, ", "))
-	aiProv := ai.ProviderKind(cfg.Suite.AI.Provider)
-	if aiProv == "" {
-		aiProv = ai.ProviderDeepSeek
-	}
-	p.aiProvDD.Selected = max(0, slices.Index(p.aiProvModes, string(aiProv)))
-	p.syncAIPlaceholders(aiProv)
+	p.aiProvDD.Selected = max(0, slices.Index(p.aiProvModes, cfg.Suite.AI.Provider))
 	p.aiBaseURL.SetText(cfg.Suite.AI.BaseURL)
 	p.aiModel.SetText(cfg.Suite.AI.Model)
 	p.aiKey.SetText(string(cfg.Suite.AI.APIKey))
@@ -1133,15 +1104,6 @@ func (p *settingsPage) reloadFromConfig() {
 	p.viewerCacheDD.Selected = cacheIdx
 }
 
-func (p *settingsPage) syncAIPlaceholders(prov ai.ProviderKind) {
-	if !prov.IsOpenAICompatible() {
-		return
-	}
-	defURL, defModel := prov.DefaultEndpoint()
-	p.aiBaseURL.SetPlaceholder(defURL)
-	p.aiModel.SetPlaceholder(defModel)
-}
-
 func (p *settingsPage) reloadLabels() {
 	tr := i18n.Current()
 	th := theme.Current()
@@ -1179,7 +1141,7 @@ func (p *settingsPage) reloadLabels() {
 	p.pinOrderSeg.Items = []string{i18n.Tr("按最近关闭"), i18n.Tr("按创建时间")}
 	p.pinZoomSeg.Items = []string{i18n.Tr("鼠标指针"), i18n.Tr("窗口中心"), i18n.Tr("左上角")}
 	p.hwTestBt.Text = i18n.Tr("立即检测")
-	p.aiProvDD.Items = []string{"DeepSeek", i18n.Tr("OpenAI 兼容接口"), i18n.Tr("百度翻译"), i18n.Tr("有道智云")}
+	p.aiProvDD.Items = []string{i18n.Tr("OpenAI 兼容接口"), i18n.Tr("百度翻译"), i18n.Tr("有道智云")}
 	p.aiFetchBt.Text = i18n.Tr("拉取模型")
 	p.storRefBt.Text = i18n.Tr("刷新")
 	p.storClrBt.Text = i18n.Tr("清理缓存")
@@ -1872,7 +1834,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 	case 5: // AI & migration
 		header(i18n.Tr("AI 服务"))
 		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("AI 识别与翻译服务"), desc: i18n.Tr("用于表格、公式、文档识别、图片翻译及流式翻译"), dd: p.aiProvDD})
-		if ai.ProviderKind(pickMode(p.aiProvModes, p.aiProvDD.Selected)).IsOpenAICompatible() {
+		if p.aiProvDD.Selected == 0 {
 			add(settingRow{icon: icons.Globe, title: i18n.Tr("接口地址"), ed: p.aiBaseURL, ctrlW: 280})
 			modelRow := settingRow{icon: icons.Document, title: i18n.Tr("模型"), ed: p.aiModel, ctrlW: 220, btns: btns(&p.aiFetchBt)}
 			if p.aiFetchMsg != "" {

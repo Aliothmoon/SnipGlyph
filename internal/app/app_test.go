@@ -165,10 +165,10 @@ func TestIndexTranslateIsTheDefaultEngine(t *testing.T) {
 	}
 }
 
-func TestBuildEnginesDeepSeekDefaultAndOpenAICompat(t *testing.T) {
+func TestBuildEnginesUsesDeepSeekDefaultEndpoint(t *testing.T) {
 	cfg := config.Default()
 	cfg.Suite.AI.APIKey = "sk-deepseek-test"
-	// Clearing BaseURL/Model must still fall back to DeepSeek defaults.
+	// Clearing BaseURL/Model must still fall back to DeepSeek defaults under OpenAI-compatible provider.
 	cfg.Suite.AI.BaseURL = ""
 	cfg.Suite.AI.Model = ""
 	a := &App{cfg: cfg}
@@ -181,29 +181,8 @@ func TestBuildEnginesDeepSeekDefaultAndOpenAICompat(t *testing.T) {
 			aiName = a.engines[i].Name()
 		}
 	}
-	wantName := "AI (" + ai.DeepSeekDefaultModel + ")"
+	wantName := "AI (" + ai.DefaultModel + ")"
 	if aiName != wantName {
-		t.Fatalf("DeepSeek engine name = %q, want %q (ids=%v)", aiName, wantName, a.engineIDs)
-	}
-
-	// Existing configs explicitly set to openai continue to work unchanged.
-	cfg2 := config.Default()
-	cfg2.Suite.AI.Provider = string(ai.ProviderOpenAI)
-	cfg2.Suite.AI.BaseURL = ai.OpenAIDefaultBaseURL
-	cfg2.Suite.AI.Model = ""
-	cfg2.Suite.AI.APIKey = "sk-openai-test"
-	a2 := &App{cfg: cfg2}
-	if problems := a2.buildEngines(); len(problems) > 0 {
-		t.Fatalf("unexpected problems: %v", problems)
-	}
-	aiName2 := ""
-	for i, id := range a2.engineIDs {
-		if id == "ai" {
-			aiName2 = a2.engines[i].Name()
-		}
-	}
-	wantName2 := "AI (" + ai.OpenAIDefaultModel + ")"
-	if aiName2 != wantName2 {
-		t.Fatalf("OpenAI compat engine name = %q, want %q (ids=%v)", aiName2, wantName2, a2.engineIDs)
+		t.Fatalf("AI engine name = %q, want %q (ids=%v)", aiName, wantName, a.engineIDs)
 	}
 }

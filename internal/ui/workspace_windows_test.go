@@ -1260,7 +1260,7 @@ func TestS3ProfileSwitchShowsTheChosenProfile(t *testing.T) {
 	})
 }
 
-func TestSettingsAIProviderDefaultsAndSwitch(t *testing.T) {
+func TestSettingsAIDeepSeekDefaultEndpoint(t *testing.T) {
 	cfg := config.Default()
 	ws := &Workspace{opts: WorkspaceOptions{
 		CurrentConfig: func() config.Config { return cfg },
@@ -1272,53 +1272,10 @@ func TestSettingsAIProviderDefaultsAndSwitch(t *testing.T) {
 	})
 	p.reloadFromConfig()
 
-	if got := pickMode(p.aiProvModes, p.aiProvDD.Selected); got != string(ai.ProviderDeepSeek) {
-		t.Fatalf("initial AI provider = %q, want %q", got, ai.ProviderDeepSeek)
+	if len(p.aiProvModes) != 3 || pickMode(p.aiProvModes, p.aiProvDD.Selected) != string(ai.ProviderOpenAI) {
+		t.Fatalf("initial AI provider = %q (modes=%v), want %q", pickMode(p.aiProvModes, p.aiProvDD.Selected), p.aiProvModes, ai.ProviderOpenAI)
 	}
-	if p.aiBaseURL.Text() != ai.DeepSeekDefaultBaseURL || p.aiModel.Text() != ai.DeepSeekDefaultModel {
-		t.Fatalf("initial AI fields = (%q, %q), want (%q, %q)", p.aiBaseURL.Text(), p.aiModel.Text(), ai.DeepSeekDefaultBaseURL, ai.DeepSeekDefaultModel)
-	}
-
-	// Switch to OpenAI-compatible: untouched defaults swap cleanly.
-	p.aiProvDD.Selected = 1
-	p.aiProvDD.OnChange(1)
-	if p.aiBaseURL.Text() != ai.OpenAIDefaultBaseURL || p.aiModel.Text() != ai.OpenAIDefaultModel {
-		t.Fatalf("after switch to openai: (%q, %q), want (%q, %q)", p.aiBaseURL.Text(), p.aiModel.Text(), ai.OpenAIDefaultBaseURL, ai.OpenAIDefaultModel)
-	}
-
-	// Custom endpoint/model must be preserved when switching back to DeepSeek.
-	p.aiBaseURL.SetText("http://127.0.0.1:11434/v1")
-	p.aiModel.SetText("qwen2.5-vl")
-	p.aiProvDD.Selected = 0
-	p.aiProvDD.OnChange(0)
-	if p.aiBaseURL.Text() != "http://127.0.0.1:11434/v1" || p.aiModel.Text() != "qwen2.5-vl" {
-		t.Fatalf("custom endpoint/model clobbered: (%q, %q)", p.aiBaseURL.Text(), p.aiModel.Text())
-	}
-
-	// Verify row visibility on Tab 5 for OpenAI-compatible vs Baidu/Youdao.
-	p.subTabs.SetTabs(p.subTabs.Labels, 5, theme.Current())
-	hasEditors := func() (hasURL, hasAppID bool) {
-		for _, r := range p.buildRows(nil) {
-			if r.ed == p.aiBaseURL {
-				hasURL = true
-			}
-			if r.ed == p.aiAppID {
-				hasAppID = true
-			}
-		}
-		return
-	}
-	if hasURL, hasAppID := hasEditors(); !hasURL || hasAppID {
-		t.Fatalf("deepseek rows mismatch: hasURL=%v hasAppID=%v", hasURL, hasAppID)
-	}
-	p.aiProvDD.Selected = 1
-	p.aiProvDD.OnChange(1)
-	if hasURL, hasAppID := hasEditors(); !hasURL || hasAppID {
-		t.Fatalf("openai rows mismatch: hasURL=%v hasAppID=%v", hasURL, hasAppID)
-	}
-	p.aiProvDD.Selected = 2
-	p.aiProvDD.OnChange(2)
-	if hasURL, hasAppID := hasEditors(); hasURL || !hasAppID {
-		t.Fatalf("baidu rows mismatch: hasURL=%v hasAppID=%v", hasURL, hasAppID)
+	if p.aiBaseURL.Text() != ai.DefaultBaseURL || p.aiModel.Text() != ai.DefaultModel {
+		t.Fatalf("initial AI fields = (%q, %q), want (%q, %q)", p.aiBaseURL.Text(), p.aiModel.Text(), ai.DefaultBaseURL, ai.DefaultModel)
 	}
 }

@@ -180,16 +180,16 @@ func TestCloudProfileKeysAreSecrets(t *testing.T) {
 	}
 }
 
-func TestDefaultAIIsDeepSeek(t *testing.T) {
+func TestDefaultAIIsDeepSeekEndpoint(t *testing.T) {
 	got := Default().Suite.AI
-	if got.Provider != string(ai.ProviderDeepSeek) {
-		t.Fatalf("default AI provider = %q, want %q", got.Provider, ai.ProviderDeepSeek)
+	if got.Provider != string(ai.ProviderOpenAI) {
+		t.Fatalf("default AI provider = %q, want %q", got.Provider, ai.ProviderOpenAI)
 	}
-	if got.BaseURL != ai.DeepSeekDefaultBaseURL {
-		t.Fatalf("default AI base_url = %q, want %q", got.BaseURL, ai.DeepSeekDefaultBaseURL)
+	if got.BaseURL != ai.DefaultBaseURL {
+		t.Fatalf("default AI base_url = %q, want %q", got.BaseURL, ai.DefaultBaseURL)
 	}
-	if got.Model != ai.DeepSeekDefaultModel {
-		t.Fatalf("default AI model = %q, want %q", got.Model, ai.DeepSeekDefaultModel)
+	if got.Model != ai.DefaultModel {
+		t.Fatalf("default AI model = %q, want %q", got.Model, ai.DefaultModel)
 	}
 	if !got.Vision {
 		t.Fatal("default AI vision = false, want true")

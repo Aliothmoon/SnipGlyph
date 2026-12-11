@@ -205,22 +205,15 @@ func TestStripReasoningThinkKeepsTextAroundResizingRunes(t *testing.T) {
 	}
 }
 
-func TestDeepSeekDefaultsAndCompatibility(t *testing.T) {
+func TestDefaultEndpointIsDeepSeek(t *testing.T) {
 	def := DefaultConfig()
-	if def.Provider != ProviderDeepSeek || def.BaseURL != DeepSeekDefaultBaseURL || def.Model != DeepSeekDefaultModel {
-		t.Fatalf("DefaultConfig() = %+v, want deepseek/%s/%s", def, DeepSeekDefaultBaseURL, DeepSeekDefaultModel)
-	}
-	if !ProviderDeepSeek.IsOpenAICompatible() || !ProviderOpenAI.IsOpenAICompatible() || ProviderBaidu.IsOpenAICompatible() || ProviderYoudao.IsOpenAICompatible() {
-		t.Fatalf("unexpected IsOpenAICompatible classification")
+	if def.Provider != ProviderOpenAI || def.BaseURL != DefaultBaseURL || def.Model != DefaultModel {
+		t.Fatalf("DefaultConfig() = %+v, want openai/%s/%s", def, DefaultBaseURL, DefaultModel)
 	}
 
 	cDef := NewClient(Config{})
-	if cDef.cfg.Provider != ProviderDeepSeek || cDef.cfg.BaseURL != DeepSeekDefaultBaseURL || cDef.cfg.Model != DeepSeekDefaultModel {
+	if cDef.cfg.Provider != ProviderOpenAI || cDef.cfg.BaseURL != DefaultBaseURL || cDef.cfg.Model != DefaultModel {
 		t.Fatalf("NewClient(zero) = %+v", cDef.cfg)
-	}
-	cOpenAI := NewClient(Config{Provider: ProviderOpenAI})
-	if cOpenAI.cfg.BaseURL != OpenAIDefaultBaseURL || cOpenAI.cfg.Model != OpenAIDefaultModel {
-		t.Fatalf("NewClient(openai) = %+v", cOpenAI.cfg)
 	}
 
 	var gotModel string
@@ -240,7 +233,7 @@ func TestDeepSeekDefaultsAndCompatibility(t *testing.T) {
 	defer srv.Close()
 
 	cli := NewClient(Config{
-		Provider: ProviderDeepSeek,
+		Provider: ProviderOpenAI,
 		BaseURL:  srv.URL,
 		APIKey:   "sk-ds-test",
 	})
@@ -249,9 +242,9 @@ func TestDeepSeekDefaultsAndCompatibility(t *testing.T) {
 		{Box: image.Rect(0, 12, 20, 22), Source: "World"},
 	}, "en", "zh")
 	if err != nil || len(blocks) != 2 || blocks[0].Translated != "你好" || blocks[1].Translated != "世界" {
-		t.Fatalf("DeepSeek TranslateBlocks failed: err=%v blocks=%+v", err, blocks)
+		t.Fatalf("TranslateBlocks failed: err=%v blocks=%+v", err, blocks)
 	}
-	if gotModel != DeepSeekDefaultModel {
-		t.Fatalf("DeepSeek default model sent = %q, want %q", gotModel, DeepSeekDefaultModel)
+	if gotModel != DefaultModel {
+		t.Fatalf("default model sent = %q, want %q", gotModel, DefaultModel)
 	}
 }

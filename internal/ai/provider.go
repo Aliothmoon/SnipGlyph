@@ -30,38 +30,22 @@ import (
 type ProviderKind string
 
 const (
-	ProviderDeepSeek ProviderKind = "deepseek" // DeepSeek API (OpenAI-compatible multimodal & translation, default)
-	ProviderOpenAI   ProviderKind = "openai"   // OpenAI-compatible VLM (GPT-4o, Claude, Qwen-VL, Gemini, Ollama)
-	ProviderBaidu    ProviderKind = "baidu"    // Baidu Fanyi API
-	ProviderYoudao   ProviderKind = "youdao"   // Youdao Zhiyun API
+	ProviderOpenAI ProviderKind = "openai" // OpenAI-compatible VLM (DeepSeek, GPT-4o, Claude, Qwen-VL, Gemini, Ollama)
+	ProviderBaidu  ProviderKind = "baidu"  // Baidu Fanyi API
+	ProviderYoudao ProviderKind = "youdao" // Youdao Zhiyun API
 )
 
 const (
-	DeepSeekDefaultBaseURL = "https://api.deepseek.com"
-	DeepSeekDefaultModel   = "deepseek-flash"
-	OpenAIDefaultBaseURL   = "https://api.openai.com/v1"
-	OpenAIDefaultModel     = "gpt-4o-mini"
+	DefaultBaseURL = "https://api.deepseek.com"
+	DefaultModel   = "deepseek-flash"
 )
-
-// IsOpenAICompatible reports whether k uses the OpenAI-compatible chat completions API.
-func (k ProviderKind) IsOpenAICompatible() bool {
-	return k == "" || k == ProviderDeepSeek || k == ProviderOpenAI
-}
-
-// DefaultEndpoint returns the default base URL and model for an OpenAI-compatible provider.
-func (k ProviderKind) DefaultEndpoint() (baseURL, model string) {
-	if k == ProviderOpenAI {
-		return OpenAIDefaultBaseURL, OpenAIDefaultModel
-	}
-	return DeepSeekDefaultBaseURL, DeepSeekDefaultModel
-}
 
 // Config holds user-configured credentials and endpoints (encrypted at rest via DPAPI in config.Secret).
 type Config struct {
 	Provider       ProviderKind `json:"provider"`
 	BaseURL        string       `json:"base_url"`   // Default: https://api.deepseek.com
-	APIKey         string       `json:"api_key"`    // Bearer token (DeepSeek / OpenAI-compatible)
-	Model          string       `json:"model"`      // Default: deepseek-flash (or gpt-4o-mini / qwen2.5-vl on OpenAI-compatible)
+	APIKey         string       `json:"api_key"`    // OpenAI-compatible bearer token
+	Model          string       `json:"model"`      // Default: deepseek-flash (or gpt-4o-mini / qwen2.5-vl on Ollama)
 	AppID          string       `json:"app_id"`     // Baidu / Youdao AppID
 	AppSecret      string       `json:"app_secret"` // Baidu / Youdao Secret Key
 	Proxy          string       `json:"proxy,omitempty"`
@@ -73,12 +57,12 @@ type Config struct {
 	MaxConcurrency int          `json:"max_concurrency,omitempty"`
 }
 
-// DefaultConfig returns sensible defaults pointing at DeepSeek (OpenAI-compatible).
+// DefaultConfig returns sensible defaults ready for OpenAI-compatible (DeepSeek default) or local Ollama endpoints.
 func DefaultConfig() Config {
 	return Config{
-		Provider:   ProviderDeepSeek,
-		BaseURL:    DeepSeekDefaultBaseURL,
-		Model:      DeepSeekDefaultModel,
+		Provider:   ProviderOpenAI,
+		BaseURL:    DefaultBaseURL,
+		Model:      DefaultModel,
 		TimeoutSec: 45,
 	}
 }
@@ -318,17 +302,14 @@ func NewClient(cfg Config) *Client {
 		cfg.TimeoutSec = 45
 	}
 	if cfg.Provider == "" {
-		cfg.Provider = ProviderDeepSeek
+		cfg.Provider = ProviderOpenAI
 	}
 	cfg.BaseURL = NormalizeOpenAIBaseURL(cfg.BaseURL)
-	if cfg.Provider.IsOpenAICompatible() {
-		defURL, defModel := cfg.Provider.DefaultEndpoint()
-		if cfg.BaseURL == "" {
-			cfg.BaseURL = defURL
-		}
-		if cfg.Model == "" {
-			cfg.Model = defModel
-		}
+	if cfg.BaseURL == "" && cfg.Provider == ProviderOpenAI {
+		cfg.BaseURL = DefaultBaseURL
+	}
+	if cfg.Model == "" && cfg.Provider == ProviderOpenAI {
+		cfg.Model = DefaultModel
 	}
 	maxConc := cfg.MaxConcurrency
 	if maxConc <= 0 {
@@ -419,7 +400,7 @@ func (c *Client) TranslateBlocks(ctx context.Context, blocks []TranslateBlock, f
 		clean := strings.ReplaceAll(strings.TrimSpace(b.Source), "\n", " ")
 		lines = append(lines, fmt.Sprintf("[%d] %s", i, clean))
 	}
-	if c.cfg.Provider.IsOpenAICompatible() {
+	if c.cfg.Provider == ProviderOpenAI {
 		lang := LookupLanguage(to)
 		prompt := fmt.Sprintf(
 			"Translate each numbered line below into %s (%s). Return ONLY a JSON string array with exactly %d translated strings in the same order:\n%s",
