@@ -204,3 +204,54 @@ func TestStripReasoningThinkKeepsTextAroundResizingRunes(t *testing.T) {
 		}
 	}
 }
+
+func TestDeepSeekDefaultsAndCompatibility(t *testing.T) {
+	def := DefaultConfig()
+	if def.Provider != ProviderDeepSeek || def.BaseURL != DeepSeekDefaultBaseURL || def.Model != DeepSeekDefaultModel {
+		t.Fatalf("DefaultConfig() = %+v, want deepseek/%s/%s", def, DeepSeekDefaultBaseURL, DeepSeekDefaultModel)
+	}
+	if !ProviderDeepSeek.IsOpenAICompatible() || !ProviderOpenAI.IsOpenAICompatible() || ProviderBaidu.IsOpenAICompatible() || ProviderYoudao.IsOpenAICompatible() {
+		t.Fatalf("unexpected IsOpenAICompatible classification")
+	}
+
+	cDef := NewClient(Config{})
+	if cDef.cfg.Provider != ProviderDeepSeek || cDef.cfg.BaseURL != DeepSeekDefaultBaseURL || cDef.cfg.Model != DeepSeekDefaultModel {
+		t.Fatalf("NewClient(zero) = %+v", cDef.cfg)
+	}
+	cOpenAI := NewClient(Config{Provider: ProviderOpenAI})
+	if cOpenAI.cfg.BaseURL != OpenAIDefaultBaseURL || cOpenAI.cfg.Model != OpenAIDefaultModel {
+		t.Fatalf("NewClient(openai) = %+v", cOpenAI.cfg)
+	}
+
+	var gotModel string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if m, ok := body["model"].(string); ok {
+			gotModel = m
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": `["你好","世界"]`}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	cli := NewClient(Config{
+		Provider: ProviderDeepSeek,
+		BaseURL:  srv.URL,
+		APIKey:   "sk-ds-test",
+	})
+	blocks, err := cli.TranslateBlocks(context.Background(), []TranslateBlock{
+		{Box: image.Rect(0, 0, 20, 10), Source: "Hello"},
+		{Box: image.Rect(0, 12, 20, 22), Source: "World"},
+	}, "en", "zh")
+	if err != nil || len(blocks) != 2 || blocks[0].Translated != "你好" || blocks[1].Translated != "世界" {
+		t.Fatalf("DeepSeek TranslateBlocks failed: err=%v blocks=%+v", err, blocks)
+	}
+	if gotModel != DeepSeekDefaultModel {
+		t.Fatalf("DeepSeek default model sent = %q, want %q", gotModel, DeepSeekDefaultModel)
+	}
+}

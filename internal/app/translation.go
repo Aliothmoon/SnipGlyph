@@ -84,16 +84,21 @@ func (a *App) buildEngines() []string {
 	ac := a.cfg.Suite.AI
 	prov := ai.ProviderKind(ac.Provider)
 	if prov == "" {
-		prov = ai.ProviderOpenAI
+		prov = ai.ProviderDeepSeek
 	}
-	if prov == ai.ProviderOpenAI && ac.BaseURL != "" && (strings.TrimSpace(string(ac.APIKey)) != "" || ai.IsLocalEndpoint(ac.BaseURL)) {
+	if prov.IsOpenAICompatible() && (strings.TrimSpace(string(ac.APIKey)) != "" || ai.IsLocalEndpoint(ac.BaseURL)) {
+		defURL, defModel := prov.DefaultEndpoint()
+		baseURL := strings.TrimSpace(ac.BaseURL)
+		if baseURL == "" {
+			baseURL = defURL
+		}
 		model := strings.TrimSpace(ac.Model)
 		if model == "" {
-			model = "gpt-4o-mini"
+			model = defModel
 		}
 		cli := ai.NewClient(ai.Config{
-			Provider:       ai.ProviderOpenAI,
-			BaseURL:        ac.BaseURL,
+			Provider:       prov,
+			BaseURL:        baseURL,
 			APIKey:         string(ac.APIKey),
 			Model:          model,
 			Proxy:          t.Baidu.Proxy,

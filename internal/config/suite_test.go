@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/hotkey"
 )
@@ -176,5 +177,21 @@ func TestCloudProfileKeysAreSecrets(t *testing.T) {
 	}
 	if p := got.Suite.Cloud.Profiles; len(p) != 1 || p[0].SecretKey != "" || p[0].Bucket != "b" {
 		t.Fatalf("undecryptable cloud key not cleared, or the profile lost: %+v", p)
+	}
+}
+
+func TestDefaultAIIsDeepSeek(t *testing.T) {
+	got := Default().Suite.AI
+	if got.Provider != string(ai.ProviderDeepSeek) {
+		t.Fatalf("default AI provider = %q, want %q", got.Provider, ai.ProviderDeepSeek)
+	}
+	if got.BaseURL != ai.DeepSeekDefaultBaseURL {
+		t.Fatalf("default AI base_url = %q, want %q", got.BaseURL, ai.DeepSeekDefaultBaseURL)
+	}
+	if got.Model != ai.DeepSeekDefaultModel {
+		t.Fatalf("default AI model = %q, want %q", got.Model, ai.DeepSeekDefaultModel)
+	}
+	if !got.Vision {
+		t.Fatal("default AI vision = false, want true")
 	}
 }

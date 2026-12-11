@@ -21,7 +21,7 @@
 
 - **单文件、原生 GPU Fluent 界面、零外部运行库** — Go 1.27+ 静态链接 Rust 原生核心（`libsnipglyph_native.a`），自研 **Direct3D 11 / DirectComposition / Direct2D / DirectWrite** Mica/Acrylic 材质 UI 与 **AVX2 / SSSE3 SIMD** 像素处理管线。
 - **全能视觉截图与创作套件** — 交互截图（智能窗口吸附、圆角/阴影、丰富矢量与光栅标注）、悬浮贴图（图片 / 动态 GIF / 文本 / HTML / 实时窗口画中画）、纵向/横向长截图（吸顶去重、反向自动裁剪、超长磁盘溢出）、硬件 H.264 MP4 / GIF / WebP 录屏（双轨 WASAPI 混音 + WSOLA 同步），以及多图拼接工作台。
-- **离线 OneOCR + AI 识别与流式翻译** — 独立子进程运行离线 OneOCR（空闲自动卸载释放内存），支持表格、数学公式（LaTeX / Typst / MathML / OMML）与 BBox 坐标检查；翻译同时支持 **OpenAI 兼容大模型（SSE 流式输出及 Ollama / LM Studio 本地模型）**、**百度** 与 **有道**，支持按引擎独立配置代理与临时切换目标语言。
+- **离线 OneOCR + AI 识别与流式翻译** — 独立子进程运行离线 OneOCR（空闲自动卸载释放内存），支持表格、数学公式（LaTeX / Typst / MathML / OMML）与 BBox 坐标检查；翻译同时支持 **DeepSeek / OpenAI 兼容大模型（默认 DeepSeek，支持 SSE 流式输出及 Ollama / LM Studio 本地模型）**、**百度** 与 **有道**，支持按引擎独立配置代理与临时切换目标语言。
 - **支持截图文字搜索的极速剪贴板历史** — SQLite + FTS5 垂直分表存储（默认 20,000 条上限可手动调整）、首屏按需懒加载、后台 OneOCR 自动索引截图文字（直接按报错码搜回历史截图）、按类型/链接/来源应用/跨标签筛选、动态 GIF 播放、Markdown/JSON 导出，并支持密码管理器与应用忽略名单。
 - **托盘收纳任意窗口（Traymond 风格）** — 按 `Win+Shift+Z` 将当前活动窗口收纳到系统托盘，单击托盘图标立即还原，支持在主面板中通过 DWM 实时预览后台画面或转为画中画贴图。
 - **双语界面与便携模式** — 默认跟随 Windows 系统语言（简体中文 / English）并支持设置页实时切换，完整支持零 `AppData` 便携模式与加固的当前用户命名管道 IPC 脚本调用。

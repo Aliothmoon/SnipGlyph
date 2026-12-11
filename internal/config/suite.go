@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/hook"
@@ -109,7 +110,7 @@ type RecorderSettings struct {
 
 // AISettings configures pluggable zero-paywall multimodal VLM / translation providers.
 type AISettings struct {
-	Provider     string `json:"provider"` // openai, baidu, youdao
+	Provider     string `json:"provider"` // deepseek, openai, baidu, youdao
 	BaseURL      string `json:"base_url"`
 	APIKey       Secret `json:"api_key"`
 	Model        string `json:"model"`
@@ -292,9 +293,9 @@ func DefaultSuiteConfig() SuiteConfig {
 		FloatBall:   floatball.DefaultConfig(),
 		GlobalMouse: hook.DefaultConfig(),
 		AI: AISettings{
-			Provider:     "openai",
-			BaseURL:      "https://api.openai.com/v1",
-			Model:        "gpt-4o-mini",
+			Provider:     string(ai.ProviderDeepSeek),
+			BaseURL:      ai.DeepSeekDefaultBaseURL,
+			Model:        ai.DeepSeekDefaultModel,
 			PrimaryLang:  "zh",
 			FallbackLang: "en",
 			Vision:       true,
