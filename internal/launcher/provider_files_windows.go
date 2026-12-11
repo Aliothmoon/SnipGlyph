@@ -5,6 +5,7 @@ package launcher
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,7 +207,7 @@ func BuildFilePreview(fullPath string, isDir bool, size uint64) *Preview {
 		}
 	}
 	if (isPreviewableText(fullPath) && size <= 8*1024*1024) || (size > 0 && size <= 256*1024 && !isKnownBinaryExt(fullPath)) {
-		if body, ok := readTextSnippet(fullPath, 16*1024); ok {
+		if body, ok := readTextSnippet(fullPath, PreviewTextBytes); ok {
 			kind := PreviewCode
 			if strings.EqualFold(filepath.Ext(fullPath), ".txt") || strings.EqualFold(filepath.Ext(fullPath), ".md") {
 				kind = PreviewText
@@ -271,18 +272,47 @@ func isKnownBinaryExt(name string) bool {
 	return false
 }
 
-func readTextSnippet(path string, maxBytes int) (string, bool) {
+// PreviewTextBytes is how much of a text file the preview pane shows: DirectWrite lays out
+// a 64 KB body in about 20 ms, while a whole megabyte takes most of a second.
+const PreviewTextBytes = 64 * 1024
+
+// MaxFindTextBytes caps how much of a text file the preview's find searches.
+const MaxFindTextBytes = 8 * 1024 * 1024
+
+// LoadPreviewText decodes up to maxBytes of a text file the way its preview does, with
+// line endings normalized to "\n". truncated reports that the file goes on past maxBytes;
+// ok is false for files that do not decode as text.
+func LoadPreviewText(path string, maxBytes int) (text string, truncated, ok bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	defer f.Close()
 	buf := make([]byte, maxBytes)
-	n, _ := f.Read(buf)
+	n, _ := io.ReadFull(f, buf)
 	if n == 0 {
-		return "(空文件)", true
+		return "", false, true
 	}
-	buf = buf[:n]
+	text, ok = decodeTextBytes(buf[:n])
+	return text, n == maxBytes, ok
+}
+
+func readTextSnippet(path string, maxBytes int) (string, bool) {
+	s, truncated, ok := LoadPreviewText(path, maxBytes)
+	switch {
+	case !ok:
+		return "", false
+	case s == "" && !truncated:
+		return "(空文件)", true
+	case truncated:
+		s += "\n… (已截断)"
+	}
+	return s, true
+}
+
+// decodeTextBytes decodes a text file's leading bytes (UTF-8, UTF-16 or GB18030), with line
+// endings normalized to "\n"; ok is false for binary data.
+func decodeTextBytes(buf []byte) (string, bool) {
 
 	var decoded string
 	switch {
@@ -316,11 +346,7 @@ func readTextSnippet(path string, maxBytes int) (string, bool) {
 		}
 	}
 
-	s := strings.ReplaceAll(decoded, "\r\n", "\n")
-	if n == maxBytes {
-		s += "\n… (已截断)"
-	}
-	return s, true
+	return strings.ReplaceAll(decoded, "\r\n", "\n"), true
 }
 
 func trimUTF8Tail(b []byte) []byte {

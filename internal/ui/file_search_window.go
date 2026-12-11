@@ -199,6 +199,7 @@ type FileSearchWindow struct {
 	previewImg     previewImageSurface
 	previewViewBt  widget.Button
 	previewPinBt   widget.Button
+	find           previewFind // Ctrl+F inside a text preview
 
 	// Row OLE drag-out state & Delete 2-step recycle confirmation
 	dragRowIdx    int
@@ -309,6 +310,7 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 			}
 		},
 	})
+	w.initPreviewFind()
 	w.tooltip.OnWake = func() {
 		if w.shown() {
 			w.win.Invalidate()
@@ -603,6 +605,9 @@ func (w *FileSearchWindow) hide(fade bool) {
 		w.previewEd.Focus(w.win, false, rm)
 		w.previewEd.ClearSelection()
 	}
+	if w.find.ed != nil {
+		w.find.ed.Focus(w.win, false, rm)
+	}
 	release := func() {
 		w.clearPreviewBitmap()
 		if dev := host.Device(); dev != nil {
@@ -677,6 +682,9 @@ func (w *FileSearchWindow) Dispose() {
 	if w.previewEd != nil {
 		w.previewEd.Close()
 	}
+	if w.find.ed != nil {
+		w.find.ed.Close()
+	}
 	if w.win != nil && !w.win.Closed() && w.embed == nil {
 		w.win.Close()
 	}
@@ -687,6 +695,9 @@ func (w *FileSearchWindow) refreshLabels() {
 	if w.ed != nil {
 		w.ed.SetPlaceholder(i18n.Tr("搜索文件名或路径…"))
 	}
+	if w.find.ed != nil {
+		w.find.ed.SetPlaceholder(i18n.Tr("在预览中查找"))
+	}
 	w.previewViewBt.Text = i18n.Tr("看图器打开")
 	w.previewPinBt.Text = i18n.Tr("贴到屏幕")
 }
@@ -694,6 +705,9 @@ func (w *FileSearchWindow) refreshLabels() {
 func (w *FileSearchWindow) focusSearchBox(th *theme.Theme) {
 	if w.previewEd != nil && w.previewEd.Focused() {
 		w.previewEd.Focus(w.win, false, th.ReducedMotion)
+	}
+	if w.find.ed != nil && w.find.ed.Focused() {
+		w.find.ed.Focus(w.win, false, th.ReducedMotion)
 	}
 	if w.ed != nil {
 		w.ed.Focus(w.win, true, th.ReducedMotion)
@@ -703,6 +717,9 @@ func (w *FileSearchWindow) focusSearchBox(th *theme.Theme) {
 func (w *FileSearchWindow) focusPreview(th *theme.Theme) {
 	if w.ed != nil && w.ed.Focused() {
 		w.ed.Focus(w.win, false, th.ReducedMotion)
+	}
+	if w.find.ed != nil && w.find.ed.Focused() {
+		w.find.ed.Focus(w.win, false, th.ReducedMotion)
 	}
 	if w.previewEd != nil {
 		w.previewEd.Focus(w.win, true, th.ReducedMotion)
@@ -1270,6 +1287,7 @@ func (w *FileSearchWindow) refreshPreviewNow(force bool) {
 		if w.previewEd != nil {
 			w.previewEd.SetText("")
 		}
+		w.onPreviewTextChanged()
 		return
 	}
 	if !force && it.Key == w.previewKey && w.preview != nil {
@@ -1312,6 +1330,7 @@ func (w *FileSearchWindow) refreshPreviewNow(force bool) {
 					}
 				}
 			}
+			w.onPreviewTextChanged()
 			if w.shown() {
 				w.win.Invalidate()
 			}
@@ -1506,11 +1525,34 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				w.togglePreview()
 				return
 			case 'F', 'L':
+				if ev.VK == 'F' && w.wantsPreviewFind() {
+					w.openFind()
+					return
+				}
 				w.focusSearchBox(th)
 				w.ed.SelectAll()
 				w.win.Invalidate()
 				return
 			}
+		}
+		if ev.VK == win.VK_F3 && w.find.open && !ev.Mods.Ctrl && !ev.Mods.Alt {
+			w.stepFind(findStep(ev.Mods.Shift))
+			return
+		}
+
+		// The preview's find bar keeps the keys while it has the keyboard.
+		if w.find.ed.Focused() {
+			switch {
+			case ev.VK == win.VK_ESCAPE:
+				w.closeFind()
+			case ev.VK == win.VK_RETURN && !w.find.ed.IMEComposing():
+				w.stepFind(findStep(ev.Mods.Shift))
+			default:
+				if _, dirty := w.find.ed.HandleEvent(w.win, ev, th); dirty {
+					w.win.Invalidate()
+				}
+			}
+			return
 		}
 
 		// When preview text viewer has focus, route selection/copy/scroll keys directly to it
@@ -1625,6 +1667,12 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		return
 
 	case host.EventChar, host.EventIMEStart, host.EventIMEUpdate, host.EventIMECommit, host.EventIMEEnd:
+		if w.find.ed.Focused() {
+			if _, dirty := w.find.ed.HandleEvent(w.win, ev, th); dirty {
+				w.win.Invalidate()
+			}
+			return
+		}
 		if w.previewEd != nil && w.previewEd.Focused() {
 			if ev.Kind == host.EventChar && (ev.Mods.Ctrl || ev.Mods.Alt || ev.Rune < 0x20 || ev.Rune == 0x7F) {
 				return
@@ -1692,6 +1740,12 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 	}
 
 	// Keep active drag-selection inside preview box smooth even when pointer leaves its bounds
+	if w.find.ed.Dragging() && (ev.Kind == host.EventMouseMove || ev.Kind == host.EventMouseUp) {
+		if _, dirty := w.find.ed.HandleEvent(w.win, ev, th); dirty {
+			w.win.Invalidate()
+		}
+		return
+	}
 	if w.previewEd != nil && w.previewEd.Dragging() && (ev.Kind == host.EventMouseMove || ev.Kind == host.EventMouseUp) {
 		if _, dirty := w.previewEd.HandleEvent(w.win, ev, th); dirty {
 			w.win.Invalidate()
@@ -1767,6 +1821,11 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				dirty = true
 			}
 		}
+		if !w.find.ed.Bounds().Empty() {
+			if _, d := w.find.ed.HandleEvent(w.win, ev, th); d {
+				dirty = true
+			}
+		}
 		if _, d := w.ed.HandleEvent(w.win, ev, th); d {
 			dirty = true
 		}
@@ -1791,6 +1850,9 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				dirty = true
 			}
 		}
+		if _, fD := w.find.ed.HandleEvent(w.win, ev, th); fD {
+			dirty = true
+		}
 		if _, edD := w.ed.HandleEvent(w.win, ev, th); edD {
 			dirty = true
 		}
@@ -1814,6 +1876,13 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 			}
 		}); consumed {
 			if d {
+				w.win.Invalidate()
+			}
+			return
+		}
+		if fb := w.find.ed.Bounds(); !fb.Empty() && fb.Contains(ev.X, ev.Y) {
+			w.focusFind(th)
+			if _, d := w.find.ed.HandleEvent(w.win, ev, th); d {
 				w.win.Invalidate()
 			}
 			return
@@ -1912,6 +1981,12 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				w.win.Invalidate()
 				return
 			}
+			if fb := w.find.ed.Bounds(); !fb.Empty() && fb.Contains(ev.X, ev.Y) {
+				if _, d := w.find.ed.HandleEvent(w.win, ev, th); d {
+					w.win.Invalidate()
+				}
+				return
+			}
 			if w.showPreview && w.previewEd != nil && !w.previewEd.Bounds().Empty() && w.previewEd.Bounds().Contains(ev.X, ev.Y) {
 				w.focusPreview(th)
 				if _, d := w.previewEd.HandleEvent(w.win, ev, th); d {
@@ -1950,6 +2025,9 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				dirty = true
 			}
 		}
+		if _, d := w.find.ed.HandleEvent(w.win, ev, th); d {
+			dirty = true
+		}
 		if _, d := w.ed.HandleEvent(w.win, ev, th); d {
 			dirty = true
 		}
@@ -1961,10 +2039,10 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 }
 
 func (w *FileSearchWindow) allButtons() []*widget.Button {
-	return []*widget.Button{
+	return append([]*widget.Button{
 		&w.backBt, &w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt,
 		&w.previewViewBt, &w.previewPinBt,
-	}
+	}, w.findButtons()...)
 }
 
 func (w *FileSearchWindow) hitRow(x, y float32) int {
@@ -2020,6 +2098,7 @@ func (w *FileSearchWindow) updateChromeTooltip(x, y float32, now time.Time) {
 			lbl = i18n.Tr("返回启动器")
 		}
 		w.setTip(lbl, w.closeBt.Bounds, now)
+	case w.findTooltip(x, y, now):
 	default:
 		w.dismissTip()
 	}
@@ -2104,6 +2183,7 @@ func (w *FileSearchWindow) drawEmbeddedOverlay(c *gfx.Canvas, th *theme.Theme, n
 // handleEmbeddedEvent takes an event of the host window, in its coordinates.
 func (w *FileSearchWindow) handleEmbeddedEvent(ev host.Event) {
 	w.ed.SetIMEOffset(w.embed.rect.X, w.embed.rect.Y)
+	w.find.ed.SetIMEOffset(w.embed.rect.X, w.embed.rect.Y)
 	ev.X -= w.embed.rect.X
 	ev.Y -= w.embed.rect.Y
 	w.handleEvent(ev)
@@ -2145,6 +2225,7 @@ func (w *FileSearchWindow) renderView(c *gfx.Canvas, width, height float32, now 
 	// Reset dynamic preview & splitter bounds each frame
 	w.previewViewBt.Bounds = gfx.Rect{}
 	w.previewPinBt.Bounds = gfx.Rect{}
+	w.resetFindBounds()
 	w.splitterX = 0
 	if w.previewEd != nil {
 		w.previewEd.SetBounds(gfx.Rect{})
@@ -2581,6 +2662,15 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		drawBuiltInAppBadge(c, th, iconSlot, it.IconKind)
 	}
 	hdrTextW := max(40, pad.Right()-iconSlot.Right()-10)
+	findable := p.Kind == launcher.PreviewText || p.Kind == launcher.PreviewCode
+	if findable {
+		w.find.openBt.Active = w.find.open
+		w.find.openBt.Bounds = gfx.Rect{X: pad.Right() - 28, Y: y + 4, W: 28, H: 28}
+		if w.find.openBt.Draw(c, th, now) {
+			keep = true
+		}
+		hdrTextW = max(40, w.find.openBt.Bounds.X-8-iconSlot.Right()-10)
+	}
 	c.DrawText(p.Title, gfx.Rect{X: iconSlot.Right() + 10, Y: y, W: hdrTextW, H: 20}, gfx.TextStyle{
 		Family: th.FontSans, Size: 13.5, Weight: 500, VAlign: gfx.VAlignCenter, Ellipsis: true,
 	}, pal.Ink)
@@ -2592,6 +2682,12 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
 	}, pal.Ink2)
 	y += 46
+	if findable && w.find.open {
+		if w.drawFindBar(c, th, gfx.Rect{X: pad.X, Y: y, W: pad.W, H: findBarH}, now) {
+			keep = true
+		}
+		y += findBarH + 8
+	}
 
 	// Maximize vertical space for preview content; file actions live cleanly in the right-click / Tab menu.
 	availContentH := max(130, pad.Bottom()-y)

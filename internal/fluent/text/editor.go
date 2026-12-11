@@ -133,6 +133,8 @@ type Editor struct {
 	selCacheHi   int
 	selCacheRect []com.DWRITE_HIT_TEST_METRICS
 
+	hl highlights
+
 	undoStack []undoSnap
 	redoStack []undoSnap
 }
@@ -256,6 +258,8 @@ func (e *Editor) SetText(s string) {
 		s = strings.ReplaceAll(s, "\n", " ")
 	}
 	e.runes = []rune(s)
+	e.hl.ranges = e.hl.ranges[:0] // they index the old text
+	e.hl.ver++
 	if e.cfg.ReadOnly && e.cfg.Multiline {
 		e.caret = 0
 	} else {
@@ -1156,6 +1160,9 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	pal := th.Palette
 	keep := false
 
+	if e.hl.revealPending {
+		e.applyReveal(e.ensureLayout(c.Device(), th), now, th.ReducedMotion)
+	}
 	focusProg, fa := e.focusBar.Sample(now)
 	hoverProg, ha := e.hoverAnim.Sample(now)
 	scrollY, sa := e.scroller.Update(now)
@@ -1284,6 +1291,8 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 			}
 		}
 	}
+
+	e.drawHighlights(c, th, tl, vp, originX, originY)
 
 	// Text content + IME pre-edit underline
 	if tl != nil && (len(e.runes) > 0 || len(e.imeComp) > 0) {

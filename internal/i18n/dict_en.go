@@ -1909,4 +1909,15 @@ var enDict = map[string]string{
 	"Index-Translate 不支持目标语言 %s":  "Index-Translate does not support the target language %s",
 	"请求 Index-Translate 失败：%w":     "Index-Translate request failed: %w",
 	"Index-Translate 返回了空译文":       "Index-Translate returned an empty translation",
+
+	// Find in the file search preview
+	"在预览中查找":       "Find in preview",
+	"上一个":          "Previous",
+	"下一个":          "Next",
+	"关闭查找":         "Close find",
+	"无结果":          "No results",
+	"读取中…":         "Loading…",
+	"仅前 8 MB":      "first 8 MB only",
+	"… 上文 %d 行未显示": "… %d lines above not shown",
+	"… 下文未显示":      "… the rest is not shown",
 }
