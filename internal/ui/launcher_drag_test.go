@@ -5,9 +5,11 @@ package ui
 import (
 	"image"
 	"testing"
+	"time"
 
 	"github.com/tailscale/win"
 
+	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx/host"
 )
 
@@ -49,5 +51,32 @@ func TestLauncherDragKeepsPlacementUntilReopened(t *testing.T) {
 	}
 	if reopened.Min != home.Min {
 		t.Errorf("reopened launcher at %v, want the default spot %v", reopened.Min, home.Min)
+	}
+}
+
+// Summoning the launcher fades it in instead of popping it in.
+func TestLauncherFadesInWhenSummoned(t *testing.T) {
+	requireUITests(t)
+	var l *Launcher
+	var reduced bool
+	var first uint8
+	Do(func() {
+		l = NewLauncher(LauncherOptions{})
+		reduced = theme.Current().ReducedMotion
+		l.Show("")
+		first = l.win.FadeAlpha()
+	})
+	defer Do(func() { l.Hide() })
+	if reduced {
+		t.Skip("reduced motion: the launcher shows at once")
+	}
+	if first == 255 {
+		t.Fatalf("launcher opened fully opaque, want it to fade in")
+	}
+	time.Sleep(launcherFadeInDur + 250*time.Millisecond)
+	var settled uint8
+	Do(func() { settled = l.win.FadeAlpha() })
+	if settled != 255 {
+		t.Fatalf("launcher alpha %d after the fade, want 255", settled)
 	}
 }

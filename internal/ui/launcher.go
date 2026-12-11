@@ -44,6 +44,9 @@ const (
 	launcherRegFormHeightDIP  = 348
 )
 
+// launcherFadeInDur is how long the launcher takes to fade in when summoned.
+const launcherFadeInDur = 140 * time.Millisecond
+
 type launcherGridKind uint8
 
 const (
@@ -402,11 +405,13 @@ func (l *Launcher) show(initialQuery string, from image.Rectangle) {
 
 	l.suppressHide = true
 	l.shownAt = time.Now()
-	if from.Empty() {
-		l.win.Show(true)
-	} else {
-		l.win.FadeShowCustom(true, theme.Current().ReducedMotion, handoffFadeInDur, nil)
+	// Fade in rather than pop in, a touch quicker than other windows since it is summoned
+	// to type into; a hand-off from file search keeps the cross-fade's timing.
+	fadeIn := launcherFadeInDur
+	if !from.Empty() {
+		fadeIn = handoffFadeInDur
 	}
+	l.win.FadeShowCustom(true, theme.Current().ReducedMotion, fadeIn, nil)
 	host.ForceForeground(l.win.HWND())
 	l.win.RenderNow()
 	l.suppressHide = false
