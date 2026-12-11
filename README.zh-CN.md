@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="winres/icon.png" width="128" alt="SnipGlyph" />
+<img src="winres/icon.png" width="112" alt="SnipGlyph" />
 
 # SnipGlyph
 
-**高性能、单文件 Windows 10/11 GPU 托盘工具集：截图、标注、贴图、长截图、录屏、图片工作台、离线 OCR、AI 流式翻译、剪贴板历史与窗口托盘收纳。**
+**零 Electron、单文件原生 Windows 10/11 桌面效率套件：截图、贴图、全盘高速搜索、表格与公式识别、流式翻译、跟鼠录屏、剪贴板 OCR 历史与窗口托盘收纳，全装进一个可执行文件。**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Aliothmoon/SnipGlyph/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Aliothmoon/SnipGlyph/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Aliothmoon/SnipGlyph?style=flat-square&color=2563eb)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
@@ -14,24 +14,76 @@
 
 [English](README.md) · **简体中文**
 
+<br />
+
+<img src="docs/images/workspace.png" width="880" alt="SnipGlyph 统一工作台实机截图" />
+
 </div>
 
 ---
 
-## 核心亮点
+## 实机界面预览
 
-- **单文件、原生 GPU Fluent 界面、零外部运行库** — Go 1.27+ 静态链接 Rust 原生核心（`libsnipglyph_native.a`），自研 **Direct3D 11 / DirectComposition / Direct2D / DirectWrite** Mica/Acrylic 材质 UI 与 **AVX2 / SSSE3 SIMD** 像素处理管线。
-- **全能视觉截图与创作套件** — 交互截图（智能窗口吸附、圆角/阴影、丰富矢量与光栅标注）、悬浮贴图（图片 / 动态 GIF / 文本 / HTML / 实时窗口画中画）、纵向/横向长截图（吸顶去重、反向自动裁剪、超长磁盘溢出）、硬件 H.264 MP4 / GIF / WebP 录屏（双轨 WASAPI 混音 + WSOLA 同步），以及集拼图、切图、PDF 与像素坐标于一体的图片工作台。
-- **离线 OneOCR + AI 识别与流式翻译** — 独立子进程运行离线 OneOCR（空闲自动卸载释放内存），支持表格、数学公式（LaTeX / Typst / MathML / OMML）与 BBox 坐标检查；翻译同时支持 **OpenAI 兼容大模型（默认预填 DeepSeek，支持 SSE 流式输出及 Ollama / LM Studio 本地模型）**、**百度** 与 **有道**，支持按引擎独立配置代理与临时切换目标语言。
-- **支持截图文字搜索的极速剪贴板历史** — SQLite + FTS5 垂直分表存储（默认 20,000 条上限可手动调整）、首屏按需懒加载、后台 OneOCR 自动索引截图文字（直接按报错码搜回历史截图）、按类型/链接/来源应用/跨标签筛选、动态 GIF 播放、Markdown/JSON 导出，并支持密码管理器与应用忽略名单。
-- **托盘收纳任意窗口（Traymond 风格）** — 按 `Win+Shift+Z` 将当前活动窗口收纳到系统托盘，单击托盘图标立即还原，支持在主面板中通过 DWM 实时预览后台画面或转为画中画贴图。
-- **双语界面与便携模式** — 默认跟随 Windows 系统语言（简体中文 / English）并支持设置页实时切换，完整支持零 `AppData` 便携模式与加固的当前用户命名管道 IPC 脚本调用。
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/launcher.png" alt="快捷启动与搜索" />
+      <br />
+      <sub><b>快捷启动器（<code>Alt+Space</code>）</b> — 搜应用、搜文件、搜剪贴板与切换窗口</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/filesearch.png" alt="全盘高速搜索" />
+      <br />
+      <sub><b>全盘高速搜索</b> — 毫秒级本地文件索引，回车直接预览内容</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/table-editor.png" alt="表格识别与编辑" />
+      <br />
+      <sub><b>表格识别与编辑</b> — 截下来的表格直接改单元格，支持 Excel 打开或导出 XLSX / CSV</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/formula-editor.png" alt="公式识别与编辑" />
+      <br />
+      <sub><b>公式识别与编辑</b> — 自动转 LaTeX / Word OMML / Typst / MathML，粘贴进 Word 直接可编辑</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/translate-popup.png" alt="截图与划词翻译" />
+      <br />
+      <sub><b>截图与划词翻译</b> — 内置免费翻译开箱即用，也支持流式 AI 翻译</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/clipboard-ocr.png" alt="剪贴板 OCR 搜索" />
+      <br />
+      <sub><b>剪贴板历史与离线 OCR（<code>Alt+V</code>）</b> — 截图文字后台自动索引，随时搜回历史截图</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 一个单文件，替代多个常驻工具
+
+不用再在系统托盘里同时挂七八个后台软件，SnipGlyph 把常用桌面工具整合进单个原生可执行文件：
+
+- **单文件、零 Electron、零外部运行库** — Go 1.27+ 静态链接 Rust 原生核心（`libsnipglyph_native.a`），自研 **Direct3D 11 / DirectComposition / Direct2D / DirectWrite** Mica/Acrylic Fluent 界面与 **AVX2 / SSSE3 SIMD** 像素管线。
+- **快捷启动与全盘高速搜索（`Alt+Space`）** — 内置本地 NTFS MFT/USN 索引，支持分类筛选与文本/表格/图片实时预览。
+- **截图、贴图、长截图与 60fps 跟鼠录屏（`Ctrl+F1` / `F3`）** — 智能窗口吸附、矢量与光栅标注、敏感信息智能打码、桌面悬浮贴图（图片 / GIF / 文本 / HTML / DWM 实时画中画 / 图内 OCR 划选）、纵/横向长截图（吸顶去重、反向裁剪）、60fps 跟鼠 MP4/GIF/WebP 录屏（键鼠提示 + 双轨 WASAPI 录音），以及图片工作台（拼图、切图、转 PDF、批量压缩、像素坐标）。
+- **离线 OneOCR、表格编辑、公式直出 Word 与流式翻译** — 独立子进程运行离线 OneOCR（空闲自动卸载释放内存）；截图表格在线改单元格并导出 `XLSX / CSV`；复杂公式支持 **LaTeX / Word OMML / Typst / MathML / DOCX / SVG**；翻译内置免费引擎，同时支持 **OpenAI 兼容接口（默认预填 DeepSeek，支持 SSE 流式与 Ollama / LM Studio 本地模型）**、**百度** 与 **有道**，支持按引擎独立配置代理。
+- **支持截图搜字的剪贴板历史（`Alt+V`）与窗口托盘收纳（`Win+Shift+Z`）** — SQLite + FTS5 垂直分表存储（默认 20,000 条上限可调），截图后台自动 OCR 索引；任意窗口一键收进系统托盘并在面板中通过 DWM 实时预览。
+- **零端口本地 MCP 与内置检查更新** — 通过 `snipglyph.exe --mcp-server` 以 stdio + 当前用户隔离命名管道为 Claude / Codex 提供截图、OCR、剪贴板与文件搜索工具，**不占用任何 TCP 端口**；内置 GitHub Releases 检查更新、中英文实时切换与零 `AppData` 便携模式。
+
+---
 
 ## 功能与默认快捷键
 
 | 功能 | 说明 | 默认快捷键 |
 |---|---|---|
-| **交互截图** | 智能窗口吸附、圆角阴影、全套标注、长截图与快捷录屏 | `Ctrl+F1` |
+| **快捷启动与文件搜索** | 全盘高速搜索文件、应用、剪贴板与窗口，支持实时预览 | `Alt+Space` |
+| **交互截图** | 智能窗口吸附、标注、智能打码、表格/公式识别、长截图与录屏 | `Ctrl+F1` |
 | **自定义截图** | 按预设尺寸与动作直接截图 | `Alt+1` |
 | **截图并复制** | 截图后直接写入剪贴板 | `Ctrl+Alt+1` |
 | **贴图（剪贴板）** | 将剪贴板图片、动态 GIF、文本或 HTML 悬浮贴在桌面 | `F3` |
@@ -45,7 +97,9 @@
 | **划词翻译** | 翻译前台应用选中文字（优先 UI Automation，不可读时回退 `Ctrl+C`） | `Win+Alt+X` |
 | **输入翻译** | 弹出快捷流式翻译窗，自动预填当前剪贴板文本 | `Win+Alt+I` |
 
-所有全局快捷键、截图/贴图内置快捷键与鼠标手势、界面语言、主题材质（浅色/深色、Mica/Acrylic、强调色）、AI 与翻译引擎、代理模式（跟随系统 / 直连 / 自定义 HTTP 或 SOCKS5）、保存目录与命名模板、录屏帧率/音频/画质、进程忽略名单和开机自启均可在 **托盘菜单 → 设置** 中调整，保存后立即生效。
+所有全局快捷键、截图/贴图内置快捷键与鼠标手势、界面语言、主题材质（浅色/深色、Mica/Acrylic、强调色）、AI 与翻译引擎、代理模式（跟随系统 / 直连 / 自定义 HTTP 或 SOCKS5）、保存目录与命名模板、录屏参数、进程忽略名单和开机自启均可在 **托盘菜单 → 设置** 中调整，保存后立即生效。
+
+---
 
 ## 快速开始
 
@@ -53,7 +107,44 @@
    - **标准版**：`snipglyph-v*-windows-amd64.exe`（配置存 `%APPDATA%\SnipGlyph`，数据存 `%LOCALAPPDATA%\SnipGlyph`）
    - **便携版**：`snipglyph-v*-windows-amd64-portable.zip`（解压即用，全部文件保存在同目录 `data\` 下）
 2. 双击运行 `snipglyph.exe`。由于可执行文件未签名，首次运行可能触发 Windows SmartScreen 提示，点击 **更多信息 → 仍要运行** 即可。
-3. 点击系统托盘图标即可打开统一工作台（**剪贴板**、**文件搜索**、**快捷翻译**、**历史记录**、**图片工作台**（拼图 / 切图 / PDF / 坐标）、**图片压缩**、**公式**、**后台窗口**、**设置**）。
+3. 点击系统托盘图标即可打开统一工作台（**剪贴板**、**文件搜索**、**快捷翻译**、**历史记录**、**图片工作台**、**图片压缩**、**公式**、**后台窗口**、**设置**）。
+
+---
+
+## 零端口本地 MCP 服务
+
+SnipGlyph 内置 stdio MCP 服务（`snipglyph.exe --mcp-server`），通过当前用户隔离的本地命名管道将调用转发给运行中的桌面实例，全程**不监听任何 TCP 端口**。
+
+<details>
+<summary>查看 MCP 客户端配置与内置工具列表</summary>
+
+在 Claude Desktop、Codex、Cursor 等客户端的 MCP 配置中加入：
+
+```json
+{
+  "mcpServers": {
+    "snipglyph": {
+      "command": "C:\\Path\\To\\snipglyph.exe",
+      "args": ["--mcp-server"]
+    }
+  }
+}
+```
+
+**内置工具：**
+
+| 工具名 | 说明 |
+|---|---|
+| `capture_region` | 截取指定屏幕区域（或全屏）为 PNG，可选返回 base64 |
+| `capture_window` | 截取当前鼠标所在显示器画面 |
+| `ocr_image` | 对本地图片或屏幕区域执行离线 OneOCR 识别 |
+| `clipboard_search` | 搜索 SQLite FTS5 剪贴板历史（含截图 OCR 文字与备注） |
+| `pin_content` | 将文本/Markdown、LaTeX 公式或本地图片悬浮贴图到桌面 |
+| `search_files` | 查询本地高速文件索引（NTFS MFT/USN 或目录回退） |
+
+</details>
+
+---
 
 ## OneOCR 引擎配置
 
@@ -73,6 +164,8 @@ SnipGlyph 使用微软离线 **OneOCR** 引擎（x64），按以下优先级自�
 
 > [!NOTE]
 > OneOCR 模型加载接口使用 Windows ANSI 代码页读取路径。SnipGlyph 会在需要时自动回退为 8.3 短路径，但仍建议将程序放在纯 ASCII 路径下，以免在禁用短路径的磁盘卷上加载失败。
+
+---
 
 ## 便携模式
 
@@ -101,6 +194,8 @@ SnipGlyph/
 > [!TIP]
 > `config.json` 中的 API 密钥采用 Windows DPAPI 加密（绑定当前 Windows 用户与机器）。将便携目录迁移到其他电脑或账户时，其余设置均会自动保留，仅需在设置中重新填写 API 密钥即可。
 
+---
+
 ## 剪贴板历史快捷键
 
 <details>
@@ -120,6 +215,8 @@ SnipGlyph/
 | 右键菜单 | 图片提取并复制 OCR 文字、贴图、发送到图片工作台、跨标签移动/复制及标签管理 |
 
 </details>
+
+---
 
 ## 从源码构建
 
@@ -141,6 +238,8 @@ go test -count=1 ./internal/...
 ```sh
 go generate ./cmd/snipglyph
 ```
+
+---
 
 ## 免责声明
 
