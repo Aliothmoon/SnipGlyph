@@ -9,6 +9,7 @@ import (
 	"github.com/tailscale/win"
 	"golang.org/x/sys/windows"
 
+	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/simd"
 )
 
@@ -55,6 +56,21 @@ func grab(vs Rect) (*frame, error) {
 	}
 	darken(f.dim.pix, f.pix)
 	return f, nil
+}
+
+// grabBehind grabs vs with hwnd excluded from capture only for the grab itself. A permanent
+// WDA_EXCLUDEFROMCAPTURE would also hide hwnd from remote-control and screen-sharing tools
+// (RustDesk, Teams, OBS). ok is false when the OS refuses the affinity (builds before
+// Windows 10 2004), leaving the caller to hide the window instead.
+func grabBehind(hwnd win.HWND, vs Rect) (f *frame, ok bool, err error) {
+	if !host.SetExcludedFromCapture(uintptr(hwnd), true) {
+		return nil, false, nil
+	}
+	defer host.SetExcludedFromCapture(uintptr(hwnd), false)
+	// The affinity takes effect with the next DWM composition pass.
+	host.DwmFlush()
+	f, err = grab(vs)
+	return f, true, err
 }
 
 func (d *dib) init(ref win.HDC, w, h int) error {

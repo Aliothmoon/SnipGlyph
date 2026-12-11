@@ -93,6 +93,17 @@ func DismissActiveMenu() {
 	}
 }
 
+// dismissThenRun closes the menu and lets DWM drop it from the composed desktop before
+// running cb. Menus stay visible to capture APIs (so RustDesk / screen sharing can show
+// them), and actions such as Screenshot grab the screen right away.
+func dismissThenRun(cb func()) {
+	DismissActiveMenu()
+	if cb != nil {
+		host.DwmFlush()
+		cb()
+	}
+}
+
 // DismissActiveMenuAnimated smoothly dissolves any open floating Fluent menu.
 func DismissActiveMenuAnimated() {
 	if activeMenu != nil {
@@ -253,7 +264,6 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 		if err != nil {
 			return nil, err
 		}
-		host.SetExcludedFromCapture(w.HWND(), true)
 		m.win = w
 		if isRoot {
 			cachedRootMenu = m
@@ -417,11 +427,7 @@ func (m *PopupMenu) handleEvent(ev host.Event, isRoot bool) {
 				m.syncSubmenu(idx)
 				return
 			}
-			cb := it.OnClick
-			DismissActiveMenu()
-			if cb != nil {
-				cb()
-			}
+			dismissThenRun(it.OnClick)
 		}
 
 	case host.EventKeyDown:
@@ -436,9 +442,7 @@ func (m *PopupMenu) handleEvent(ev host.Event, isRoot bool) {
 			if m.hotIdx >= 0 && m.hotIdx < len(m.items) {
 				it := m.items[m.hotIdx]
 				if !it.Separator && !it.Disabled && it.OnClick != nil {
-					cb := it.OnClick
-					DismissActiveMenu()
-					cb()
+					dismissThenRun(it.OnClick)
 				}
 			}
 		}

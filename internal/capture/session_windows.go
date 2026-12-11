@@ -214,61 +214,60 @@ type interactiveSession struct {
 	autoMosPending  []annotate.AutoMosaicTarget
 
 	// Annotation state
-	doc                 *annotate.Document
-	activeTool          annotate.ToolKind
-	toolColor           annotate.Color
-	hlColor             annotate.Color
-	strokeWidth         float32
-	wheelUndoAt         time.Time
-	textFontSize        float32
-	textBold            bool
-	textOutline         bool
-	textBgCard          bool
-	linePolyMode        bool // false = straight 2-pt line, true = multi-vertex polyline
-	mosaicMode          annotate.MosaicMode
-	mosaicBrush         bool
-	mosaicStrength      int
-	geoShape            annotate.GeometryShape
-	spotShape           annotate.GeometryShape
-	geoFilled           bool
-	arrowShape          annotate.ArrowShape
-	hlMode              annotate.HighlighterMode
-	hlBlend             annotate.BlendMode
-	serialFmt           annotate.SerialFormat
-	serialStyle         annotate.SerialStyle
-	serialNext          int
-	eraserBrush         bool
-	magShape            annotate.GeometryShape
-	magZoom             float32
-	drawingAnn          bool
-	draftItem           *annotate.Item
-	movingAnnItem       bool
-	moveAnnLastX        float32
-	moveAnnLastY        float32
-	resizingAnnCorner   annotate.GizmoPart
-	resizeAnnOrigItem   *annotate.Item
-	resizeAnnOrigBox    annotate.RectF
-	hotGizmoPart        annotate.GizmoPart
-	annPressX           float32
-	annPressY           float32
-	annWasSelected      bool
-	textPressInBox      bool
-	textDraggingBox     bool
-	textDragLastX       float32
-	textDragLastY       float32
-	autoBoxDrag         bool
-	autoBoxStart        annotate.Pt
-	autoBoxCur          annotate.Pt
-	typingText          bool
-	typingWatermark     bool
-	wmPresetIdx         int
-	colorPickMode       bool
-	historyOverrideImg  *image.NRGBA
-	caretOn             bool
-	textEdit            annotate.TextEditBuffer
-	toastMsg            string
-	toastUntil          time.Time
-	excludedFromCapture bool
+	doc                *annotate.Document
+	activeTool         annotate.ToolKind
+	toolColor          annotate.Color
+	hlColor            annotate.Color
+	strokeWidth        float32
+	wheelUndoAt        time.Time
+	textFontSize       float32
+	textBold           bool
+	textOutline        bool
+	textBgCard         bool
+	linePolyMode       bool // false = straight 2-pt line, true = multi-vertex polyline
+	mosaicMode         annotate.MosaicMode
+	mosaicBrush        bool
+	mosaicStrength     int
+	geoShape           annotate.GeometryShape
+	spotShape          annotate.GeometryShape
+	geoFilled          bool
+	arrowShape         annotate.ArrowShape
+	hlMode             annotate.HighlighterMode
+	hlBlend            annotate.BlendMode
+	serialFmt          annotate.SerialFormat
+	serialStyle        annotate.SerialStyle
+	serialNext         int
+	eraserBrush        bool
+	magShape           annotate.GeometryShape
+	magZoom            float32
+	drawingAnn         bool
+	draftItem          *annotate.Item
+	movingAnnItem      bool
+	moveAnnLastX       float32
+	moveAnnLastY       float32
+	resizingAnnCorner  annotate.GizmoPart
+	resizeAnnOrigItem  *annotate.Item
+	resizeAnnOrigBox   annotate.RectF
+	hotGizmoPart       annotate.GizmoPart
+	annPressX          float32
+	annPressY          float32
+	annWasSelected     bool
+	textPressInBox     bool
+	textDraggingBox    bool
+	textDragLastX      float32
+	textDragLastY      float32
+	autoBoxDrag        bool
+	autoBoxStart       annotate.Pt
+	autoBoxCur         annotate.Pt
+	typingText         bool
+	typingWatermark    bool
+	wmPresetIdx        int
+	colorPickMode      bool
+	historyOverrideImg *image.NRGBA
+	caretOn            bool
+	textEdit           annotate.TextEditBuffer
+	toastMsg           string
+	toastUntil         time.Time
 
 	// UI layout hit targets (rebuilt each paint)
 	infoButtons    []hitButton
@@ -456,7 +455,6 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 	if s.hwnd == 0 {
 		return SessionResult{}, fmt.Errorf("CreateWindowEx: %w", windows.GetLastError())
 	}
-	s.excludedFromCapture = host.SetExcludedFromCapture(uintptr(s.hwnd), true)
 	var prevFG win.HWND
 	defer func() {
 		s.stopAnimTimer()
@@ -3335,10 +3333,9 @@ func (s *interactiveSession) stepShotHistory(delta int) {
 }
 
 func (s *interactiveSession) refreshScreenFrame() {
-	if s.excludedFromCapture {
-		// Zero-flicker in-place desktop capture: WDA_EXCLUDEFROMCAPTURE hides s.hwnd
-		// from GDI BitBlt automatically without tearing down or blinking the overlay!
-		nf, err := grab(s.vs)
+	// Zero-flicker in-place recapture: the overlay is excluded from capture just for the
+	// grab, so it never blinks locally yet stays visible to RustDesk / screen sharing.
+	if nf, ok, err := grabBehind(s.hwnd, s.vs); ok {
 		if err == nil && nf != nil {
 			s.historyOverrideImg = nil
 			old := s.f
