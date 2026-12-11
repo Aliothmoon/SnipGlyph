@@ -815,7 +815,7 @@ def package_release(exe_path: Path, raw_tag: str, dist_dir: Path) -> Path:
         zf.write(exe_path, arcname="SnipGlyph.exe")
         if idx_exe.is_file():
             zf.write(idx_exe, arcname="snipglyph-idx.exe")
-        for doc in ("README.md", "README.zh-CN.md", "LICENSE"):
+        for doc in ("README.md", "README.en.md", "LICENSE"):
             doc_path = REPO_ROOT / doc
             if doc_path.is_file():
                 zf.write(doc_path, arcname=doc)
@@ -830,7 +830,7 @@ def package_release(exe_path: Path, raw_tag: str, dist_dir: Path) -> Path:
         if idx_exe.is_file():
             zf.write(idx_exe, arcname="snipglyph-idx.exe")
         zf.writestr("portable.txt", portable_marker)
-        for doc in ("README.md", "README.zh-CN.md", "LICENSE"):
+        for doc in ("README.md", "README.en.md", "LICENSE"):
             doc_path = REPO_ROOT / doc
             if doc_path.is_file():
                 zf.write(doc_path, arcname=doc)
