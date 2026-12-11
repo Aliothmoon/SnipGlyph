@@ -527,6 +527,22 @@ func (d *Document) AddImage(img *image.NRGBA, label, sourcePath string) *Item {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.pushUndoLocked()
+	return d.appendItemLocked(img, label, sourcePath)
+}
+
+// ReplaceAll swaps every image for img as one undoable step.
+func (d *Document) ReplaceAll(img *image.NRGBA, label, sourcePath string) *Item {
+	if img == nil || img.Bounds().Empty() {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pushUndoLocked()
+	d.Items = nil
+	return d.appendItemLocked(img, label, sourcePath)
+}
+
+func (d *Document) appendItemLocked(img *image.NRGBA, label, sourcePath string) *Item {
 	d.nextID++
 	d.nextRev++
 	if label == "" {

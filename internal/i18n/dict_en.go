@@ -1948,4 +1948,23 @@ var enDict = map[string]string{
 	"轻度":  "Low",
 	"适中":  "Medium",
 	"深度":  "High",
+
+	// Workbench coordinate mode
+	"坐标": "Coords",
+	"已替换工作台中的图片，Ctrl+Z 可恢复": "Replaced the workbench image; Ctrl+Z brings the previous one back",
+	"请先导入、粘贴或拖入一张图片": "Import, paste or drop an image first",
+	"十字: x=%d, y=%d": "Cross: x=%d, y=%d",
+	"复制失败: ": "Copy failed: ",
+	"鼠标位置": "Pointer",
+	"尚未载入图片": "No image loaded",
+	"点 XY": "Point XY",
+	"框 XYWH": "Box XYWH",
+	"左键拖拽框选 · 右键取点 · 回车按输入标记": "Drag to draw a box · right-click to drop a point · Enter marks what you typed",
+	"复制 x, y": "Copy x, y",
+	"清除十字、红框与拖拽框": "Clear the cross, the red box and the dragged box",
+	"图片 · %d": "Images · %d",
+	"清空全部图片": "Remove all images",
+	"图片列表 (%d)": "Image list (%d)",
+	"导入图片": "Import images",
+	"粘贴图片 (Ctrl+V)": "Paste image (Ctrl+V)",
 }

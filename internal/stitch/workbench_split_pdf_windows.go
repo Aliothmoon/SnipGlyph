@@ -19,7 +19,12 @@ import (
 	"SnipGlyph/internal/splitter"
 )
 
-// SetMode switches the workbench to stitching (0), slicing (1) or PDF (2).
+// workbenchModeNames labels the mode switcher: stitching, slicing, PDF and coordinates.
+func workbenchModeNames() []string {
+	return []string{i18n.Tr("拼图"), i18n.Tr("切图"), "PDF", i18n.Tr("坐标")}
+}
+
+// SetMode switches the workbench to stitching (0), slicing (1), PDF (2) or coordinates (3).
 func (v *WorkbenchView) SetMode(idx int) {
 	if v.modeSeg != nil && idx >= 0 && idx < len(v.modeSeg.Items) {
 		v.modeSeg.SetSelected(idx, theme.Current())
@@ -28,8 +33,12 @@ func (v *WorkbenchView) SetMode(idx int) {
 }
 
 func (v *WorkbenchView) setWorkbenchMode(idx int) {
-	if idx < 0 || idx > 2 {
+	if idx < 0 || idx > wbModeCoords {
 		return
+	}
+	if v.wbMode == wbModeCoords && idx != wbModeCoords {
+		v.blurCoordEditors(v.lastWin)
+		v.co.dragging, v.co.hasHover = false, false
 	}
 	v.wbMode = idx
 	if idx == 1 && len(v.splitHCuts) == 0 && len(v.splitVCuts) == 0 {

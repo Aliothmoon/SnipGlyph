@@ -515,7 +515,7 @@ func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 		{
 			ID: "bbox", Title: i18n.Tr("坐标标注 (BBox)"), Icon: launcher.IconImage,
 			Aliases: []string{"bbox", "biaozhu", "zuobiao"},
-			Run:     func() { a.openWorkspacePage(ui.PageBBox) },
+			Run:     func() { a.openWorkspaceCoords(nil, "") },
 		},
 		{
 			ID: "minimize_to_tray", Title: i18n.Current().ActionMinimizeToTray, Icon: launcher.IconWindow,

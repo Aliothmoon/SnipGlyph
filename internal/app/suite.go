@@ -188,11 +188,7 @@ func (a *App) initSuite() {
 			OnSaveSource:   func(src save.ExportSource) { a.openModernSaveSource(src) },
 			OnOpenBatch:    func(paths []string) { a.openWorkspaceCompress(paths) },
 			OnOpenBench:    func(img *image.NRGBA, _ string) { a.openStitchImages(img) },
-			OnOpenBBox: func(img *image.NRGBA, name string) {
-				if a.ensureWorkspace() == nil && a.workspace != nil {
-					a.workspace.OpenInBBox(img, name)
-				}
-			},
+			OnOpenBBox:     a.openWorkspaceCoords,
 			OnScanBarcode: func(img *image.NRGBA) {
 				go a.openBarcodeForImage(img)
 			},
@@ -1308,7 +1304,7 @@ func (a *App) screenshotToBBox() {
 	if err != nil {
 		ui.Do(func() {
 			if a.workspace != nil {
-				a.workspace.OpenPage(ui.PageBBox)
+				a.workspace.OpenInBBox(nil, "")
 			}
 		})
 		return

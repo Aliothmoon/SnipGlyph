@@ -163,7 +163,7 @@ type WorkbenchView struct {
 	rightRect   gfx.Rect
 	lastWin     *host.Window
 
-	// Embedded 3-mode Image Workbench switcher (0=Stitch, 1=Split, 2=PDF) — zero extra nav pages
+	// Embedded mode switcher (0=Stitch, 1=Split, 2=PDF, 3=Coordinates) — zero extra nav pages
 	wbMode        int
 	modeSeg       *widget.SegmentedControl
 	splitOpts     splitter.Options
@@ -176,6 +176,13 @@ type WorkbenchView struct {
 	pdfOpts       save.PDFLayoutOptions
 	pdfSlices     []*image.NRGBA
 	pdfSeparate   bool
+	co            coordState // coordinate mode (wbModeCoords)
+
+	// Toolbar overflow and the image list's visibility
+	layersPref int8              // 0 = automatic, 1 = shown, -1 = hidden
+	moreTools  []widget.MenuItem // tools that did not fit the toolbar, last frame
+	moreHits   []uiHit           // what each of moreTools runs
+	moreRect   gfx.Rect          // the "more" button, last frame
 
 	invalidate func()
 }
@@ -225,7 +232,7 @@ func NewWorkbenchView(opts WorkbenchOptions, invalidate func()) *WorkbenchView {
 		pdfOpts:        save.DefaultPDFLayoutOptions(),
 		invalidate:     invalidate,
 	}
-	v.modeSeg = widget.NewSegmentedControl([]string{i18n.Tr("拼图"), i18n.Tr("切图"), "PDF"}, 0)
+	v.modeSeg = widget.NewSegmentedControl(workbenchModeNames(), 0)
 	v.modeSeg.OnChange = func(idx int) {
 		v.setWorkbenchMode(idx)
 	}
@@ -244,6 +251,7 @@ func NewWorkbenchView(opts WorkbenchOptions, invalidate func()) *WorkbenchView {
 		},
 	})
 	v.wmEd.SetText("SnipGlyph $yyyy-MM-dd$")
+	v.initCoords()
 	v.tip.OnWake = func() {
 		if v.invalidate != nil {
 			v.invalidate()
@@ -457,6 +465,9 @@ func (v *WorkbenchView) Release() {
 		delete(v.itemBmps, id)
 	}
 	v.itemBmpImgs = nil
+	for _, ed := range v.coordEditors() {
+		ed.Close()
+	}
 }
 
 // AddImages appends images to the workbench and marks preview dirty.
@@ -476,20 +487,43 @@ func (v *WorkbenchView) AddImages(imgs ...*image.NRGBA) {
 	}
 }
 
+func decodeImageFile(path string) (*image.NRGBA, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	im, _, err := image.Decode(f)
+	if err != nil {
+		return nil, err
+	}
+	return toNRGBA(im), nil
+}
+
+// DropFiles takes image files dropped or pasted in: coordinate mode measures the first one
+// alone, the other modes add them all. It reports how many it took.
+func (v *WorkbenchView) DropFiles(paths []string) int {
+	if v.wbMode != wbModeCoords {
+		return v.AddFiles(paths)
+	}
+	for _, p := range paths {
+		if im, err := decodeImageFile(p); err == nil {
+			v.OpenCoords(im, filepath.Base(p))
+			return 1
+		}
+	}
+	return 0
+}
+
 // AddFiles decodes image files from disk and appends them to the workbench.
 func (v *WorkbenchView) AddFiles(paths []string) int {
 	added := 0
 	for _, p := range paths {
-		f, err := os.Open(p)
+		im, err := decodeImageFile(p)
 		if err != nil {
 			continue
 		}
-		im, _, err := image.Decode(f)
-		_ = f.Close()
-		if err != nil {
-			continue
-		}
-		v.doc.AddImage(toNRGBA(im), filepath.Base(p), p)
+		v.doc.AddImage(im, filepath.Base(p), p)
 		v.pushHistory(wbUndoStitch)
 		added++
 	}
@@ -609,6 +643,9 @@ func (v *WorkbenchView) finishPolyline() {
 
 func (v *WorkbenchView) selectTool(win *host.Window, kind annotate.ToolKind) {
 	v.lastWin = win
+	if kind != annotate.ToolNone && v.wbMode == wbModeCoords {
+		v.SetMode(0) // the canvas belongs to the coordinate marks in coordinate mode
+	}
 	v.commitTextEdit()
 	v.finishPolyline()
 	v.cropMode = false
@@ -777,6 +814,13 @@ func (v *WorkbenchView) HandleEventWithWin(win *host.Window, ev host.Event, area
 	}
 	if v.wbMode == 1 {
 		if c, d := v.handleSplitCanvasEvent(win, ev); c {
+			return true, true
+		} else if d {
+			dirty = true
+		}
+	}
+	if v.wbMode == wbModeCoords {
+		if c, d := v.handleCoordsEvent(win, ev, th, now); c {
 			return true, true
 		} else if d {
 			dirty = true
@@ -1676,9 +1720,13 @@ func (v *WorkbenchView) pasteFromClipboard() {
 		return
 	}
 	if rc.Image != nil {
+		if v.wbMode == wbModeCoords {
+			v.OpenCoords(rc.Image, "")
+			return
+		}
 		v.AddImages(rc.Image)
 	} else if len(rc.Files) > 0 {
-		v.AddFiles(rc.Files)
+		v.DropFiles(rc.Files)
 	}
 }
 
@@ -1701,14 +1749,53 @@ func (v *WorkbenchView) deleteSelected() {
 	}
 }
 
+// openMoreTools drops the toolbar's overflow menu below its "more" button.
+func (v *WorkbenchView) openMoreTools(win *host.Window) {
+	if win == nil || len(v.moreTools) == 0 {
+		return
+	}
+	items := make([]widget.MenuItem, len(v.moreTools))
+	for i, it := range v.moreTools {
+		h := v.moreHits[i]
+		it.OnClick = func() {
+			v.invokeHit(win, h)
+			if v.invalidate != nil {
+				v.invalidate()
+			}
+		}
+		items[i] = it
+	}
+	b := win.BoundsPx()
+	scale := float32(win.DPI()) / 96
+	if scale <= 0 {
+		scale = 1
+	}
+	pt := image.Pt(b.Min.X+int(math.Round(float64(v.moreRect.X*scale))), b.Min.Y+int(math.Round(float64((v.moreRect.Bottom()+4)*scale))))
+	_ = widget.ShowPopupMenu(pt, items, nil)
+}
+
 func (v *WorkbenchView) invokeHit(win *host.Window, h uiHit) {
 	switch h.id {
 	case "import":
 		if p, ok, _ := save.ShowOpenFileDialog("", i18n.Tr("导入图片到工作台"), i18n.Tr("图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp)"), "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp"); ok && p != "" {
-			v.AddFiles([]string{p})
+			v.DropFiles([]string{p})
 		}
 	case "paste":
 		v.pasteFromClipboard()
+	case "layers_toggle":
+		v.doc.mu.Lock()
+		n := len(v.doc.Items)
+		v.doc.mu.Unlock()
+		shown := v.layersPref > 0 || (v.layersPref == 0 && n >= 2)
+		v.layersPref = 1
+		if shown {
+			v.layersPref = -1
+		}
+		if v.invalidate != nil {
+			v.invalidate()
+		}
+	case "tools_more":
+		v.openMoreTools(win)
 	case "clear":
 		v.commitTextEdit()
 		v.finishPolyline()
@@ -1727,6 +1814,9 @@ func (v *WorkbenchView) invokeHit(win *host.Window, h uiHit) {
 	case "tool_crop":
 		v.commitTextEdit()
 		v.finishPolyline()
+		if v.wbMode == wbModeCoords {
+			v.SetMode(0) // the canvas belongs to the coordinate marks in coordinate mode
+		}
 		v.activeTool = annotate.ToolNone
 		v.cropMode = !v.cropMode
 		v.cropDragging = false
@@ -1997,7 +2087,9 @@ func (v *WorkbenchView) invokeHit(win *host.Window, h uiHit) {
 	case "save":
 		v.exportSave()
 	default:
-		v.invokeSplitPDFHit(h)
+		if !v.invokeCoordsHit(h) {
+			v.invokeSplitPDFHit(h)
+		}
 	}
 }
 
@@ -2152,17 +2244,30 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	v.swatchHits = v.swatchHits[:0]
 	anim := false
 
+	v.doc.mu.Lock()
+	itemsCopy := append([]*Item(nil), v.doc.Items...)
+	v.doc.mu.Unlock()
+	hasCanvas := len(itemsCopy) > 0
+	// The image list only earns its column once there is something to order; the toolbar
+	// button shows or hides it for good.
+	showLayers := v.layersPref > 0 || (v.layersPref == 0 && len(itemsCopy) >= 2)
+
 	// Columns sit flush with the page edges, like every other Workspace page.
 	const gap = float32(12)
 	leftW := float32(176)
 	rightW := float32(218)
 	if area.W < 820 {
-		leftW = 142
+		leftW = 150
 		rightW = 184
 	}
-	leftRect := gfx.Rect{X: area.X, Y: area.Y, W: leftW, H: area.H}
+	var leftRect gfx.Rect
+	centerX := area.X
+	if showLayers {
+		leftRect = gfx.Rect{X: area.X, Y: area.Y, W: leftW, H: area.H}
+		centerX = leftRect.Right() + gap
+	}
 	rightRect := gfx.Rect{X: area.Right() - rightW, Y: area.Y, W: rightW, H: area.H}
-	centerCol := gfx.Rect{X: leftRect.Right() + gap, Y: area.Y, W: max(160, area.W-leftW-rightW-2*gap), H: max(140, area.H)}
+	centerCol := gfx.Rect{X: centerX, Y: area.Y, W: max(160, rightRect.X-gap-centerX), H: max(140, area.H)}
 	v.leftRect = leftRect
 	v.rightRect = rightRect
 
@@ -2177,44 +2282,35 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 		addBtnTip(id, idx, r, label, ic, "", active, primary, danger, disabled)
 	}
 
-	// ---- Left pane: Layer list (Z-order & order) ----
-	c.FillRoundedRect(leftRect, theme.RadiusCard, pal.Layer)
-	c.StrokeRoundedRect(leftRect, theme.RadiusCard, pal.Stroke, 1)
-	c.DrawText(i18n.Tr("图片列表 / 图层"), gfx.Rect{X: leftRect.X + 10, Y: leftRect.Y + 8, W: leftRect.W - 20, H: 20},
-		gfx.TextStyle{Family: th.FontSans, Size: 12, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter}, pal.Ink)
-
-	topBtnW := (leftRect.W - 24) / 3
-	addBtn("import", 0, gfx.Rect{X: leftRect.X + 8, Y: leftRect.Y + 34, W: topBtnW, H: 26}, i18n.Tr("导入"), icons.None, false, false, false, false)
-	addBtn("paste", 0, gfx.Rect{X: leftRect.X + 12 + topBtnW, Y: leftRect.Y + 34, W: topBtnW, H: 26}, i18n.Tr("粘贴"), icons.None, false, false, false, false)
-	addBtn("clear", 0, gfx.Rect{X: leftRect.X + 16 + topBtnW*2, Y: leftRect.Y + 34, W: topBtnW, H: 26}, i18n.Tr("清空"), icons.None, false, false, false, false)
-
-	v.doc.mu.Lock()
-	itemsCopy := append([]*Item(nil), v.doc.Items...)
-	v.doc.mu.Unlock()
-	hasCanvas := len(itemsCopy) > 0
-
-	if v.layerScroll >= len(itemsCopy) {
-		v.layerScroll = max(0, len(itemsCopy)-1)
-	}
-	ly := leftRect.Y + 68
-	for i := v.layerScroll; i < len(itemsCopy); i++ {
-		it := itemsCopy[i]
-		if ly+30 > leftRect.Y+leftRect.H-8 {
-			break
+	// ---- Left pane: image list (order and Z-order) ----
+	if showLayers {
+		c.FillRoundedRect(leftRect, theme.RadiusCard, pal.Layer)
+		c.StrokeRoundedRect(leftRect, theme.RadiusCard, pal.Stroke, 1)
+		c.DrawText(i18n.Trf("图片 · %d", len(itemsCopy)), gfx.Rect{X: leftRect.X + 10, Y: leftRect.Y + 8, W: leftRect.W - 20, H: 20},
+			gfx.TextStyle{Family: th.FontSans, Size: 12, Weight: 500, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Tabular: true}, pal.Ink)
+		if v.layerScroll >= len(itemsCopy) {
+			v.layerScroll = max(0, len(itemsCopy)-1)
 		}
-		rowR := gfx.Rect{X: leftRect.X + 8, Y: ly, W: leftRect.W - 16, H: 28}
-		bg := pal.Control
-		if it.Selected {
-			bg = pal.SelectedBg
+		ly := leftRect.Y + 36
+		for i := v.layerScroll; i < len(itemsCopy); i++ {
+			it := itemsCopy[i]
+			if ly+30 > leftRect.Y+leftRect.H-8 {
+				break
+			}
+			rowR := gfx.Rect{X: leftRect.X + 8, Y: ly, W: leftRect.W - 16, H: 28}
+			bg := pal.Control
+			if it.Selected {
+				bg = pal.SelectedBg
+			}
+			c.FillRoundedRect(rowR, 5, bg)
+			c.StrokeRoundedRect(rowR, 5, pal.Stroke, 1)
+			c.DrawText(fmt.Sprintf("%d. %s", i+1, it.Label), gfx.Rect{X: rowR.X + 6, Y: rowR.Y, W: rowR.W - 72, H: rowR.H},
+				gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink)
+			addBtnTip("item_up", i, gfx.Rect{X: rowR.X + rowR.W - 64, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.ChevronUp, i18n.Tr("上移"), false, false, false, i == 0)
+			addBtnTip("item_dn", i, gfx.Rect{X: rowR.X + rowR.W - 43, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.ChevronDown, i18n.Tr("下移"), false, false, false, i == len(itemsCopy)-1)
+			addBtnTip("item_del", i, gfx.Rect{X: rowR.X + rowR.W - 22, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.Close, i18n.Tr("移除这张图"), false, false, true, false)
+			ly += 32
 		}
-		c.FillRoundedRect(rowR, 5, bg)
-		c.StrokeRoundedRect(rowR, 5, pal.Stroke, 1)
-		c.DrawText(fmt.Sprintf("%d. %s", i+1, it.Label), gfx.Rect{X: rowR.X + 6, Y: rowR.Y, W: rowR.W - 72, H: rowR.H},
-			gfx.TextStyle{Family: th.FontSans, Size: 11, Align: gfx.AlignLeading, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true}, pal.Ink)
-		addBtnTip("item_up", i, gfx.Rect{X: rowR.X + rowR.W - 64, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.ChevronUp, i18n.Tr("上移"), false, false, false, i == 0)
-		addBtnTip("item_dn", i, gfx.Rect{X: rowR.X + rowR.W - 43, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.ChevronDown, i18n.Tr("下移"), false, false, false, i == len(itemsCopy)-1)
-		addBtnTip("item_del", i, gfx.Rect{X: rowR.X + rowR.W - 22, Y: rowR.Y + 3, W: 19, H: 22}, "", icons.Close, i18n.Tr("移除这张图"), false, false, true, false)
-		ly += 32
 	}
 
 	// ---- Center Top: Screenshot-Toolbar Image Modification Strip (#17) ----
@@ -2251,9 +2347,9 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	tDefs := []wbToolDef{
 		{"tool_select", 0, icons.Cursor, "", i18n.Tr("排版与选择 (Esc)"), !v.cropMode && v.activeTool == annotate.ToolNone, !hasCanvas},
 		{"tool_crop", 0, icons.Crop, "", i18n.Tr("裁剪画布"), v.cropMode, !hasCanvas},
-		{"xf_rot_l", 0, icons.None, "↺", i18n.Tr("逆时针旋转 90°"), false, !hasCanvas},
-		{"xf_rot_r", 0, icons.None, "↻", i18n.Tr("顺时针旋转 90°"), false, !hasCanvas},
-		{"xf_flip_h", 0, icons.None, "⇄", i18n.Tr("水平镜像翻转"), false, !hasCanvas},
+		{"xf_rot_l", 0, icons.RotateCCW, "", i18n.Tr("逆时针旋转 90°"), false, !hasCanvas},
+		{"xf_rot_r", 0, icons.RotateCW, "", i18n.Tr("顺时针旋转 90°"), false, !hasCanvas},
+		{"xf_flip_h", 0, icons.FlipH, "", i18n.Tr("水平镜像翻转"), false, !hasCanvas},
 		{"tool_ann", int(annotate.ToolGeometry), geoIc, "", i18n.Tr("矩形 / 椭圆 (1)"), v.activeTool == annotate.ToolGeometry, !hasCanvas},
 		{"tool_ann", int(annotate.ToolArrow), icons.Arrow, "", i18n.Tr("箭头 (2)"), v.activeTool == annotate.ToolArrow, !hasCanvas},
 		{"tool_ann", int(annotate.ToolBrokenLine), lineIc, "", i18n.Tr("多段折线 / 直线 (3)"), v.activeTool == annotate.ToolBrokenLine, !hasCanvas},
@@ -2273,18 +2369,44 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 	if v.opts.OnViewImage != nil {
 		tDefs = append(tDefs, wbToolDef{"wb_view", 0, icons.Eye, "", i18n.Tr("在内置看图器中打开"), false, !hasCanvas})
 	}
+	tDefs = append(tDefs, wbToolDef{"clear", 0, icons.Trash, "", i18n.Tr("清空全部图片"), false, !hasCanvas})
 
-	availBarW := max(100, toolBarR.W-12)
-	btnStep := min(28, max(20, availBarW/float32(len(tDefs))))
-	btnW := max(18, btnStep-2)
+	// Leading group: the image list toggle and the ways in, then the tools. Tools that do not
+	// fit collapse into a "more" menu instead of shrinking into slivers.
+	const btnStep, btnW = float32(28), float32(26)
 	tx := toolBarR.X + 6
 	ty := toolBarR.Y + 5
-	for _, td := range tDefs {
-		if tx+btnW > toolBarR.Right()-4 {
-			break
-		}
+	lead := []wbToolDef{
+		{"layers_toggle", 0, icons.PanelLeft, "", i18n.Trf("图片列表 (%d)", len(itemsCopy)), showLayers, false},
+		{"import", 0, icons.Folder, "", i18n.Tr("导入图片"), false, false},
+		{"paste", 0, icons.Clipboard, "", i18n.Tr("粘贴图片 (Ctrl+V)"), false, false},
+	}
+	for _, td := range lead {
 		addBtnTip(td.id, td.idx, gfx.Rect{X: tx, Y: ty, W: btnW, H: 26}, td.lbl, td.ic, td.tip, td.act, false, false, td.dis)
 		tx += btnStep
+	}
+	c.Line(tx+2, ty+5, tx+2, ty+21, pal.Stroke, 1, false)
+	tx += 7
+	room := int((toolBarR.Right() - 4 - tx + (btnStep - btnW)) / btnStep)
+	shown := len(tDefs)
+	if room < len(tDefs) {
+		shown = max(0, room-1) // the last slot holds the "more" button
+	}
+	for _, td := range tDefs[:shown] {
+		addBtnTip(td.id, td.idx, gfx.Rect{X: tx, Y: ty, W: btnW, H: 26}, td.lbl, td.ic, td.tip, td.act, false, false, td.dis)
+		tx += btnStep
+	}
+	v.moreTools, v.moreHits, v.moreRect = v.moreTools[:0], v.moreHits[:0], gfx.Rect{}
+	if shown < len(tDefs) {
+		anyActive := false
+		for _, td := range tDefs[shown:] {
+			v.moreTools = append(v.moreTools, widget.MenuItem{Text: td.tip, Icon: td.ic, Checked: td.act, Disabled: td.dis})
+			v.moreHits = append(v.moreHits, uiHit{id: td.id, idx: td.idx})
+			anyActive = anyActive || td.act
+		}
+		r := gfx.Rect{X: tx, Y: ty, W: btnW, H: 26}
+		v.moreRect = r
+		addBtnTip("tools_more", 0, r, "", icons.More, i18n.Tr("更多工具"), anyActive, false, false, false)
 	}
 
 	if showSubBar {
@@ -2434,8 +2556,8 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			availW := max(1, centerRect.W-pad*2)
 			availH := max(1, centerRect.H-pad*2-22)
 			sc := float32(math.Min(float64(availW)/float64(caps.Width), float64(availH)/float64(caps.Height)))
-			if sc > 1.0 {
-				sc = 1.0
+			if sc > 1.0 && v.wbMode != wbModeCoords {
+				sc = 1.0 // coordinate mode enlarges small images so single pixels can be picked
 			}
 			dw := float32(caps.Width) * sc
 			dh := float32(caps.Height) * sc
@@ -2510,7 +2632,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 						v.annotDirty = false
 					}
 					if v.previewBmp != nil {
-						c.DrawBitmap(v.previewBmp, v.previewRect, 1.0, false)
+						c.DrawBitmap(v.previewBmp, v.previewRect, 1.0, sc >= 2)
 					}
 				}
 			} else {
@@ -2576,7 +2698,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 							W: max(1, float32(it.Width)*sc),
 							H: max(1, float32(it.Height)*sc),
 						}
-						c.DrawBitmap(bmp, dstR, 1.0, false)
+						c.DrawBitmap(bmp, dstR, 1.0, sc >= 2) // crisp pixels when coordinate mode enlarges
 					}
 				}
 				c.PopClip()
@@ -2641,6 +2763,9 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			if v.wbMode == 1 {
 				v.drawSplitOverlay(c, th, ox, oy, sc, caps.Width, caps.Height)
 			}
+			if v.wbMode == wbModeCoords {
+				v.drawCoordsOverlay(c, th, centerRect.Inset(2, 2))
+			}
 		}
 
 		footer := i18n.Trf("画布 %d × %d px · %d 张图片", caps.Width, caps.Height, len(itemsCopy))
@@ -2664,7 +2789,7 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 
 	// Top 3-mode SegmentedControl inside Right Inspector (Stitch | Split | PDF)
 	if v.modeSeg != nil {
-		v.modeSeg.Items = []string{i18n.Tr("拼图"), i18n.Tr("切图"), "PDF"}
+		v.modeSeg.Items = workbenchModeNames()
 		v.modeSeg.Bounds = gfx.Rect{X: rx, Y: rightRect.Y + 8, W: rw, H: 28}
 		if v.modeSeg.Draw(c, th, now) {
 			anim = true
@@ -2711,6 +2836,19 @@ func (v *WorkbenchView) Render(c *gfx.Canvas, surf *gfx.Surface, area gfx.Rect, 
 			anim = true
 		}
 		return anim
+	}
+	if v.wbMode == wbModeCoords {
+		end, edAnim := v.renderCoordsInspector(c, th, now, rx, ry, rw, inspClip, addInspBtn, secTitleAt)
+		v.rightConH = end - contentTop + 6
+		c.PopClip()
+		v.renderCoordsFooter(c, pal, rx, rw, bw2, footerTop, hasCanvas, addBtnTip)
+		if v.tip.Draw(c, th, now) || edAnim {
+			anim = true
+		}
+		return anim
+	}
+	for _, ed := range v.coordEditors() {
+		ed.SetBounds(gfx.Rect{})
 	}
 	if v.wbMode == 2 {
 		v.rightConH = v.renderPDFInspector(c, th, pal, rx, ry, rw, bw2, bw3, footerTop, hasCanvas, addBtn, addInspBtn, secTitleAt) - contentTop + 6

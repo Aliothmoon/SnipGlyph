@@ -296,6 +296,16 @@ func (a *App) openWorkspacePage(p ui.Page) {
 	a.workspace.OpenPage(p)
 }
 
+// openWorkspaceCoords opens the Image Workbench in coordinate mode, measuring img when it is
+// non-nil. UI thread.
+func (a *App) openWorkspaceCoords(img *image.NRGBA, name string) {
+	if err := a.ensureWorkspace(); err != nil {
+		slog.Error("open unified workspace", "err", err)
+		return
+	}
+	a.workspace.OpenInBBox(img, name)
+}
+
 // openWorkspaceTranslate opens the built-in Translate Workbench prefilled with text. UI thread.
 func (a *App) openWorkspaceTranslate(source, translation string) {
 	if err := a.ensureWorkspace(); err != nil {
