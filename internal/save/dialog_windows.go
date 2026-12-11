@@ -992,6 +992,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 		if overrideFmt != "" {
 			optsSnap.Format = overrideFmt
 		}
+		targetPath = EnsureFormatExt(targetPath, optsSnap.Format)
 
 		go func() {
 			var payload []byte

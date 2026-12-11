@@ -45,22 +45,50 @@ type EncodeOptions struct {
 
 // FormatFromExt infers a Format from a file extension or filename.
 func FormatFromExt(name string) Format {
-	switch strings.ToLower(strings.TrimPrefix(filepath.Ext(name), ".")) {
-	case "jpg", "jpeg":
-		return FormatJPG
-	case "bmp":
-		return FormatBMP
-	case "tif", "tiff":
-		return FormatTIFF
-	case "webp":
-		return FormatWebP
-	case "qoi":
-		return FormatQOI
-	case "pdf":
-		return FormatPDF
-	default:
-		return FormatPNG
+	if f, ok := formatForExt(filepath.Ext(name)); ok {
+		return f
 	}
+	return FormatPNG
+}
+
+// formatForExt maps an extension (with or without the leading dot) to its Format.
+func formatForExt(ext string) (Format, bool) {
+	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
+	case "png":
+		return FormatPNG, true
+	case "jpg", "jpeg":
+		return FormatJPG, true
+	case "bmp":
+		return FormatBMP, true
+	case "tif", "tiff":
+		return FormatTIFF, true
+	case "webp":
+		return FormatWebP, true
+	case "qoi":
+		return FormatQOI, true
+	case "pdf":
+		return FormatPDF, true
+	}
+	return "", false
+}
+
+// EnsureFormatExt makes path's extension match the format actually written. An extension
+// that already maps to format is kept (".jpeg" for JPG), another known one is replaced, and
+// anything else — no extension, or a dotted stem such as "v1.2" — gets ".<format>" appended.
+func EnsureFormatExt(path string, format Format) string {
+	if format == "" {
+		return path
+	}
+	ext := filepath.Ext(path)
+	if f, ok := formatForExt(ext); ok {
+		if f == format {
+			return path
+		}
+		return strings.TrimSuffix(path, ext) + "." + string(format)
+	}
+	// Windows drops trailing dots and spaces from names, so "shot." would otherwise
+	// become "shot..png".
+	return strings.TrimRight(path, ". ") + "." + string(format)
 }
 
 // Encode encodes img into format bytes.

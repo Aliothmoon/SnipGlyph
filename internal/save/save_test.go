@@ -214,3 +214,34 @@ func TestAutoSaveCleanupRecursiveCrossFormat(t *testing.T) {
 		t.Fatalf("expected fresh autosave %q to exist: %v", newPath, err)
 	}
 }
+
+func TestEnsureFormatExt(t *testing.T) {
+	dir := filepath.Join("C:", "Shots")
+	cases := []struct {
+		name   string
+		format Format
+		want   string
+	}{
+		{"shot", FormatPNG, "shot.png"},
+		{"shot", FormatWebP, "shot.webp"},
+		{"shot.png", FormatPNG, "shot.png"},
+		{"shot.PNG", FormatPNG, "shot.PNG"},
+		{"shot.jpeg", FormatJPG, "shot.jpeg"},
+		{"shot.tif", FormatTIFF, "shot.tif"},
+		{"shot.png", FormatJPG, "shot.jpg"},
+		{"shot.jpg", FormatPDF, "shot.pdf"},
+		{"release v1.2", FormatPNG, "release v1.2.png"},
+		{"截图 2026.12.11", FormatQOI, "截图 2026.12.11.qoi"},
+		{"shot.", FormatBMP, "shot.bmp"},
+		{"shot. ", FormatPNG, "shot.png"},
+	}
+	for _, c := range cases {
+		got := EnsureFormatExt(filepath.Join(dir, c.name), c.format)
+		if want := filepath.Join(dir, c.want); got != want {
+			t.Errorf("EnsureFormatExt(%q, %s) = %q, want %q", c.name, c.format, got, want)
+		}
+	}
+	if got := EnsureFormatExt("shot", ""); got != "shot" {
+		t.Errorf("empty format must leave the path alone, got %q", got)
+	}
+}
