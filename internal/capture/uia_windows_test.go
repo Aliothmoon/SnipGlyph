@@ -165,3 +165,38 @@ func TestUIAProbeFindsControlPastChildlessCoverPane(t *testing.T) {
 		t.Fatalf("snapshot lookup: fresh=%v chain %v, want the button %v first", fresh, chain, want)
 	}
 }
+
+// A slow app (a huge tree, or one hanging until the UIA timeout) keeps the snapshot
+// worker busy; a hover over another window must still get the quick walk right away.
+func TestUIAProbeSlowTreeDoesNotStallOtherHovers(t *testing.T) {
+	requireUITests(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	const slowHWND = 0x5104
+	started := make(chan struct{})
+	release := make(chan struct{})
+	p := startUIAProbe(VirtualScreen(), func(_, _ *uiaObj, hwnd uintptr) (uiaNode, bool) {
+		if hwnd == slowHWND {
+			close(started)
+			<-release
+		}
+		return uiaNode{}, false
+	})
+	defer p.close()
+	defer close(release)
+
+	target := showProbeWindow(t, Rect{Left: 40, Top: 40, Right: 200, Bottom: 140})
+	p.prefetch(slowHWND)
+	<-started
+
+	hoverAt := time.Now()
+	p.requestAsync(120, 90, uintptr(target), 0, 0)
+	pumpUntil(t, 5*time.Second, func() bool {
+		rects, fresh := p.lookup(uintptr(target), 120, 90)
+		return fresh && len(rects) > 0
+	})
+	if d := time.Since(hoverAt); d > 500*time.Millisecond {
+		t.Fatalf("hover answered after %v while another window's tree was being fetched", d)
+	}
+}

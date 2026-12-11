@@ -110,8 +110,6 @@ type uiaReq struct {
 	screenX    int
 	screenY    int
 	targetHWND uintptr
-	notifyHWND win.HWND
-	notifyMsg  uint32
 }
 
 // uiaSnapshot is one window's visible UIA elements, already clipped and shifted into
@@ -127,34 +125,91 @@ type uiaSnapshot struct {
 // and deadlock on synchronous WM_GETOBJECT!), it queries ElementFromHandle on the REAL
 // underlying window HWND from the pre-capture Z-order snapshot.
 //
-// The first hover over a window runs a quick containment walk for immediate feedback, then
-// fetches the window's whole control-view subtree in one cross-process BuildUpdatedCache
-// call. Later hovers resolve locally against that snapshot, so elements are found at any
-// depth, including web content whose wrapper boxes do not contain their children.
+// Each window's whole control-view subtree is fetched in one cross-process
+// BuildUpdatedCache call, and later hovers resolve locally against that snapshot, so
+// elements are found at any depth, including web content whose wrapper boxes do not
+// contain their children. Two MTA workers keep it responsive: the walk worker answers a
+// hover with a quick containment walk while the snapshot worker builds trees (tens of ms
+// for a busy page, up to the transaction timeout for a hung app), so a slow tree never
+// delays feedback for another window.
 type uiaProbe struct {
 	vs     Rect
-	reqCh  chan uiaReq
+	reqCh  chan uiaReq   // walk requests; the latest replaces any pending one
+	snapCh chan struct{} // wakes the snapshot worker
 	stopCh chan struct{}
 
-	mu       sync.Mutex
-	lastHWND uintptr
-	lastX    int
-	lastY    int
-	hasLast  bool
-	lastRes  []Rect
-	trees    map[uintptr]*uiaSnapshot
-	treeGen  int // bumped by invalidate so in-flight snapshots of a stale frame are dropped
+	mu         sync.Mutex
+	lastHWND   uintptr
+	lastX      int
+	lastY      int
+	hasLast    bool
+	lastRes    []Rect
+	trees      map[uintptr]*uiaSnapshot
+	treeGen    int       // bumped by invalidate so in-flight snapshots of a stale frame are dropped
+	snapQueue  []uintptr // windows awaiting a snapshot, most recently wanted last
+	building   uintptr   // window the snapshot worker is fetching right now
+	notifyHWND win.HWND  // overlay to wake when a result lands
+	notifyMsg  uint32
+
+	fetchTree func(uia, cacheReq *uiaObj, hwnd uintptr) (uiaNode, bool) // snapshotWindow; tests stub it
 }
 
 func newUIAProbe(vs Rect) *uiaProbe {
+	return startUIAProbe(vs, nil)
+}
+
+// startUIAProbe launches the workers; fetch overrides the subtree fetch (tests only).
+func startUIAProbe(vs Rect, fetch func(uia, cacheReq *uiaObj, hwnd uintptr) (uiaNode, bool)) *uiaProbe {
 	p := &uiaProbe{
-		vs:     vs,
-		reqCh:  make(chan uiaReq, 1),
-		stopCh: make(chan struct{}),
-		trees:  map[uintptr]*uiaSnapshot{},
+		vs:        vs,
+		reqCh:     make(chan uiaReq, 1),
+		snapCh:    make(chan struct{}, 1),
+		stopCh:    make(chan struct{}),
+		trees:     map[uintptr]*uiaSnapshot{},
+		fetchTree: fetch,
 	}
-	go p.loop()
+	if p.fetchTree == nil {
+		p.fetchTree = p.snapshotWindow
+	}
+	go p.walkLoop()
+	go p.snapshotLoop()
 	return p
+}
+
+// prefetch starts fetching hwnd's element tree before any hover asks for it.
+func (p *uiaProbe) prefetch(hwnd uintptr) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.enqueueSnapshotLocked(hwnd)
+	p.mu.Unlock()
+}
+
+// enqueueSnapshotLocked queues hwnd unless its tree is known or already being fetched;
+// re-queuing moves it to the front so the window under the cursor is served first.
+func (p *uiaProbe) enqueueSnapshotLocked(hwnd uintptr) {
+	if hwnd == 0 || p.building == hwnd {
+		return
+	}
+	if _, ok := p.trees[hwnd]; ok {
+		return
+	}
+	p.snapQueue = slices.DeleteFunc(p.snapQueue, func(h uintptr) bool { return h == hwnd })
+	if len(p.snapQueue) >= uiaMaxSnapshotWindows {
+		p.snapQueue = p.snapQueue[1:]
+	}
+	p.snapQueue = append(p.snapQueue, hwnd)
+	select {
+	case p.snapCh <- struct{}{}:
+	default:
+	}
+}
+
+func (p *uiaProbe) notifyLocked() {
+	if p.notifyHWND != 0 && p.notifyMsg != 0 {
+		win.PostMessage(p.notifyHWND, p.notifyMsg, 0, 0)
+	}
 }
 
 func (p *uiaProbe) close() {
@@ -178,6 +233,8 @@ func (p *uiaProbe) invalidate() {
 	p.trees = map[uintptr]*uiaSnapshot{}
 	p.hasLast = false
 	p.lastRes = nil
+	p.snapQueue = nil
+	p.building = 0 // a fetch still in flight is dropped by the generation check
 	p.treeGen++
 	p.mu.Unlock()
 }
@@ -206,13 +263,13 @@ func (p *uiaProbe) requestAsync(sx, sy int, targetHWND uintptr, notifyHWND win.H
 	if p == nil || targetHWND == 0 {
 		return
 	}
-	req := uiaReq{
-		screenX:    sx,
-		screenY:    sy,
-		targetHWND: targetHWND,
-		notifyHWND: notifyHWND,
-		notifyMsg:  notifyMsg,
+	req := uiaReq{screenX: sx, screenY: sy, targetHWND: targetHWND}
+	p.mu.Lock()
+	if notifyHWND != 0 {
+		p.notifyHWND, p.notifyMsg = notifyHWND, notifyMsg
 	}
+	p.enqueueSnapshotLocked(targetHWND) // runs alongside the walk below
+	p.mu.Unlock()
 	// Replace any stale pending request so rapid mouse movement never queues a backlog.
 	select {
 	case <-p.reqCh:
@@ -269,81 +326,110 @@ func newSubtreeCacheRequest(uia *uiaObj) *uiaObj {
 	return req
 }
 
-func (p *uiaProbe) loop() {
+// withUIA runs fn on a dedicated MTA thread holding its own IUIAutomation instance.
+func withUIA(fn func(uia *uiaObj)) {
 	runtime.LockOSThread()
 	if err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED); err != nil {
 		return
 	}
 	defer windows.CoUninitialize()
-
 	uia := newUIAutomation()
 	if uia == nil {
 		return
 	}
 	defer uia.release()
+	fn(uia)
+}
 
-	var walker *uiaObj
-	if hr := uia.call(uiaSlotGetControlViewWalker, uintptr(unsafe.Pointer(&walker))); int32(hr) < 0 {
-		walker = nil
-	}
-	if walker != nil {
-		defer walker.release()
-	}
-	cacheReq := newSubtreeCacheRequest(uia)
-	if cacheReq != nil {
-		defer cacheReq.release()
-	}
-
-	boundsClient := Rect{0, 0, p.vs.Dx(), p.vs.Dy()}
-	notify := func(req uiaReq) {
-		if req.notifyHWND != 0 && req.notifyMsg != 0 {
-			win.PostMessage(req.notifyHWND, req.notifyMsg, 0, 0)
+// walkLoop answers hovers that no snapshot covers yet with a quick containment walk.
+func (p *uiaProbe) walkLoop() {
+	withUIA(func(uia *uiaObj) {
+		var walker *uiaObj
+		if hr := uia.call(uiaSlotGetControlViewWalker, uintptr(unsafe.Pointer(&walker))); int32(hr) < 0 {
+			walker = nil
 		}
-	}
-	for {
-		select {
-		case <-p.stopCh:
-			return
-		case req := <-p.reqCh:
-			p.mu.Lock()
-			snap, have := p.trees[req.targetHWND]
-			gen := p.treeGen
-			p.mu.Unlock()
-			if have && !snap.failed {
-				notify(req) // lookup already answers locally from the snapshot
-				continue
+		if walker != nil {
+			defer walker.release()
+		}
+		boundsClient := Rect{0, 0, p.vs.Dx(), p.vs.Dy()}
+		for {
+			select {
+			case <-p.stopCh:
+				return
+			case req := <-p.reqCh:
+				p.mu.Lock()
+				snap, have := p.trees[req.targetHWND]
+				p.mu.Unlock()
+				if have && !snap.failed {
+					p.mu.Lock()
+					p.notifyLocked() // lookup already answers locally from the snapshot
+					p.mu.Unlock()
+					continue
+				}
+				rects := p.collectInWindow(uia, walker, req.targetHWND, req.screenX, req.screenY, boundsClient)
+				p.mu.Lock()
+				p.lastHWND = req.targetHWND
+				p.lastX = req.screenX
+				p.lastY = req.screenY
+				p.hasLast = true
+				p.lastRes = rects
+				p.notifyLocked()
+				p.mu.Unlock()
 			}
+		}
+	})
+}
 
-			rects := p.collectInWindow(uia, walker, req.targetHWND, req.screenX, req.screenY, boundsClient)
-			p.mu.Lock()
-			p.lastHWND = req.targetHWND
-			p.lastX = req.screenX
-			p.lastY = req.screenY
-			p.hasLast = true
-			p.lastRes = rects
-			p.mu.Unlock()
-			notify(req)
-			if have {
-				continue // the subtree fetch already failed for this window; walk only
+// snapshotLoop fetches queued windows' element trees, most recently wanted first.
+func (p *uiaProbe) snapshotLoop() {
+	withUIA(func(uia *uiaObj) {
+		cacheReq := newSubtreeCacheRequest(uia)
+		if cacheReq != nil {
+			defer cacheReq.release()
+		}
+		for {
+			select {
+			case <-p.stopCh:
+				return
+			case <-p.snapCh:
 			}
+			for {
+				p.mu.Lock()
+				if len(p.snapQueue) == 0 {
+					p.mu.Unlock()
+					break
+				}
+				hwnd := p.snapQueue[len(p.snapQueue)-1]
+				p.snapQueue = p.snapQueue[:len(p.snapQueue)-1]
+				p.building = hwnd
+				gen := p.treeGen
+				p.mu.Unlock()
 
-			snap = &uiaSnapshot{failed: true}
-			if cacheReq != nil {
-				if tree, ok := p.snapshotWindow(uia, cacheReq, req.targetHWND); ok {
-					snap = &uiaSnapshot{rects: flattenUIATree(tree, p.vs)}
+				snap := &uiaSnapshot{failed: true}
+				if cacheReq != nil {
+					if tree, ok := p.fetchTree(uia, cacheReq, hwnd); ok {
+						snap = &uiaSnapshot{rects: flattenUIATree(tree, p.vs)}
+					}
+				}
+
+				p.mu.Lock()
+				if gen == p.treeGen {
+					if len(p.trees) >= uiaMaxSnapshotWindows {
+						clear(p.trees)
+					}
+					p.trees[hwnd] = snap
+					p.building = 0
+					p.notifyLocked()
+				}
+				p.mu.Unlock()
+				select {
+				case <-p.stopCh:
+					return
+				default:
 				}
 			}
-			p.mu.Lock()
-			if gen == p.treeGen {
-				if len(p.trees) >= uiaMaxSnapshotWindows {
-					clear(p.trees)
-				}
-				p.trees[req.targetHWND] = snap
-			}
-			p.mu.Unlock()
-			notify(req)
 		}
-	}
+	})
 }
 
 // collectInWindow drills top-down through ControlViewWalker children of targetHWND whose

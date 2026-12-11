@@ -270,7 +270,8 @@ func renderFluent(text string, th *theme.Theme, dpi float32) (*bitmap, error) {
 	b := &bitmap{w: wPx, h: hPx, dc: dc, bmp: hbmp, old: old}
 
 	props := com.D2D1_RENDER_TARGET_PROPERTIES{
-		Type: 0, // D2D1_RENDER_TARGET_TYPE_DEFAULT
+		// Software: a hardware DC target sets up its own D3D device (~200 ms) per toast.
+		Type: com.D2D1_RENDER_TARGET_TYPE_SOFTWARE,
 		PixelFormat: com.D2D1_PIXEL_FORMAT{
 			Format:    com.DXGI_FORMAT_B8G8R8A8_UNORM,
 			AlphaMode: com.D2D1_ALPHA_MODE_PREMULTIPLIED,

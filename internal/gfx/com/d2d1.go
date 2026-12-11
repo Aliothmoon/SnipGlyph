@@ -848,6 +848,15 @@ func (e *ID2D1Effect) GetOutput() *ID2D1Image {
 	return out
 }
 
+// D2D1_RENDER_TARGET_TYPE (d2d1.h). A DC render target of the DEFAULT/HARDWARE type
+// spins up its own D3D device on creation (~150-220 ms) and reads every frame back from
+// the GPU into the DC; SOFTWARE creates in ~3 ms and draws light UI chrome faster.
+const (
+	D2D1_RENDER_TARGET_TYPE_DEFAULT  = 0
+	D2D1_RENDER_TARGET_TYPE_SOFTWARE = 1
+	D2D1_RENDER_TARGET_TYPE_HARDWARE = 2
+)
+
 type D2D1_RENDER_TARGET_PROPERTIES struct {
 	Type        uint32
 	PixelFormat D2D1_PIXEL_FORMAT

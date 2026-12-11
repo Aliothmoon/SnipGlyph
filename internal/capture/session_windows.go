@@ -363,6 +363,14 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 	if det == "" {
 		det = DetectElements
 	}
+	if det == DetectElements {
+		// Fetch the element tree of the window under the cursor while the overlay is
+		// still being built, so the first hover can already box the deepest element.
+		var cur win.POINT
+		if win.GetCursorPos(&cur) {
+			uia.prefetch(lay.windowHWNDAt(int(cur.X)-vs.Left, int(cur.Y)-vs.Top))
+		}
+	}
 	borderW := opts.BorderWidth
 	if borderW <= 0 {
 		borderW = 2
@@ -681,7 +689,10 @@ func (s *interactiveSession) initD2D() {
 		return
 	}
 	props := com.D2D1_RENDER_TARGET_PROPERTIES{
-		Type: 0,
+		// Software: a hardware DC target costs ~200 ms of D3D device setup on every
+		// capture before the overlay can show, and its per-frame GPU readback makes the
+		// overlay's light chrome (annotations are composited on the CPU) slower, not faster.
+		Type: com.D2D1_RENDER_TARGET_TYPE_SOFTWARE,
 		PixelFormat: com.D2D1_PIXEL_FORMAT{
 			Format:    com.DXGI_FORMAT_B8G8R8A8_UNORM,
 			AlphaMode: com.D2D1_ALPHA_MODE_IGNORE,
