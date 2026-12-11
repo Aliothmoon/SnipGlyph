@@ -1142,7 +1142,7 @@ func (p *settingsPage) reloadLabels() {
 	p.updCancelBt.Text = i18n.Tr("取消下载")
 	p.updApplyBt.Text = i18n.Tr("重启并更新")
 	p.aiConcSeg.Items = []string{"2", "4", "8", "12"}
-	p.aiEffortSeg.Items = []string{i18n.Tr("不推理"), i18n.Tr("轻度"), i18n.Tr("适中"), i18n.Tr("深度")}
+	p.aiEffortSeg.Items = []string{"None", "Low", "Medium", "High"} // the API's own effort names, in every language
 	for i := range p.hotkeys {
 		p.hotkeys[i].testBt.Text = i18n.Tr("试调")
 	}

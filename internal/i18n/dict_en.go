@@ -1944,10 +1944,6 @@ var enDict = map[string]string{
 	// AI reasoning effort
 	"推理强度": "Reasoning effort",
 	"思考型模型的推理深度，越高越准但越慢；模型不支持时自动忽略": "How hard reasoning models think; higher is more accurate but slower. Ignored by models without reasoning",
-	"不推理": "Off",
-	"轻度":  "Low",
-	"适中":  "Medium",
-	"深度":  "High",
 
 	// Workbench coordinate mode
 	"坐标": "Coords",
