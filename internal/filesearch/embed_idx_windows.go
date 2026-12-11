@@ -11,9 +11,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const maxEmbeddedIdxBytes = 32 << 20 // 32 MiB safety cap
+
+const (
+	// idxStagingPrefix names the per-run %TEMP% dirs holding an extracted embedded idx.
+	idxStagingPrefix = "snipglyph-idx-"
+	// idxStagingMaxAge spares staged copies that may still be waiting on a UAC prompt.
+	idxStagingMaxAge = time.Hour
+)
 
 // HasEmbeddedIndexService reports whether this binary was built with an embedded
 // gzip-compressed snipglyph-idx.exe payload (-tags embedidx).
@@ -71,7 +79,7 @@ func extractEmbeddedIdx(gz []byte) (exePath string, cleanup func(), err error) {
 		return "", nil, errors.New("embedded snipglyph-idx.exe is not a valid PE executable")
 	}
 
-	dir, err := os.MkdirTemp("", "snipglyph-idx-*")
+	dir, err := os.MkdirTemp("", idxStagingPrefix+"*")
 	if err != nil {
 		return "", nil, fmt.Errorf("create temp dir for idx: %w", err)
 	}
@@ -93,4 +101,34 @@ func extractEmbeddedIdx(gz []byte) (exePath string, cleanup func(), err error) {
 		return "", nil, fmt.Errorf("close staged idx exe: %w", err)
 	}
 	return dst, removeDir, nil
+}
+
+// sweepIdxStaging reclaims embedded-idx staging dirs whose own cleanup never ran
+// (the app exited before the elevated process did, or it outlived idxExitWait).
+func sweepIdxStaging() {
+	sweepStaleIdxStaging(os.TempDir(), time.Now().Add(-idxStagingMaxAge))
+}
+
+// sweepStaleIdxStaging removes plain directories named idxStagingPrefix* directly under
+// root whose mtime is before cutoff, and returns how many it removed. Reparse points
+// (junctions, symlinks) are skipped so a planted link is never followed.
+func sweepStaleIdxStaging(root string, cutoff time.Time) int {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, e := range entries {
+		if !e.Type().IsDir() || !strings.HasPrefix(e.Name(), idxStagingPrefix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if os.RemoveAll(filepath.Join(root, e.Name())) == nil {
+			removed++
+		}
+	}
+	return removed
 }

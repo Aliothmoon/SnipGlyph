@@ -100,6 +100,9 @@ func (e *Engine) UseService() bool {
 
 // StartAsync probes the index service and warms the fallback index if needed.
 func (e *Engine) StartAsync() {
+	if HasEmbeddedIndexService() {
+		go sweepIdxStaging()
+	}
 	go func() {
 		if !e.UseService() {
 			e.fallback.StartAsync()

@@ -342,34 +342,48 @@ func UninstallServiceElevated(idxExe string) error {
 }
 
 func installServiceForMain(mainExe string) error {
-	if side := FindIndexServiceExe(mainExe); side != "" {
-		return runElevatedIdx(side, "--install", nil)
+	exe, cleanup, err := resolveIdxExe(mainExe, false)
+	if err != nil {
+		return err
 	}
-	if HasEmbeddedIndexService() {
-		staged, cleanup, err := extractEmbeddedIdx(embeddedIdxGZ)
-		if err != nil {
-			return err
-		}
-		return runElevatedIdx(staged, "--install", cleanup)
-	}
-	return errors.New("snipglyph-idx.exe not found next to snipglyph.exe")
+	return runElevatedIdx(exe, "--install", cleanup)
 }
 
 func uninstallServiceForMain(mainExe string) error {
-	if side := FindIndexServiceExe(mainExe); side != "" {
-		return runElevatedIdx(side, "--uninstall", nil)
+	exe, cleanup, err := resolveIdxExe(mainExe, true)
+	if err != nil {
+		return err
 	}
+	return runElevatedIdx(exe, "--uninstall", cleanup)
+}
+
+// resolveIdxExe picks the snipglyph-idx.exe to elevate; cleanup is non-nil only for a
+// staged embedded copy. The embedded payload wins because it always matches this build:
+// a side-by-side copy may be a leftover from an older zip release, which exe-only in-app
+// updates and newer (idx-less) zips never replace. allowInstalled additionally accepts the
+// Program Files copy, which is good enough for --uninstall.
+func resolveIdxExe(mainExe string, allowInstalled bool) (exe string, cleanup func(), err error) {
+	var extractErr error
 	if HasEmbeddedIndexService() {
-		staged, cleanup, err := extractEmbeddedIdx(embeddedIdxGZ)
-		if err != nil {
-			return err
+		sweepIdxStaging()
+		staged, done, err := extractEmbeddedIdx(embeddedIdxGZ)
+		if err == nil {
+			return staged, done, nil
 		}
-		return runElevatedIdx(staged, "--uninstall", cleanup)
+		extractErr = err
 	}
-	if installed := FindInstalledServiceExe(); installed != "" {
-		return runElevatedIdx(installed, "--uninstall", nil)
+	if side := FindIndexServiceExe(mainExe); side != "" {
+		return side, nil, nil
 	}
-	return errors.New("snipglyph-idx.exe not found next to snipglyph.exe")
+	if allowInstalled {
+		if installed := FindInstalledServiceExe(); installed != "" {
+			return installed, nil, nil
+		}
+	}
+	if extractErr != nil {
+		return "", nil, extractErr
+	}
+	return "", nil, errors.New("snipglyph-idx.exe not found next to snipglyph.exe")
 }
 
 type idxShellExecuteInfoW struct {
@@ -392,40 +406,59 @@ type idxShellExecuteInfoW struct {
 
 const seeMaskNoCloseProcess = 0x00000040
 
+// idxExitWait bounds how long onExit waits for the elevated process; a staged copy left
+// behind after a timeout (or an app exit) is reclaimed later by sweepIdxStaging.
+const idxExitWait = 120 * time.Second
+
+// runElevatedIdx launches idxExe elevated and runs onExit (if any) exactly once: right away
+// when the launch fails, otherwise after the elevated process exits.
 func runElevatedIdx(idxExe, flag string, onExit func()) error {
-	if idxExe == "" {
+	proc, err := shellExecuteRunas(idxExe, flag)
+	if err != nil {
 		if onExit != nil {
 			onExit()
 		}
-		return errors.New("snipglyph-idx.exe not found next to snipglyph.exe")
+		return err
+	}
+	if onExit == nil {
+		if proc != 0 {
+			_ = windows.CloseHandle(proc)
+		}
+		return nil
+	}
+	go func() {
+		if proc != 0 {
+			_, _ = windows.WaitForSingleObject(proc, uint32(idxExitWait.Milliseconds()))
+			_ = windows.CloseHandle(proc)
+		} else {
+			time.Sleep(30 * time.Second)
+		}
+		onExit()
+	}()
+	return nil
+}
+
+// shellExecuteRunas starts idxExe through the UAC "runas" verb and returns its process
+// handle, or 0 when the shell did not hand one back.
+func shellExecuteRunas(idxExe, flag string) (windows.Handle, error) {
+	if idxExe == "" {
+		return 0, errors.New("snipglyph-idx.exe not found next to snipglyph.exe")
 	}
 	verb, err := windows.UTF16PtrFromString("runas")
 	if err != nil {
-		if onExit != nil {
-			onExit()
-		}
-		return err
+		return 0, err
 	}
 	file, err := windows.UTF16PtrFromString(idxExe)
 	if err != nil {
-		if onExit != nil {
-			onExit()
-		}
-		return err
+		return 0, err
 	}
 	params, err := windows.UTF16PtrFromString(flag)
 	if err != nil {
-		if onExit != nil {
-			onExit()
-		}
-		return err
+		return 0, err
 	}
 	dir, err := windows.UTF16PtrFromString(filepath.Dir(idxExe))
 	if err != nil {
-		if onExit != nil {
-			onExit()
-		}
-		return err
+		return 0, err
 	}
 	sei := idxShellExecuteInfoW{
 		Size:       uint32(unsafe.Sizeof(idxShellExecuteInfoW{})),
@@ -443,28 +476,10 @@ func runElevatedIdx(idxExe, flag string, onExit func()) error {
 	runtime.KeepAlive(params)
 	runtime.KeepAlive(dir)
 	if r1 == 0 {
-		if onExit != nil {
-			onExit()
-		}
 		if callErr != nil && callErr != windows.ERROR_SUCCESS {
-			return fmt.Errorf("ShellExecuteExW(runas %s): %w", flag, callErr)
+			return 0, fmt.Errorf("ShellExecuteExW(runas %s): %w", flag, callErr)
 		}
-		return fmt.Errorf("ShellExecuteExW(runas %s) failed", flag)
+		return 0, fmt.Errorf("ShellExecuteExW(runas %s) failed", flag)
 	}
-	if sei.Process != 0 {
-		hProc := windows.Handle(sei.Process)
-		go func() {
-			_, _ = windows.WaitForSingleObject(hProc, 120_000)
-			_ = windows.CloseHandle(hProc)
-			if onExit != nil {
-				onExit()
-			}
-		}()
-	} else if onExit != nil {
-		go func() {
-			time.Sleep(30 * time.Second)
-			onExit()
-		}()
-	}
-	return nil
+	return windows.Handle(sei.Process), nil
 }
