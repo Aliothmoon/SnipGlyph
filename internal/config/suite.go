@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -234,7 +235,7 @@ type SuiteConfig struct {
 	MCP                   MCPSettings       `json:"mcp"`
 	Cloud                 CloudSettings     `json:"cloud"`
 	MixNumpad             bool              `json:"mix_numpad"`
-	BuiltInShortcuts      []BuiltInShortcut `json:"builtin_shortcuts"`
+	ShortcutOverrides     map[string]string `json:"shortcut_overrides,omitempty"` // see EffectiveBuiltInShortcuts
 	CustomActions         []CustomAction    `json:"custom_actions"`
 	ProcessIgnoreList     []string          `json:"process_ignore_list"`
 	PauseInFullscreenGame bool              `json:"pause_in_fullscreen_game"`
@@ -301,7 +302,6 @@ func DefaultSuiteConfig() SuiteConfig {
 			Vision:       true,
 		},
 		MixNumpad:             true,
-		BuiltInShortcuts:      DefaultBuiltInShortcuts(),
 		PauseInFullscreenGame: true,
 		TrayMin: TrayMinSettings{
 			LivePreview: true,
@@ -518,18 +518,58 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 	}
 }
 
-// BuildKeyTable compiles the active BuiltInShortcuts (merged on top of defaults) with MixNumpad support.
-func (s SuiteConfig) BuildKeyTable() *bind.KeyTable {
-	m := make(map[string]string, 96)
-	for _, d := range DefaultBuiltInShortcuts() {
-		m[d.ID] = d.Binding
-	}
-	for _, u := range s.BuiltInShortcuts {
-		if u.ID != "" {
-			m[u.ID] = u.Binding
+// EffectiveBuiltInShortcuts is DefaultBuiltInShortcuts with the user's ShortcutOverrides
+// applied. Overrides for shortcuts that no longer exist are ignored.
+//
+// ShortcutOverrides holds only the shortcuts the user rebound, by ID, so changed defaults
+// reach existing configs. It replaces the old "builtin_shortcuts" list, which froze every
+// default as it was when the file was first saved; Load now ignores that list.
+func (s SuiteConfig) EffectiveBuiltInShortcuts() []BuiltInShortcut {
+	list := DefaultBuiltInShortcuts()
+	for i := range list {
+		if b, ok := s.ShortcutOverrides[list[i].ID]; ok {
+			list[i].Binding = b
 		}
 	}
+	return list
+}
+
+// BuildKeyTable compiles the effective built-in shortcuts with MixNumpad support.
+func (s SuiteConfig) BuildKeyTable() *bind.KeyTable {
+	list := s.EffectiveBuiltInShortcuts()
+	m := make(map[string]string, len(list))
+	for _, sc := range list {
+		m[sc.ID] = sc.Binding
+	}
 	return bind.NewKeyTable(m, s.MixNumpad)
+}
+
+// sameActionShortcuts pairs a mode shortcut with the shared one that runs the same action
+// there, so sharing a key is no conflict: in a pin, Esc leaves annotation first and
+// otherwise closes the pin, whichever of the two matched.
+var sameActionShortcuts = map[[2]string]bool{
+	{"pin.close", "shared.cancel"}: true,
+}
+
+// modeSharedShortcuts lists, for a mode that handles only some of the shared shortcuts,
+// the ones it does; a mode missing here handles them all.
+var modeSharedShortcuts = map[string][]string{
+	BuiltInShortcutTabs[2]: {"shared.cancel", "shared.copy", "shared.ocr", "shared.quicksave", "shared.save"}, // 长截图
+}
+
+// clashesWithShared reports whether shared, bound to the same key as items in the mode tab,
+// competes with them there: the mode handles it, and it is not the same action under
+// another name.
+func clashesWithShared(tab string, items []BuiltInShortcut, shared BuiltInShortcut) bool {
+	if ids, ok := modeSharedShortcuts[tab]; ok && !slices.Contains(ids, shared.ID) {
+		return false
+	}
+	for _, it := range items {
+		if sameActionShortcuts[[2]string{it.ID, shared.ID}] {
+			return false
+		}
+	}
+	return true
 }
 
 // BuildPinGestureTable compiles the active Pin.MouseBindings (merged on top of defaults).
@@ -569,8 +609,10 @@ func DetectShortcutConflicts(list []BuiltInShortcut) []ShortcutConflict {
 		for k, items := range m {
 			combined := append([]BuiltInShortcut(nil), items...)
 			if tab != sharedTab && tab != viewerTab {
-				if sharedItems, ok := byTab[sharedTab][k]; ok {
-					combined = append(combined, sharedItems...)
+				for _, sh := range byTab[sharedTab][k] {
+					if clashesWithShared(tab, items, sh) {
+						combined = append(combined, sh)
+					}
 				}
 			}
 			if len(combined) > 1 {

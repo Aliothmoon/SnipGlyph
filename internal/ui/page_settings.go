@@ -930,7 +930,7 @@ func (p *settingsPage) refreshCachedStats(cfg config.Config) {
 	if p.savedClipLimit <= 0 {
 		p.savedClipLimit = cliphist.DefaultLimit
 	}
-	p.shortcutConflicts = config.DetectShortcutConflicts(cfg.Suite.BuiltInShortcuts)
+	p.shortcutConflicts = config.DetectShortcutConflicts(cfg.Suite.EffectiveBuiltInShortcuts())
 	p.refreshViewerAssoc()
 }
 

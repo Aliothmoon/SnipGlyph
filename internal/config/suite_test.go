@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -77,6 +78,71 @@ func TestBuiltInShortcutsCountAndConflictDetection(t *testing.T) {
 	conflicts := DetectShortcutConflicts(list)
 	if len(conflicts) == 0 {
 		t.Fatalf("expected shortcut conflict to be detected")
+	}
+}
+
+func TestDefaultBuiltInShortcutsHaveNoConflicts(t *testing.T) {
+	if c := DetectShortcutConflicts(DefaultBuiltInShortcuts()); len(c) != 0 {
+		t.Fatalf("default built-in shortcuts conflict: %+v", c)
+	}
+}
+
+// A config saved by an older version lists every built-in shortcut with the defaults of its
+// day, removed shortcuts included. Loading it must leave today's defaults in force.
+func TestLegacyBuiltInShortcutListIsDropped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	legacy := `{"suite": {"builtin_shortcuts": [
+		{"id": "shared.tool_rect", "tab": "截图与贴图", "label": "矩形/几何工具", "binding": "1"},
+		{"id": "imgpin.rot_cw", "tab": "图像贴图", "label": "顺时针旋转 90°", "binding": "1"},
+		{"id": "winpin.reset", "tab": "窗口贴图", "label": "重置窗口画面变换", "binding": "0"}
+	]}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Suite.EffectiveBuiltInShortcuts(); !reflect.DeepEqual(got, DefaultBuiltInShortcuts()) {
+		t.Fatal("the legacy shortcut list is still in force after loading")
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "builtin_shortcuts") {
+		t.Fatal("the saved config still carries the legacy shortcut list")
+	}
+}
+
+func TestShortcutOverridesSurviveSaveAndLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	cfg := Default()
+	cfg.Suite.ShortcutOverrides = map[string]string{"shared.tool_rect": "Alt+R", "gone.action": "X"}
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Suite.BuildKeyTable().Match("shared.tool_rect", 'R', false, false, true) {
+		t.Fatal("the rebound rectangle tool does not answer to Alt+R")
+	}
+	list := got.Suite.EffectiveBuiltInShortcuts()
+	if len(list) != len(DefaultBuiltInShortcuts()) {
+		t.Fatalf("an override for a removed shortcut added an entry: %d shortcuts", len(list))
+	}
+	if c := DetectShortcutConflicts(list); len(c) != 0 {
+		t.Fatalf("unexpected conflicts: %+v", c)
+	}
+	// A rebinding onto a key the shared tab already uses is reported.
+	got.Suite.ShortcutOverrides["imgpin.rot_cw"] = "Alt+R"
+	if c := DetectShortcutConflicts(got.Suite.EffectiveBuiltInShortcuts()); len(c) != 1 {
+		t.Fatalf("want 1 conflict, got %+v", c)
 	}
 }
 
