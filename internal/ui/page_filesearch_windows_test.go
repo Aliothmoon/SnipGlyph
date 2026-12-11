@@ -12,7 +12,7 @@ import (
 	"SnipGlyph/internal/history"
 )
 
-// TestFileSearchPageGPU covers file search as a workspace page: Ctrl+9 opens it with the
+// TestFileSearchPageGPU covers file search as a workspace page: its Ctrl+digit opens it with the
 // keyboard in its search box, events reach it in its own coordinates, Esc clears the query
 // before it hides the window, and leaving the page lets go of it.
 func TestFileSearchPageGPU(t *testing.T) {
@@ -44,11 +44,13 @@ func TestFileSearchPageGPU(t *testing.T) {
 	key := func(vk uint32) host.Event { return host.Event{Kind: host.EventKeyDown, VK: vk} }
 	char := func(r rune) host.Event { return host.Event{Kind: host.EventChar, Rune: r} }
 
-	// Ctrl+9 opens the page with the keyboard in its own search box, not the workspace's.
+	digit := func(p Page) uint32 { return uint32(pageShortcutDigit(int(p))[0]) }
+
+	// Its Ctrl+digit opens the page with the keyboard in its own search box, not the workspace's.
 	var page Page
 	var made, active, edFocused, wsSearchFocused bool
 	Do(func() {
-		ws.handleEvent(ctrl('9'))
+		ws.handleEvent(ctrl(digit(PageFileSearch)))
 		page = ws.page
 		if v := ws.fsP.view; v != nil {
 			made, active, edFocused = true, v.embed.active, v.ed.Focused()
@@ -56,10 +58,10 @@ func TestFileSearchPageGPU(t *testing.T) {
 		wsSearchFocused = ws.search.Focused()
 	})
 	if page != PageFileSearch || !made || !active {
-		t.Fatalf("Ctrl+9: page %d, view made=%v active=%v; want the file search page, active", page, made, active)
+		t.Fatalf("Ctrl+digit: page %d, view made=%v active=%v; want the file search page, active", page, made, active)
 	}
 	if !edFocused || wsSearchFocused {
-		t.Fatalf("Ctrl+9: search box focused=%v, workspace search focused=%v; want only the page's", edFocused, wsSearchFocused)
+		t.Fatalf("Ctrl+digit: search box focused=%v, workspace search focused=%v; want only the page's", edFocused, wsSearchFocused)
 	}
 	time.Sleep(350 * time.Millisecond) // let the page slide settle so pageR is final
 
@@ -122,13 +124,13 @@ func TestFileSearchPageGPU(t *testing.T) {
 		t.Fatalf("first Esc: query %q, window visible=%v; want the query cleared, window kept", text, visible)
 	}
 
-	// Ctrl+0 is Settings now; leaving the page lets go of the search.
+	// Switching to Settings by its Ctrl+digit lets go of the search.
 	Do(func() {
-		ws.handleEvent(ctrl('0'))
+		ws.handleEvent(ctrl(digit(PageSettings)))
 		page, active, edFocused = ws.page, ws.fsP.view.embed.active, ws.fsP.view.ed.Focused()
 	})
 	if page != PageSettings || active || edFocused {
-		t.Fatalf("Ctrl+0: page %d, file search active=%v focused=%v; want Settings and the search let go", page, active, edFocused)
+		t.Fatalf("Settings Ctrl+digit: page %d, file search active=%v focused=%v; want Settings and the search let go", page, active, edFocused)
 	}
 
 	// Back on the page with an empty query, Esc hides the window and the page lets go.

@@ -32,15 +32,15 @@ import (
 type Page int
 
 const (
-	PageClipboard Page = iota
-	PageHistory
+	PageClipboard Page = iota // pages in sidebar order: nav index == Page
+	PageFileSearch
 	PageTranslate
+	PageHistory
 	PageStitch
+	PageCompress
 	PageFormula
 	PageBBox
-	PageCompress
 	PageTrayWindows
-	PageFileSearch
 	PageSettings
 )
 
@@ -387,14 +387,14 @@ func (ws *Workspace) invalidate() {
 func workspaceNavItems(tr *i18n.Catalog) []widget.NavItem {
 	return []widget.NavItem{
 		{Icon: icons.Clipboard, Label: tr.NavClipboard},
-		{Icon: icons.History, Label: tr.NavHistory},
+		{Icon: icons.Search, Label: i18n.Tr("文件搜索")},
 		{Icon: icons.Translate, Label: tr.NavTranslate},
+		{Icon: icons.History, Label: tr.NavHistory},
 		{Icon: icons.Image, Label: tr.NavWorkbench, Section: i18n.Tr("工具")},
+		{Icon: icons.Compress, Label: tr.NavCompress},
 		{Icon: icons.Formula, Label: tr.NavFormula},
 		{Icon: icons.BBox, Label: tr.NavBBox},
-		{Icon: icons.Compress, Label: tr.NavCompress},
 		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
-		{Icon: icons.Search, Label: i18n.Tr("文件搜索")},
 		{Icon: icons.Settings, Label: tr.NavSettings, Bottom: true},
 	}
 }
@@ -1120,37 +1120,14 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 			return
 		}
 		if ev.Mods.Ctrl && !ev.Mods.Alt && !ev.Mods.Shift {
+			if ev.VK >= '0' && ev.VK <= '9' {
+				// Ctrl+1..9 then 0 open the pages in sidebar order (see pageShortcutDigit).
+				if i := (int(ev.VK-'0') + 9) % 10; i < len(ws.nav.Items) {
+					ws.SelectPage(Page(i))
+					return
+				}
+			}
 			switch ev.VK {
-			case '1':
-				ws.SelectPage(PageClipboard)
-				return
-			case '2':
-				ws.SelectPage(PageHistory)
-				return
-			case '3':
-				ws.SelectPage(PageTranslate)
-				return
-			case '4':
-				ws.SelectPage(PageStitch)
-				return
-			case '5':
-				ws.SelectPage(PageFormula)
-				return
-			case '6':
-				ws.SelectPage(PageBBox)
-				return
-			case '7':
-				ws.SelectPage(PageCompress)
-				return
-			case '8':
-				ws.SelectPage(PageTrayWindows)
-				return
-			case '9':
-				ws.SelectPage(PageFileSearch)
-				return
-			case '0':
-				ws.SelectPage(PageSettings)
-				return
 			case 'F':
 				if ws.showSearchBar() {
 					ws.search.Focus(ws.win, true, th.ReducedMotion)

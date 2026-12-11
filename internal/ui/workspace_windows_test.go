@@ -860,10 +860,10 @@ func TestTooltipsFollowPointerGPU(t *testing.T) {
 	Do(func() { ws.toggleNavCollapse() })
 	time.Sleep(350 * time.Millisecond)
 	Do(func() {
-		ws.handleEvent(move(ws.navR.X+28, ws.navR.Y+4+40+18)) // the second item: history
+		ws.handleEvent(move(ws.navR.X+28, ws.navR.Y+4+40+18)) // the second item: file search
 		tip = ws.tooltip.Text()
 	})
-	if want := ws.nav.Items[PageHistory].Label; tip != want {
+	if want := ws.nav.Items[PageFileSearch].Label; tip != want {
 		t.Fatalf("collapsed rail tooltip %q, want %q", tip, want)
 	}
 	time.Sleep(650 * time.Millisecond)
