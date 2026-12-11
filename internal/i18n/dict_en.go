@@ -1967,4 +1967,6 @@ var enDict = map[string]string{
 	"图片列表 (%d)": "Image list (%d)",
 	"导入图片": "Import images",
 	"粘贴图片 (Ctrl+V)": "Paste image (Ctrl+V)",
+	"滚轮缩放 · 拖动平移 · 双击切换 100%": "Wheel to zoom · drag to pan · double-click for 100%",
+	"译图": "Translated",
 }

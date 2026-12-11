@@ -24,6 +24,7 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgcodec"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/pin"
@@ -627,7 +628,10 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		editBlkIdx     = -1
 		blockEd        = text.New(text.Config{Placeholder: i18n.Tr("点击译图中的文字块可直接修改译文...")})
 		syncingBlkEd   = false
-		trImgDrawRect  gfx.Rect
+		cmp            = save.NewSplitCompareView() // zoomable original / translation view
+		cmpTr          *image.NRGBA                 // the translation cmp shows
+		pressed        bool                         // a left press on the image, to tell a click from a pan
+		pressX, pressY float32
 		translatedImg  *image.NRGBA
 		translatedText string
 		loading        bool
@@ -637,8 +641,6 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		transCancel    context.CancelFunc
 		editGen        uint64
 		editTimer      *time.Timer
-		origBmp        *com.ID2D1Bitmap1
-		trBmp          *com.ID2D1Bitmap1
 		trDirty        bool
 		scrollY        float32
 		hits           []hitBtn
@@ -646,7 +648,10 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 	)
 	if img == nil {
 		viewMode = ViewTextOnly
+	} else {
+		cmp.SetBefore(imgcodec.FromNRGBA(img))
 	}
+	cmp.BeforeLabel, cmp.AfterLabel, cmp.NoUpscale = i18n.Tr("原图"), i18n.Tr("译图"), true
 	rebuildBlocks := func(merged bool) {
 		if merged {
 			blocks = MergeLayoutBlocks(ocrRes.Lines)
@@ -872,6 +877,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 				bodyTop += 34
 			}
 			body := gfx.Rect{X: 12, Y: bodyTop, W: w - 24, H: max(120, h-bodyTop-12)}
+			cmp.Bounds = gfx.Rect{}
 			if busy {
 				c.FillRoundedRect(body, 8, pal.Layer)
 				if drawBusy(c, th, &ring, body, i18n.Tr("正在翻译 (")+lang.Name+")...", now) {
@@ -881,38 +887,25 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 				c.FillRoundedRect(body, 8, pal.Layer)
 				c.DrawText(i18n.Tr("翻译提示: ")+eMsg, body, gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true}, pal.Danger)
 			} else {
-				if img != nil && origBmp == nil {
-					if bmp, err := win.Surface().NewBitmapFromNRGBA(img.Bounds().Dx(), img.Bounds().Dy(), img.Pix); err == nil {
-						origBmp = bmp
-					}
+				if trImg != nil && (cmpTr != trImg || dirty) {
+					cmp.SetAfter(imgcodec.FromNRGBA(trImg))
+					cmpTr = trImg
 				}
-				if trImg != nil && (trBmp == nil || dirty) {
-					_ = win.Surface().UpdateBitmapFromNRGBA(&trBmp, trImg.Bounds().Dx(), trImg.Bounds().Dy(), trImg.Stride, trImg.Pix)
-				}
-				trImgDrawRect = gfx.Rect{}
-				drawFitBmp := func(bmp *com.ID2D1Bitmap1, iw, ih int, r gfx.Rect, isTranslated bool) {
-					c.FillRoundedRect(r, 8, pal.Layer)
-					c.StrokeRoundedRect(r, 8, pal.Stroke, 1)
-					if bmp == nil || iw <= 0 || ih <= 0 {
-						return
+				// drawImg shows the image view in r: the original, the translation, or both split by a
+				// draggable curtain, zoomable and pannable, with the block being edited outlined.
+				drawImg := func(r gfx.Rect, mode save.CompareViewMode) {
+					cmp.Bounds, cmp.Mode = r, mode
+					cmp.Draw(c, win.Surface(), th)
+					c.DrawText(i18n.Tr("滚轮缩放 · 拖动平移 · 双击切换 100%"), gfx.Rect{X: r.X + 12, Y: r.Bottom() - 30, W: max(40, r.W-90), H: 20},
+						gfx.TextStyle{Family: th.FontSans, Size: 11, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink3)
+					mu.Lock()
+					if editBlkIdx >= 0 && editBlkIdx < len(blocks) {
+						hr := cmp.ImageRect(blocks[editBlkIdx].Box, c.DPI())
+						c.PushClip(r)
+						c.StrokeRoundedRect(hr, 3, pal.Accent, 1.5)
+						c.PopClip()
 					}
-					sc := float32(math.Min(float64(r.W-16)/float64(iw), float64(r.H-16)/float64(ih)))
-					if sc > 1 {
-						sc = 1
-					}
-					dw, dh := float32(iw)*sc, float32(ih)*sc
-					dst := gfx.Rect{X: r.X + (r.W-dw)*0.5, Y: r.Y + (r.H-dh)*0.5, W: dw, H: dh}
-					c.DrawBitmap(bmp, dst, 1.0, false)
-					if isTranslated {
-						trImgDrawRect = dst
-						mu.Lock()
-						if editBlkIdx >= 0 && editBlkIdx < len(blocks) {
-							bx := blocks[editBlkIdx].Box
-							hr := gfx.Rect{X: dst.X + float32(bx.Min.X)*sc, Y: dst.Y + float32(bx.Min.Y)*sc, W: float32(bx.Dx()) * sc, H: float32(bx.Dy()) * sc}
-							c.StrokeRoundedRect(hr, 3, pal.Accent, 1.5)
-						}
-						mu.Unlock()
-					}
+					mu.Unlock()
 				}
 				drawScrollText := func(r gfx.Rect, txt string) {
 					c.FillRoundedRect(r, 8, pal.Layer)
@@ -932,19 +925,20 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 					drawScrollText(body, trTxt)
 				case ViewImageOnly:
 					if trImg != nil {
-						drawFitBmp(trBmp, trImg.Bounds().Dx(), trImg.Bounds().Dy(), body, true)
+						drawImg(body, save.CompareModeAfter)
 					}
 				case ViewTextAndImage:
 					if img != nil {
-						drawFitBmp(origBmp, img.Bounds().Dx(), img.Bounds().Dy(), leftR, false)
+						drawImg(leftR, save.CompareModeBefore)
 					}
 					drawScrollText(rightR, trTxt)
 				default:
 					if img != nil {
-						drawFitBmp(origBmp, img.Bounds().Dx(), img.Bounds().Dy(), leftR, false)
-					}
-					if trImg != nil {
-						drawFitBmp(trBmp, trImg.Bounds().Dx(), trImg.Bounds().Dy(), rightR, true)
+						mode := save.CompareModeSplit
+						if trImg == nil {
+							mode = save.CompareModeBefore
+						}
+						drawImg(body, mode)
 					}
 				}
 			}
@@ -959,6 +953,35 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		},
 		OnEvent: func(ev host.Event) {
 			curTh := theme.Current()
+			// pickBlock opens the block under (x, y) for editing; a click off every block closes it.
+			pickBlock := func(x, y float32) {
+				fx, fy, ok := cmp.ImagePoint(x, y, float32(win.DPI()))
+				if !ok {
+					return
+				}
+				ix, iy := int(fx), int(fy)
+				mu.Lock()
+				found := -1
+				for i, blk := range blocks {
+					if image.Pt(ix, iy).In(blk.Box.Inset(-4)) {
+						found = i
+						break
+					}
+				}
+				editBlkIdx = found
+				var curVal string
+				if found >= 0 {
+					curVal = blocks[found].Translated
+				}
+				mu.Unlock()
+				if found >= 0 {
+					syncingBlkEd = true
+					blockEd.SetText(curVal)
+					syncingBlkEd = false
+					blockEd.Focus(win, true, curTh.ReducedMotion)
+				}
+				win.Invalidate()
+			}
 			if c, d := ddLang.HandleOverlayEvent(win, ev, curTh, win.HeightDIP()); c || d {
 				if d {
 					win.Invalidate()
@@ -1008,6 +1031,25 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 					if c {
 						return
 					}
+				}
+			}
+			if !cmp.Bounds.Empty() {
+				if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
+					pressed = cmp.Bounds.Contains(ev.X, ev.Y) && !cmp.OnDivider(ev.X, ev.Y)
+					pressX, pressY = ev.X, ev.Y
+				}
+				c, d := cmp.HandleEvent(win, ev, float32(win.DPI()))
+				if ev.Kind == host.EventMouseUp && ev.Button == host.ButtonLeft && pressed {
+					pressed = false
+					if dx, dy := ev.X-pressX, ev.Y-pressY; dx*dx+dy*dy < 16 {
+						pickBlock(ev.X, ev.Y) // a click, not a pan
+					}
+				}
+				if d {
+					win.Invalidate()
+				}
+				if c {
+					return
 				}
 			}
 			switch ev.Kind {
@@ -1088,31 +1130,6 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 							return
 						}
 					}
-					if img != nil && trImgDrawRect.W > 4 && trImgDrawRect.Contains(ev.X, ev.Y) {
-						ix := int(float32(img.Bounds().Dx()) * (ev.X - trImgDrawRect.X) / trImgDrawRect.W)
-						iy := int(float32(img.Bounds().Dy()) * (ev.Y - trImgDrawRect.Y) / trImgDrawRect.H)
-						mu.Lock()
-						found := -1
-						for i, blk := range blocks {
-							if image.Pt(ix, iy).In(blk.Box.Inset(-4)) {
-								found = i
-								break
-							}
-						}
-						editBlkIdx = found
-						var curVal string
-						if found >= 0 {
-							curVal = blocks[found].Translated
-						}
-						mu.Unlock()
-						if found >= 0 {
-							syncingBlkEd = true
-							blockEd.SetText(curVal)
-							syncingBlkEd = false
-							blockEd.Focus(win, true, curTh.ReducedMotion)
-						}
-						win.Invalidate()
-					}
 				}
 			case host.EventKeyDown:
 				if ev.VK == 0x1B {
@@ -1135,8 +1152,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			mu.Unlock()
 			blockEd.Close()
 			saveWindowSize("translate", win)
-			com.Release(&origBmp)
-			com.Release(&trBmp)
+			cmp.Close()
 		},
 	})
 	if err != nil {

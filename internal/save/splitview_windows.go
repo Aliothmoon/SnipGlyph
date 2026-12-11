@@ -4,6 +4,7 @@ package save
 
 import (
 	"fmt"
+	"image"
 	"math"
 
 	"SnipGlyph/internal/fluent/theme"
@@ -34,6 +35,7 @@ type SplitCompareView struct {
 	Encoding    bool    // Shows subtle "压缩预览中..." badge when async encode is running
 	BeforeLabel string  // Defaults to "原图"
 	AfterLabel  string  // Defaults to "结果"
+	NoUpscale   bool    // Fitting never enlarges past 1:1 physical pixels, so small captures stay crisp
 
 	beforeSurf imgview.ImageSurface
 	afterSurf  imgview.ImageSurface
@@ -42,6 +44,8 @@ type SplitCompareView struct {
 	hasBefore  bool
 	hasAfter   bool
 	fittedOnce bool
+	userZoomed bool    // zoomed by hand: a resize keeps the zoom instead of refitting
+	fitW, fitH float32 // the Bounds size the last fit was made for
 
 	draggingSplit bool
 	draggingPan   bool
@@ -62,7 +66,6 @@ func NewSplitCompareView() *SplitCompareView {
 		Mode:     CompareModeSplit,
 		SplitPos: 0.5,
 		cam:      cam,
-
 	}
 }
 
@@ -91,6 +94,7 @@ func (v *SplitCompareView) SetBefore(img *imgcodec.DecodedImage) {
 	v.beforeSurf.SetStatic(img, nil)
 	v.hasBefore = img != nil && img.Width > 0 && img.Height > 0
 	v.fittedOnce = false
+	v.userZoomed = false
 }
 
 // SetAfter replaces the compressed ("After") decoded image without disturbing camera zoom/pan.
@@ -111,8 +115,13 @@ func (v *SplitCompareView) Fit(dpi float32) {
 	}
 	rw, rh := v.beforeSurf.RawSize()
 	v.cam.Mode = imgview.ZoomFit
+	if v.NoUpscale {
+		v.cam.Mode = imgview.ZoomAuto
+	}
 	v.cam.ResetForImage(float32(rw), float32(rh), v.Bounds.W, v.Bounds.H, dpi)
 	v.fittedOnce = true
+	v.userZoomed = false
+	v.fitW, v.fitH = v.Bounds.W, v.Bounds.H
 }
 
 // SetZoom100 sets 1:1 physical pixel zoom centered in Bounds.
@@ -124,6 +133,7 @@ func (v *SplitCompareView) SetZoom100(dpi float32) {
 	v.cam.Mode = imgview.ZoomActual
 	v.cam.ResetForImage(float32(rw), float32(rh), v.Bounds.W, v.Bounds.H, dpi)
 	v.fittedOnce = true
+	v.userZoomed = true
 }
 
 // StepZoom zooms in (+1) or out (-1) around the center of Bounds.
@@ -136,6 +146,30 @@ func (v *SplitCompareView) StepZoom(dir int, dpi float32) {
 	v.cam.ZoomStep(dir, cx, cy, cx, cy, dpi)
 	rw, rh := v.beforeSurf.RawSize()
 	v.cam.ClampPan(float32(rw), float32(rh), v.Bounds.W, v.Bounds.H, dpi)
+	v.userZoomed = true
+}
+
+// OnDivider reports whether (x, y) would grab the split divider.
+func (v *SplitCompareView) OnDivider(x, y float32) bool { return v.nearSplitDivider(x, y) }
+
+// ImagePoint maps a point in the view to pixels of the original image; ok is false off it.
+func (v *SplitCompareView) ImagePoint(x, y, dpi float32) (ix, iy float32, ok bool) {
+	if !v.hasBefore || v.Bounds.Empty() {
+		return 0, 0, false
+	}
+	rw, rh := v.beforeSurf.RawSize()
+	return v.cam.ScreenToImage(x, y, v.Bounds, float32(rw), float32(rh), dpi)
+}
+
+// ImageRect maps a rectangle in original-image pixels into the view, in DIP.
+func (v *SplitCompareView) ImageRect(r image.Rectangle, dpi float32) gfx.Rect {
+	rw, rh := v.beforeSurf.RawSize()
+	if !v.hasBefore || rw <= 0 || rh <= 0 {
+		return gfx.Rect{}
+	}
+	dr := v.cam.DisplayRect(v.Bounds, float32(rw), float32(rh), dpi)
+	sx, sy := dr.W/float32(rw), dr.H/float32(rh)
+	return gfx.Rect{X: dr.X + float32(r.Min.X)*sx, Y: dr.Y + float32(r.Min.Y)*sy, W: float32(r.Dx()) * sx, H: float32(r.Dy()) * sy}
 }
 
 func (v *SplitCompareView) splitX() float32 {
@@ -233,7 +267,7 @@ func (v *SplitCompareView) HandleEvent(win *host.Window, ev host.Event, dpi floa
 
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft && v.Bounds.Contains(ev.X, ev.Y) && v.hasBefore {
-			if math.Abs(float64(v.cam.Zoom-1.0)) < 0.04 {
+			if math.Abs(float64(v.cam.Zoom-1.0)) < 0.04 && v.userZoomed {
 				v.Fit(dpi)
 			} else {
 				v.SetZoom100(dpi)
@@ -248,6 +282,7 @@ func (v *SplitCompareView) HandleEvent(win *host.Window, ev host.Event, dpi floa
 			v.cam.ZoomWheel(ev.WheelDelta, ev.X, ev.Y, cx, cy, dpi)
 			rw, rh := v.beforeSurf.RawSize()
 			v.cam.ClampPan(float32(rw), float32(rh), v.Bounds.W, v.Bounds.H, dpi)
+			v.userZoomed = true
 			return true, true
 		}
 
@@ -285,8 +320,8 @@ func (v *SplitCompareView) Draw(c *gfx.Canvas, surf *gfx.Surface, th *theme.Them
 	}
 
 	rw, rh := v.beforeSurf.RawSize()
-	if !v.fittedOnce {
-		v.Fit(dpi)
+	if !v.fittedOnce || (!v.userZoomed && (v.Bounds.W != v.fitW || v.Bounds.H != v.fitH)) {
+		v.Fit(dpi) // follow the view's size until the user zooms by hand
 	}
 
 	dr := v.cam.DisplayRect(v.Bounds, float32(rw), float32(rh), dpi)
