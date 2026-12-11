@@ -505,6 +505,9 @@ func (w *Window) RenderNow() {
 	}
 }
 
+// Animating reports whether the last frame asked the frame clock for another one. UI thread.
+func (w *Window) Animating() bool { return w.animating }
+
 func (w *Window) renderFrame(now time.Time) (keepAnimating, deviceLost bool) {
 	if w.closed || w.surf == nil || w.inDraw {
 		return false, false

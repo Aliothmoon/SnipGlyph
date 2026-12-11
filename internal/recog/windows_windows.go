@@ -126,6 +126,18 @@ func wheelStepDIP(wheelDelta int) float32 {
 	return (float32(-wheelDelta) / 120.0) * 52.0
 }
 
+// drawBusy draws a spinning progress ring above label, both centred in r, while an AI
+// request runs, and reports whether the ring needs another frame.
+func drawBusy(c *gfx.Canvas, th *theme.Theme, ring *widget.ProgressRing, r gfx.Rect, label string, now time.Time) bool {
+	const ringDIP, gap, labelH = 32, 14, 22
+	top := r.Y + (r.H-ringDIP-gap-labelH)*0.5
+	ring.Bounds = gfx.Rect{X: r.X + (r.W-ringDIP)*0.5, Y: top, W: ringDIP, H: ringDIP}
+	anim := ring.Draw(c, th, now)
+	c.DrawText(label, gfx.Rect{X: r.X + 12, Y: top + ringDIP + gap, W: max(1, r.W-24), H: labelH},
+		gfx.TextStyle{Family: th.FontSans, Size: 13.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Ellipsis: true}, th.Palette.Ink2)
+	return anim
+}
+
 // ---------- 1. Enhanced Offline OCR + Barcode Dual-Pane Window (`Shift+C`) ----------
 
 func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.Window, error) {
@@ -619,6 +631,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		translatedImg  *image.NRGBA
 		translatedText string
 		loading        bool
+		ring           widget.ProgressRing
 		errMsg         string
 		transGen       uint64
 		transCancel    context.CancelFunc
@@ -861,7 +874,9 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			body := gfx.Rect{X: 12, Y: bodyTop, W: w - 24, H: max(120, h-bodyTop-12)}
 			if busy {
 				c.FillRoundedRect(body, 8, pal.Layer)
-				c.DrawText(i18n.Tr("正在翻译 (")+lang.Name+")...", body, gfx.TextStyle{Family: th.FontSans, Size: 14, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
+				if drawBusy(c, th, &ring, body, i18n.Tr("正在翻译 (")+lang.Name+")...", now) {
+					anim = true
+				}
 			} else if eMsg != "" {
 				c.FillRoundedRect(body, 8, pal.Layer)
 				c.DrawText(i18n.Tr("翻译提示: ")+eMsg, body, gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter, Wrap: true}, pal.Danger)
@@ -1143,6 +1158,7 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 		tb        = newRecogTitleBar(i18n.Tr("SnipGlyph 表格识别与编辑"), icons.Table, &win, &topMost)
 		model     = NewTableModel(ai.TableResult{})
 		loading   = true
+		ring      widget.ProgressRing
 		status    = i18n.Tr("正在识别表格结构...")
 		selR      = 0
 		selC      = 0
@@ -1241,7 +1257,9 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 			c.StrokeRoundedRect(gridR, 8, pal.Stroke, 1)
 
 			if busy {
-				c.DrawText(st, gridR, gfx.TextStyle{Family: th.FontSans, Size: 13.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
+				if drawBusy(c, th, &ring, gridR, st, now) {
+					anim = true
+				}
 			} else {
 				rows, cols := tm.NumRows(), tm.NumCols()
 				rowHdrW := float32(40)
@@ -1509,6 +1527,7 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 		delim       = DelimDollar
 		displayMode = true
 		loading     = true
+		ring        widget.ProgressRing
 		status      = i18n.Tr("正在识别数学公式...")
 		parseHint   string
 		previewBmp  *com.ID2D1Bitmap1
@@ -1695,7 +1714,9 @@ func OpenFormulaWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) 
 			c.FillRoundedRect(prevR, 8, pal.Layer)
 			c.StrokeRoundedRect(prevR, 8, pal.Stroke, 1)
 			if busy {
-				c.DrawText(st, prevR, gfx.TextStyle{Family: th.FontSans, Size: 13, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
+				if drawBusy(c, th, &ring, prevR, st, now) {
+					anim = true
+				}
 			} else if curLatex == "" {
 				com.Release(&previewBmp)
 				c.DrawText(i18n.Tr("在下方输入框编辑或粘贴 LaTeX 公式，实时渲染预览"), prevR.Inset(16, 16),
@@ -2037,6 +2058,7 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 		stripSpaces = false
 		showPreview = true
 		loading     = true
+		ring        widget.ProgressRing
 		status      = i18n.Tr("正在识别文档结构与公式...")
 		blitzBmp    *com.ID2D1Bitmap1
 		lastBodyW   int
@@ -2105,7 +2127,9 @@ func OpenDocumentWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks)
 			c.StrokeRoundedRect(body, 8, pal.Stroke, 1)
 
 			if busy {
-				c.DrawText(st, body, gfx.TextStyle{Family: th.FontSans, Size: 13.5, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink2)
+				if drawBusy(c, th, &ring, body, st, now) {
+					anim = true
+				}
 			} else if prevMode && native.Available() && md != "" {
 				dpiSc := max(float32(1.0), float32(win.DPI())/96.0)
 				bwPx := max(320, int((body.W-24)*dpiSc))
