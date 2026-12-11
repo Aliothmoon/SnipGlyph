@@ -88,3 +88,26 @@ func TestSliderSegmentedAndProgressBar(t *testing.T) {
 		t.Fatal("expected determinate by default")
 	}
 }
+
+// A Choices control lays its items out as separate option buttons across its bounds; a
+// click in the gap between two buttons picks neither.
+func TestSegmentedChoicesLayoutAndHits(t *testing.T) {
+	th := theme.Resolve(theme.DefaultSettings())
+	seg := NewSegmentedControl([]string{"加后缀", "输出目录", "安全覆盖"}, 0)
+	seg.Choices = true
+	seg.Bounds = gfx.Rect{X: 10, Y: 0, W: 308, H: 28} // 3 × 100 + 2 × 4 gap
+	first, last := seg.itemRect(0), seg.itemRect(2)
+	if first.X != 10 || first.W != 100 || last.Right() != seg.Bounds.Right() {
+		t.Fatalf("buttons at %+v .. %+v, want 100 wide from 10 to the right edge", first, last)
+	}
+	gotIdx := -1
+	seg.OnChange = func(i int) { gotIdx = i }
+	seg.HandleEvent(nil, host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: 112, Y: 14}, th)
+	if seg.Selected != 0 || gotIdx != -1 {
+		t.Fatalf("click in the gap selected %d (OnChange %d), want nothing", seg.Selected, gotIdx)
+	}
+	seg.HandleEvent(nil, host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: 260, Y: 14}, th)
+	if seg.Selected != 2 || gotIdx != 2 {
+		t.Fatalf("click on the third button = (%d, %d), want (2, 2)", seg.Selected, gotIdx)
+	}
+}

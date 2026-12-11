@@ -5,6 +5,7 @@ package widget
 import (
 	"time"
 
+	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/motion"
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
@@ -13,10 +14,14 @@ import (
 )
 
 // SegmentedControl is a Fluent 2 horizontal pill switcher with an animated sliding indicator.
+// With Choices set it draws its items as a row of option buttons instead (the image
+// workbench inspector's style): the sliding switcher is for switching views or modes, the
+// option buttons for picking a setting.
 type SegmentedControl struct {
 	Items    []string
 	Selected int
 	Disabled bool
+	Choices  bool
 	FontSize float32
 	Bounds   gfx.Rect
 	OnChange func(index int)
@@ -69,10 +74,17 @@ func (s *SegmentedControl) SetSelected(idx int, th *theme.Theme) {
 	}
 }
 
+// choiceGap separates the option buttons of a Choices control, as in the workbench inspector.
+const choiceGap = float32(4)
+
 func (s *SegmentedControl) itemRect(idx int) gfx.Rect {
 	n := len(s.Items)
 	if n == 0 || s.Bounds.Empty() {
 		return gfx.Rect{}
+	}
+	if s.Choices {
+		w := max(1, (s.Bounds.W-choiceGap*float32(n-1))/float32(n))
+		return gfx.Rect{X: s.Bounds.X + float32(idx)*(w+choiceGap), Y: s.Bounds.Y, W: w, H: s.Bounds.H}
 	}
 	const pad = float32(3)
 	innerW := max(1, s.Bounds.W-pad*2)
@@ -87,6 +99,14 @@ func (s *SegmentedControl) itemRect(idx int) gfx.Rect {
 
 func (s *SegmentedControl) hitIndex(x, y float32) int {
 	if !s.Bounds.Contains(x, y) || len(s.Items) == 0 {
+		return -1
+	}
+	if s.Choices {
+		for i := range s.Items {
+			if s.itemRect(i).Contains(x, y) {
+				return i
+			}
+		}
 		return -1
 	}
 	const pad = float32(3)
@@ -148,6 +168,15 @@ func (s *SegmentedControl) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 	if s.Bounds.Empty() || len(s.Items) == 0 {
 		return false
 	}
+	if s.Selected < 0 || s.Selected >= len(s.Items) {
+		s.Selected = 0
+	}
+	if s.Choices {
+		for i, lbl := range s.Items {
+			DrawPillButton(c, th, s.itemRect(i), lbl, icons.None, i == s.hotIdx, i == s.Selected, false, false, s.Disabled)
+		}
+		return false
+	}
 	pal := th.Palette
 	alpha := float32(1)
 	if s.Disabled {
@@ -157,9 +186,6 @@ func (s *SegmentedControl) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) b
 	c.FillRoundedRect(s.Bounds, 6, pal.Layer.MulAlpha(alpha))
 	c.StrokeRoundedRect(s.Bounds, 6, pal.Stroke.MulAlpha(alpha), 1)
 
-	if s.Selected < 0 || s.Selected >= len(s.Items) {
-		s.Selected = 0
-	}
 	target := s.itemRect(s.Selected)
 	if !s.indSet {
 		s.indX.SetImmediate(target.X - s.Bounds.X)

@@ -184,6 +184,9 @@ func NewBatchView(opts BatchViewOptions, invalidate func()) *BatchView {
 
 	v.allSliders = []*widget.Slider{v.slQuality, v.slEffort}
 	v.allSegs = []*widget.SegmentedControl{v.segTarget, v.segMode, v.segPolicy, v.segMeta}
+	for _, sg := range v.allSegs {
+		sg.Choices = true // settings to pick, styled like the workbench inspector's options
+	}
 	v.allToggles = []*widget.Toggle{v.togOptAlpha, v.togSkipLarge, v.togSRGB}
 	v.topBtns = []*widget.Button{&v.btnAddFiles, &v.btnAddFolder, &v.btnClear}
 	v.allButtons = make([]*widget.Button, 0, 9+len(v.presetBtns))

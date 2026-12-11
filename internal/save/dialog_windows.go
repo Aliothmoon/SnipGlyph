@@ -345,6 +345,9 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 	}
 	segMeta := widget.NewSegmentedControl([]string{i18n.Tr("精简隐私"), i18n.Tr("保留"), i18n.Tr("全部清除")}, metaInitIdx)
 	togSRGB := widget.NewToggle(expOpts.ConvertSRGB)
+	for _, sg := range []*widget.SegmentedControl{segPNGMode, segWebPMode, segPDFMode, segMeta} {
+		sg.Choices = true // settings to pick, styled like the workbench inspector's options
+	}
 
 	// Footer buttons
 	btnClassic := widget.Button{Kind: widget.ButtonSubtle, Text: i18n.Tr("经典另存为...")}

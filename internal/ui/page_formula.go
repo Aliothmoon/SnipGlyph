@@ -145,14 +145,14 @@ func newFormulaPage(ws *Workspace) *formulaPage {
 		Tooltip: i18n.Tr("打开本地图片识别其中的数学公式"),
 		OnClick: p.openImageForRecognition,
 	}
+	// Like the delimiter button beside it, this cycles a setting and names the current one,
+	// so it isn't drawn selected: that would put a second accent next to the primary button.
 	p.modeBt = widget.Button{
 		Kind:    widget.ButtonSubtle,
 		Text:    i18n.Tr("行间公式"),
-		Active:  true,
 		Tooltip: i18n.Tr("切换行间 (Display) / 行内 (Inline) 排版模式"),
 		OnClick: func() {
 			p.displayMode = !p.displayMode
-			p.modeBt.Active = p.displayMode
 			if p.displayMode {
 				p.modeBt.Text = i18n.Tr("行间公式")
 			} else {
