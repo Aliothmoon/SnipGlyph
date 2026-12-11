@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"strings"
+	"sync"
 	"time"
 
 	"SnipGlyph/internal/cliphist"
@@ -161,6 +162,8 @@ type Workspace struct {
 	minBt       widget.Button
 	maxBt       widget.Button
 	closeBt     widget.Button
+	brandBmp    *com.ID2D1Bitmap1 // the app icon beside the title, see brandBitmap
+	brandEpoch  uint64
 	search      *text.Editor
 	nav         *widget.NavRail
 	confirm     *widget.ConfirmDialog
@@ -832,10 +835,54 @@ func (ws *Workspace) ReloadLabels() {
 	ws.invalidate()
 }
 
+// brandIconPx is the size the title-bar app icon is loaded at; the GPU scales it down
+// with a high-quality cubic filter, so it stays crisp up to 350% display scaling.
+const brandIconPx = 64
+
+var (
+	brandIconOnce sync.Once
+	brandIconImg  *image.NRGBA
+)
+
+// brandIconImage is the app icon embedded in the executable, or nil without one.
+func brandIconImage() *image.NRGBA {
+	brandIconOnce.Do(func() {
+		h := host.AppIconSized(brandIconPx)
+		if h == 0 {
+			return
+		}
+		defer procLauncherDestroyIcon.Call(h)
+		brandIconImg = launcherHIconToNRGBA(h)
+	})
+	return brandIconImg
+}
+
+// brandBitmap uploads the app icon for the title bar once per GPU device, or returns nil
+// when there is no icon to draw. UI thread.
+func (ws *Workspace) brandBitmap() *com.ID2D1Bitmap1 {
+	img := brandIconImage()
+	if img == nil || ws.win == nil || ws.win.Surface() == nil {
+		return nil
+	}
+	ep := host.Device().Epoch()
+	if ws.brandBmp != nil && ws.brandEpoch == ep {
+		return ws.brandBmp
+	}
+	com.Release(&ws.brandBmp)
+	b := img.Bounds()
+	bmp, err := ws.win.Surface().NewBitmapFromNRGBA(b.Dx(), b.Dy(), img.Pix)
+	if err != nil {
+		return nil
+	}
+	ws.brandBmp, ws.brandEpoch = bmp, ep
+	return bmp
+}
+
 func (ws *Workspace) releaseGPUResources() {
 	if ws == nil || ws.disposed {
 		return
 	}
+	com.Release(&ws.brandBmp)
 	if ws.clipP != nil {
 		ws.clipP.releaseGPUBitmaps()
 	}
@@ -884,6 +931,7 @@ func (ws *Workspace) Dispose() {
 	}
 	ws.fsP.close()
 	ws.setP.close()
+	com.Release(&ws.brandBmp)
 	if ws.win != nil {
 		ws.win.Close()
 		ws.win = nil
@@ -1221,7 +1269,11 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 	if ws.navToggleBt.Draw(c, th, now) {
 		keep = true
 	}
-	icons.Draw(c, icons.Sparkles, gfx.Rect{X: 50, Y: (workspaceTitleH - 16) * 0.5, W: 16, H: 16}, pal.Accent)
+	if bmp := ws.brandBitmap(); bmp != nil {
+		c.DrawBitmapSrc(bmp, gfx.Rect{X: 49, Y: (workspaceTitleH - 18) * 0.5, W: 18, H: 18}, nil, 1, com.D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
+	} else {
+		icons.Draw(c, icons.Sparkles, gfx.Rect{X: 50, Y: (workspaceTitleH - 16) * 0.5, W: 16, H: 16}, pal.Accent)
+	}
 	c.DrawText("SnipGlyph", gfx.Rect{X: 72, Y: 0, W: 92, H: workspaceTitleH}, gfx.TextStyle{
 		Family: th.FontDisplay, Size: 13.5, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 	}, pal.Ink)

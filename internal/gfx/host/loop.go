@@ -232,6 +232,16 @@ func loadAppIcon() uintptr {
 // AppIcon returns the embedded application HICON (or the default Windows icon).
 func AppIcon() uintptr { return loadAppIcon() }
 
+// AppIconSized loads the embedded "APP" icon at size×size pixels, or returns 0 when the
+// executable carries no such resource (test binaries, for one). The caller owns the
+// returned HICON and must DestroyIcon it.
+func AppIconSized(size int) uintptr {
+	name, _ := windows.UTF16PtrFromString("APP")
+	const imageIcon = 1
+	h, _, _ := procLoadImageW.Call(moduleHandle(), uintptr(unsafe.Pointer(name)), imageIcon, uintptr(size), uintptr(size), 0)
+	return h
+}
+
 // Init initializes the UI thread, Direct3D/Direct2D/DirectComposition device,
 // message-only dispatch window, and demand-driven VSync clock.
 // Must be called on the main/UI goroutine before creating windows or calling Run.
