@@ -848,29 +848,60 @@ def package_release(exe_path: Path, raw_tag: str, dist_dir: Path) -> Path:
             if doc_path.is_file():
                 zf.write(doc_path, arcname=doc)
 
-    # 4. SHA256SUMS.txt & bilingual release notes markdown
-    assets = [standalone_name, std_zip_name, port_zip_name]
+    # 4. SHA256SUMS.txt & one-click download release notes markdown
+    repo = os.environ.get("GITHUB_REPOSITORY") or "Aliothmoon/SnipGlyph"
+    dl_base = f"https://github.com/{repo}/releases/download/{tag}"
+
+    assets = [
+        (
+            standalone_name,
+            "单文件直装版 (.exe)",
+            "双击即用，配置与数据库存放于 `%APPDATA%\\SnipGlyph` 与 `%LOCALAPPDATA%\\SnipGlyph`",
+        ),
+        (
+            std_zip_name,
+            "标准压缩包 (.zip)",
+            "压缩体积更小（含 `SnipGlyph.exe` 与中英说明文档），解压后与单文件版一致",
+        ),
+        (
+            port_zip_name,
+            "绿色便携版 (-portable.zip)",
+            "内置 `portable.txt`，所有配置、贴图/剪贴板数据库与日志均保存在程序同级 `.\\data\\`，不写系统 `AppData`",
+        ),
+    ]
     sum_lines: list[str] = []
     md_rows: list[str] = []
-    for name in assets:
+    sizes_mb: dict[str, float] = {}
+    for name, label, desc in assets:
         fp = dist_dir / name
         digest = sha256_file(fp)
         size_mb = fp.stat().st_size / (1024 * 1024)
+        sizes_mb[name] = size_mb
         sum_lines.append(f"{digest}  {name}")
-        md_rows.append(f"| `{name}` | {size_mb:.2f} MB | `{digest}` |")
+        md_rows.append(f"| [{label}]({dl_base}/{name}) | {size_mb:.2f} MB | {desc} | `{digest}` |")
 
     (dist_dir / "SHA256SUMS.txt").write_text("\n".join(sum_lines) + "\n", encoding="utf-8", newline="\n")
 
     notes_md = "\n".join(
         [
-            "### 📦 下载产物 / Downloads (Windows 10/11 x64 — 单文件零外部 DLL)",
+            "<!-- downloads:start -->",
             "",
-            "| 文件 / Asset | 大小 / Size | SHA-256 |",
-            "| :--- | :---: | :--- |",
+            f"**[下载 SnipGlyph {tag}（单文件直装版 .exe）]({dl_base}/{standalone_name})**：Windows 10/11 x64 双击即用，零外部运行库并已内嵌全盘索引服务，不确定选哪个就下这个",
+            "",
+            "<details>",
+            f"<summary>其他安装包与 SHA-256 校验：标准 ZIP（{sizes_mb[std_zip_name]:.2f} MB）· 绿色便携版（portable.zip）</summary>",
+            "",
+            "| 安装包 | 大小 | 说明 | SHA-256 |",
+            "| :--- | :---: | :--- | :--- |",
             *md_rows,
             "",
-            f"- **单文件直装版 (`{standalone_name}` / `{std_zip_name}`)**：直接运行即可，配置与数据库存放于 `%APPDATA%\\SnipGlyph` 与 `%LOCALAPPDATA%\\SnipGlyph`。",
-            f"- **绿色便携版 (`{port_zip_name}`)**：内置 `portable.txt` 标记文件，所有配置、贴图/剪贴板数据库与日志均保存在程序同级 `.\\data\\` 目录，不写系统 `AppData`。",
+            f"校验文件：[SHA256SUMS.txt]({dl_base}/SHA256SUMS.txt)",
+            "",
+            "</details>",
+            "",
+            "[已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=SnipGlyph&os=win&arch=x64&source=snipglyph-gh-release)",
+            "",
+            "<!-- downloads:end -->",
             "",
         ]
     )
