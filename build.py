@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import gzip
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent
 STATIC_LIB_REL = Path("native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a")
 IDX_TARGET = "x86_64-pc-windows-msvc" if os.name == "nt" else "x86_64-pc-windows-gnu"
 IDX_BIN_REL = Path(f"native/snipglyph_idx/target/{IDX_TARGET}/release/snipglyph-idx.exe")
+EMBEDDED_IDX_GZ_REL = Path("internal/filesearch/embedded/snipglyph-idx.exe.gz")
 # Locked (still running) binaries are moved here so bin/ only ever holds the newest
 # build. Same volume as bin/ (Windows can rename a running image but not delete it);
 # entries are purged on the next build once their process has exited.
@@ -626,6 +628,22 @@ def build_idx_binary(out_idx: Path, toolchain: dict[str, str]) -> Path:
     return out_idx
 
 
+def stage_embedded_idx(idx_exe: Path) -> Path:
+    if not idx_exe.is_file():
+        raise FileNotFoundError(f"Index service binary missing for embed: {idx_exe}")
+    raw = idx_exe.read_bytes()
+    gz = gzip.compress(raw, compresslevel=9, mtime=0)
+    dst = REPO_ROOT / EMBEDDED_IDX_GZ_REL
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if not dst.is_file() or dst.read_bytes() != gz:
+        dst.write_bytes(gz)
+    log(
+        f"Embedded index service staged: {dst.relative_to(REPO_ROOT)} "
+        f"({len(gz) / 1024:.1f} KB gzip-9, {len(gz) / len(raw) * 100:.1f}% of {len(raw) / 1024:.1f} KB)"
+    )
+    return dst
+
+
 def parse_semver_tag(raw_tag: str) -> dict[str, str]:
     cleaned = raw_tag.strip()
     m = SEMVER_RE.match(cleaned)
@@ -809,12 +827,9 @@ def package_release(exe_path: Path, raw_tag: str, dist_dir: Path) -> Path:
     # 1. Standalone single-file executable
     shutil.copy2(exe_path, dist_dir / standalone_name)
 
-    # 2. Standard ZIP archive
-    idx_exe = exe_path.parent / "snipglyph-idx.exe"
+    # 2. Standard ZIP archive (snipglyph-idx.exe is embedded inside SnipGlyph.exe)
     with zipfile.ZipFile(dist_dir / std_zip_name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         zf.write(exe_path, arcname="SnipGlyph.exe")
-        if idx_exe.is_file():
-            zf.write(idx_exe, arcname="snipglyph-idx.exe")
         for doc in ("README.md", "README.en.md", "LICENSE"):
             doc_path = REPO_ROOT / doc
             if doc_path.is_file():
@@ -827,8 +842,6 @@ def package_release(exe_path: Path, raw_tag: str, dist_dir: Path) -> Path:
     )
     with zipfile.ZipFile(dist_dir / port_zip_name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         zf.write(exe_path, arcname="SnipGlyph.exe")
-        if idx_exe.is_file():
-            zf.write(idx_exe, arcname="snipglyph-idx.exe")
         zf.writestr("portable.txt", portable_marker)
         for doc in ("README.md", "README.en.md", "LICENSE"):
             doc_path = REPO_ROOT / doc
@@ -929,6 +942,7 @@ def main() -> int:
 
     if args.rebuild_native or is_idx_binary_stale(out_idx):
         build_idx_binary(out_idx, toolchain)
+    stage_embedded_idx(out_idx)
 
     version = args.version or os.environ.get("SNIPGLYPH_VERSION") or "dev"
     out_exe = Path(args.out) if args.out else (REPO_ROOT / "bin" / "snipglyph.exe")
@@ -956,6 +970,7 @@ def main() -> int:
             "go",
             "build",
             pgo_flag,
+            "-tags=embedidx",
             "-trimpath",
             f"-ldflags={ldflags}",
             "-o",

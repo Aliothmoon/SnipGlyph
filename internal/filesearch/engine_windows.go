@@ -182,12 +182,20 @@ func (e *Engine) ServiceExePath() string {
 	return FindIndexServiceExe(e.mainExe)
 }
 
+func (e *Engine) ServiceExeReady() bool {
+	return HasInstallableServiceBinary(e.mainExe)
+}
+
+func (e *Engine) ServiceUninstallReady() bool {
+	return HasUninstallableServiceBinary(e.mainExe)
+}
+
 func (e *Engine) InstallService() error {
-	return InstallServiceElevated(e.ServiceExePath())
+	return installServiceForMain(e.mainExe)
 }
 
 func (e *Engine) UninstallService() error {
-	err := UninstallServiceElevated(e.ServiceExePath())
+	err := uninstallServiceForMain(e.mainExe)
 	e.mu.Lock()
 	e.serviceOnline = false
 	e.lastProbe = time.Time{}

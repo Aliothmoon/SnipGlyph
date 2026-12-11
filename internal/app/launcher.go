@@ -177,7 +177,7 @@ func (a *App) fileSearchUIOptions() ui.FileSearchWindowOptions {
 			}()
 		},
 		CanInstallService: func() bool {
-			return a.fileSearch != nil && a.fileSearch.ServiceExePath() != ""
+			return a.fileSearch != nil && a.fileSearch.ServiceExeReady()
 		},
 	}
 }
@@ -565,7 +565,7 @@ func (a *App) launcherIndexSummary() ui.LauncherIndexSummary {
 	st, fb, _ := a.fileSearch.Status(ctx)
 	return ui.LauncherIndexSummary{
 		ServiceOnline:   !fb,
-		ServiceExeReady: strings.TrimSpace(a.fileSearch.ServiceExePath()) != "",
+		ServiceExeReady: a.fileSearch.ServiceExeReady(),
 		UsingFallback:   fb,
 		Scanning:        st.SyncState == filesearch.SyncBuilding || st.SyncState == filesearch.SyncCatchingUp,
 		TotalEntries:    st.TotalEntries,
@@ -574,7 +574,7 @@ func (a *App) launcherIndexSummary() ui.LauncherIndexSummary {
 }
 
 func (a *App) installIndexService() error {
-	if a.fileSearch == nil || a.fileSearch.ServiceExePath() == "" {
+	if a.fileSearch == nil || !a.fileSearch.ServiceExeReady() {
 		return errors.New(i18n.Tr("未找到全盘搜索服务组件（snipglyph-idx.exe）"))
 	}
 	if err := a.fileSearch.InstallService(); err != nil {
@@ -594,7 +594,7 @@ func (a *App) installIndexService() error {
 }
 
 func (a *App) uninstallIndexService() error {
-	if a.fileSearch == nil || a.fileSearch.ServiceExePath() == "" {
+	if a.fileSearch == nil || !a.fileSearch.ServiceUninstallReady() {
 		return errors.New(i18n.Tr("未找到全盘搜索服务组件（snipglyph-idx.exe）"))
 	}
 	return a.fileSearch.UninstallService()

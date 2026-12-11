@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -332,51 +333,138 @@ func FindIndexServiceExe(mainExe string) string {
 
 // InstallServiceElevated invokes `snipglyph-idx.exe --install` via Windows UAC elevation.
 func InstallServiceElevated(idxExe string) error {
-	return runElevatedIdx(idxExe, "--install")
+	return runElevatedIdx(idxExe, "--install", nil)
 }
 
 // UninstallServiceElevated invokes `snipglyph-idx.exe --uninstall` via Windows UAC elevation.
 func UninstallServiceElevated(idxExe string) error {
-	return runElevatedIdx(idxExe, "--uninstall")
+	return runElevatedIdx(idxExe, "--uninstall", nil)
 }
 
-func runElevatedIdx(idxExe, flag string) error {
+func installServiceForMain(mainExe string) error {
+	if side := FindIndexServiceExe(mainExe); side != "" {
+		return runElevatedIdx(side, "--install", nil)
+	}
+	if HasEmbeddedIndexService() {
+		staged, cleanup, err := extractEmbeddedIdx(embeddedIdxGZ)
+		if err != nil {
+			return err
+		}
+		return runElevatedIdx(staged, "--install", cleanup)
+	}
+	return errors.New("snipglyph-idx.exe not found next to snipglyph.exe")
+}
+
+func uninstallServiceForMain(mainExe string) error {
+	if side := FindIndexServiceExe(mainExe); side != "" {
+		return runElevatedIdx(side, "--uninstall", nil)
+	}
+	if HasEmbeddedIndexService() {
+		staged, cleanup, err := extractEmbeddedIdx(embeddedIdxGZ)
+		if err != nil {
+			return err
+		}
+		return runElevatedIdx(staged, "--uninstall", cleanup)
+	}
+	if installed := FindInstalledServiceExe(); installed != "" {
+		return runElevatedIdx(installed, "--uninstall", nil)
+	}
+	return errors.New("snipglyph-idx.exe not found next to snipglyph.exe")
+}
+
+type idxShellExecuteInfoW struct {
+	Size       uint32
+	Mask       uint32
+	Hwnd       uintptr
+	Verb       *uint16
+	File       *uint16
+	Parameters *uint16
+	Directory  *uint16
+	Show       int32
+	InstApp    uintptr
+	IDList     uintptr
+	Class      *uint16
+	HkeyClass  uintptr
+	HotKey     uint32
+	IconOrMon  uintptr
+	Process    uintptr
+}
+
+const seeMaskNoCloseProcess = 0x00000040
+
+func runElevatedIdx(idxExe, flag string, onExit func()) error {
 	if idxExe == "" {
+		if onExit != nil {
+			onExit()
+		}
 		return errors.New("snipglyph-idx.exe not found next to snipglyph.exe")
 	}
 	verb, err := windows.UTF16PtrFromString("runas")
 	if err != nil {
+		if onExit != nil {
+			onExit()
+		}
 		return err
 	}
 	file, err := windows.UTF16PtrFromString(idxExe)
 	if err != nil {
+		if onExit != nil {
+			onExit()
+		}
 		return err
 	}
 	params, err := windows.UTF16PtrFromString(flag)
 	if err != nil {
+		if onExit != nil {
+			onExit()
+		}
 		return err
 	}
 	dir, err := windows.UTF16PtrFromString(filepath.Dir(idxExe))
 	if err != nil {
+		if onExit != nil {
+			onExit()
+		}
 		return err
 	}
-	r1, _, callErr := winapi.ShellExecuteW.Call(
-		0,
-		uintptr(unsafe.Pointer(verb)),
-		uintptr(unsafe.Pointer(file)),
-		uintptr(unsafe.Pointer(params)),
-		uintptr(unsafe.Pointer(dir)),
-		0, // SW_HIDE
-	)
+	sei := idxShellExecuteInfoW{
+		Size:       uint32(unsafe.Sizeof(idxShellExecuteInfoW{})),
+		Mask:       seeMaskNoCloseProcess,
+		Verb:       verb,
+		File:       file,
+		Parameters: params,
+		Directory:  dir,
+		Show:       0, // SW_HIDE
+	}
+	r1, _, callErr := winapi.ShellExecuteExW.Call(uintptr(unsafe.Pointer(&sei)))
+	runtime.KeepAlive(&sei)
 	runtime.KeepAlive(verb)
 	runtime.KeepAlive(file)
 	runtime.KeepAlive(params)
 	runtime.KeepAlive(dir)
-	if r1 <= 32 {
-		if callErr != nil && callErr != windows.ERROR_SUCCESS {
-			return fmt.Errorf("ShellExecuteW(runas %s): %w", flag, callErr)
+	if r1 == 0 {
+		if onExit != nil {
+			onExit()
 		}
-		return fmt.Errorf("ShellExecuteW(runas %s) failed: code %d", flag, r1)
+		if callErr != nil && callErr != windows.ERROR_SUCCESS {
+			return fmt.Errorf("ShellExecuteExW(runas %s): %w", flag, callErr)
+		}
+		return fmt.Errorf("ShellExecuteExW(runas %s) failed", flag)
+	}
+	if sei.Process != 0 {
+		hProc := windows.Handle(sei.Process)
+		go func() {
+			_, _ = windows.WaitForSingleObject(hProc, 120_000)
+			_ = windows.CloseHandle(hProc)
+			if onExit != nil {
+				onExit()
+			}
+		}()
+	} else if onExit != nil {
+		go func() {
+			time.Sleep(30 * time.Second)
+			onExit()
+		}()
 	}
 	return nil
 }

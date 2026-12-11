@@ -173,7 +173,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SnipGlyph-ci-windows-amd64
-          path: |
-            bin/snipglyph.exe
-            bin/snipglyph-idx.exe
+          path: bin/snipglyph.exe
           retention-days: 7
