@@ -5,7 +5,6 @@ package ui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"image"
 	"math"
 	"path/filepath"
@@ -1491,7 +1490,14 @@ func (w *FileSearchWindow) handleEscape() {
 }
 
 func (w *FileSearchWindow) openPreviewContextMenu(anchorPx image.Point) {
-	showPreviewTextContextMenu(w.win, w.previewEd, anchorPx)
+	var extra []widget.MenuItem
+	if w.previewFindPath() != "" {
+		extra = append(extra, widget.MenuItem{
+			Text: i18n.Tr("在预览中查找"), Shortcut: "Ctrl+F",
+			OnClick: func() { w.openFind() },
+		})
+	}
+	showPreviewTextContextMenu(w.win, w.previewEd, anchorPx, extra...)
 }
 
 func (w *FileSearchWindow) handleEvent(ev host.Event) {
@@ -2635,7 +2641,7 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 	pad := r.Inset(16, 14)
 
 	p := w.preview
-	it, ok := w.itemAt(w.selected)
+	_, ok := w.itemAt(w.selected)
 	if p == nil || !ok {
 		cx := pad.X + pad.W*0.5
 		cy := pad.Y + pad.H*0.44
@@ -2648,40 +2654,8 @@ func (w *FileSearchWindow) drawPreviewPane(c *gfx.Canvas, th *theme.Theme, r gfx
 		return keep
 	}
 
-	// Header: crisp icon slot + filename + metadata subtitle
 	y := pad.Y
-	iconSlot := gfx.Rect{X: pad.X, Y: y + 1, W: 36, H: 36}
-	hasShellBmp := false
-	if it.IconPath != "" && w.win != nil && w.icons != nil {
-		if bmp := w.icons.Bitmap(w.win.Surface(), it.IconPath, it.IsDir); bmp != nil {
-			c.DrawBitmapSrc(bmp, iconSlot.Inset(2, 2), nil, 1, com.D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
-			hasShellBmp = true
-		}
-	}
-	if !hasShellBmp {
-		drawBuiltInAppBadge(c, th, iconSlot, it.IconKind)
-	}
-	hdrTextW := max(40, pad.Right()-iconSlot.Right()-10)
 	findable := p.Kind == launcher.PreviewText || p.Kind == launcher.PreviewCode
-	if findable {
-		w.find.openBt.Active = w.find.open
-		w.find.openBt.Bounds = gfx.Rect{X: pad.Right() - 28, Y: y + 4, W: 28, H: 28}
-		if w.find.openBt.Draw(c, th, now) {
-			keep = true
-		}
-		hdrTextW = max(40, w.find.openBt.Bounds.X-8-iconSlot.Right()-10)
-	}
-	c.DrawText(p.Title, gfx.Rect{X: iconSlot.Right() + 10, Y: y, W: hdrTextW, H: 20}, gfx.TextStyle{
-		Family: th.FontSans, Size: 13.5, Weight: 500, VAlign: gfx.VAlignCenter, Ellipsis: true,
-	}, pal.Ink)
-	sub := p.Subtitle
-	if p.Kind == launcher.PreviewImage && w.previewImg.origW > 0 && w.previewImg.origH > 0 {
-		sub = fmt.Sprintf("%d × %d  ·  %s", w.previewImg.origW, w.previewImg.origH, formatFileBytesShort(it.FileSize))
-	}
-	c.DrawText(sub, gfx.Rect{X: iconSlot.Right() + 10, Y: y + 21, W: hdrTextW, H: 16}, gfx.TextStyle{
-		Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, Tabular: true,
-	}, pal.Ink2)
-	y += 46
 	if findable && w.find.open {
 		if w.drawFindBar(c, th, gfx.Rect{X: pad.X, Y: y, W: pad.W, H: findBarH}, now) {
 			keep = true

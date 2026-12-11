@@ -34,7 +34,6 @@ type previewFind struct {
 	open bool
 	ed   *text.Editor
 
-	openBt  widget.Button // magnifier in the preview header
 	prevBt  widget.Button
 	nextBt  widget.Button
 	closeBt widget.Button
@@ -73,14 +72,13 @@ func (w *FileSearchWindow) initPreviewFind() {
 			w.closeFind()
 		},
 	})
-	f.openBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Search, OnClick: func() { w.openFind() }}
 	f.prevBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronUp, OnClick: func() { w.stepFind(-1) }}
 	f.nextBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronDown, OnClick: func() { w.stepFind(1) }}
 	f.closeBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Close, OnClick: func() { w.closeFind() }}
 }
 
 func (w *FileSearchWindow) findButtons() []*widget.Button {
-	return []*widget.Button{&w.find.openBt, &w.find.prevBt, &w.find.nextBt, &w.find.closeBt}
+	return []*widget.Button{&w.find.prevBt, &w.find.nextBt, &w.find.closeBt}
 }
 
 // resetFindBounds hides the find controls until the preview pane places them this frame.
@@ -461,8 +459,6 @@ func (w *FileSearchWindow) drawFindBar(c *gfx.Canvas, th *theme.Theme, r gfx.Rec
 func (w *FileSearchWindow) findTooltip(x, y float32, now time.Time) bool {
 	f := &w.find
 	switch {
-	case !f.openBt.Bounds.Empty() && f.openBt.Bounds.Contains(x, y):
-		w.setTipWithShortcut(i18n.Tr("在预览中查找"), "Ctrl+F", f.openBt.Bounds, now)
 	case !f.prevBt.Bounds.Empty() && f.prevBt.Bounds.Contains(x, y):
 		w.setTipWithShortcut(i18n.Tr("上一个"), "Shift+Enter", f.prevBt.Bounds, now)
 	case !f.nextBt.Bounds.Empty() && f.nextBt.Bounds.Contains(x, y):

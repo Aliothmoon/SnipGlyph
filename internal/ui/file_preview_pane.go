@@ -120,8 +120,9 @@ func (s *previewImageSurface) DrawBox(
 	c.DrawBitmapSrc(s.bmp, dst, nil, 1, com.D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
 }
 
-// showPreviewTextContextMenu opens the native Copy / Select All popup menu for a read-only preview editor.
-func showPreviewTextContextMenu(winHost *host.Window, ed *text.Editor, anchorPx image.Point) {
+// showPreviewTextContextMenu opens the native Copy / Select All popup menu for a read-only
+// preview editor; extra items are appended after a separator.
+func showPreviewTextContextMenu(winHost *host.Window, ed *text.Editor, anchorPx image.Point, extra ...widget.MenuItem) {
 	if ed == nil {
 		return
 	}
@@ -145,6 +146,10 @@ func showPreviewTextContextMenu(winHost *host.Window, ed *text.Editor, anchorPx 
 				}
 			},
 		},
+	}
+	if len(extra) > 0 {
+		items = append(items, widget.MenuItem{Separator: true})
+		items = append(items, extra...)
 	}
 	_ = widget.ShowPopupMenu(anchorPx, items, func() {
 		Post(func() {
