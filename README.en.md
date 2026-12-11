@@ -6,6 +6,8 @@
 
 **Single-executable native Windows 10/11 desktop utility suite — zero Electron.**
 
+Capture & Pin · Instant File Search · Tables & Formulas · AI Translate · Clipboard OCR · Recording & Tray Minimize
+
 [![CI](https://img.shields.io/github/actions/workflow/status/Aliothmoon/SnipGlyph/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Aliothmoon/SnipGlyph/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Aliothmoon/SnipGlyph?style=flat-square&color=2563eb)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078d4?style=flat-square)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)

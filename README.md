@@ -6,6 +6,8 @@
 
 **零 Electron、单文件原生 Windows 10/11 桌面效率套件。**
 
+支持截图贴图 · 全盘高速搜索 · 表格与公式识别 · AI 翻译 · 剪贴板 OCR · 录屏与托盘收纳
+
 [![CI](https://img.shields.io/github/actions/workflow/status/Aliothmoon/SnipGlyph/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Aliothmoon/SnipGlyph/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Aliothmoon/SnipGlyph?style=flat-square&color=2563eb)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078d4?style=flat-square)](https://github.com/Aliothmoon/SnipGlyph/releases/latest)
