@@ -1214,7 +1214,7 @@ func (a *App) buildAIClient() *ai.Client {
 		Proxy:          a.cfg.Translate.Baidu.Proxy,
 		Vision:         ac.Vision,
 		DisableVision:  !ac.Vision,
-		Reasoning:      ac.Reasoning,
+		ReasoningEffort: ac.ReasoningEffort,
 		MaxConcurrency: ac.MaxConcurrency,
 	})
 }

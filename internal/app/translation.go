@@ -103,7 +103,7 @@ func (a *App) buildEngines() []string {
 			Proxy:          t.Baidu.Proxy,
 			Vision:         ac.Vision,
 			DisableVision:  !ac.Vision,
-			Reasoning:      ac.Reasoning,
+			ReasoningEffort: ac.ReasoningEffort,
 			MaxConcurrency: ac.MaxConcurrency,
 		})
 		a.engines = append(a.engines, &aiTranslateEngine{

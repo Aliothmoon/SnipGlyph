@@ -120,7 +120,7 @@ type AISettings struct {
 	PrimaryLang    string `json:"primary_lang"`
 	FallbackLang   string `json:"fallback_lang"`
 	Vision         bool   `json:"vision"`
-	Reasoning      bool   `json:"reasoning,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"` // none / low / medium / high; empty means low
 	MaxConcurrency int    `json:"max_concurrency,omitempty"`
 }
 

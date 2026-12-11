@@ -177,7 +177,8 @@ type settingsPage struct {
 	aiFetchErr  bool
 	aiModelsDD  *widget.Dropdown
 	aiVisionTog *widget.Toggle
-	aiReasonTog *widget.Toggle
+	aiEffort    []string // reasoning_effort value behind each aiEffortSeg segment
+	aiEffortSeg *widget.SegmentedControl
 	aiConcModes []int
 	aiConcSeg   *widget.SegmentedControl
 	expConfBt   widget.Button
@@ -667,7 +668,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.aiAppID = newEd(text.Config{Placeholder: i18n.Tr("应用 App ID（有道智云 / 百度）")})
 	p.aiAppSecret = newEd(text.Config{Placeholder: i18n.Tr("应用密钥 App Secret"), Password: true, PasswordEye: true})
 	p.aiVisionTog = newTog(false)
-	p.aiReasonTog = newTog(false)
+	p.aiEffort = []string{ai.ReasoningNone, ai.ReasoningLow, ai.ReasoningMedium, ai.ReasoningHigh}
+	p.aiEffortSeg = newSeg(nil)
 	p.aiConcModes = []int{2, 4, 8, 12}
 	p.aiConcSeg = newSeg(nil)
 	p.aiModelsDD = newDD(nil, 0)
@@ -1052,7 +1054,13 @@ func (p *settingsPage) reloadFromConfig() {
 	p.aiAppID.SetText(cfg.Suite.AI.AppID)
 	p.aiAppSecret.SetText(string(cfg.Suite.AI.AppSecret))
 	p.aiVisionTog.SetChecked(cfg.Suite.AI.Vision, instant)
-	p.aiReasonTog.SetChecked(cfg.Suite.AI.Reasoning, instant)
+	p.aiEffortSeg.Selected = 1
+	effort := ai.NormalizeReasoningEffort(cfg.Suite.AI.ReasoningEffort)
+	for i, v := range p.aiEffort {
+		if v == effort {
+			p.aiEffortSeg.Selected = i
+		}
+	}
 	concIdx := 1
 	for i, v := range p.aiConcModes {
 		if v == cfg.Suite.AI.MaxConcurrency {
@@ -1134,6 +1142,7 @@ func (p *settingsPage) reloadLabels() {
 	p.updCancelBt.Text = i18n.Tr("取消下载")
 	p.updApplyBt.Text = i18n.Tr("重启并更新")
 	p.aiConcSeg.Items = []string{"2", "4", "8", "12"}
+	p.aiEffortSeg.Items = []string{i18n.Tr("不推理"), i18n.Tr("轻度"), i18n.Tr("适中"), i18n.Tr("深度")}
 	for i := range p.hotkeys {
 		p.hotkeys[i].testBt.Text = i18n.Tr("试调")
 	}
@@ -1272,7 +1281,9 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.AI.AppID = strings.TrimSpace(p.aiAppID.Text())
 	cfg.Suite.AI.AppSecret = config.Secret(strings.TrimSpace(p.aiAppSecret.Text()))
 	cfg.Suite.AI.Vision = p.aiVisionTog.Checked
-	cfg.Suite.AI.Reasoning = p.aiReasonTog.Checked
+	if i := p.aiEffortSeg.Selected; i >= 0 && i < len(p.aiEffort) {
+		cfg.Suite.AI.ReasoningEffort = p.aiEffort[i]
+	}
 	if p.aiConcSeg.Selected >= 0 && p.aiConcSeg.Selected < len(p.aiConcModes) {
 		cfg.Suite.AI.MaxConcurrency = p.aiConcModes[p.aiConcSeg.Selected]
 	}
@@ -1833,7 +1844,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			}
 			add(settingRow{icon: icons.Key, title: "API Key", ed: p.aiKey, ctrlW: 280})
 			add(settingRow{icon: icons.Eye, title: i18n.Tr("支持视觉 (Vision)"), desc: i18n.Tr("允许向该模型发送图片用于表格、公式与原位翻译"), tog: p.aiVisionTog})
-			add(settingRow{icon: icons.Sparkles, title: i18n.Tr("思考/推理模式"), desc: i18n.Tr("兼容推理模型输出，自动剥离 <think> 思考过程"), tog: p.aiReasonTog})
+			add(settingRow{icon: icons.Sparkles, title: i18n.Tr("推理强度"), desc: i18n.Tr("思考型模型的推理深度，越高越准但越慢；模型不支持时自动忽略"), seg: p.aiEffortSeg})
 			add(settingRow{icon: icons.Refresh, title: i18n.Tr("最大并发请求数"), desc: i18n.Tr("批量翻译或并发识别时的最大同时请求数"), seg: p.aiConcSeg})
 		} else {
 			add(settingRow{icon: icons.Document, title: "App ID", ed: p.aiAppID, ctrlW: 280})

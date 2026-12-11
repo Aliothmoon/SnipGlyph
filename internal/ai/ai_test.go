@@ -166,11 +166,10 @@ func TestVisionDisabledGuardAndStreamingThinkStrip(t *testing.T) {
 	defer srv.Close()
 
 	scli := NewClient(Config{
-		Provider:  ProviderOpenAI,
-		BaseURL:   srv.URL + "/v1",
-		APIKey:    "k",
-		Model:     "r1",
-		Reasoning: true,
+		Provider: ProviderOpenAI,
+		BaseURL:  srv.URL + "/v1",
+		APIKey:   "k",
+		Model:    "r1",
 	})
 	var partials []string
 	out, err := scli.chatCompletionStream(context.Background(), "hi", func(s string) {

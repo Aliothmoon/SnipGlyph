@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/config"
 )
 
@@ -135,8 +136,8 @@ func BuildRedactedDiagnostics(version string, cfg config.Config, stats StorageSt
 	fmt.Fprintf(&b, "Features: Clip=%v Hist=%v Launcher=%v MCP=%v EcoQoS=%v FloatBall=%v\n",
 		cfg.Clipboard.Enabled, cfg.History.Enabled, cfg.Launcher.Enabled,
 		cfg.Suite.MCP.Enabled, cfg.Suite.EcoQoS, cfg.Suite.FloatBall.Enabled)
-	fmt.Fprintf(&b, "AI Provider: %s | Vision=%v | Reasoning=%v | MaxConc=%d | KeySet=%v\n",
-		cfg.Suite.AI.Provider, cfg.Suite.AI.Vision, cfg.Suite.AI.Reasoning,
+	fmt.Fprintf(&b, "AI Provider: %s | Vision=%v | Reasoning=%s | MaxConc=%d | KeySet=%v\n",
+		cfg.Suite.AI.Provider, cfg.Suite.AI.Vision, ai.NormalizeReasoningEffort(cfg.Suite.AI.ReasoningEffort),
 		cfg.Suite.AI.MaxConcurrency, strings.TrimSpace(string(cfg.Suite.AI.APIKey)) != "")
 	fmt.Fprintf(&b, "Cloud Profiles: %d | Proxy: %s\n", len(cfg.Suite.Cloud.Profiles), proxyMode)
 	fmt.Fprintf(&b, "Storage: Clipboard=%s Pins=%s History=%s Cache=%s\n",

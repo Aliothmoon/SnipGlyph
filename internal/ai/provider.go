@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -43,20 +44,46 @@ const (
 
 // Config holds user-configured credentials and endpoints (encrypted at rest via DPAPI in config.Secret).
 type Config struct {
-	Provider       ProviderKind `json:"provider"`
-	BaseURL        string       `json:"base_url"`   // Default: https://api.deepseek.com
-	APIKey         string       `json:"api_key"`    // OpenAI-compatible bearer token
-	Model          string       `json:"model"`      // Default: deepseek-flash (or gpt-4o-mini / qwen2.5-vl on Ollama)
-	AppID          string       `json:"app_id"`     // Baidu / Youdao AppID
-	AppSecret      string       `json:"app_secret"` // Baidu / Youdao Secret Key
-	Proxy          string       `json:"proxy,omitempty"`
-	HTTP           *http.Client `json:"-"`
-	TimeoutSec     int          `json:"timeout_sec"`
-	Vision         bool         `json:"vision,omitempty"`
-	DisableVision  bool         `json:"disable_vision,omitempty"`
-	Reasoning      bool         `json:"reasoning,omitempty"`
-	MaxConcurrency int          `json:"max_concurrency,omitempty"`
+	Provider        ProviderKind `json:"provider"`
+	BaseURL         string       `json:"base_url"`   // Default: https://api.deepseek.com
+	APIKey          string       `json:"api_key"`    // OpenAI-compatible bearer token
+	Model           string       `json:"model"`      // Default: deepseek-flash (or gpt-4o-mini / qwen2.5-vl on Ollama)
+	AppID           string       `json:"app_id"`     // Baidu / Youdao AppID
+	AppSecret       string       `json:"app_secret"` // Baidu / Youdao Secret Key
+	Proxy           string       `json:"proxy,omitempty"`
+	HTTP            *http.Client `json:"-"`
+	TimeoutSec      int          `json:"timeout_sec"`
+	Vision          bool         `json:"vision,omitempty"`
+	DisableVision   bool         `json:"disable_vision,omitempty"`
+	ReasoningEffort string       `json:"reasoning_effort,omitempty"` // none / low / medium / high; empty means low
+	MaxConcurrency  int          `json:"max_concurrency,omitempty"`
 }
+
+// Reasoning effort levels, sent as the OpenAI-compatible reasoning_effort field.
+const (
+	ReasoningNone   = "none"
+	ReasoningLow    = "low"
+	ReasoningMedium = "medium"
+	ReasoningHigh   = "high"
+)
+
+// NormalizeReasoningEffort maps a configured effort to one of the levels above;
+// empty or unknown values mean low.
+func NormalizeReasoningEffort(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "none", "off", "disabled":
+		return ReasoningNone
+	case "medium":
+		return ReasoningMedium
+	case "high", "xhigh", "max":
+		return ReasoningHigh
+	}
+	return ReasoningLow
+}
+
+// effortRejected remembers the endpoint+model pairs that refused reasoning_effort, so
+// later requests to them skip it instead of failing and retrying every time.
+var effortRejected sync.Map
 
 // DefaultConfig returns sensible defaults ready for OpenAI-compatible (DeepSeek default) or local Ollama endpoints.
 func DefaultConfig() Config {
@@ -592,21 +619,7 @@ func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.N
 		},
 		"temperature": 0.1,
 	}
-	rawBody, err := json.Marshal(reqBody)
-	if err != nil {
-		return "", err
-	}
-	endpoint := base + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	}
-
-	resp, err := c.http.Do(req)
+	resp, err := c.postChat(ctx, base, reqBody, false)
 	if err != nil {
 		return "", err
 	}
@@ -631,11 +644,53 @@ func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.N
 	if len(parsed.Choices) == 0 {
 		return "", errors.New("ai: empty choices in completion response")
 	}
-	out := strings.TrimSpace(parsed.Choices[0].Message.Content)
-	if c.cfg.Reasoning {
-		out = StripReasoningThink(out)
+	return StripReasoningThink(strings.TrimSpace(parsed.Choices[0].Message.Content)), nil
+}
+
+// postChat sends one /chat/completions request carrying the configured reasoning
+// effort. When the endpoint rejects that field (a model without reasoning, or a level
+// it does not offer) it retries once without it and stops sending it to that model.
+func (c *Client) postChat(ctx context.Context, base string, body map[string]any, stream bool) (*http.Response, error) {
+	key := base + "\x00" + c.cfg.Model
+	_, rejected := effortRejected.Load(key)
+	withEffort := !rejected
+	for {
+		if withEffort {
+			body["reasoning_effort"] = NormalizeReasoningEffort(c.cfg.ReasoningEffort)
+		} else {
+			delete(body, "reasoning_effort")
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/completions", bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if stream {
+			req.Header.Set("Accept", "text/event-stream")
+		}
+		if c.cfg.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if !withEffort || (resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity) {
+			return resp, nil
+		}
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		resp.Body.Close()
+		low := strings.ToLower(string(msg))
+		if !strings.Contains(low, "reasoning") && !strings.Contains(low, "effort") && !strings.Contains(low, "think") {
+			return nil, fmt.Errorf("ai: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		}
+		effortRejected.Store(key, true)
+		withEffort = false
 	}
-	return out, nil
 }
 
 // chatCompletionStream requests SSE tokens from an OpenAI-compatible /chat/completions endpoint,
@@ -661,21 +716,7 @@ func (c *Client) chatCompletionStream(ctx context.Context, prompt string, partia
 		"temperature": 0.1,
 		"stream":      true,
 	}
-	rawBody, err := json.Marshal(reqBody)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/completions", bytes.NewReader(rawBody))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	if c.cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	}
-
-	resp, err := c.http.Do(req)
+	resp, err := c.postChat(ctx, base, reqBody, true)
 	if err != nil {
 		return "", err
 	}
@@ -705,10 +746,7 @@ func (c *Client) chatCompletionStream(ctx context.Context, prompt string, partia
 		if len(parsed.Choices) == 0 {
 			return "", errors.New("ai: empty choices in completion response")
 		}
-		out := strings.TrimSpace(parsed.Choices[0].Message.Content)
-		if c.cfg.Reasoning {
-			out = StripReasoningThink(out)
-		}
+		out := StripReasoningThink(strings.TrimSpace(parsed.Choices[0].Message.Content))
 		if partial != nil && out != "" {
 			partial(out)
 		}
@@ -753,10 +791,7 @@ func (c *Client) chatCompletionStream(ctx context.Context, prompt string, partia
 		if delta != "" {
 			acc.WriteString(delta)
 			if partial != nil {
-				cur := acc.String()
-				if c.cfg.Reasoning {
-					cur = StripReasoningThink(cur)
-				}
+				cur := StripReasoningThink(acc.String())
 				if cur != "" {
 					partial(cur)
 				}
@@ -766,10 +801,7 @@ func (c *Client) chatCompletionStream(ctx context.Context, prompt string, partia
 	if err := sc.Err(); err != nil {
 		return "", err
 	}
-	out := strings.TrimSpace(acc.String())
-	if c.cfg.Reasoning {
-		out = StripReasoningThink(out)
-	}
+	out := StripReasoningThink(strings.TrimSpace(acc.String()))
 	if out == "" {
 		return "", errors.New("ai: empty streaming completion response")
 	}

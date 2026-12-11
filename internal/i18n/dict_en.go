@@ -1940,4 +1940,12 @@ var enDict = map[string]string{
 	"已关联 %d 种格式 · %d 种默认用 SnipGlyph 打开": "%d formats associated · %d open with SnipGlyph",
 	"管理文件关联…":                       "Manage File Associations…",
 	"尚未关联；可按格式逐项设置，无需管理员权限":         "Not associated; set it up per format, no administrator rights needed",
+
+	// AI reasoning effort
+	"推理强度": "Reasoning effort",
+	"思考型模型的推理深度，越高越准但越慢；模型不支持时自动忽略": "How hard reasoning models think; higher is more accurate but slower. Ignored by models without reasoning",
+	"不推理": "Off",
+	"轻度":  "Low",
+	"适中":  "Medium",
+	"深度":  "High",
 }
