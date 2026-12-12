@@ -80,3 +80,49 @@ func TestLauncherFadesInWhenSummoned(t *testing.T) {
 		t.Fatalf("launcher alpha %d after the fade, want 255", settled)
 	}
 }
+
+// The settings button sits left of "+ 快捷项", names itself on hover, and opens the main
+// window with the launcher out of the way.
+func TestLauncherSettingsButtonOpensMainPanel(t *testing.T) {
+	requireUITests(t)
+	var l *Launcher
+	opened := 0
+	var mainR, addR struct{ X, Y, W, H, Right float32 }
+	var tip string
+	var hover, visibleAtOpen, visibleAfter bool
+	var hit host.HitResult
+	Do(func() {
+		l = NewLauncher(LauncherOptions{OnOpenMainPanel: func() {
+			opened++
+			visibleAtOpen = l.Visible()
+		}})
+		l.Show("")
+		l.win.RenderNow()
+		m, a := l.mainRect, l.addScRect
+		mainR.X, mainR.Y, mainR.W, mainR.H, mainR.Right = m.X, m.Y, m.W, m.H, m.Right()
+		addR.X, addR.Y, addR.W, addR.H, addR.Right = a.X, a.Y, a.W, a.H, a.Right()
+		cx, cy := m.X+m.W*0.5, m.Y+m.H*0.5
+		hit = l.hitTest(cx, cy)
+
+		l.handleEvent(host.Event{Kind: host.EventMouseMove, X: cx, Y: cy})
+		hover, tip = l.hoverMain, l.tooltip.Text()
+		l.win.RenderNow()
+		snapWindowIfRequested(t, l.win, "launcher_settings_button.png")
+
+		l.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: cx, Y: cy})
+		visibleAfter = l.Visible()
+	})
+	defer Do(func() { l.Hide() })
+	if mainR.W != mainR.H || mainR.H != addR.H || mainR.Y != addR.Y || mainR.Right != addR.X-8 {
+		t.Fatalf("settings button %+v; want a square as tall as + 快捷项 %+v, 8 DIP to its left", mainR, addR)
+	}
+	if hit != host.HitClient {
+		t.Errorf("WM_NCHITTEST on the settings button = %v, want client", hit)
+	}
+	if !hover || tip != "打开主面板" {
+		t.Errorf("hovering the settings button: hoverMain=%v tooltip %q; want true, 打开主面板", hover, tip)
+	}
+	if opened != 1 || visibleAtOpen || visibleAfter {
+		t.Errorf("click: main panel opened %d times, launcher visible at open=%v after=%v; want once, hidden", opened, visibleAtOpen, visibleAfter)
+	}
+}

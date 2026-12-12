@@ -63,6 +63,9 @@ type LauncherOptions struct {
 	OnSaveShortcut   func(sc launcher.CustomShortcut) error
 	OnDeleteShortcut func(id string) error
 	OnWillShow       func()
+	// OnOpenMainPanel opens the main window; the settings button left of "+ 快捷项" calls it
+	// and shows only when it is set.
+	OnOpenMainPanel func()
 }
 
 // Launcher is a zero-WebView2, GPU-composited Windows 11 Mica/Acrylic command
@@ -100,6 +103,8 @@ type Launcher struct {
 	addScRect  gfx.Rect
 	hoverMode  int
 	hoverAddSc bool
+	mainRect   gfx.Rect // settings button: opens the main window
+	hoverMain  bool
 
 	// Recent icon grid state (active when query is empty in ModeAll)
 	inRecentGrid   bool
@@ -259,7 +264,7 @@ func (l *Launcher) hitTest(x, y float32) host.HitResult {
 			return host.HitClient
 		}
 	}
-	if l.ed.Bounds().Contains(x, y) || l.addScRect.Contains(x, y) {
+	if l.ed.Bounds().Contains(x, y) || l.addScRect.Contains(x, y) || l.mainRect.Contains(x, y) {
 		return host.HitClient
 	}
 	return host.HitCaption
@@ -1408,11 +1413,12 @@ func (l *Launcher) handleEvent(ev host.Event) {
 
 	case host.EventMouseLeave:
 		_, dirty := l.scroller.HandlePointer(2, false, ev.X, ev.Y, l.listRect, now, th.ReducedMotion, nil)
-		changed := dirty || l.hovered != -1 || l.recentHovered != -1 || l.hoverMode != -1 || l.hoverAddSc || l.hoverRecentExp
+		changed := dirty || l.hovered != -1 || l.recentHovered != -1 || l.hoverMode != -1 || l.hoverAddSc || l.hoverMain || l.hoverRecentExp
 		l.hovered = -1
 		l.recentHovered = -1
 		l.hoverMode = -1
 		l.hoverAddSc = false
+		l.hoverMain = false
 		l.hoverRecentExp = false
 		l.tooltip.Dismiss()
 		_, edDirty := l.ed.HandleEvent(l.win, ev, th)
@@ -1448,6 +1454,12 @@ func (l *Launcher) handleEvent(ev host.Event) {
 
 			if !l.addScRect.Empty() && l.addScRect.Contains(ev.X, ev.Y) {
 				l.openRegForm(&launcher.ShortcutDraft{})
+				return
+			}
+			if !l.mainRect.Empty() && l.mainRect.Contains(ev.X, ev.Y) && l.opts.OnOpenMainPanel != nil {
+				// The launcher steps aside first so the main window comes up in front.
+				l.Hide()
+				l.opts.OnOpenMainPanel()
 				return
 			}
 			if !l.recentExpRect.Empty() && l.recentExpRect.Contains(ev.X, ev.Y) {
@@ -1626,6 +1638,7 @@ func (l *Launcher) updateHover(x, y float32, now time.Time) {
 		}
 	}
 	newAddSc := !l.addScRect.Empty() && l.addScRect.Contains(x, y)
+	newMain := !l.mainRect.Empty() && l.mainRect.Contains(x, y)
 	newExp := !l.recentExpRect.Empty() && l.recentExpRect.Contains(x, y)
 
 	if newTile >= 0 {
@@ -1637,22 +1650,25 @@ func (l *Launcher) updateHover(x, y float32, now time.Time) {
 			}
 			l.tooltip.SetTarget(tip, l.gridTileRect(newTile), now)
 		}
+	} else if newMain {
+		l.tooltip.SetTarget(i18n.Tr("打开主面板"), l.mainRect, now)
 	} else {
 		l.tooltip.Dismiss()
 	}
 
 	if newTile != l.recentHovered || newRow != l.hovered || newMode != l.hoverMode ||
-		newAddSc != l.hoverAddSc || newExp != l.hoverRecentExp {
+		newAddSc != l.hoverAddSc || newMain != l.hoverMain || newExp != l.hoverRecentExp {
 		l.recentHovered = newTile
 		l.hovered = newRow
 		l.hoverMode = newMode
 		l.hoverAddSc = newAddSc
+		l.hoverMain = newMain
 		l.hoverRecentExp = newExp
 		l.win.Invalidate()
 	}
 
 	// Always set accurate cursor so IBeam never sticks outside the search box.
-	if newTile >= 0 || newRow >= 0 || newMode >= 0 || newAddSc || newExp {
+	if newTile >= 0 || newRow >= 0 || newMode >= 0 || newAddSc || newMain || newExp {
 		l.win.SetCursor(host.CursorHand)
 	} else if !l.ed.Bounds().Contains(x, y) {
 		l.win.SetCursor(host.CursorArrow)
@@ -1884,6 +1900,21 @@ func (l *Launcher) drawModeStrip(c *gfx.Canvas, th *theme.Theme, y, w float32) {
 	c.FillRoundedRect(r, 7, bg)
 	c.StrokeRoundedRect(r, 7, stroke, 1)
 	c.DrawText(addLbl, gfx.Rect{X: r.X + (r.W-tw)*0.5, Y: r.Y + 3, W: 120, H: 24}, btnStyle, fg)
+
+	// Settings button, square and as tall as "+ 快捷项": opens the main window.
+	l.mainRect = gfx.Rect{}
+	if l.opts.OnOpenMainPanel == nil {
+		return
+	}
+	mr := gfx.Rect{X: r.X - 8 - r.H, Y: r.Y, W: r.H, H: r.H}
+	l.mainRect = mr
+	mbg, mfg := pal.Layer, pal.Ink2
+	if l.hoverMain {
+		mbg, mfg = pal.ControlHover, pal.Ink
+	}
+	c.FillRoundedRect(mr, 7, mbg)
+	c.StrokeRoundedRect(mr, 7, pal.Stroke, 1)
+	icons.Draw(c, icons.Settings, gfx.Rect{X: mr.X + (mr.W-16)*0.5, Y: mr.Y + (mr.H-16)*0.5, W: 16, H: 16}, mfg)
 }
 
 func (l *Launcher) drawRecentGrid(c *gfx.Canvas, th *theme.Theme, headerR, gridR gfx.Rect, items []launcher.Item, total int, kind launcherGridKind, scrollOff float32) {

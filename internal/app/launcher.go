@@ -106,6 +106,7 @@ func (a *App) ensureLauncherUI() *ui.Launcher {
 		OnActionResult:   a.handleLauncherResult,
 		OnSaveShortcut:   a.saveLauncherShortcut,
 		OnDeleteShortcut: a.deleteLauncherShortcut,
+		OnOpenMainPanel:  a.openMainPanel,
 		OnWillShow: func() {
 			fg := win.GetForegroundWindow()
 			if fg != 0 &&
