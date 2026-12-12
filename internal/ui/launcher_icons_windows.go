@@ -510,6 +510,9 @@ func iconCacheKeyDPI(path string, isDir bool, hiDPI bool) (key string, byExtAttr
 	if isDir {
 		return prefix + "dir:", true
 	}
+	if isShellItemPath(path) {
+		return prefix + "path:" + strings.ToLower(path), false
+	}
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
 	case ".exe", ".lnk", ".ico", ".url", ".msc", ".appref-ms", ".cur":
@@ -528,6 +531,14 @@ func extractShellIconNRGBA(path string, isDir bool, byExtAttrs bool) *image.NRGB
 }
 
 func extractShellIconWithLists(lists *staImageLists, path string, isDir bool, byExtAttrs bool, hiDPI bool) *image.NRGBA {
+	if !isDir && isShellItemPath(path) {
+		// Store apps: the sizes file icons come in (48, or the jumbo icon cropped to 76).
+		size := 48
+		if hiDPI {
+			size = 76
+		}
+		return extractShellItemIcon(path, size)
+	}
 	target := path
 	extraFlags := uintptr(0)
 	attrs := uintptr(0)

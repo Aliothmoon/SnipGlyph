@@ -400,13 +400,18 @@ func (e *Engine) recentRecordToItem(rec RecentRecord) (Item, bool) {
 		)
 	}
 
+	iconPath := rec.IconPath
+	if iconPath == "" && len(target) > len(appsFolderPrefix) && strings.EqualFold(target[:len(appsFolderPrefix)], appsFolderPrefix) {
+		// Store apps recorded before they had icons: the shell draws the logo from the target.
+		iconPath = target
+	}
 	it := Item{
 		Key:           rec.Key,
 		ProviderID:    rec.ProviderID,
 		Title:         rec.Title,
 		Subtitle:      rec.Subtitle,
 		IconKind:      rec.IconKind,
-		IconPath:      rec.IconPath,
+		IconPath:      iconPath,
 		IsDir:         rec.IsDir,
 		Pinned:        rec.Pinned,
 		LaunchTarget:  target,
@@ -458,6 +463,9 @@ const (
 	// instantAnswerScore marks computed answers (calculator, conversions, the file search
 	// action), which stay above recently used items.
 	instantAnswerScore = 1100
+
+	// appsFolderPrefix starts a Store app's launch target: shell:AppsFolder\<AUMID>.
+	appsFolderPrefix = `shell:AppsFolder\`
 )
 
 // applyRanking orders the best matches: instant answers and custom shortcuts whose keyword

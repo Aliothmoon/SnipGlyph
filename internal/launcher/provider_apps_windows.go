@@ -336,7 +336,8 @@ func discoverUWPApps() []appEntry {
 				name:     name,
 				subtitle: "Microsoft Store 应用",
 				aliases:  aliases,
-				target:   `shell:AppsFolder\` + aumid,
+				target:   appsFolderPrefix + aumid,
+				iconPath: appsFolderPrefix + aumid, // the shell draws the app's logo
 				isURL:    true,
 			})
 		}

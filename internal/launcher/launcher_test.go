@@ -606,3 +606,22 @@ func TestDangerousSystemCommandsRequireConfirmAndDriveBackslashMode(t *testing.T
 		t.Fatalf("DetectMode(`f:\\`) = %v, want ModeFiles", mode)
 	}
 }
+
+// A Store app recorded among recent items before Store apps had icons gets the shell's logo
+// from its launch target; other records keep theirs.
+func TestRecentStoreAppGetsIcon(t *testing.T) {
+	e := &Engine{}
+	const target = `shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App`
+	it, ok := e.recentRecordToItem(RecentRecord{Key: "app:uwp:notepad", ProviderID: ProviderApps, Title: "记事本", Target: target})
+	if !ok || it.IconPath != target {
+		t.Fatalf("Store app record: ok=%v IconPath=%q; want the target %q", ok, it.IconPath, target)
+	}
+	it, _ = e.recentRecordToItem(RecentRecord{Key: "app:qq", ProviderID: ProviderApps, Title: "QQ", Target: `C:\QQ.lnk`, IconPath: `C:\QQ.lnk`})
+	if it.IconPath != `C:\QQ.lnk` {
+		t.Fatalf("shortcut record IconPath %q; want its own", it.IconPath)
+	}
+	it, _ = e.recentRecordToItem(RecentRecord{Key: "app:site", ProviderID: ProviderApps, Title: "site", Target: "https://example.com"})
+	if it.IconPath != "" {
+		t.Fatalf("URL record IconPath %q; want none", it.IconPath)
+	}
+}
