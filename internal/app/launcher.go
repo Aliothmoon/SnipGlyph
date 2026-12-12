@@ -179,6 +179,18 @@ func (a *App) fileSearchUIOptions() ui.FileSearchWindowOptions {
 		CanInstallService: func() bool {
 			return a.fileSearch != nil && a.fileSearch.ServiceExeReady()
 		},
+		Columns: func() config.FileSearchColumns { return a.cfg.Launcher.Columns },
+		OnColumnsChange: func(c config.FileSearchColumns) {
+			a.mutateConfig(func(cfg *config.Config) { cfg.Launcher.Columns = c })
+			if a.opts.ConfigPath == "" {
+				return
+			}
+			_ = config.SaveAsync(a.opts.ConfigPath, a.cfg, func(err error) {
+				if err != nil {
+					slog.Warn("save file search columns failed", "err", err)
+				}
+			})
+		},
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/tailscale/win"
 
+	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/filesearch"
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/motion"
@@ -105,6 +106,10 @@ type FileSearchWindowOptions struct {
 	OnPinImage         func(path string)
 	OnInstallService   func()
 	CanInstallService  func() bool
+	// Columns returns the result column widths as last dragged; OnColumnsChange stores new
+	// ones after a drag or fit. Either may be nil.
+	Columns         func() config.FileSearchColumns
+	OnColumnsChange func(config.FileSearchColumns)
 }
 
 // FileSearchWindow is SnipGlyph's dedicated secondary Everything-class local file
@@ -179,6 +184,15 @@ type FileSearchWindow struct {
 	hoverCol    int // 1=Name, 2=Path, 3=Size, 4=Mtime
 	hoverSort   bool
 	hoverInst   bool
+
+	// Result column widths and the header dividers that resize them
+	// (1 = name|path, 2 = path|size, 3 = size|date).
+	cols        config.FileSearchColumns
+	hoverDiv    int
+	dragDiv     int
+	dragDivX    float32                  // pointer x at the grab
+	dragDivFrom fsColWidths              // layout at the grab
+	dragDivCols config.FileSearchColumns // widths at the grab, to tell whether the drag changed them
 
 	// Right partial preview pane (ON by default) & draggable splitter
 	showPreview    bool
@@ -488,6 +502,7 @@ func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, 
 	w.returnQuery = returnQuery
 	w.ed.SetPlaceholder(i18n.Tr("搜索文件名或路径…"))
 	w.refreshLabels()
+	w.loadColumns()
 
 	q := strings.TrimSpace(initialQuery)
 	if q != "" || !w.win.Visible() {
@@ -591,6 +606,8 @@ func (w *FileSearchWindow) hide(fade bool) {
 	}
 	w.dragSplitter = false
 	w.hoverSplitter = false
+	w.endColumnDrag()
+	w.hoverDiv = 0
 	w.dragRowIdx = -1
 	w.dragRowActive = false
 	w.delConfirmKey = ""
@@ -1517,6 +1534,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 			w.hoverSplitter = false
 			w.win.Invalidate()
 		}
+		w.endColumnDrag()
 		return
 
 	case host.EventKeyDown:
@@ -1745,6 +1763,22 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		}
 	}
 
+	// A header divider being dragged follows the pointer across the whole window.
+	if w.dragDiv != 0 {
+		switch ev.Kind {
+		case host.EventMouseMove:
+			w.dragColumn(ev.X)
+			return
+		case host.EventMouseUp:
+			if ev.Button == host.ButtonLeft {
+				w.endColumnDrag()
+				return
+			}
+		case host.EventMouseLeave:
+			return
+		}
+	}
+
 	// Keep active drag-selection inside preview box smooth even when pointer leaves its bounds
 	if w.find.ed.Dragging() && (ev.Kind == host.EventMouseMove || ev.Kind == host.EventMouseUp) {
 		if _, dirty := w.find.ed.HandleEvent(w.win, ev, th); dirty {
@@ -1771,10 +1805,11 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		}
 		if c {
 			if ev.Kind == host.EventMouseMove {
-				if w.hovered != -1 || w.hoverFilter != -1 || w.hoverCol != 0 || w.hoverSort || w.hoverInst || w.hoverSplitter {
+				if w.hovered != -1 || w.hoverFilter != -1 || w.hoverCol != 0 || w.hoverDiv != 0 || w.hoverSort || w.hoverInst || w.hoverSplitter {
 					w.hovered = -1
 					w.hoverFilter = -1
 					w.hoverCol = 0
+					w.hoverDiv = 0
 					w.hoverSort = false
 					w.hoverInst = false
 					w.hoverSplitter = false
@@ -1842,10 +1877,11 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 	case host.EventMouseLeave:
 		w.dismissTip()
 		_, d := w.scroller.HandlePointer(2, false, ev.X, ev.Y, w.listRect, now, th.ReducedMotion, nil)
-		if d || w.hovered != -1 || w.hoverFilter != -1 || w.hoverCol != 0 || w.hoverSort || w.hoverInst || w.hoverSplitter {
+		if d || w.hovered != -1 || w.hoverFilter != -1 || w.hoverCol != 0 || w.hoverDiv != 0 || w.hoverSort || w.hoverInst || w.hoverSplitter {
 			w.hovered = -1
 			w.hoverFilter = -1
 			w.hoverCol = 0
+			w.hoverDiv = 0
 			w.hoverSort = false
 			w.hoverInst = false
 			w.hoverSplitter = false
@@ -1873,6 +1909,12 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 			w.win.SetCursor(host.CursorSizeWE)
 			w.win.Invalidate()
 			return
+		}
+		if ev.Button == host.ButtonLeft {
+			if div := w.hitColumnDivider(ev.X, ev.Y); div != 0 {
+				w.beginColumnDrag(div, ev.X)
+				return
+			}
 		}
 		if consumed, d := w.scroller.HandlePointer(3, ev.Button == host.ButtonLeft, ev.X, ev.Y, w.listRect, now, th.ReducedMotion, func(cap bool) {
 			if cap {
@@ -1985,6 +2027,10 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				w.previewWidth = 0 // double-click divider restores balanced 37% ratio
 				w.maybeUpgradePreviewImageResolution()
 				w.win.Invalidate()
+				return
+			}
+			if div := w.hitColumnDivider(ev.X, ev.Y); div != 0 {
+				w.fitColumns(div)
 				return
 			}
 			if fb := w.find.ed.Bounds(); !fb.Empty() && fb.Contains(ev.X, ev.Y) {
@@ -2125,8 +2171,13 @@ func (w *FileSearchWindow) updateHover(x, y float32, now time.Time) {
 			break
 		}
 	}
+	newDiv := 0
+	if !newSplit {
+		newDiv = w.hitColumnDivider(x, y)
+	}
 	newCol := 0
 	switch {
+	case newDiv != 0:
 	case w.colNameR.Contains(x, y):
 		newCol = 1
 	case w.colPathR.Contains(x, y):
@@ -2139,11 +2190,12 @@ func (w *FileSearchWindow) updateHover(x, y float32, now time.Time) {
 	newSort := !w.sortRect.Empty() && w.sortRect.Contains(x, y)
 	newInst := !w.installR.Empty() && w.installR.Contains(x, y)
 
-	if newSplit != w.hoverSplitter || newRow != w.hovered || newFlt != w.hoverFilter || newCol != w.hoverCol || newSort != w.hoverSort || newInst != w.hoverInst {
+	if newSplit != w.hoverSplitter || newRow != w.hovered || newFlt != w.hoverFilter || newCol != w.hoverCol || newDiv != w.hoverDiv || newSort != w.hoverSort || newInst != w.hoverInst {
 		w.hoverSplitter = newSplit
 		w.hovered = newRow
 		w.hoverFilter = newFlt
 		w.hoverCol = newCol
+		w.hoverDiv = newDiv
 		w.hoverSort = newSort
 		w.hoverInst = newInst
 		w.win.Invalidate()
@@ -2151,7 +2203,7 @@ func (w *FileSearchWindow) updateHover(x, y float32, now time.Time) {
 
 	// Always update cursor accurately when moving across regions (avoids sticky IBeam/Hand/Resize cursors).
 	inPrevEd := w.showPreview && w.previewEd != nil && !w.previewEd.Bounds().Empty() && w.previewEd.Bounds().Contains(x, y)
-	if newSplit {
+	if newSplit || newDiv != 0 {
 		w.win.SetCursor(host.CursorSizeWE)
 	} else if newRow >= 0 || newFlt >= 0 || newCol > 0 || newSort || newInst {
 		w.win.SetCursor(host.CursorHand)
@@ -2207,6 +2259,7 @@ func (w *FileSearchWindow) activate() {
 	}
 	w.embed.active = true
 	w.refreshLabels()
+	w.loadColumns()
 	w.refreshIndexStatusAsync()
 	w.focusSearchBox(th)
 	w.runSearch()
@@ -2465,23 +2518,6 @@ func (w *FileSearchWindow) drawFilterBar(c *gfx.Canvas, th *theme.Theme, y, widt
 	c.DrawText(sortLbl, gfx.Rect{X: sr.X + (sr.W-sw)*0.5, Y: sr.Y + 3, W: 140, H: 24}, baseStyle, fg)
 }
 
-func (w *FileSearchWindow) columnLayout(r gfx.Rect) (nameR, pathR, sizeR, mtimeR gfx.Rect) {
-	mtimeW := float32(106)
-	sizeW := float32(74)
-	// Trailing inset mirrors the name column's leading inset so right-aligned dates do
-	// not touch the selected row's rounded border.
-	const trailPad = 10
-	rem := max(160, r.W-mtimeW-sizeW-24-trailPad)
-	nameW := max(140, min(280, rem*0.44))
-	pathW := max(40, rem-nameW)
-
-	nameR = gfx.Rect{X: r.X + 8, Y: r.Y, W: nameW, H: r.H}
-	pathR = gfx.Rect{X: nameR.Right() + 8, Y: r.Y, W: pathW, H: r.H}
-	sizeR = gfx.Rect{X: pathR.Right() + 4, Y: r.Y, W: sizeW, H: r.H}
-	mtimeR = gfx.Rect{X: sizeR.Right() + 4, Y: r.Y, W: mtimeW, H: r.H}
-	return
-}
-
 func (w *FileSearchWindow) drawColumnHeader(c *gfx.Canvas, th *theme.Theme, r gfx.Rect) {
 	pal := th.Palette
 	nameR, pathR, sizeR, mtimeR := w.columnLayout(r)
@@ -2519,6 +2555,7 @@ func (w *FileSearchWindow) drawColumnHeader(c *gfx.Canvas, th *theme.Theme, r gf
 	drawCol(2, filesearch.SortPath, i18n.Tr("路径"), pathR, gfx.AlignLeading)
 	drawCol(3, filesearch.SortSize, i18n.Tr("大小"), sizeR, gfx.AlignTrailing)
 	drawCol(4, filesearch.SortMtime, i18n.Tr("修改时间"), mtimeR, gfx.AlignTrailing)
+	w.drawColumnDividers(c, &pal, r)
 }
 
 func (w *FileSearchWindow) drawFileTable(c *gfx.Canvas, th *theme.Theme, rect gfx.Rect, scrollOff float32) {

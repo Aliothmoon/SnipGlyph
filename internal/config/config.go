@@ -79,6 +79,16 @@ type LauncherConfig struct {
 	DisablePinyin bool `json:"disable_pinyin,omitempty"`
 	// ExcludeFolders are left out of file search together with their contents.
 	ExcludeFolders []string `json:"exclude_folders,omitempty"`
+	// Columns are the file search result columns' widths as last dragged.
+	Columns FileSearchColumns `json:"file_search_columns"`
+}
+
+// FileSearchColumns are file search result column widths in DIPs; 0 keeps a column's
+// default. The path column takes the width the others leave.
+type FileSearchColumns struct {
+	Name  float32 `json:"name,omitempty"`
+	Size  float32 `json:"size,omitempty"`
+	Mtime float32 `json:"mtime,omitempty"`
 }
 
 type History struct {
