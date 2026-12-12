@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,6 +22,7 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/imgcodec"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/shellexec"
 )
 
 // BatchViewOptions wires notifications from the BatchView back to Workspace.
@@ -505,7 +505,7 @@ func (v *BatchView) wireHandlers() {
 	v.btnOpenOut.OnClick = func() {
 		dir := v.engine.LastOutputDir()
 		if dir != "" {
-			go func() { _ = exec.Command("explorer.exe", filepath.Clean(dir)).Start() }()
+			shellexec.Start(filepath.Clean(dir), "", "")
 		}
 	}
 	v.btnUndo.OnClick = func() {

@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -38,6 +37,7 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/shellexec"
 	"SnipGlyph/internal/viewer"
 	"SnipGlyph/internal/winapi"
 	"SnipGlyph/internal/winclip"
@@ -1562,7 +1562,7 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			}
 			if p.rec.Kind == KindFile && len(p.rec.Files) > 0 {
 				idx := min(len(p.rec.Files)-1, max(0, int((ev.Y-10)/26)))
-				_ = exec.Command("cmd", "/c", "start", "", p.rec.Files[idx]).Start()
+				shellexec.Start(p.rec.Files[idx], "", "")
 				return
 			}
 			if p.gestureMatch("copy_close", "doubleleft", ev.Mods, true, false, false) {
@@ -2991,7 +2991,7 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 						_, _ = tmp.Write(docx)
 						name := tmp.Name()
 						_ = tmp.Close()
-						_ = exec.Command("cmd", "/c", "start", "", name).Start()
+						shellexec.Start(name, "", "")
 					}
 				}
 			}
@@ -3015,7 +3015,7 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 	case KindFile:
 		if len(p.rec.Files) > 0 {
 			first := p.rec.Files[0]
-			add(i18n.Tr("打开文件"), i18n.Tr("双击"), icons.File, func() { _ = exec.Command("cmd", "/c", "start", "", first).Start() })
+			add(i18n.Tr("打开文件"), i18n.Tr("双击"), icons.File, func() { shellexec.Start(first, "", "") })
 			filesCopy := append([]string(nil), p.rec.Files...)
 			add(i18n.Tr("复制所有文件"), "Ctrl+C", icons.Copy, func() {
 				winclip.SetFilesAsync(filesCopy, func(err error) {

@@ -10,12 +10,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/shellexec"
 	"SnipGlyph/internal/winapi"
 )
 
@@ -209,12 +211,7 @@ func LaunchExternalEditor(ed ExternalEditor, filePath string, fallbackImg *image
 	} else if abs, err := filepath.Abs(target); err == nil {
 		target = abs
 	}
-	cmd := exec.Command(ed.Path, target)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	return shellexec.Run("open", ed.Path, syscall.EscapeArg(target), filepath.Dir(ed.Path), shellexec.ShowNormal)
 }
 
 // OpenWithSystemDialog opens the native Windows "Open With..." shell dialog via SHOpenWithDialog

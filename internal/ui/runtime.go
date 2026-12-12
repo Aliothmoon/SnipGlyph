@@ -10,15 +10,12 @@ import (
 	"image"
 	"strings"
 	"time"
-	"unsafe"
-
-	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
-	"SnipGlyph/internal/winapi"
+	"SnipGlyph/internal/shellexec"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -148,9 +145,4 @@ func copyTextAsync(text string, onDone func(err error)) {
 	})
 }
 
-func openURL(u string) {
-	verb, _ := windows.UTF16PtrFromString("open")
-	target, _ := windows.UTF16PtrFromString(u)
-	winapi.ShellExecuteW.
-		Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(target)), 0, 0, 1)
-}
+func openURL(u string) { shellexec.Start(u, "", "") }

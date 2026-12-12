@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image/color"
 	"math"
-	"os/exec"
 
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/fluent/icons"
@@ -14,6 +13,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/shellexec"
 )
 
 // 7 grouped annotation tool slots matching clean single-row Icon Toolbar design.
@@ -1358,7 +1358,7 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		return
 	case "qr:open":
 		if raw := s.getQRText(); IsSafeHTTPURL(raw) {
-			_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", raw).Start()
+			shellexec.Start(raw, "", "")
 			s.outQR = raw
 			s.finishWith(ActionQRCopy)
 		}

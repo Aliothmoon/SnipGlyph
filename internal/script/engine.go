@@ -8,6 +8,8 @@ import (
 	"sync"
 
 	"github.com/dop251/goja"
+
+	"SnipGlyph/internal/shellexec"
 )
 
 // Rect is a plain pixel rectangle passed between JS scripts and SnipGlyph host actions.
@@ -456,9 +458,12 @@ func (e *Engine) installGlobals() {
 			return e.host.ToggleWindowTopmostUnderMouse()
 		},
 		"runSystem": func(cmd string) {
-			go func() { _ = exec.Command("cmd", "/c", cmd).Start() }()
+			// Explorer starts it: not in SnipGlyph's process tree, with the current environment.
+			shellexec.Start("cmd.exe", "/c "+cmd, "")
 		},
 		"runSystemSync": func(cmd string) map[string]any {
+			// Its output is read, so it stays a child; it still gets the current environment.
+			shellexec.RefreshEnv()
 			c := exec.Command("cmd", "/c", cmd)
 			var out bytes.Buffer
 			c.Stdout = &out

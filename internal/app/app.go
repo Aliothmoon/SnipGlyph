@@ -29,6 +29,7 @@ import (
 	"SnipGlyph/internal/launcher"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/recorder"
+	"SnipGlyph/internal/shellexec"
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
@@ -289,6 +290,7 @@ func Run(opts Options) error {
 	defer a.hk.Close()
 	defer a.stopHotkeyRetry()
 
+	go shellexec.Init() // baseline for picking up environment changes made while running
 	_ = a.registerHotkeys()
 	problems = append(problems, a.buildEngines()...)
 	if p := a.openHistory(); p != "" {

@@ -7,13 +7,13 @@ import (
 	"image"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
 
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/shellexec"
 	"SnipGlyph/internal/winapi"
 	"golang.org/x/sys/windows"
 )
@@ -210,5 +210,5 @@ func RevealInExplorer(path string) {
 	if path == "" {
 		return
 	}
-	_ = exec.Command("explorer.exe", "/select,", filepath.Clean(path)).Start()
+	shellexec.Start("explorer.exe", `/select,"`+filepath.Clean(path)+`"`, "")
 }

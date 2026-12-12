@@ -8,7 +8,6 @@ import (
 	"image"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,6 +28,7 @@ import (
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/pin"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/shellexec"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -582,7 +582,7 @@ func OpenBarcodeWindow(hitsList []native.BarcodeHit, cb CommonCallbacks) (*host.
 									}
 								})
 							} else if b.id == "open" {
-								_ = exec.Command("cmd", "/c", "start", "", hitsList[b.idx].Text).Start()
+								shellexec.Start(hitsList[b.idx].Text, "", "")
 							}
 							return
 						}
@@ -1450,7 +1450,7 @@ func OpenTableWindow(img *image.NRGBA, client *ai.Client, cb CommonCallbacks) (*
 									_, _ = f.Write(data)
 									name := f.Name()
 									_ = f.Close()
-									_ = exec.Command("cmd", "/c", "start", "", name).Start()
+									shellexec.Start(name, "", "")
 								}
 							}
 							return
