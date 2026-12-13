@@ -614,6 +614,48 @@ const (
 	ViewOriginalAndTranslated
 )
 
+func recogLangLabel(code string) string {
+	trimmed := strings.TrimSpace(code)
+	names := i18n.Current().LangNames
+	if n, ok := names[trimmed]; ok {
+		return n
+	}
+	if n, ok := names[strings.ToLower(trimmed)]; ok {
+		return n
+	}
+	return trimmed
+}
+
+func buildRecogTranslateLangs(primaryLang, fallbackLang, rawText string) (langs []ai.Language, labels []string, selected int) {
+	langs = append([]ai.Language(nil), ai.SupportedLanguages...)
+	primary := strings.TrimSpace(primaryLang)
+	if primary != "" && !strings.EqualFold(primary, "auto") {
+		resolvedPrimary := ai.LookupLanguage(primary)
+		found := false
+		for _, l := range langs {
+			if strings.EqualFold(l.Code, resolvedPrimary.Code) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			resolvedPrimary.Name = recogLangLabel(resolvedPrimary.Code)
+			langs = append(langs, resolvedPrimary)
+		}
+	}
+	_, resolvedTarget := ai.ResolveTargetLanguageWithThreshold(rawText, primary, fallbackLang, 0.60)
+	resolvedCode := ai.LookupLanguage(resolvedTarget).Code
+	labels = make([]string, len(langs)+1)
+	for i, l := range langs {
+		labels[i] = i18n.Tr("目标: ") + l.Name
+		if strings.EqualFold(l.Code, resolvedCode) {
+			selected = i
+		}
+	}
+	labels[len(langs)] = i18n.Tr("自定义…")
+	return langs, labels, selected
+}
+
 func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, client *ai.Client, primaryLang, fallbackLang string, cb CommonCallbacks) (*host.Window, error) {
 	th := theme.Current()
 	var (
@@ -715,15 +757,26 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 	if rawText == "" {
 		rawText = ocrRes.Text()
 	}
-	_, resolvedTarget := ai.ResolveTargetLanguageWithThreshold(rawText, primaryLang, fallbackLang, 0.60)
-	langNames := make([]string, len(ai.SupportedLanguages))
-	for i, l := range ai.SupportedLanguages {
-		langNames[i] = i18n.Tr("目标: ") + l.Name
-		if strings.EqualFold(l.Code, resolvedTarget) {
-			langIdx = i
-		}
-	}
+	langs, langNames, langIdx := buildRecogTranslateLangs(primaryLang, fallbackLang, rawText)
 	ddLang := widget.NewDropdown(langNames, langIdx)
+	isCustomTarget := func(li int) bool { return li == len(langs) }
+	var customLangEd *text.Editor
+	currentTarget := func(li int) (code, label string) {
+		if isCustomTarget(li) {
+			if customLangEd == nil {
+				return "", ""
+			}
+			code = strings.TrimSpace(customLangEd.Text())
+			if code == "" {
+				return "", ""
+			}
+			return code, recogLangLabel(code)
+		}
+		if li >= 0 && li < len(langs) {
+			return langs[li].Code, langs[li].Name
+		}
+		return "en", "English"
+	}
 
 	runTranslate := func() {
 		mu.Lock()
@@ -735,7 +788,16 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			}
 			return
 		}
-		targetCode := ai.SupportedLanguages[langIdx].Code
+		targetCode, _ := currentTarget(langIdx)
+		if targetCode == "" {
+			loading = false
+			errMsg = ""
+			mu.Unlock()
+			if win != nil {
+				win.Invalidate()
+			}
+			return
+		}
 		srcBlocks := append([]ai.TranslateBlock(nil), blocks...)
 		if transCancel != nil {
 			transCancel()
@@ -798,10 +860,36 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		}()
 	}
 
+	customLangEd = text.New(text.Config{
+		FontSize:    12.5,
+		Placeholder: "fa",
+		OnSubmit: func(string) {
+			runTranslate()
+		},
+	})
+
 	ddLang.OnChange = func(idx int) {
 		mu.Lock()
 		langIdx = idx
 		mu.Unlock()
+		reduced := theme.Current().ReducedMotion
+		if isCustomTarget(idx) {
+			if win != nil {
+				blockEd.Focus(win, false, true)
+				customLangEd.Focus(win, true, reduced)
+			}
+			if strings.TrimSpace(customLangEd.Text()) != "" {
+				runTranslate()
+				return
+			}
+			if win != nil {
+				win.Invalidate()
+			}
+			return
+		}
+		if customLangEd.Focused() && win != nil {
+			customLangEd.Focus(win, false, reduced)
+		}
 		runTranslate()
 	}
 
@@ -842,22 +930,41 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			mu.Unlock()
 
 			barY := tb.Height + 6
-			ddLang.Bounds = gfx.Rect{X: 12, Y: barY, W: 136, H: 28}
+			ddW := float32(136)
+			if isCustomTarget(li) {
+				ddW = 104
+			}
+			ddLang.Bounds = gfx.Rect{X: 12, Y: barY, W: ddW, H: 28}
+			vx := ddLang.Bounds.Right() + 8
+			if isCustomTarget(li) {
+				customLangEd.SetBounds(gfx.Rect{X: ddLang.Bounds.Right() + 6, Y: barY, W: 64, H: 28})
+				vx = customLangEd.Bounds().Right() + 8
+			} else {
+				customLangEd.SetBounds(gfx.Rect{})
+			}
 			hits = hits[:0]
 			addBtn := func(id string, idx int, r gfx.Rect, lbl string, active, primary bool) {
 				hits = append(hits, hitBtn{id: id, idx: idx, rect: r})
 				widget.DrawPillButton(c, th, r, lbl, icons.None, hot == fmt.Sprintf("%s:%d", id, idx), active, primary, false, false)
 			}
 
-			lang := ai.SupportedLanguages[li]
+			_, langLabel := currentTarget(li)
 			viewNames := [4]string{i18n.Tr("仅文本"), i18n.Tr("文本与图像"), i18n.Tr("仅图像"), i18n.Tr("原图译图")}
-			vx := float32(156)
-			for i, vn := range viewNames {
-				addBtn("view", i, gfx.Rect{X: vx, Y: barY, W: 76, H: 28}, vn, vm == TranslateViewMode(i), false)
-				vx += 82
+			viewW, mergeW, ttsW, btnGap := float32(76), float32(76), float32(54), float32(6)
+			midAvail := (w - 196) - vx
+			if need := 4*viewW + mergeW + ttsW + 5*btnGap; midAvail < need && midAvail > 0 {
+				btnGap = 4
+				scale := max(0.68, (midAvail-5*btnGap)/(4*viewW+mergeW+ttsW))
+				viewW = float32(int(viewW * scale))
+				mergeW = float32(int(mergeW * scale))
+				ttsW = float32(int(ttsW * scale))
 			}
-			addBtn("merge", 0, gfx.Rect{X: vx + 2, Y: barY, W: 76, H: 28}, i18n.Tr("智能合并"), smartMerge, false)
-			addBtn("tts", 0, gfx.Rect{X: vx + 84, Y: barY, W: 54, H: 28}, i18n.Tr("朗读"), false, false)
+			for i, vn := range viewNames {
+				addBtn("view", i, gfx.Rect{X: vx, Y: barY, W: viewW, H: 28}, vn, vm == TranslateViewMode(i), false)
+				vx += viewW + btnGap
+			}
+			addBtn("merge", 0, gfx.Rect{X: vx + 2, Y: barY, W: mergeW, H: 28}, i18n.Tr("智能合并"), smartMerge, false)
+			addBtn("tts", 0, gfx.Rect{X: vx + mergeW + btnGap + 2, Y: barY, W: ttsW, H: 28}, i18n.Tr("朗读"), false, false)
 			addBtn("handoff", 0, gfx.Rect{X: w - 188, Y: barY, W: 86, H: 28}, i18n.Tr("切入工作台"), false, false)
 			addBtn("copy", 0, gfx.Rect{X: w - 96, Y: barY, W: 84, H: 28}, i18n.Tr("复制译文"), false, true)
 
@@ -880,7 +987,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			cmp.Bounds = gfx.Rect{}
 			if busy {
 				c.FillRoundedRect(body, 8, pal.Layer)
-				if drawBusy(c, th, &ring, body, i18n.Tr("正在翻译 (")+lang.Name+")...", now) {
+				if drawBusy(c, th, &ring, body, i18n.Tr("正在翻译 (")+langLabel+")...", now) {
 					anim = true
 				}
 			} else if eMsg != "" {
@@ -943,6 +1050,9 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 				}
 			}
 
+			if isCustomTarget(li) && customLangEd.Draw(c, th, now) {
+				anim = true
+			}
 			if ddLang.Draw(c, th, now) {
 				anim = true
 			}
@@ -1008,7 +1118,25 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			}
 			mu.Lock()
 			hasBlkEdit := editBlkIdx >= 0
+			customActive := isCustomTarget(langIdx)
 			mu.Unlock()
+			if customActive {
+				if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft && !customLangEd.Bounds().Contains(ev.X, ev.Y) {
+					customLangEd.Focus(win, false, curTh.ReducedMotion)
+				}
+				if ev.Kind == host.EventKeyDown && ev.VK == 0x0D && ev.Mods.Ctrl {
+					runTranslate()
+					return
+				}
+				if c, d := customLangEd.HandleEvent(win, ev, curTh); c || d {
+					if d {
+						win.Invalidate()
+					}
+					if c {
+						return
+					}
+				}
+			}
 			if hasBlkEdit {
 				if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
 					inEd := blockEd.Bounds().Contains(ev.X, ev.Y)
@@ -1151,6 +1279,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			}
 			mu.Unlock()
 			blockEd.Close()
+			customLangEd.Close()
 			saveWindowSize("translate", win)
 			cmp.Close()
 		},

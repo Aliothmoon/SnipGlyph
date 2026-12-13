@@ -4,6 +4,7 @@ package translate
 
 import (
 	"context"
+	"strings"
 	"unicode"
 
 	"SnipGlyph/internal/i18n"
@@ -41,10 +42,15 @@ func IsBuiltinTarget(l Lang) bool {
 
 // Name is the localized display name, or the tag itself if unknown.
 func (l Lang) Name() string {
-	if n, ok := i18n.Current().LangNames[string(l)]; ok {
+	names := i18n.Current().LangNames
+	if n, ok := names[string(l)]; ok {
 		return n
 	}
-	return string(l)
+	trimmed := strings.TrimSpace(string(l))
+	if n, ok := names[strings.ToLower(trimmed)]; ok {
+		return n
+	}
+	return trimmed
 }
 
 type Request struct {

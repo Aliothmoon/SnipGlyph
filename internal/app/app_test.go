@@ -253,3 +253,35 @@ func TestShouldOpenWorkspaceOnStartupRespectsStartMinimized(t *testing.T) {
 		t.Fatal("--background startup should stay hidden in tray")
 	}
 }
+
+func TestBuildImageTranslateClientHonorsDefaultAndFreeFallbacks(t *testing.T) {
+	// Out-of-the-box default (Index-Translate enabled, no AI API key) falls back to Index-Translate.
+	cfg := config.Default()
+	a := &App{cfg: cfg}
+	if got := a.buildImageTranslateClient().Provider(); got != ai.ProviderIndex {
+		t.Fatalf("default image translate provider = %q, want %q", got, ai.ProviderIndex)
+	}
+
+	// Selecting Google as default engine uses Google Translate.
+	cfg.Translate.Google.Enabled = true
+	cfg.Translate.Engine = "google"
+	a = &App{cfg: cfg}
+	if got := a.buildImageTranslateClient().Provider(); got != ai.ProviderGoogle {
+		t.Fatalf("google default image translate provider = %q, want %q", got, ai.ProviderGoogle)
+	}
+
+	// Selecting AI engine with a configured OpenAI key uses OpenAI; without a key it falls back to free engines.
+	cfg.Translate.Engine = "ai"
+	cfg.Suite.AI.Provider = string(ai.ProviderOpenAI)
+	cfg.Suite.AI.APIKey = ""
+	a = &App{cfg: cfg}
+	if got := a.buildImageTranslateClient().Provider(); got != ai.ProviderIndex {
+		t.Fatalf("ai engine without key should fall back to index, got %q", got)
+	}
+
+	cfg.Suite.AI.APIKey = config.Secret("sk-test")
+	a = &App{cfg: cfg}
+	if got := a.buildImageTranslateClient().Provider(); got != ai.ProviderOpenAI {
+		t.Fatalf("ai engine with key = %q, want %q", got, ai.ProviderOpenAI)
+	}
+}

@@ -468,6 +468,7 @@ func (ws *Workspace) SelectPage(p Page) {
 	case PageHistory:
 		ws.histP.refresh()
 	case PageTranslate:
+		ws.transP.syncTargets()
 		ws.transP.syncEngines()
 		ws.search.Focus(ws.win, false, true)
 		ws.transP.source.Focus(ws.win, true, th.ReducedMotion)

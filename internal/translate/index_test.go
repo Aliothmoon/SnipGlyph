@@ -94,12 +94,23 @@ func TestIndexTranslateErrors(t *testing.T) {
 	}
 }
 
-func TestIndexPromptNamesSourceAndRejectsUnknownTarget(t *testing.T) {
+func TestIndexPromptNamesSourceAndCustomTargets(t *testing.T) {
 	p, err := indexPrompt("こんにちは", Japanese, English)
 	if err != nil || !strings.HasPrefix(p, "请将以下日语文本翻译为英语，") {
 		t.Fatalf("prompt = %q, err = %v", p, err)
 	}
-	if _, err := indexPrompt("x", Auto, Lang("tlh")); err == nil {
-		t.Fatal("unknown target accepted")
+	pFA, err := indexPrompt("hello", Auto, Lang("FA"))
+	if err != nil || !strings.HasPrefix(pFA, "请将以下文本翻译为波斯语，") {
+		t.Fatalf("uppercase fa prompt = %q, err = %v", pFA, err)
+	}
+	pCustom, err := indexPrompt("hello", Auto, Lang("sw"))
+	if err != nil || !strings.HasPrefix(pCustom, "请将以下文本翻译为sw，") {
+		t.Fatalf("fallback custom prompt = %q, err = %v", pCustom, err)
+	}
+	if _, err := indexPrompt("x", Auto, ""); err == nil {
+		t.Fatal("empty target accepted")
+	}
+	if _, err := indexPrompt("x", Auto, Auto); err == nil {
+		t.Fatal("auto target accepted")
 	}
 }

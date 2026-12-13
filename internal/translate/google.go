@@ -35,15 +35,16 @@ type Google struct {
 func (g *Google) Name() string { return i18n.Tr("Google 翻译") }
 
 func googleCode(l Lang) string {
-	switch l {
-	case "", Auto:
+	trimmed := strings.TrimSpace(string(l))
+	switch strings.ToLower(trimmed) {
+	case "", "auto":
 		return "auto"
-	case ChineseSimplified:
+	case "zh", "zh-cn", "zh-hans", "zh-chs":
 		return "zh-CN"
-	case ChineseTraditional:
+	case "zh-tw", "zh-hk", "zh-hant", "zh-cht":
 		return "zh-TW"
 	default:
-		return strings.TrimSpace(string(l))
+		return trimmed
 	}
 }
 

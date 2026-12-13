@@ -327,6 +327,8 @@ func (p *translatePage) reloadLabels() {
 	p.ocrBt.Text = tr.ActionScreenshotOCR
 	p.shotTrBt.Text = tr.ActionScreenshotTranslate
 	p.translBt.Text = tr.PopupTranslate
+	p.autoTransBt.Text = i18n.Tr("自动翻译")
+	p.autoTransBt.Tooltip = i18n.Tr("输入停顿 550ms 自动翻译（输入法拼写期间延迟触发）")
 	p.clearSrc.Tooltip = i18n.Tr("清空")
 	p.source.SetPlaceholder(tr.InputHintEmpty)
 	if p.copySrc.Icon == icons.None {

@@ -132,3 +132,24 @@ func TestBaiduLive(t *testing.T) {
 		t.Errorf("expected English, got %q", res.Text)
 	}
 }
+
+func TestBaiduCodeNormalizesCaseAndAliases(t *testing.T) {
+	cases := map[Lang]string{
+		Lang("FA"):      "per",
+		Lang("AR"):      "ara",
+		Lang("ZH-CN"):   "zh",
+		Lang("zh-Hans"): "zh",
+		Lang("zh-TW"):   "cht",
+		Lang("ZH-HANT"): "cht",
+		Lang("AUTO"):    "auto",
+	}
+	for in, want := range cases {
+		got, err := baiduCode(in)
+		if err != nil || got != want {
+			t.Errorf("baiduCode(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+	if _, err := baiduCode(""); err == nil {
+		t.Fatal("expected empty lang error")
+	}
+}

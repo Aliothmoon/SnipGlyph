@@ -94,7 +94,7 @@ func (a *App) initSuite() {
 			defer cancel()
 			return a.ocr.Recognize(ctx, ocr.FromImage(img))
 		},
-		OnTranslate:            func(img *image.NRGBA, txt string) { go a.openTranslateForImage(img, txt) },
+		OnTranslate: func(img *image.NRGBA, txt string) { go a.openTranslateForImage(img, txt) },
 		OnTableOCR: func(img *image.NRGBA) {
 			ui.Do(func() { _, _ = recog.OpenTableWindow(img, a.buildAIClient(), a.recogCallbacks()) })
 		},
@@ -104,10 +104,10 @@ func (a *App) initSuite() {
 		OnDocOCR: func(img *image.NRGBA) {
 			ui.Do(func() { _, _ = recog.OpenDocumentWindow(img, a.buildAIClient(), a.recogCallbacks()) })
 		},
-		OnOpenStitch: func(imgs []*image.NRGBA) { ui.Do(func() { a.openStitchImages(imgs...) }) },
+		OnOpenStitch:  func(imgs []*image.NRGBA) { ui.Do(func() { a.openStitchImages(imgs...) }) },
 		OnOpenSave:    func(img *image.NRGBA) { ui.Do(func() { a.openModernSave(img) }) },
 		OnCloudUpload: func(img *image.NRGBA) { a.uploadImageToCloud(img) },
-		OnToast:      func(msg string) { toast.Show(msg, image.Rectangle{}) },
+		OnToast:       func(msg string) { toast.Show(msg, image.Rectangle{}) },
 	})
 	if err != nil {
 		slog.Warn("init pin manager failed", "err", err)
@@ -181,14 +181,14 @@ func (a *App) initSuite() {
 					go func() { _ = a.pinMgr.PinDynamicBytes(".gif", title, gifBytes) }()
 				}
 			},
-			OnOCR:          func(img *image.NRGBA) { go a.openOCRForImage(img) },
-			OnTranslate:    func(img *image.NRGBA) { go a.openTranslateForImage(img, "") },
-			OnEdit:         func(img *image.NRGBA) { a.openImageEditor(img, nil) },
-			OnSave:         func(img *image.NRGBA) { a.openModernSave(img) },
-			OnSaveSource:   func(src save.ExportSource) { a.openModernSaveSource(src) },
-			OnOpenBatch:    func(paths []string) { a.openWorkspaceCompress(paths) },
-			OnOpenBench:    func(img *image.NRGBA, _ string) { a.openStitchImages(img) },
-			OnOpenBBox:     a.openWorkspaceCoords,
+			OnOCR:        func(img *image.NRGBA) { go a.openOCRForImage(img) },
+			OnTranslate:  func(img *image.NRGBA) { go a.openTranslateForImage(img, "") },
+			OnEdit:       func(img *image.NRGBA) { a.openImageEditor(img, nil) },
+			OnSave:       func(img *image.NRGBA) { a.openModernSave(img) },
+			OnSaveSource: func(src save.ExportSource) { a.openModernSaveSource(src) },
+			OnOpenBatch:  func(paths []string) { a.openWorkspaceCompress(paths) },
+			OnOpenBench:  func(img *image.NRGBA, _ string) { a.openStitchImages(img) },
+			OnOpenBBox:   a.openWorkspaceCoords,
 			OnScanBarcode: func(img *image.NRGBA) {
 				go a.openBarcodeForImage(img)
 			},
@@ -974,8 +974,12 @@ func (a *App) openTranslateForImage(img *image.NRGBA, rawText string) {
 		cancel()
 	}
 	ui.Do(func() {
-		_, _ = recog.OpenTranslateWindow(img, ocrRes, rawText, a.buildAIClient(),
-			a.cfg.Suite.AI.PrimaryLang, a.cfg.Suite.AI.FallbackLang, a.recogCallbacks())
+		primary := strings.TrimSpace(a.cfg.Translate.TargetLang)
+		if primary == "" {
+			primary = a.cfg.Suite.AI.PrimaryLang
+		}
+		_, _ = recog.OpenTranslateWindow(img, ocrRes, rawText, a.buildImageTranslateClient(),
+			primary, a.cfg.Suite.AI.FallbackLang, a.recogCallbacks())
 	})
 }
 
@@ -1201,18 +1205,80 @@ func (a *App) buildAIClient() *ai.Client {
 		baseURL = ac.BaseURL
 	}
 	return ai.NewClient(ai.Config{
-		Provider:  prov,
-		BaseURL:   baseURL,
-		APIKey:    string(ac.APIKey),
-		Model:          ac.Model,
-		AppID:          ac.AppID,
-		AppSecret:      string(ac.AppSecret),
-		Proxy:          a.cfg.Translate.Baidu.Proxy,
-		Vision:         ac.Vision,
-		DisableVision:  !ac.Vision,
+		Provider:        prov,
+		BaseURL:         baseURL,
+		APIKey:          string(ac.APIKey),
+		Model:           ac.Model,
+		AppID:           ac.AppID,
+		AppSecret:       string(ac.AppSecret),
+		Proxy:           a.cfg.Translate.Baidu.Proxy,
+		Vision:          ac.Vision,
+		DisableVision:   !ac.Vision,
 		ReasoningEffort: ac.ReasoningEffort,
-		MaxConcurrency: ac.MaxConcurrency,
+		MaxConcurrency:  ac.MaxConcurrency,
 	})
+}
+
+// buildImageTranslateClient builds the translator client used by the interactive
+// capture / pin / viewer in-place translation window. It honors the user's
+// configured default engine in Settings -> Translation (including free Google
+// Translate and Index-Translate), then configured AI providers, and finally falls
+// back across any enabled translate engine so Ctrl+Q works without an AI API key.
+func (a *App) buildImageTranslateClient() *ai.Client {
+	t := a.cfg.Translate
+	ac := a.cfg.Suite.AI
+	prov := ai.ProviderKind(ac.Provider)
+	if prov == "" {
+		prov = ai.ProviderOpenAI
+	}
+	hasAI := (prov == ai.ProviderOpenAI && (strings.TrimSpace(string(ac.APIKey)) != "" || isLocalURL(ac.BaseURL))) ||
+		(prov == ai.ProviderYoudao && strings.TrimSpace(ac.AppID) != "" && strings.TrimSpace(string(ac.AppSecret)) != "") ||
+		(prov == ai.ProviderBaidu && strings.TrimSpace(ac.AppID) != "" && strings.TrimSpace(string(ac.AppSecret)) != "")
+
+	buildDedicated := func(engine string) *ai.Client {
+		switch engine {
+		case "google":
+			if t.Google.Enabled {
+				return ai.NewClient(ai.Config{
+					Provider: ai.ProviderGoogle,
+					BaseURL:  t.Google.BaseURL,
+					Proxy:    t.Baidu.Proxy,
+				})
+			}
+		case "index":
+			if t.Index.Enabled {
+				return ai.NewClient(ai.Config{
+					Provider: ai.ProviderIndex,
+					BaseURL:  t.Index.BaseURL,
+					Model:    t.Index.Model,
+					Proxy:    t.Baidu.Proxy,
+				})
+			}
+		case "baidu":
+			if t.Baidu.Configured() {
+				return ai.NewClient(ai.Config{
+					Provider:  ai.ProviderBaidu,
+					AppID:     t.Baidu.AppID,
+					AppSecret: string(t.Baidu.Key),
+					Proxy:     t.Baidu.Proxy,
+				})
+			}
+		}
+		return nil
+	}
+
+	if c := buildDedicated(t.Engine); c != nil {
+		return c
+	}
+	if hasAI {
+		return a.buildAIClient()
+	}
+	for _, id := range []string{"index", "google", "baidu"} {
+		if c := buildDedicated(id); c != nil {
+			return c
+		}
+	}
+	return a.buildAIClient()
 }
 
 func isLocalURL(u string) bool {

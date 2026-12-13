@@ -59,10 +59,23 @@ func baiduCode(l Lang) (string, error) {
 	if c, ok := baiduCodes[l]; ok {
 		return c, nil
 	}
-	if custom := strings.TrimSpace(string(l)); custom != "" {
-		return custom, nil
+	trimmed := strings.TrimSpace(string(l))
+	if trimmed == "" {
+		return "", fmt.Errorf(i18n.Current().BaiduUnsupportedLang, l)
 	}
-	return "", fmt.Errorf(i18n.Current().BaiduUnsupportedLang, l)
+	lower := strings.ToLower(trimmed)
+	switch lower {
+	case "auto":
+		return "auto", nil
+	case "zh", "zh-cn", "zh-hans", "zh-chs":
+		return "zh", nil
+	case "zh-tw", "zh-hk", "zh-hant", "zh-cht":
+		return "cht", nil
+	}
+	if c, ok := baiduCodes[Lang(lower)]; ok {
+		return c, nil
+	}
+	return trimmed, nil
 }
 
 func fromBaiduCode(c string) Lang {

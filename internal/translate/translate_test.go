@@ -1,6 +1,10 @@
 package translate
 
-import "testing"
+import (
+	"testing"
+
+	"SnipGlyph/internal/i18n"
+)
 
 func TestDetect(t *testing.T) {
 	tests := map[string]Lang{
@@ -41,5 +45,26 @@ func TestDirection(t *testing.T) {
 	}
 	if !IsBuiltinTarget(English) || IsBuiltinTarget(Lang("fa")) {
 		t.Error("IsBuiltinTarget mismatch")
+	}
+}
+
+func TestLangNameLocalizedCustomAndCaseInsensitive(t *testing.T) {
+	orig := i18n.Active()
+	t.Cleanup(func() { i18n.Set(orig) })
+
+	i18n.Set(i18n.ZhCN)
+	if got := Lang("fa").Name(); got != "波斯语" {
+		t.Errorf("zh Lang(fa).Name() = %q, want 波斯语", got)
+	}
+	if got := Lang("FA").Name(); got != "波斯语" {
+		t.Errorf("zh Lang(FA).Name() = %q, want 波斯语", got)
+	}
+	if got := Lang("xx-custom").Name(); got != "xx-custom" {
+		t.Errorf("unknown Lang.Name() = %q, want xx-custom", got)
+	}
+
+	i18n.Set(i18n.En)
+	if got := Lang("fa").Name(); got != "Persian" {
+		t.Errorf("en Lang(fa).Name() = %q, want Persian", got)
 	}
 }

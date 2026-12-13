@@ -33,38 +33,70 @@ type IndexTranslate struct {
 
 func (e *IndexTranslate) Name() string { return "Index-Translate" }
 
-// indexLangNames are the language names the model's prompts are written with.
-var indexLangNames = map[Lang]string{
-	ChineseSimplified:  "简体中文",
-	ChineseTraditional: "繁体中文",
-	English:            "英语",
-	Japanese:           "日语",
-	Korean:             "韩语",
-	French:             "法语",
-	German:             "德语",
-	Spanish:            "西班牙语",
-	Russian:            "俄语",
-	Lang("fa"):         "波斯语",
-	Lang("ar"):         "阿拉伯语",
-	Lang("pt"):         "葡萄牙语",
-	Lang("it"):         "意大利语",
-	Lang("vi"):         "越南语",
-	Lang("th"):         "泰语",
-	Lang("id"):         "印尼语",
-	Lang("nl"):         "荷兰语",
-	Lang("pl"):         "波兰语",
-	Lang("tr"):         "土耳其语",
-	Lang("uk"):         "乌克兰语",
-	Lang("hi"):         "印地语",
+// indexLangNames are the language names the model's prompts are written with
+// (keys are lowercased for case-insensitive lookup).
+var indexLangNames = map[string]string{
+	"zh":      "简体中文",
+	"zh-cn":   "简体中文",
+	"zh-hans": "简体中文",
+	"zh-chs":  "简体中文",
+	"zh-tw":   "繁体中文",
+	"zh-hk":   "繁体中文",
+	"zh-hant": "繁体中文",
+	"zh-cht":  "繁体中文",
+	"en":      "英语",
+	"ja":      "日语",
+	"ko":      "韩语",
+	"fr":      "法语",
+	"de":      "德语",
+	"es":      "西班牙语",
+	"ru":      "俄语",
+	"fa":      "波斯语",
+	"ar":      "阿拉伯语",
+	"pt":      "葡萄牙语",
+	"it":      "意大利语",
+	"vi":      "越南语",
+	"th":      "泰语",
+	"id":      "印尼语",
+	"nl":      "荷兰语",
+	"pl":      "波兰语",
+	"tr":      "土耳其语",
+	"uk":      "乌克兰语",
+	"hi":      "印地语",
+	"he":      "希伯来语",
+	"el":      "希腊语",
+	"sv":      "瑞典语",
+	"cs":      "捷克语",
+	"ro":      "罗马尼亚语",
+	"hu":      "匈牙利语",
+	"ms":      "马来语",
+	"bn":      "孟加拉语",
+	"ur":      "乌尔都语",
+	"fil":     "菲律宾语",
+	"tl":      "菲律宾语",
+	"da":      "丹麦语",
+	"fi":      "芬兰语",
+	"no":      "挪威语",
+}
+
+func indexLangName(l Lang) string {
+	trimmed := strings.TrimSpace(string(l))
+	if trimmed == "" || strings.EqualFold(trimmed, string(Auto)) {
+		return ""
+	}
+	if name, ok := indexLangNames[strings.ToLower(trimmed)]; ok {
+		return name
+	}
+	return trimmed
 }
 
 // indexPrompt is the project's default translation prompt.
 func indexPrompt(text string, from, to Lang) (string, error) {
-	tgt, ok := indexLangNames[to]
-	if !ok {
+	tgt := indexLangName(to)
+	if tgt == "" {
 		return "", i18n.Errorf("Index-Translate 不支持目标语言 %s", to)
 	}
-	src := indexLangNames[from] // "" for Auto: the model detects it
+	src := indexLangName(from) // "" for Auto: the model detects it
 	return "请将以下" + src + "文本翻译为" + tgt + "，直接输出翻译结果，不要进行任何解释。\n\n" + text, nil
 }
 

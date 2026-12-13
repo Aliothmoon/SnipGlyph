@@ -255,10 +255,54 @@ func TestLookupLanguageHandlesChineseTagsAndCustomCodes(t *testing.T) {
 	if got := LookupLanguage("zh-Hant"); got.Code != "zh-TW" || got.BaiduCode != "cht" {
 		t.Fatalf("LookupLanguage(zh-Hant) = %+v, want zh-TW", got)
 	}
-	if got := LookupLanguage("fa"); got.Code != "fa" || got.Name != "fa" {
-		t.Fatalf("LookupLanguage(fa) = %+v, want custom code fa", got)
+	if got := LookupLanguage("fa"); got.Code != "fa" || got.Name != "fa" || got.BaiduCode != "per" {
+		t.Fatalf("LookupLanguage(fa) = %+v, want custom code fa with BaiduCode per", got)
 	}
 	if got := LookupLanguage(""); got.Code != "en" {
 		t.Fatalf("LookupLanguage(empty) = %+v, want en fallback", got)
+	}
+}
+
+func TestClientFreeGoogleAndIndexProviders(t *testing.T) {
+	googleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("tl") != "fa" {
+			t.Errorf("google tl = %q, want fa", r.URL.Query().Get("tl"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[[["سلام\nدنیا","Hello\nWorld",null,null,1]],null,"en"]`))
+	}))
+	defer googleSrv.Close()
+
+	gc := NewClient(Config{Provider: ProviderGoogle, BaseURL: googleSrv.URL, HTTP: googleSrv.Client()})
+	blks, err := gc.TranslateBlocks(context.Background(), []TranslateBlock{
+		{Source: "Hello"},
+		{Source: "World"},
+	}, "auto", "fa")
+	if err != nil {
+		t.Fatalf("Google TranslateBlocks: %v", err)
+	}
+	if len(blks) != 2 || blks[0].Translated != "سلام" || blks[1].Translated != "دنیا" {
+		t.Fatalf("Google blocks = %+v", blks)
+	}
+
+	indexSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct{ Content string } `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if len(body.Messages) != 1 || !strings.Contains(body.Messages[0].Content, "波斯语") {
+			t.Errorf("index prompt = %+v, want 波斯语", body.Messages)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"سلام"}}]}`))
+	}))
+	defer indexSrv.Close()
+
+	ic := NewClient(Config{Provider: ProviderIndex, BaseURL: indexSrv.URL, HTTP: indexSrv.Client()})
+	got, err := ic.TranslateText(context.Background(), "Hello", "auto", "FA")
+	if err != nil || got != "سلام" {
+		t.Fatalf("Index TranslateText = (%q, %v), want (سلام, nil)", got, err)
 	}
 }

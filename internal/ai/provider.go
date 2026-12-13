@@ -26,6 +26,7 @@ import (
 
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/netx"
+	"SnipGlyph/internal/translate"
 )
 
 // ProviderKind selects the AI / translation backend.
@@ -35,6 +36,8 @@ const (
 	ProviderOpenAI ProviderKind = "openai" // OpenAI-compatible VLM (DeepSeek, GPT-4o, Claude, Qwen-VL, Gemini, Ollama)
 	ProviderBaidu  ProviderKind = "baidu"  // Baidu Fanyi API
 	ProviderYoudao ProviderKind = "youdao" // Youdao Zhiyun API
+	ProviderGoogle ProviderKind = "google" // Free Google Translate web endpoint
+	ProviderIndex  ProviderKind = "index"  // Free Bilibili Index-Translate endpoint
 )
 
 const (
@@ -127,10 +130,11 @@ var SupportedLanguages = []Language{
 // LookupLanguage resolves a language code to its Language descriptor.
 func LookupLanguage(code string) Language {
 	trimmed := strings.TrimSpace(code)
-	switch strings.ToLower(trimmed) {
+	lower := strings.ToLower(trimmed)
+	switch lower {
 	case "zh-hans", "zh-cn", "zh-chs":
 		return SupportedLanguages[0]
-	case "zh-hant", "zh-tw", "zh-cht":
+	case "zh-hant", "zh-tw", "zh-cht", "zh-hk":
 		return SupportedLanguages[1]
 	}
 	for _, l := range SupportedLanguages {
@@ -138,8 +142,25 @@ func LookupLanguage(code string) Language {
 			return l
 		}
 	}
-	if trimmed != "" && !strings.EqualFold(trimmed, "auto") {
-		return Language{Code: trimmed, Name: trimmed, BaiduCode: trimmed, YoudaoCode: trimmed}
+	if trimmed != "" && lower != "auto" {
+		baidu := trimmed
+		switch lower {
+		case "fa":
+			baidu = "per"
+		case "ja":
+			baidu = "jp"
+		case "ko":
+			baidu = "kor"
+		case "fr":
+			baidu = "fra"
+		case "es":
+			baidu = "spa"
+		case "ar":
+			baidu = "ara"
+		case "vi":
+			baidu = "vie"
+		}
+		return Language{Code: trimmed, Name: trimmed, BaiduCode: baidu, YoudaoCode: trimmed}
 	}
 	return SupportedLanguages[2] // English fallback
 }
@@ -342,9 +363,13 @@ func NewClient(cfg Config) *Client {
 	if cfg.Provider == "" {
 		cfg.Provider = ProviderOpenAI
 	}
-	cfg.BaseURL = NormalizeOpenAIBaseURL(cfg.BaseURL)
-	if cfg.BaseURL == "" && cfg.Provider == ProviderOpenAI {
-		cfg.BaseURL = DefaultBaseURL
+	if cfg.Provider == ProviderOpenAI {
+		cfg.BaseURL = NormalizeOpenAIBaseURL(cfg.BaseURL)
+		if cfg.BaseURL == "" {
+			cfg.BaseURL = DefaultBaseURL
+		}
+	} else {
+		cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
 	}
 	if cfg.Model == "" && cfg.Provider == ProviderOpenAI {
 		cfg.Model = DefaultModel
@@ -371,6 +396,14 @@ func NewClient(cfg Config) *Client {
 		http: hc,
 		sem:  make(chan struct{}, maxConc),
 	}
+}
+
+// Provider reports the active provider kind configured on c.
+func (c *Client) Provider() ProviderKind {
+	if c == nil {
+		return ""
+	}
+	return c.cfg.Provider
 }
 
 // IsLocalEndpoint reports whether rawURL points to localhost, a loopback address,
@@ -415,6 +448,14 @@ func (c *Client) TranslateTextStream(ctx context.Context, text, from, to string,
 		return c.translateBaidu(ctx, text, from, to)
 	case ProviderYoudao:
 		return c.translateYoudao(ctx, text, from, to)
+	case ProviderGoogle:
+		eng := &translate.Google{BaseURL: c.cfg.BaseURL, HTTP: c.http}
+		res, err := eng.Translate(ctx, translate.Request{Text: text, From: translate.Lang(from), To: translate.Lang(to)}, partial)
+		return res.Text, err
+	case ProviderIndex:
+		eng := &translate.IndexTranslate{BaseURL: c.cfg.BaseURL, Model: c.cfg.Model, HTTP: c.http}
+		res, err := eng.Translate(ctx, translate.Request{Text: text, From: translate.Lang(from), To: translate.Lang(to)}, partial)
+		return res.Text, err
 	default:
 		lang := LookupLanguage(to)
 		prompt := fmt.Sprintf("Translate the following text into %s (%s). Output ONLY the translation without explanation or markdown fences:\n\n%s", lang.Name, lang.Code, text)

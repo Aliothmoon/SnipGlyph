@@ -149,3 +149,20 @@ func TestGoogleTranslateErrorsAndEnglishName(t *testing.T) {
 		}
 	}
 }
+
+func TestGoogleCodeNormalizesCaseAndAliases(t *testing.T) {
+	cases := map[Lang]string{
+		"":              "auto",
+		Lang("AUTO"):    "auto",
+		Lang("zh-hans"): "zh-CN",
+		Lang("ZH-CN"):   "zh-CN",
+		Lang("zh-hant"): "zh-TW",
+		Lang("zh-hk"):   "zh-TW",
+		Lang(" fa "):    "fa",
+	}
+	for in, want := range cases {
+		if got := googleCode(in); got != want {
+			t.Errorf("googleCode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
