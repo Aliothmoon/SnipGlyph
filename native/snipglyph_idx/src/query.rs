@@ -3824,8 +3824,50 @@ fn relevance_is_mtime(q: &ParsedQuery) -> bool {
     q.groups.iter().all(|g| g.iter().any(|a| !a.pred.is_name_only())) && pick_primary_path(q).is_none()
 }
 
+/// The folded path of every distinct parent folder of `items`, keyed by (volume, parent key).
+/// A broad query can span hundreds of thousands of folders, so the paths are rebuilt in
+/// parallel. Gives `None` once `cancel` is set: the caller holds the overlays' read locks.
+fn folded_parent_dirs(
+    items: &[DeepItem],
+    vols: &[VolRef],
+    cancel: &AtomicBool,
+) -> Option<HashMap<(usize, u64), String>> {
+    let mut reps: HashMap<(usize, u64), EntryId> = HashMap::new();
+    for (n, it) in items.iter().enumerate() {
+        if n % 65536 == 0 && cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        reps.entry((it.vol(), parent_key(&vols[it.vol()], it.id()))).or_insert(it.id());
+    }
+    let dirs: HashMap<(usize, u64), String> = reps
+        .into_par_iter()
+        .map(|(key, id)| {
+            if cancel.load(Ordering::Relaxed) {
+                return (key, String::new());
+            }
+            let v = &vols[key.0];
+            let d = match id {
+                EntryId::Base(i) => v.base.reconstruct_dir_path_with_overlay(v.overlay, i),
+                EntryId::Overlay(i) => {
+                    v.overlay.reconstruct_overlay_dir_path(v.base, v.overlay.added[i as usize].parent_frn)
+                }
+            };
+            (key, fold_name(&d.unwrap_or_default()))
+        })
+        .collect();
+    (!cancel.load(Ordering::Relaxed)).then_some(dirs)
+}
+
 /// Sorts a full result list in the order `sort_hits` gives, ties broken by volume and entry.
-pub fn sort_deep(items: &mut Vec<DeepItem>, vols: &[VolRef], q: &ParsedQuery, field: SortField, asc: bool) {
+/// Once `cancel` is set it may return early, leaving `items` unsorted.
+pub fn sort_deep(
+    items: &mut Vec<DeepItem>,
+    vols: &[VolRef],
+    q: &ParsedQuery,
+    field: SortField,
+    asc: bool,
+    cancel: &AtomicBool,
+) {
     struct Key<'a> {
         num: u64,
         dir: u32,
@@ -3835,20 +3877,9 @@ pub fn sort_deep(items: &mut Vec<DeepItem>, vols: &[VolRef], q: &ParsedQuery, fi
     // Path order ranks every distinct folder once, then sorts entries by (folder, name).
     let mut dir_rank: HashMap<(usize, u64), u32> = HashMap::new();
     if field == SortField::Path {
-        let mut dirs: HashMap<(usize, u64), String> = HashMap::new();
-        for it in items.iter() {
-            let v = &vols[it.vol()];
-            let key = parent_key(v, it.id());
-            dirs.entry((it.vol(), key)).or_insert_with(|| {
-                let d = match it.id() {
-                    EntryId::Base(i) => v.base.reconstruct_dir_path_with_overlay(v.overlay, i),
-                    EntryId::Overlay(i) => {
-                        v.overlay.reconstruct_overlay_dir_path(v.base, v.overlay.added[i as usize].parent_frn)
-                    }
-                };
-                fold_name(&d.unwrap_or_default())
-            });
-        }
+        let Some(dirs) = folded_parent_dirs(items, vols, cancel) else {
+            return;
+        };
         let mut sorted: Vec<((usize, u64), String)> = dirs.into_iter().collect();
         sorted.par_sort_unstable_by(|a, b| a.1.cmp(&b.1));
         // Equal paths (a folder reachable as both a base and an overlay parent) share a rank.
@@ -3864,21 +3895,16 @@ pub fn sort_deep(items: &mut Vec<DeepItem>, vols: &[VolRef], q: &ParsedQuery, fi
     let primary = pick_primary_needle(q);
     let primary_path = pick_primary_path(q);
     let by_path = field == SortField::Relevance && !by_mtime && primary.is_none() && primary_path.is_some();
-    let mut dir_folded_map: HashMap<(usize, u64), String> = HashMap::new();
-    if by_path {
-        for it in items.iter() {
-            let v = &vols[it.vol()];
-            let key = parent_key(v, it.id());
-            dir_folded_map.entry((it.vol(), key)).or_insert_with(|| {
-                let d = match it.id() {
-                    EntryId::Base(i) => v.base.reconstruct_dir_path_with_overlay(v.overlay, i),
-                    EntryId::Overlay(i) => {
-                        v.overlay.reconstruct_overlay_dir_path(v.base, v.overlay.added[i as usize].parent_frn)
-                    }
-                };
-                fold_name(&d.unwrap_or_default())
-            });
+    let dir_folded_map: HashMap<(usize, u64), String> = if by_path {
+        match folded_parent_dirs(items, vols, cancel) {
+            Some(m) => m,
+            None => return,
         }
+    } else {
+        HashMap::new()
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return;
     }
     let mut keys: Vec<Key> = items
         .par_iter()
@@ -4228,7 +4254,7 @@ mod tests {
                 for asc in [true, false] {
                     let mut items: Vec<DeepItem> =
                         collect_matches(&view, &ov, &q, &cancel).into_iter().map(|id| DeepItem::new(0, id)).collect();
-                    sort_deep(&mut items, &refs, &q, field, asc);
+                    sort_deep(&mut items, &refs, &q, field, asc, &cancel);
                     let deep: Vec<SearchHit> = items.iter().map(|it| entry_hit(&view, &ov, it.id(), &q)).collect();
                     let mut top = Vec::new();
                     search_volume(&view, &ov, &q, field, asc, 1000, &cancel, &mut top);
@@ -4248,6 +4274,18 @@ mod tests {
                     let b: Vec<String> = top.iter().map(key).collect();
                     assert_eq!(a, b, "{query:?} {field:?} asc={asc}");
                 }
+            }
+        }
+        // A cancelled sort gives up but keeps every item.
+        let cancelled = AtomicBool::new(true);
+        for query in ["notes", r"\"] {
+            let q = parse_query(query);
+            let mut items: Vec<DeepItem> =
+                collect_matches(&view, &ov, &q, &cancel).into_iter().map(|id| DeepItem::new(0, id)).collect();
+            let n = items.len();
+            for field in [SortField::Relevance, SortField::Path] {
+                sort_deep(&mut items, &refs, &q, field, false, &cancelled);
+                assert_eq!(items.len(), n, "{query:?} {field:?}");
             }
         }
         drop(view);
@@ -4305,7 +4343,7 @@ mod tests {
             .map(|id| DeepItem::new(0, id))
             .collect();
         let vols = [VolRef { base: &view, overlay: &ov }];
-        sort_deep(&mut deep, &vols, &q, SortField::Relevance, false);
+        sort_deep(&mut deep, &vols, &q, SortField::Relevance, false, &cancel);
         let deep_hits: Vec<SearchHit> = deep.iter().map(|it| entry_hit(&view, &ov, it.id(), &q)).collect();
         let to_paths = |hs: &[SearchHit]| {
             hs.iter().map(|h| (h.score, join_path(&h.dir_path, &h.name))).collect::<Vec<_>>()
@@ -4474,7 +4512,7 @@ mod tests {
                 .map(|id| DeepItem::new(0, id))
                 .collect();
             let vols = [VolRef { base: &view, overlay: &ov }];
-            sort_deep(&mut deep, &vols, &q, SortField::Relevance, false);
+            sort_deep(&mut deep, &vols, &q, SortField::Relevance, false, &cancel);
             let deep_hits: Vec<SearchHit> = deep.iter().map(|it| entry_hit(&view, &ov, it.id(), &q)).collect();
             let sig = |hs: &[SearchHit]| hs.iter().map(|h| (h.score, join_path(&h.dir_path, &h.name))).collect::<Vec<_>>();
             assert_eq!(sig(&deep_hits), sig(&hits), "deep_list != top_k for {raw}");

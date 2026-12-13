@@ -1242,7 +1242,7 @@ impl IndexEngine {
             if !cancel.load(Ordering::Relaxed) {
                 let refs: Vec<VolRef> =
                     vols.iter().zip(&guards).map(|(lv, ov)| VolRef { base: &lv.snap, overlay: ov }).collect();
-                sort_deep(&mut items, &refs, &q, req.sort_field, req.sort_asc);
+                sort_deep(&mut items, &refs, &q, req.sort_field, req.sort_asc, cancel);
             }
         }
         if cancel.load(Ordering::Relaxed) {
