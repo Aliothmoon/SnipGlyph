@@ -173,3 +173,51 @@ func TestFallbackStrictWeakOrderingAndTopK(t *testing.T) {
 		t.Fatalf("expected Clear() to empty entries, got %d", cnt)
 	}
 }
+
+func TestFallbackPathQueryRanksExactFolderFirst(t *testing.T) {
+	idx := NewFallbackIndex(nil)
+	idx.entries = []fallbackEntry{
+		{name: "SnipGlyph", nameLower: "snipglyph", dirPath: `F:\Project\Golang`, dirLower: `f:\project\golang`, mtime: 100, flags: FlagIsDir | FlagSizeKnown, volume: 'F'},
+		{name: "cmd", nameLower: "cmd", dirPath: `F:\Project\Golang\SnipGlyph`, dirLower: `f:\project\golang\snipglyph`, mtime: 200, flags: FlagIsDir | FlagSizeKnown, volume: 'F'},
+		{name: "go.mod", nameLower: "go.mod", dirPath: `F:\Project\Golang\SnipGlyph`, dirLower: `f:\project\golang\snipglyph`, mtime: 500, flags: FlagSizeKnown, volume: 'F'},
+		{name: "app.go", nameLower: "app.go", dirPath: `F:\Project\Golang\SnipGlyph\internal\app`, dirLower: `f:\project\golang\snipglyph\internal\app`, mtime: 999999, flags: FlagSizeKnown, volume: 'F'},
+		{name: "SnipGlyph-bak", nameLower: "snipglyph-bak", dirPath: `F:\Project\Golang`, dirLower: `f:\project\golang`, mtime: 888888, flags: FlagIsDir | FlagSizeKnown, volume: 'F'},
+	}
+
+	// Exact fixed folder path must rank the folder itself #1 even though descendants have much newer mtime.
+	resp := idx.Search(SearchReq{Query: `F:\Project\Golang\SnipGlyph`, SortField: SortRelevance, Limit: 20})
+	if len(resp.Items) < 4 {
+		t.Fatalf("expected >=4 hits, got %d", len(resp.Items))
+	}
+	if got := resp.Items[0].FullPath(); got != `F:\Project\Golang\SnipGlyph` {
+		t.Fatalf("first hit = %q (score=%d), want F:\\Project\\Golang\\SnipGlyph", got, resp.Items[0].Score)
+	}
+	// Direct children rank ahead of deeply nested app.go despite app.go having the newest mtime.
+	appIdx, cmdIdx := -1, -1
+	for i, it := range resp.Items {
+		switch it.FullPath() {
+		case `F:\Project\Golang\SnipGlyph\cmd`:
+			cmdIdx = i
+		case `F:\Project\Golang\SnipGlyph\internal\app\app.go`:
+			appIdx = i
+		}
+	}
+	if cmdIdx <= 0 || appIdx <= cmdIdx {
+		t.Fatalf("expected direct child cmd (%d) ahead of nested app.go (%d)", cmdIdx, appIdx)
+	}
+
+	// Relative folder path query (`Golang\SnipGlyph`) also ranks the folder #1.
+	rel := idx.Search(SearchReq{Query: `Golang\SnipGlyph`, SortField: SortRelevance, Limit: 20})
+	if len(rel.Items) == 0 || rel.Items[0].FullPath() != `F:\Project\Golang\SnipGlyph` {
+		t.Fatalf("relative path query first hit = %+v, want F:\\Project\\Golang\\SnipGlyph", rel.Items)
+	}
+
+	// Trailing backslash lists direct children ahead of deeper files.
+	inside := idx.Search(SearchReq{Query: `F:\Project\Golang\SnipGlyph\`, SortField: SortRelevance, Limit: 20})
+	if len(inside.Items) < 3 {
+		t.Fatalf("expected >=3 children, got %d", len(inside.Items))
+	}
+	if inside.Items[0].DirPath != `F:\Project\Golang\SnipGlyph` {
+		t.Fatalf("trailing-slash first hit = %q, want direct child of SnipGlyph", inside.Items[0].FullPath())
+	}
+}

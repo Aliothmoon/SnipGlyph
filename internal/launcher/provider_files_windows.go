@@ -185,10 +185,14 @@ func BuildFilePreview(fullPath string, isDir bool, size uint64) *Preview {
 	// The result list already shows the path, size and modified time, so the preview header
 	// carries only what the list does not.
 	if isDir {
-		body, childCount := readDirSnippet(fullPath, 18)
+		body, childCount, truncated := readDirSnippet(fullPath, 18)
 		sub := typeLabel
 		if childCount >= 0 {
-			sub += fmt.Sprintf("  ·  %d 项", childCount)
+			if truncated {
+				sub += fmt.Sprintf("  ·  %d+ 项", childCount)
+			} else {
+				sub += fmt.Sprintf("  ·  %d 项", childCount)
+			}
 		}
 		return &Preview{
 			Kind:     PreviewText,
@@ -227,13 +231,26 @@ func BuildFilePreview(fullPath string, isDir bool, size uint64) *Preview {
 	}
 }
 
-func readDirSnippet(dir string, maxEntries int) (string, int) {
-	entries, err := os.ReadDir(dir)
+func readDirSnippet(dir string, maxEntries int) (string, int, bool) {
+	f, err := os.Open(dir)
 	if err != nil {
-		return "(无法读取目录内容)", -1
+		return "(无法读取目录内容)", -1, false
+	}
+	defer f.Close()
+
+	// Cap directory reads so hovering huge folders (e.g. node_modules with 50k files)
+	// never stalls preview workers or disks.
+	const maxCountScan = 1000
+	entries, err := f.ReadDir(maxCountScan + 1)
+	if err != nil && len(entries) == 0 {
+		return "(无法读取目录内容)", -1, false
+	}
+	truncated := len(entries) > maxCountScan
+	if truncated {
+		entries = entries[:maxCountScan]
 	}
 	if len(entries) == 0 {
-		return "(空文件夹)", 0
+		return "(空文件夹)", 0, false
 	}
 	var b strings.Builder
 	limit := min(len(entries), maxEntries)
@@ -256,9 +273,13 @@ func readDirSnippet(dir string, maxEntries int) (string, int) {
 		}
 	}
 	if len(entries) > limit {
-		fmt.Fprintf(&b, "\n… 还有 %d 项", len(entries)-limit)
+		if truncated {
+			fmt.Fprintf(&b, "\n… 还有超过 %d 项", maxCountScan-limit)
+		} else {
+			fmt.Fprintf(&b, "\n… 还有 %d 项", len(entries)-limit)
+		}
 	}
-	return b.String(), len(entries)
+	return b.String(), len(entries), truncated
 }
 
 func isKnownBinaryExt(name string) bool {

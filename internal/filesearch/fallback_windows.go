@@ -322,11 +322,17 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 		targetK = 5000
 	}
 
-	var primary string
+	var primary, primaryPath string
 	for _, g := range terms {
-		if len(g) == 1 && !g[0].neg && g[0].kind == fbSubstr && !g[0].matchPath {
-			if len(g[0].val) > len(primary) {
-				primary = g[0].val
+		if len(g) == 1 && !g[0].neg && g[0].kind == fbSubstr {
+			if !g[0].matchPath {
+				if len(g[0].val) > len(primary) {
+					primary = g[0].val
+				}
+			} else if strings.Trim(g[0].val, `\`) != "" {
+				if len(g[0].val) > len(primaryPath) {
+					primaryPath = g[0].val
+				}
 			}
 		}
 	}
@@ -345,10 +351,13 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 		total++
 		var sc uint32
 		if req.SortField == SortRelevance {
-			if primary == "" {
-				sc = e.mtime
-			} else {
+			switch {
+			case primary != "":
 				sc = scoreFallback(e.nameLower, primary, e.flags&FlagIsDir != 0)
+			case primaryPath != "":
+				sc = scoreFallbackPath(e.dirLower, e.nameLower, primaryPath, e.flags&FlagIsDir != 0)
+			default:
+				sc = e.mtime
 			}
 		}
 		cand := fbCand{entry: e, score: sc}
@@ -663,12 +672,12 @@ func evalFallbackAtom(e *fallbackEntry, a *fbAtom) bool {
 		return true
 	case fbWildcard:
 		if a.matchPath {
-			return wildcardMatchRunes(a.val, e.dirLower+`\`+e.nameLower)
+			return wildcardMatchRunes(a.val, joinFallbackPath(e.dirLower, e.nameLower))
 		}
 		return wildcardMatchRunes(a.val, e.nameLower)
 	default:
 		if a.matchPath {
-			return strings.Contains(e.dirLower+`\`+e.nameLower, a.val)
+			return fallbackPathContains(e.dirLower, e.nameLower, a.val)
 		}
 		return strings.Contains(e.nameLower, a.val)
 	}
@@ -697,4 +706,72 @@ func scoreFallback(nameLower, primary string, isDir bool) uint32 {
 		sc += 15
 	}
 	return sc
+}
+
+func joinFallbackPath(dir, name string) string {
+	if strings.HasSuffix(dir, `\`) {
+		return dir + name
+	}
+	return dir + `\` + name
+}
+
+// fallbackPathContains is a zero-allocation exact equivalent of
+// strings.Contains(joinFallbackPath(dirLower, nameLower), needle).
+func fallbackPathContains(dirLower, nameLower, needle string) bool {
+	dirTrim := strings.TrimRight(dirLower, `\`)
+	if lastSep := strings.LastIndexByte(needle, '\\'); lastSep >= 0 {
+		prefixDir := needle[:lastSep]
+		suffixName := needle[lastSep+1:]
+		return (strings.HasSuffix(dirTrim, prefixDir) && strings.HasPrefix(nameLower, suffixName)) ||
+			strings.Contains(dirTrim, needle)
+	}
+	return strings.Contains(nameLower, needle) || strings.Contains(dirTrim, needle)
+}
+
+// scoreFallbackPath mirrors Rust score_path so exact folder/file path queries rank #1,
+// followed by relative-path suffix matches, direct children, and shallower descendants.
+func scoreFallbackPath(dirLower, nameLower, needle string, isDir bool) uint32 {
+	var dirBonus uint32
+	if isDir {
+		dirBonus = 15
+	}
+	needleEndsSlash := strings.HasSuffix(needle, `\`)
+	needleTrim := strings.TrimRight(needle, `\`)
+	dirTrim := strings.TrimRight(dirLower, `\`)
+	full := joinFallbackPath(dirLower, nameLower)
+
+	if !needleEndsSlash && full == needle {
+		return 2000 + dirBonus
+	}
+	if needleTrim != "" && dirTrim == needleTrim {
+		lenPen := uint32(min(len(nameLower), 80) / 2)
+		return 1200 - lenPen + dirBonus
+	}
+	fullSlashes := uint32(strings.Count(full, `\`))
+	if !needleEndsSlash && len(full) > len(needle) && strings.HasSuffix(full, needle) && full[len(full)-len(needle)-1] == '\\' {
+		depthPen := min(fullSlashes*20, 200)
+		lenPen := uint32(min(len(full), 120) / 2)
+		return 1600 - depthPen - lenPen + dirBonus
+	}
+	if needleTrim != "" && len(dirTrim) > len(needleTrim) && strings.HasSuffix(dirTrim, needleTrim) && dirTrim[len(dirTrim)-len(needleTrim)-1] == '\\' {
+		depthPen := min(fullSlashes*15, 150)
+		lenPen := uint32(min(len(nameLower), 80) / 2)
+		return 1050 - depthPen - lenPen + dirBonus
+	}
+	if strings.HasPrefix(full, needle) {
+		extraDepth := uint32(strings.Count(full[len(needle):], `\`))
+		depthPen := min(extraDepth*60, 420)
+		lenPen := uint32(min(len(full), 160) / 2)
+		return 900 - depthPen - lenPen + dirBonus
+	}
+	if pos := strings.Index(full, needle); pos >= 0 {
+		boundary := pos == 0 || full[pos-1] == '\\'
+		extraDepth := uint32(strings.Count(full[pos+len(needle):], `\`))
+		lenPen := uint32(min(len(full), 160) / 2)
+		if boundary {
+			return 750 - min(extraDepth*50, 300) - lenPen + dirBonus
+		}
+		return 600 - min(extraDepth*50, 250) - lenPen + dirBonus
+	}
+	return 400 + dirBonus
 }
