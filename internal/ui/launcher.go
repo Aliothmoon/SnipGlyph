@@ -1500,8 +1500,24 @@ func (l *Launcher) handleEvent(ev host.Event) {
 
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft {
-			if idx := l.hitRow(ev.X, ev.Y); idx >= 0 {
-				return // already triggered on the initial MouseDown
+			// The first click already launched the row or tile. When that click only armed
+			// a confirmation (restart, shut down, ...), this second click is the confirming
+			// one: the system reports it as a double-click rather than a MouseDown.
+			var it *launcher.Item
+			if gIdx := l.hitGridTile(ev.X, ev.Y); gIdx >= 0 {
+				if grid := l.visibleGridItems(); gIdx < len(grid) {
+					it = &grid[gIdx]
+				}
+			} else if idx := l.hitRow(ev.X, ev.Y); idx >= 0 {
+				if list := l.lowerListItems(); idx < len(list) {
+					it = &list[idx]
+				}
+			}
+			if it != nil {
+				if l.hasPendingConfirm(now) && l.confirmKey == it.Key && l.confirmSecondary == ev.Mods.Ctrl {
+					l.executeGivenItem(*it, ev.Mods.Ctrl)
+				}
+				return
 			}
 		}
 		if _, dirty := l.ed.HandleEvent(l.win, ev, th); dirty {

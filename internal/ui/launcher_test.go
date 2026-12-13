@@ -398,3 +398,42 @@ func TestLauncherNewQuerySelectsFirstResult(t *testing.T) {
 		t.Fatalf("after typing, selected answer %q, want smart:c", key())
 	}
 }
+
+func TestLauncherDoubleClickConfirmsArmedRow(t *testing.T) {
+	ran := 0
+	l := NewLauncher(LauncherOptions{})
+	l.resp = launcher.QueryResponse{
+		Mode:     launcher.ModeAll,
+		RawQuery: "restart",
+		Items: []launcher.Item{{
+			Key:           "smart:restart",
+			ProviderID:    launcher.ProviderSmart,
+			ConfirmPrompt: "restart",
+			Primary:       func() launcher.ActionResult { ran++; return launcher.ActionResult{} },
+		}},
+	}
+	if len(l.lowerListItems()) != 1 {
+		t.Fatalf("expected one list row, got %d", len(l.lowerListItems()))
+	}
+	l.listRect = gfx.Rect{X: 0, Y: 100, W: 600, H: float32(launcherRowH)}
+	at := host.Event{Button: host.ButtonLeft, X: 50, Y: 110}
+
+	// A double-click on a row with nothing armed does nothing more.
+	dbl := at
+	dbl.Kind = host.EventMouseDoubleClick
+	l.handleEvent(dbl)
+	if ran != 0 || l.confirmKey != "" {
+		t.Fatalf("unarmed double-click: ran=%d armed=%q", ran, l.confirmKey)
+	}
+
+	// The first click arms the confirmation; the second, reported as a double-click,
+	// confirms it.
+	l.executeGivenItem(l.lowerListItems()[0], false)
+	if ran != 0 || l.confirmKey != "smart:restart" {
+		t.Fatalf("first click: ran=%d armed=%q", ran, l.confirmKey)
+	}
+	l.handleEvent(dbl)
+	if ran != 1 {
+		t.Fatalf("double-click on the armed row ran it %d times, want 1", ran)
+	}
+}
