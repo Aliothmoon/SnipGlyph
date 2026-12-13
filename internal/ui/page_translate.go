@@ -29,12 +29,13 @@ type translatePage struct {
 	focus pageFocus
 
 	// Toolbar controls
-	ocrBt       widget.Button
-	shotTrBt    widget.Button
-	targetLangs []translate.Lang
-	targetDD    *widget.Dropdown
-	engineDD    *widget.Dropdown
-	translBt    widget.Button
+	ocrBt        widget.Button
+	shotTrBt     widget.Button
+	targetLangs  []translate.Lang
+	targetDD     *widget.Dropdown
+	customLangEd *text.Editor
+	engineDD     *widget.Dropdown
+	translBt     widget.Button
 
 	// Card controls
 	source      *text.Editor
@@ -98,11 +99,44 @@ func newTranslatePage(ws *Workspace) *translatePage {
 	}
 
 	p.targetLangs = buildTargetLangs(p.configuredTarget())
+	p.customLangEd = text.New(text.Config{
+		FontSize:    12.5,
+		Placeholder: "fa",
+		OnChange: func(string) {
+			p.scheduleAutoTranslate()
+			ws.invalidate()
+		},
+		OnSubmit: func(string) {
+			if strings.TrimSpace(p.source.Text()) != "" {
+				p.startTranslate()
+			}
+		},
+	})
 	p.targetDD = widget.NewDropdown(p.targetLangLabels(), 0)
-	p.targetDD.OnChange = func(int) {
+	p.targetDD.OnChange = func(idx int) {
+		if idx == len(p.targetLangs) {
+			if !p.bounds.Empty() {
+				p.layout(p.bounds)
+			}
+			if ws.win != nil {
+				p.customLangEd.Focus(ws.win, true, theme.Current().ReducedMotion)
+			}
+			if strings.TrimSpace(p.customLangEd.Text()) != "" && strings.TrimSpace(p.source.Text()) != "" {
+				p.startTranslate()
+			}
+			ws.invalidate()
+			return
+		}
+		if p.customLangEd.Focused() && ws.win != nil {
+			p.customLangEd.Focus(ws.win, false, theme.Current().ReducedMotion)
+		}
+		if !p.bounds.Empty() {
+			p.layout(p.bounds)
+		}
 		if strings.TrimSpace(p.source.Text()) != "" {
 			p.startTranslate()
 		}
+		ws.invalidate()
 	}
 
 	p.engineDD = widget.NewDropdown(nil, 0)
@@ -216,13 +250,22 @@ func (p *translatePage) configuredTarget() translate.Lang {
 	return translate.Lang(strings.TrimSpace(p.ws.opts.CurrentConfig().Translate.TargetLang))
 }
 
+func (p *translatePage) isCustomTarget() bool {
+	return p.targetDD != nil && p.targetDD.Selected == len(p.targetLangs)
+}
+
 func (p *translatePage) syncTargets() {
+	wasCustom := p.isCustomTarget()
 	prev := p.selectedTarget()
 	p.targetLangs = buildTargetLangs(p.configuredTarget())
 	if p.targetDD == nil {
 		return
 	}
 	p.targetDD.Items = p.targetLangLabels()
+	if wasCustom {
+		p.targetDD.Selected = len(p.targetLangs)
+		return
+	}
 	sel := 0
 	for i, l := range p.targetLangs {
 		if l == prev {
@@ -301,7 +344,7 @@ func (p *translatePage) reloadLabels() {
 
 func (p *translatePage) targetLangLabels() []string {
 	tr := i18n.Current()
-	out := make([]string, len(p.targetLangs))
+	out := make([]string, len(p.targetLangs)+1)
 	for i, l := range p.targetLangs {
 		if l == translate.Auto {
 			if tr.Lang == i18n.En {
@@ -313,10 +356,17 @@ func (p *translatePage) targetLangLabels() []string {
 			out[i] = l.Name()
 		}
 	}
+	out[len(p.targetLangs)] = i18n.Tr("自定义…")
 	return out
 }
 
 func (p *translatePage) selectedTarget() translate.Lang {
+	if p.isCustomTarget() {
+		if code := strings.TrimSpace(p.customLangEd.Text()); code != "" {
+			return translate.Lang(code)
+		}
+		return translate.Auto
+	}
 	if p.targetDD == nil || p.targetDD.Selected < 0 || p.targetDD.Selected >= len(p.targetLangs) {
 		return translate.Auto
 	}
@@ -440,6 +490,7 @@ func (p *translatePage) close() {
 	if p.debounceTm != nil {
 		p.debounceTm.Stop()
 	}
+	p.customLangEd.Close()
 	p.source.Close()
 	p.result.Close()
 }
@@ -464,13 +515,24 @@ func (p *translatePage) layout(r gfx.Rect) {
 	p.ocrBt.Bounds = gfx.Rect{X: r.X, Y: r.Y + 2, W: 112, H: 32}
 	p.shotTrBt.Bounds = gfx.Rect{X: p.ocrBt.Bounds.Right() + 8, Y: r.Y + 2, W: 112, H: 32}
 
-	// Right target-lang selector + engine selector + primary translate CTA
+	// Right [custom-lang editor] + target-lang selector + engine selector + primary translate CTA
 	p.translBt.Bounds = gfx.Rect{X: r.Right() - 96, Y: r.Y + 2, W: 96, H: 32}
 	avail := max(180, p.translBt.Bounds.X-p.shotTrBt.Bounds.Right()-24)
-	ddW := min(160, max(108, avail*0.56))
-	langW := min(116, max(88, avail-ddW-8))
-	p.engineDD.Bounds = gfx.Rect{X: p.translBt.Bounds.X - ddW - 8, Y: r.Y + 2, W: ddW, H: 32}
-	p.targetDD.Bounds = gfx.Rect{X: p.engineDD.Bounds.X - langW - 8, Y: r.Y + 2, W: langW, H: 32}
+	if p.isCustomTarget() {
+		customW := float32(76)
+		rem := max(168, avail-customW-8)
+		ddW := min(152, max(92, rem*0.54))
+		langW := min(108, max(76, rem-ddW-8))
+		p.engineDD.Bounds = gfx.Rect{X: p.translBt.Bounds.X - ddW - 8, Y: r.Y + 2, W: ddW, H: 32}
+		p.targetDD.Bounds = gfx.Rect{X: p.engineDD.Bounds.X - langW - 8, Y: r.Y + 2, W: langW, H: 32}
+		p.customLangEd.SetBounds(gfx.Rect{X: p.targetDD.Bounds.X - customW - 8, Y: r.Y + 2, W: customW, H: 32})
+	} else {
+		ddW := min(160, max(108, avail*0.56))
+		langW := min(116, max(88, avail-ddW-8))
+		p.engineDD.Bounds = gfx.Rect{X: p.translBt.Bounds.X - ddW - 8, Y: r.Y + 2, W: ddW, H: 32}
+		p.targetDD.Bounds = gfx.Rect{X: p.engineDD.Bounds.X - langW - 8, Y: r.Y + 2, W: langW, H: 32}
+		p.customLangEd.SetBounds(gfx.Rect{})
+	}
 
 	// Side-by-side split workbench cards
 	bodyY := p.toolbarR.Bottom() + 10
@@ -518,7 +580,11 @@ func (p *translatePage) handleOverlay(ev host.Event, th *theme.Theme) bool {
 
 // focusables lists the controls in Tab order: the toolbar, then each card.
 func (p *translatePage) focusables() []widget.Focusable {
-	items := []widget.Focusable{&p.ocrBt, &p.shotTrBt, p.targetDD}
+	items := []widget.Focusable{&p.ocrBt, &p.shotTrBt}
+	if p.isCustomTarget() {
+		items = append(items, editorFocus{p.customLangEd})
+	}
+	items = append(items, p.targetDD)
 	if p.hasEngines {
 		items = append(items, p.engineDD)
 	}
@@ -547,6 +613,9 @@ func (p *translatePage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool)
 
 	if ev.Kind == host.EventMouseDown && ev.Button == host.ButtonLeft {
 		p.focus.at(p.focusables(), ev.X, ev.Y)
+		if !p.isCustomTarget() || !p.customLangEd.Bounds().Contains(ev.X, ev.Y) {
+			p.customLangEd.Focus(p.ws.win, false, th.ReducedMotion)
+		}
 		if !p.source.Bounds().Contains(ev.X, ev.Y) {
 			p.source.Focus(p.ws.win, false, th.ReducedMotion)
 		}
@@ -581,6 +650,13 @@ func (p *translatePage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool)
 		}
 	}
 
+	if p.isCustomTarget() {
+		if c, d := p.customLangEd.HandleEvent(p.ws.win, ev, th); c {
+			return true, true
+		} else if d {
+			dirty = true
+		}
+	}
 	if c, d := p.source.HandleEvent(p.ws.win, ev, th); c {
 		return true, true
 	} else if d {
@@ -602,6 +678,11 @@ func (p *translatePage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 
 	for _, bt := range []*widget.Button{&p.ocrBt, &p.shotTrBt, &p.translBt} {
 		if bt.Draw(c, th, now) {
+			keep = true
+		}
+	}
+	if p.isCustomTarget() {
+		if p.customLangEd.Draw(c, th, now) {
 			keep = true
 		}
 	}

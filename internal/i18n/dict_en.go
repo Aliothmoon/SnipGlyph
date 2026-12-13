@@ -1977,6 +1977,7 @@ var enDict = map[string]string{
 	"手动启动软件时不自动弹出主窗口，直接在托盘中静默运行":                           "Hide the main window at startup and stay quietly in the tray",
 	"默认翻译引擎":                                               "Default translation engine",
 	"选择默认引擎并在下方配置参数；已启用的其他引擎仍可在翻译窗口中随时切换":                 "Choose the default engine and configure it below; other enabled engines remain switchable in translate windows",
+	"自定义…":                                                 "Custom…",
 	"自定义语言代码…":                                             "Custom language code…",
 	"自定义语言代码":                                              "Custom language code",
 	"手动输入 ISO / BCP-47 语言代码，例如 fa（波斯语）、ar（阿拉伯语）、vi（越南语）": "Enter an ISO / BCP-47 language code manually, e.g. fa (Persian), ar (Arabic), vi (Vietnamese)",

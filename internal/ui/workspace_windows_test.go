@@ -1392,3 +1392,39 @@ func TestSettingsTranslationEngineSwitchingCustomLangAndStartMinimized(t *testin
 		t.Fatalf("buildTargetLangs did not append custom code fa: %v", langs)
 	}
 }
+
+func TestTranslatePageInlineCustomLanguageCode(t *testing.T) {
+	cfg := config.Default()
+	ws := &Workspace{opts: WorkspaceOptions{
+		CurrentConfig: func() config.Config { return cfg },
+		Engines:       func() ([]string, int) { return []string{"Google"}, 0 },
+	}}
+	p := newTranslatePage(ws)
+	t.Cleanup(p.close)
+
+	p.layout(gfx.Rect{X: 0, Y: 0, W: 820, H: 520})
+	if !p.customLangEd.Bounds().Empty() {
+		t.Fatal("customLangEd should be hidden until Custom is selected")
+	}
+
+	// Select "自定义…" directly in Translate Workbench without touching Settings.
+	customIdx := len(p.targetLangs)
+	p.targetDD.Selected = customIdx
+	p.targetDD.OnChange(customIdx)
+	if !p.isCustomTarget() || p.customLangEd.Bounds().Empty() {
+		t.Fatal("selecting Custom should reveal customLangEd in toolbar")
+	}
+	if got := p.selectedTarget(); got != translate.Auto {
+		t.Fatalf("empty custom target = %q, want auto", got)
+	}
+
+	p.customLangEd.SetText("fa")
+	if got := p.selectedTarget(); got != translate.Lang("fa") {
+		t.Fatalf("selectedTarget() = %q, want fa", got)
+	}
+	// Syncing targets preserves the inline custom selection.
+	p.syncTargets()
+	if !p.isCustomTarget() || p.selectedTarget() != translate.Lang("fa") {
+		t.Fatalf("syncTargets reset custom target: isCustom=%v target=%q", p.isCustomTarget(), p.selectedTarget())
+	}
+}
