@@ -492,11 +492,7 @@ func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, 
 	if w.disposed {
 		return
 	}
-	if err := w.ensureWindow(); err != nil {
-		return
-	}
-	// Shown and not on its way out: keep it where it is.
-	shown := w.win.Visible()
+	shown := w.win != nil && !w.win.Closed() && w.win.Visible()
 
 	w.fromLauncher = fromLauncher
 	w.returnQuery = returnQuery
@@ -505,7 +501,7 @@ func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, 
 	w.loadColumns()
 
 	q := strings.TrimSpace(initialQuery)
-	if q != "" || !w.win.Visible() {
+	if q != "" || !shown {
 		w.ed.SetText(q)
 		if q != "" {
 			w.ed.SelectAll()
@@ -516,7 +512,14 @@ func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, 
 		w.scroller.SetImmediate(0)
 	}
 
+	// Start the search and status check before window creation/show so the index query
+	// overlaps with HWND setup and the handoff fade instead of running sequentially after it.
+	w.runSearch()
 	w.refreshIndexStatusAsync()
+
+	if err := w.ensureWindow(); err != nil {
+		return
+	}
 	if fromLauncher && !shown && !from.Empty() && !w.win.Maximized() {
 		w.placeOver(from)
 		w.win.FadeShowCustom(true, theme.Current().ReducedMotion, handoffFadeInDur, nil)
@@ -525,8 +528,6 @@ func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, 
 	}
 	host.ForceForeground(w.win.HWND())
 	w.focusSearchBox(theme.Current())
-	w.runSearch()
-	w.win.RenderNow()
 }
 
 // placeOver centers the window on the launcher rect `from` with the search boxes on one line.
@@ -645,8 +646,8 @@ func (w *FileSearchWindow) hide(fade bool) {
 // Launcher <-> file search hand-off: the leaving window fades out in place while the
 // other fades in over it, with both search boxes on the same screen line.
 const (
-	handoffFadeInDur  = 170 * time.Millisecond
-	handoffFadeOutDur = 120 * time.Millisecond
+	handoffFadeInDur  = 75 * time.Millisecond
+	handoffFadeOutDur = 60 * time.Millisecond
 	// handoffSearchShiftDIP is how much lower the file search box sits in its window than
 	// the launcher's: the centers of fsTitleBarH+fsSearchBarH/2 and launcherSearchBarH/2.
 	handoffSearchShiftDIP = fsTitleBarH + fsSearchBarH/2 - launcherSearchBarH/2

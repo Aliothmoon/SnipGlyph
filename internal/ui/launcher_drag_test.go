@@ -11,6 +11,7 @@ import (
 
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/launcher"
 )
 
 // Dragging the launcher by its blank chrome keeps it where it was dropped while it
@@ -124,5 +125,35 @@ func TestLauncherSettingsButtonOpensMainPanel(t *testing.T) {
 	}
 	if opened != 1 || visibleAtOpen || visibleAfter {
 		t.Errorf("click: main panel opened %d times, launcher visible at open=%v after=%v; want once, hidden", opened, visibleAtOpen, visibleAfter)
+	}
+}
+
+// Single-clicking the "文件搜索：…" row in Quick Launcher opens File Search immediately
+// instead of requiring a double-click.
+func TestLauncherSingleClickOpensFileSearch(t *testing.T) {
+	requireUITests(t)
+	var l *Launcher
+	var gotQuery string
+	opens := 0
+	Do(func() {
+		eng := launcher.NewEngine(launcher.EngineOptions{})
+		l = NewLauncher(LauncherOptions{
+			Engine: eng,
+			OnActionResult: func(res launcher.ActionResult) {
+				if res.OpenFileSearch != "" || res.OpenFileSearchEmpty {
+					opens++
+					gotQuery = res.OpenFileSearch
+				}
+			},
+		})
+		l.Show(`F:\Project\Golang\SnipGlyph`)
+		l.win.RenderNow()
+		cx := l.listRect.X + l.listRect.W*0.5
+		cy := l.listRect.Y + launcherRowH*0.5
+		l.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: cx, Y: cy})
+	})
+	defer Do(func() { l.Hide() })
+	if opens != 1 || gotQuery != `F:\Project\Golang\SnipGlyph` {
+		t.Fatalf("single click on file-search row: opens=%d query=%q, want 1 and F:\\Project\\Golang\\SnipGlyph", opens, gotQuery)
 	}
 }

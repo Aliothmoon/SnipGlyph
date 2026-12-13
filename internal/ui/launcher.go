@@ -95,16 +95,16 @@ type Launcher struct {
 	cachedGridTotal int
 	cachedGridKind  launcherGridKind
 	cachedLowerList []launcher.Item
-	selected   int // list selection index when !inRecentGrid
-	hovered    int
-	scroller   motion.SmoothScroller
-	listRect   gfx.Rect
-	modeRects  [4]gfx.Rect
-	addScRect  gfx.Rect
-	hoverMode  int
-	hoverAddSc bool
-	mainRect   gfx.Rect // settings button: opens the main window
-	hoverMain  bool
+	selected        int // list selection index when !inRecentGrid
+	hovered         int
+	scroller        motion.SmoothScroller
+	listRect        gfx.Rect
+	modeRects       [4]gfx.Rect
+	addScRect       gfx.Rect
+	hoverMode       int
+	hoverAddSc      bool
+	mainRect        gfx.Rect // settings button: opens the main window
+	hoverMain       bool
 
 	// Recent icon grid state (active when query is empty in ModeAll)
 	inRecentGrid   bool
@@ -128,29 +128,29 @@ type Launcher struct {
 	confirmSecondary bool
 	confirmPrompt    string
 	confirmUntil     time.Time
-	regNameEd   *text.Editor
-	regKwEd     *text.Editor
-	regTargetEd *text.Editor
-	regArgsEd   *text.Editor
-	regBrowseBt widget.Button
-	regSaveBt   widget.Button
-	regCancelBt widget.Button
-	regDeleteBt widget.Button
+	regNameEd        *text.Editor
+	regKwEd          *text.Editor
+	regTargetEd      *text.Editor
+	regArgsEd        *text.Editor
+	regBrowseBt      widget.Button
+	regSaveBt        widget.Button
+	regCancelBt      widget.Button
+	regDeleteBt      widget.Button
 
 	tooltip widget.Tooltip
 
 	// Window placement anchor (physical pixels of monitor work area on show)
-	anchorWork   image.Rectangle
-	anchorTopPx  int
-	anchorDPI    int
+	anchorWork  image.Rectangle
+	anchorTopPx int
+	anchorDPI   int
 	// anchorMidXPx centers the launcher on this x (0 = center of the work area).
 	anchorMidXPx int
 	suppressHide bool
 	shownAt      time.Time
 	// handingOff is set while the launcher fades out under the file search window.
 	handingOff bool
-	watchStop    chan struct{}
-	disposed     bool
+	watchStop  chan struct{}
+	disposed   bool
 }
 
 // NewLauncher constructs the launcher controller (window is created lazily on first Show).
@@ -196,10 +196,6 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 	})
 	return l
 }
-
-
-
-
 
 func (l *Launcher) ensureWindow() error {
 	if l.win != nil && !l.win.Closed() {
@@ -437,13 +433,10 @@ func (l *Launcher) show(initialQuery string, from image.Rectangle) {
 	l.startBlurWatch()
 }
 
-
-
 // startBlurWatch runs a lightweight, zero-hook foreground & outside-click watcher ONLY
 // while the launcher window is visible (stopped immediately on Hide/Dispose). This guarantees
 // clicking outside ALWAYS dismisses the launcher even if UIPI prevented initial foreground
 // acquisition or the user clicks empty desktop / taskbar / non-activating surfaces.
-
 
 // Hide dismisses the launcher cleanly and trims idle GPU memory.
 func (l *Launcher) Hide() {
@@ -519,12 +512,6 @@ func (l *Launcher) Dispose() {
 		l.win = nil
 	}
 }
-
-
-
-
-
-
 
 // recentGridItems returns the active tile items for the uTools-style grid when
 // the input box is empty in ModeAll, plus whether they are real recents (vs first-run starter grid)
@@ -975,8 +962,6 @@ func (l *Launcher) setModePrefix(mode launcher.Mode) {
 	l.runQuery(q)
 }
 
-
-
 // cycleMode switches to the next mode tab (the previous one when back), as clicking it
 // does (Ctrl+Tab / Ctrl+Shift+Tab).
 func (l *Launcher) cycleMode(back bool) {
@@ -1243,8 +1228,6 @@ func (l *Launcher) handleEscape() {
 	l.Hide()
 }
 
-
-
 func (l *Launcher) handleEvent(ev host.Event) {
 	th := theme.Current()
 	now := time.Now()
@@ -1481,6 +1464,11 @@ func (l *Launcher) handleEvent(ev host.Event) {
 			if idx := l.hitRow(ev.X, ev.Y); idx >= 0 {
 				l.inRecentGrid = false
 				l.selected = idx
+				if list := l.lowerListItems(); idx < len(list) {
+					// Single-click launches list rows immediately, matching the icon grid above.
+					l.executeGivenItem(list[idx], ev.Mods.Ctrl)
+					return
+				}
 				l.win.Invalidate()
 				return
 			}
@@ -1513,10 +1501,7 @@ func (l *Launcher) handleEvent(ev host.Event) {
 	case host.EventMouseDoubleClick:
 		if ev.Button == host.ButtonLeft {
 			if idx := l.hitRow(ev.X, ev.Y); idx >= 0 {
-				if list := l.lowerListItems(); idx < len(list) {
-					l.executeGivenItem(list[idx], ev.Mods.Ctrl)
-				}
-				return
+				return // already triggered on the initial MouseDown
 			}
 		}
 		if _, dirty := l.ed.HandleEvent(l.win, ev, th); dirty {
@@ -2100,12 +2085,6 @@ func drawBuiltInAppBadge(c *gfx.Canvas, th *theme.Theme, box gfx.Rect, kind laun
 	id, _ := mapLauncherVectorIcon(kind, pal)
 	icons.DrawWeighted(c, id, glyphR, gfx.RGBA(255, 255, 255, 0.96), 1.30)
 }
-
-
-
-
-
-
 
 func (l *Launcher) drawResultList(c *gfx.Canvas, th *theme.Theme, rect gfx.Rect, items []launcher.Item, scrollOff float32) {
 	pal := th.Palette

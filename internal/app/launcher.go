@@ -334,7 +334,7 @@ func (a *App) handleLauncherResult(res launcher.ActionResult) {
 	if res.OpenFileSearch != "" || res.OpenFileSearchEmpty {
 		q := res.OpenFileSearch
 		retQ := launcherReturnQuery(a.launcherUI)
-		ui.Post(func() { a.openFileSearchWindow(q, true, retQ) })
+		a.openFileSearchWindow(q, true, retQ)
 		return
 	}
 	if res.TranslateText != "" {
