@@ -46,6 +46,7 @@ type PopupMenu struct {
 	hasIcon    bool
 	openUp     bool
 	reusable   bool
+	excluded   bool // hidden from screen capture (WDA_EXCLUDEFROMCAPTURE)
 	baseXPx    int
 	targetYPx  int
 	travelPx   int
@@ -127,8 +128,19 @@ func DisposeMenuCache() {
 // reusing a single pre-allocated root GPU window for instant zero-stall opens
 // and seamless mid-fade reversal on rapid tray toggling.
 func ShowPopupMenu(screenPtPx image.Point, items []MenuItem, onClose func()) error {
+	return showPopupMenu(screenPtPx, items, onClose, false)
+}
+
+// ShowCaptureExcludedPopupMenu is ShowPopupMenu for a window that is itself hidden from
+// screen capture (the floating ball): its menu is hidden too, so a recording or a shared
+// screen never shows a menu floating over nothing. Other menus stay visible to capture.
+func ShowCaptureExcludedPopupMenu(screenPtPx image.Point, items []MenuItem, onClose func()) error {
+	return showPopupMenu(screenPtPx, items, onClose, true)
+}
+
+func showPopupMenu(screenPtPx image.Point, items []MenuItem, onClose func(), excluded bool) error {
 	menuOpening = true
-	m, err := openMenuWindow(screenPtPx, items, true, onClose)
+	m, err := openMenuWindow(screenPtPx, items, true, onClose, excluded)
 	menuOpening = false
 	if err != nil {
 		return err
@@ -137,7 +149,7 @@ func ShowPopupMenu(screenPtPx image.Point, items []MenuItem, onClose func()) err
 	return nil
 }
 
-func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose func()) (*PopupMenu, error) {
+func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose func(), excluded bool) (*PopupMenu, error) {
 	th := theme.Current()
 	dev := host.Device()
 	if dev == nil {
@@ -270,6 +282,11 @@ func openMenuWindow(anchorPx image.Point, items []MenuItem, isRoot bool, onClose
 		}
 	}
 
+	// The root window is reused across menus, so its capture state is set on every open.
+	if m.excluded != excluded {
+		host.SetExcludedFromCapture(m.win.HWND(), excluded)
+		m.excluded = excluded
+	}
 	m.items = items
 	m.hotIdx = -1
 	m.onClose = onClose
@@ -479,7 +496,7 @@ func (m *PopupMenu) syncSubmenu(idx int) {
 	wr := m.win.BoundsPx()
 	scale := float32(m.win.DPI()) / 96.0
 	anchor := image.Pt(wr.Max.X-2, wr.Min.Y+int(m.rects[idx].Y*scale))
-	sub, err := openMenuWindow(anchor, m.items[idx].Submenu, false, nil)
+	sub, err := openMenuWindow(anchor, m.items[idx].Submenu, false, nil, m.excluded)
 	if err == nil {
 		m.subWin = sub
 	}

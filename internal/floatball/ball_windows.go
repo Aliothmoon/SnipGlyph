@@ -658,7 +658,7 @@ func (c *Controller) showMoreToolsMenu(xDIP, yDIP float32) {
 	}
 	b := w.BoundsPx()
 	sc := float32(w.DPI()) / 96.0
-	_ = widget.ShowPopupMenu(image.Pt(b.Min.X+int(xDIP*sc), b.Min.Y+int(yDIP*sc)), items, nil)
+	_ = widget.ShowCaptureExcludedPopupMenu(image.Pt(b.Min.X+int(xDIP*sc), b.Min.Y+int(yDIP*sc)), items, nil)
 }
 
 func (c *Controller) showContextMenu(xDIP, yDIP float32) {
@@ -744,7 +744,7 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 	}
 	b := w.BoundsPx()
 	sc := float32(w.DPI()) / 96.0
-	_ = widget.ShowPopupMenu(image.Pt(b.Min.X+int(xDIP*sc), b.Min.Y+int(yDIP*sc)), items, nil)
+	_ = widget.ShowCaptureExcludedPopupMenu(image.Pt(b.Min.X+int(xDIP*sc), b.Min.Y+int(yDIP*sc)), items, nil)
 }
 
 func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
