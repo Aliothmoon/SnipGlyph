@@ -137,27 +137,36 @@ var (
 // notifyExplorer tells explorer the environment changed, as the System Properties dialog
 // does, so it rebuilds the environment it starts programs with. Only the shell's windows are
 // told: the change may be one nobody announced, and other programs are not ours to disturb.
+// The caller holds envState's lock.
 func notifyExplorer() {
-	const (
-		wmSettingChange = 0x001A
-		smtoAbortIfHung = 0x0002
-	)
 	shell := shellPID()
 	if shell == 0 {
 		return
 	}
-	area, _ := windows.UTF16PtrFromString("Environment")
-	cb := windows.NewCallback(func(hwnd windows.HWND, _ uintptr) uintptr {
-		var pid uint32
-		if _, err := windows.GetWindowThreadProcessId(hwnd, &pid); err == nil && pid == shell {
-			var res uintptr
-			_, _, _ = procSendMessageTimeoutW.Call(uintptr(hwnd), wmSettingChange, 0, uintptr(unsafe.Pointer(area)),
-				smtoAbortIfHung, 1000, uintptr(unsafe.Pointer(&res)))
-		}
-		return 1
-	})
-	_ = windows.EnumWindows(cb, nil)
+	notifyShell = shell
+	_ = windows.EnumWindows(notifyEnumProc, nil)
 }
+
+// notifyShell is the shell process notifyEnumProc tells; envState's lock guards it.
+var notifyShell uint32
+
+var envArea, _ = windows.UTF16PtrFromString("Environment")
+
+// notifyEnumProc is made once: Go never frees a callback, and a new closure each time
+// would use up the process's fixed supply of them.
+var notifyEnumProc = windows.NewCallback(func(hwnd windows.HWND, _ uintptr) uintptr {
+	const (
+		wmSettingChange = 0x001A
+		smtoAbortIfHung = 0x0002
+	)
+	var pid uint32
+	if _, err := windows.GetWindowThreadProcessId(hwnd, &pid); err == nil && pid == notifyShell {
+		var res uintptr
+		_, _, _ = procSendMessageTimeoutW.Call(uintptr(hwnd), wmSettingChange, 0, uintptr(unsafe.Pointer(envArea)),
+			smtoAbortIfHung, 1000, uintptr(unsafe.Pointer(&res)))
+	}
+	return 1
+})
 
 // shellPID is the process of the taskbar, explorer when it is the shell, or 0.
 func shellPID() uint32 {

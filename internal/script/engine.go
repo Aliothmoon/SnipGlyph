@@ -459,7 +459,9 @@ func (e *Engine) installGlobals() {
 		},
 		"runSystem": func(cmd string) {
 			// Explorer starts it: not in SnipGlyph's process tree, with the current environment.
-			shellexec.Start("cmd.exe", "/c "+cmd, "")
+			// It still runs in SnipGlyph's working directory, as before, not explorer's.
+			wd, _ := os.Getwd()
+			shellexec.Start("cmd.exe", "/c "+cmd, wd)
 		},
 		"runSystemSync": func(cmd string) map[string]any {
 			// Its output is read, so it stays a child; it still gets the current environment.

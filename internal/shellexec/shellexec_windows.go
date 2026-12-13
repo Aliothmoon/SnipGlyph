@@ -72,8 +72,35 @@ func run(verb, file, args, dir string, show int32) error {
 	if err == nil {
 		return nil
 	}
+	var tried *explorerTriedError
+	if errors.As(err, &tried) {
+		// Explorer ran it and failed (UAC declined, no such file, no association) and has
+		// shown its own prompt or message: opening it again here would show them twice.
+		return err
+	}
 	slog.Debug("shellexec: explorer did not take it, opening directly", "file", file, "err", err)
 	return direct(verb, file, args, dir, show)
+}
+
+// explorerTriedError is a failure of explorer's own ShellExecute: the launch was attempted
+// there, so it is not repeated from this process.
+type explorerTriedError struct{ err error }
+
+func (e *explorerTriedError) Error() string { return e.err.Error() }
+func (e *explorerTriedError) Unwrap() error { return e.err }
+
+// notDelivered reports whether hr says a call never reached explorer (it went away or
+// restarted), so it did not run there and may be made from this process instead.
+func notDelivered(hr com.HRESULT) bool {
+	switch uint32(hr) {
+	case 0x80010108, // RPC_E_DISCONNECTED
+		0x80010012, // RPC_E_SERVER_DIED_DNE
+		0x800706BA, // RPC_S_SERVER_UNAVAILABLE
+		0x800706BF, // RPC_S_CALL_FAILED_DNE
+		0x800401FD: // CO_E_OBJNOTCONNECTED
+		return true
+	}
+	return false
 }
 
 const asfwAny = ^uintptr(0) // ASFW_ANY
@@ -217,8 +244,13 @@ func viaExplorer(verb, file, args, dir string, show int32) error {
 	defer vDir.clear()
 	defer vOp.clear()
 	vShow := variant{vt: vtI4, val: uintptr(show)}
-	return step("IShellDispatch2.ShellExecute", com.Call(shell, slotShellDispatch2ShellExecute, f,
+	hr := com.HRESULT(com.Call(shell, slotShellDispatch2ShellExecute, f,
 		uintptr(unsafe.Pointer(&vArgs)), uintptr(unsafe.Pointer(&vDir)), uintptr(unsafe.Pointer(&vOp)), uintptr(unsafe.Pointer(&vShow))))
+	err := step("IShellDispatch2.ShellExecute", uintptr(hr))
+	if err == nil || notDelivered(hr) {
+		return err
+	}
+	return &explorerTriedError{err}
 }
 
 // direct opens file from this process, for when explorer is not running or not the shell.
