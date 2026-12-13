@@ -4,10 +4,12 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -242,13 +244,17 @@ func readDirSnippet(dir string, maxEntries int) (string, int, bool) {
 	// never stalls preview workers or disks.
 	const maxCountScan = 1000
 	entries, err := f.ReadDir(maxCountScan + 1)
-	if err != nil && len(entries) == 0 {
+	// With n > 0, an empty directory reads as io.EOF and no entries: that is an empty
+	// folder, not a failure.
+	if err != nil && !errors.Is(err, io.EOF) && len(entries) == 0 {
 		return "(无法读取目录内容)", -1, false
 	}
 	truncated := len(entries) > maxCountScan
 	if truncated {
 		entries = entries[:maxCountScan]
 	}
+	// File.ReadDir returns directory order; list by name as os.ReadDir did.
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	if len(entries) == 0 {
 		return "(空文件夹)", 0, false
 	}
