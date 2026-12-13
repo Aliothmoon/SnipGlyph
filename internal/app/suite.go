@@ -974,11 +974,8 @@ func (a *App) openTranslateForImage(img *image.NRGBA, rawText string) {
 		cancel()
 	}
 	ui.Do(func() {
-		primary := strings.TrimSpace(a.cfg.Translate.TargetLang)
-		if primary == "" {
-			primary = a.cfg.Suite.AI.PrimaryLang
-		}
-		_, _ = recog.OpenTranslateWindow(img, ocrRes, rawText, a.buildImageTranslateClient(),
+		client, primary := a.buildImageTranslateClient()
+		_, _ = recog.OpenTranslateWindow(img, ocrRes, rawText, client,
 			primary, a.cfg.Suite.AI.FallbackLang, a.recogCallbacks())
 	})
 }
@@ -1220,11 +1217,14 @@ func (a *App) buildAIClient() *ai.Client {
 }
 
 // buildImageTranslateClient builds the translator client used by the interactive
-// capture / pin / viewer in-place translation window. It honors the user's
-// configured default engine in Settings -> Translation (including free Google
-// Translate and Index-Translate), then configured AI providers, and finally falls
-// back across any enabled translate engine so Ctrl+Q works without an AI API key.
-func (a *App) buildImageTranslateClient() *ai.Client {
+// capture / pin / viewer in-place translation window, and the language it translates
+// into first. A configured AI provider keeps translating images, into the AI settings'
+// primary language: Settings -> Translation defaults to the public Index-Translate,
+// and following it would quietly send OCR text meant for, say, a local model to a
+// public endpoint. Without AI it follows the default engine and target language in
+// Settings -> Translation, then falls back across any enabled free engine, so Ctrl+Q
+// works without an AI API key.
+func (a *App) buildImageTranslateClient() (*ai.Client, string) {
 	t := a.cfg.Translate
 	ac := a.cfg.Suite.AI
 	prov := ai.ProviderKind(ac.Provider)
@@ -1267,18 +1267,28 @@ func (a *App) buildImageTranslateClient() *ai.Client {
 		return nil
 	}
 
-	if c := buildDedicated(t.Engine); c != nil {
-		return c
+	firstOf := func(langs ...string) string {
+		for _, l := range langs {
+			if l = strings.TrimSpace(l); l != "" {
+				return l
+			}
+		}
+		return ""
 	}
+	aiLang := firstOf(ac.PrimaryLang, t.TargetLang)
 	if hasAI {
-		return a.buildAIClient()
+		return a.buildAIClient(), aiLang
+	}
+	lang := firstOf(t.TargetLang, ac.PrimaryLang)
+	if c := buildDedicated(t.Engine); c != nil {
+		return c, lang
 	}
 	for _, id := range []string{"index", "google", "baidu"} {
 		if c := buildDedicated(id); c != nil {
-			return c
+			return c, lang
 		}
 	}
-	return a.buildAIClient()
+	return a.buildAIClient(), aiLang
 }
 
 func isLocalURL(u string) bool {
