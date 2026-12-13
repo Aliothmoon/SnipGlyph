@@ -142,11 +142,75 @@ mod win_svc {
         }
         let tmp = dst_dir.join("snipglyph-idx.new.exe");
         std::fs::copy(&src, &tmp)?;
-        if std::fs::rename(&tmp, &dst).is_err() {
-            let _ = std::fs::remove_file(&dst);
-            std::fs::rename(&tmp, &dst)?;
+        // Never delete `dst` first: if the move then failed, no service binary would be left.
+        if let Err(e) = replace_with_retry(&tmp, &dst, 50, std::time::Duration::from_millis(100)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
         }
         Ok(dst)
+    }
+
+    /// Moves `src` over `dst`, retrying for a while: the exe of a service that has just
+    /// stopped can stay locked for a moment after its process is gone.
+    pub(super) fn replace_with_retry(
+        src: &std::path::Path,
+        dst: &std::path::Path,
+        attempts: u32,
+        delay: std::time::Duration,
+    ) -> io::Result<()> {
+        let mut attempt = 1;
+        loop {
+            match std::fs::rename(src, dst) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt >= attempts => return Err(e),
+                Err(_) => {
+                    attempt += 1;
+                    std::thread::sleep(delay);
+                }
+            }
+        }
+    }
+
+    /// Stops the service and waits until its process has exited, so its exe is no longer
+    /// mapped: SERVICE_STOPPED is reported while the process may still be running.
+    ///
+    /// # Safety
+    /// `svc` must be an open service handle with stop and query access.
+    unsafe fn stop_and_wait_exit(svc: SC_HANDLE) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+        unsafe {
+            let mut ssp: SERVICE_STATUS_PROCESS = std::mem::zeroed();
+            let mut needed = 0u32;
+            let pid = if QueryServiceStatusEx(
+                svc,
+                SC_STATUS_PROCESS_INFO,
+                &mut ssp as *mut _ as *mut u8,
+                std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32,
+                &mut needed,
+            ) != 0
+            {
+                ssp.dwProcessId
+            } else {
+                0
+            };
+            let process = if pid != 0 { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) } else { std::ptr::null_mut() };
+
+            let mut st: SERVICE_STATUS = std::mem::zeroed();
+            let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
+            // Stopping flushes the WAL tail, which may take up to the 10 s preshutdown budget.
+            for _ in 0..150 {
+                if QueryServiceStatus(svc, &mut st) != 0 && st.dwCurrentState == SERVICE_STOPPED {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if !process.is_null() {
+                WaitForSingleObject(process, 10_000);
+                CloseHandle(process);
+            }
+        }
     }
 
     pub fn install_service() -> io::Result<()> {
@@ -164,16 +228,7 @@ mod win_svc {
         // Open existing service and stop it BEFORE replacing the protected Program Files binary.
         let mut svc = unsafe { OpenServiceW(scm, name_wide.as_ptr(), SERVICE_ALL_ACCESS) };
         if !svc.is_null() {
-            unsafe {
-                let mut st: SERVICE_STATUS = std::mem::zeroed();
-                let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
-                for _ in 0..50 {
-                    if QueryServiceStatus(svc, &mut st) != 0 && st.dwCurrentState == SERVICE_STOPPED {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-            }
+            unsafe { stop_and_wait_exit(svc) };
         }
 
         let installed_exe = match stage_protected_service_binary() {
@@ -181,6 +236,9 @@ mod win_svc {
             Err(e) => {
                 unsafe {
                     if !svc.is_null() {
+                        // The old binary is still in place: bring the service back up on it
+                        // rather than leave file search without its index.
+                        let _ = StartServiceW(svc, 0, std::ptr::null());
                         CloseServiceHandle(svc);
                     }
                     CloseServiceHandle(scm);
@@ -306,4 +364,37 @@ pub fn install_service() -> io::Result<()> {
 #[cfg(not(windows))]
 pub fn uninstall_service() -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::win_svc::replace_with_retry;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Duration;
+
+    #[test]
+    fn replace_waits_for_a_locked_destination() {
+        let dir = std::env::temp_dir().join(format!("sg_svc_replace_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, dst) = (dir.join("new.exe"), dir.join("idx.exe"));
+        std::fs::write(&dst, b"old").unwrap();
+
+        // Held without FILE_SHARE_DELETE, as a just-stopped service's image can be: it
+        // cannot be replaced until the handle goes away.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&dst).unwrap();
+        std::fs::write(&src, b"new").unwrap();
+        assert!(replace_with_retry(&src, &dst, 1, Duration::ZERO).is_err());
+        assert_eq!(std::fs::read(&src).unwrap(), b"new", "a failed replace keeps the new file");
+
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(lock);
+        });
+        replace_with_retry(&src, &dst, 50, Duration::from_millis(50)).unwrap();
+        release.join().unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+        assert!(!src.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
