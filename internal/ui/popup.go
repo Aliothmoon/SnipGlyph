@@ -366,6 +366,14 @@ func (p *Popup) requestTranslation() {
 	if s == "" {
 		return
 	}
+	if p.isCustomTarget() && strings.TrimSpace(p.customLangEd.Text()) == "" {
+		// "Custom…" with no code yet: ask for the code instead of translating automatically.
+		if p.win != nil {
+			p.customLangEd.Focus(p.win, true, theme.Current().ReducedMotion)
+			p.win.Invalidate()
+		}
+		return
+	}
 	target := p.selectedTarget()
 	if p.opts.OnTranslateTarget != nil {
 		p.opts.OnTranslateTarget(s, p.engineDD.Selected, target)

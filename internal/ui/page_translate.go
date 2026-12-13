@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -58,6 +59,7 @@ type translatePage struct {
 	directionText string
 	shimmerStart  time.Time
 	hasEngines    bool
+	engineDef     int // the settings' default engine index when the engines were last synced
 
 	// Layout rects (DIP)
 	bounds   gfx.Rect
@@ -102,10 +104,9 @@ func newTranslatePage(ws *Workspace) *translatePage {
 	p.customLangEd = text.New(text.Config{
 		FontSize:    12.5,
 		Placeholder: "fa",
-		OnChange: func(string) {
-			p.scheduleAutoTranslate()
-			ws.invalidate()
-		},
+		// A half-typed code ("f" on the way to "fa") is no language: the code is used
+		// on Enter, as in the popup, not on each pause while it is typed.
+		OnChange: func(string) { ws.invalidate() },
 		OnSubmit: func(string) {
 			if strings.TrimSpace(p.source.Text()) != "" {
 				p.startTranslate()
@@ -254,6 +255,12 @@ func (p *translatePage) isCustomTarget() bool {
 	return p.targetDD != nil && p.targetDD.Selected == len(p.targetLangs)
 }
 
+// customTargetEmpty reports whether "Custom…" is chosen but no code is entered yet: there
+// is no target to translate into, and it must not quietly become the automatic one.
+func (p *translatePage) customTargetEmpty() bool {
+	return p.isCustomTarget() && strings.TrimSpace(p.customLangEd.Text()) == ""
+}
+
 func (p *translatePage) syncTargets() {
 	wasCustom := p.isCustomTarget()
 	prev := p.selectedTarget()
@@ -287,18 +294,32 @@ func (p *translatePage) syncEnginesReset(resetDefault bool) {
 		names, def = p.ws.opts.Engines()
 	}
 	p.hasEngines = len(names) > 0
+	// The engine picked here is kept across settings saves; only a change of the default
+	// engine in the settings moves it back to the default.
+	defChanged := def != p.engineDef
+	p.engineDef = def
 	if len(names) == 0 {
 		p.engineDD.Items = []string{i18n.Current().NoTranslateEngine}
 		p.engineDD.Selected = 0
 	} else {
 		prev := p.engineDD.Selected
-		hadSame := !resetDefault && len(p.engineDD.Items) == len(names)
-		p.engineDD.Items = names
-		if hadSame && prev >= 0 && prev < len(names) {
-			p.engineDD.Selected = prev
-		} else {
-			p.engineDD.Selected = max(0, min(def, len(names)-1))
+		prevName := ""
+		if prev >= 0 && prev < len(p.engineDD.Items) {
+			prevName = p.engineDD.Items[prev]
 		}
+		sameLen := len(p.engineDD.Items) == len(names)
+		p.engineDD.Items = names
+		sel := -1
+		if !resetDefault || !defChanged {
+			sel = slices.Index(names, prevName)
+			if sel < 0 && !resetDefault && sameLen && prev >= 0 && prev < len(names) {
+				sel = prev // same engines, names relabeled for a new UI language
+			}
+		}
+		if sel < 0 {
+			sel = max(0, min(def, len(names)-1))
+		}
+		p.engineDD.Selected = sel
 	}
 	p.translBt.Disabled = strings.TrimSpace(p.source.Text()) == "" || !p.hasEngines
 }
@@ -387,6 +408,13 @@ func (p *translatePage) cancelInFlight() {
 func (p *translatePage) startTranslate() {
 	src := strings.TrimSpace(lf(p.source.Text()))
 	if src == "" {
+		return
+	}
+	if p.customTargetEmpty() {
+		if p.ws.win != nil {
+			p.customLangEd.Focus(p.ws.win, true, theme.Current().ReducedMotion)
+		}
+		p.ws.invalidate()
 		return
 	}
 	if !p.hasEngines || p.ws.opts.TranslateText == nil {
@@ -798,7 +826,7 @@ func (p *translatePage) scheduleAutoTranslate() {
 	if p.debounceTm != nil {
 		p.debounceTm.Stop()
 	}
-	if strings.TrimSpace(p.source.Text()) == "" || !p.hasEngines {
+	if strings.TrimSpace(p.source.Text()) == "" || !p.hasEngines || p.customTargetEmpty() {
 		return
 	}
 	p.debounceTm = time.AfterFunc(550*time.Millisecond, func() {
@@ -812,7 +840,7 @@ func (p *translatePage) scheduleAutoTranslate() {
 			}
 			// Text typed while a translation runs still gets translated: a new request
 			// replaces the one in flight. The same text is not sent twice.
-			if strings.TrimSpace(p.source.Text()) != "" && p.autoKey() != p.startedKey {
+			if strings.TrimSpace(p.source.Text()) != "" && !p.customTargetEmpty() && p.autoKey() != p.startedKey {
 				p.startTranslate()
 			}
 		})

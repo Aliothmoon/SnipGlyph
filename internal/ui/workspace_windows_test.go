@@ -1428,3 +1428,56 @@ func TestTranslatePageInlineCustomLanguageCode(t *testing.T) {
 		t.Fatalf("syncTargets reset custom target: isCustom=%v target=%q", p.isCustomTarget(), p.selectedTarget())
 	}
 }
+
+func TestTranslatePageEmptyCustomCodeDoesNotTranslate(t *testing.T) {
+	cfg := config.Default()
+	calls := 0
+	ws := &Workspace{opts: WorkspaceOptions{
+		CurrentConfig: func() config.Config { return cfg },
+		Engines:       func() ([]string, int) { return []string{"Google"}, 0 },
+		TranslateText: func(context.Context, string, int) (string, string, error) {
+			calls++
+			return "", "", nil
+		},
+		TranslateTextStream: func(context.Context, string, int, translate.Lang, func(string)) (string, string, error) {
+			calls++
+			return "", "", nil
+		},
+	}}
+	p := newTranslatePage(ws)
+	t.Cleanup(p.close)
+	p.source.SetText("hello")
+	customIdx := len(p.targetLangs)
+	p.targetDD.Selected = customIdx
+	p.targetDD.OnChange(customIdx)
+
+	p.startTranslate()
+	p.autoTransOn = true
+	p.scheduleAutoTranslate()
+	if p.translating || p.debounceTm != nil || calls != 0 {
+		t.Fatalf("Custom with no code must not translate: translating=%v debounce=%v calls=%d",
+			p.translating, p.debounceTm != nil, calls)
+	}
+}
+
+func TestTranslatePageKeepsPickedEngineAcrossSettingsSaves(t *testing.T) {
+	cfg := config.Default()
+	def := 0
+	ws := &Workspace{opts: WorkspaceOptions{
+		CurrentConfig: func() config.Config { return cfg },
+		Engines:       func() ([]string, int) { return []string{"Index", "Google", "Baidu"}, def },
+	}}
+	p := newTranslatePage(ws)
+	t.Cleanup(p.close)
+	p.engineDD.Selected = 2 // picked Baidu in the workbench
+
+	p.syncEnginesReset(true) // an unrelated setting was saved
+	if p.engineDD.Selected != 2 {
+		t.Fatalf("unrelated settings save moved the engine to %d, want 2", p.engineDD.Selected)
+	}
+	def = 1 // the default engine was changed in Settings
+	p.syncEnginesReset(true)
+	if p.engineDD.Selected != 1 {
+		t.Fatalf("new default engine = %d, want 1", p.engineDD.Selected)
+	}
+}
