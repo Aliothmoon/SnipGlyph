@@ -44,11 +44,23 @@ var baiduCodes = map[Lang]string{
 	German:             "de",
 	Spanish:            "spa",
 	Russian:            "ru",
+	Lang("fa"):         "per",
+	Lang("ar"):         "ara",
+	Lang("pt"):         "pt",
+	Lang("it"):         "it",
+	Lang("vi"):         "vie",
+	Lang("th"):         "th",
+	Lang("nl"):         "nl",
+	Lang("pl"):         "pl",
+	Lang("tr"):         "tr",
 }
 
 func baiduCode(l Lang) (string, error) {
 	if c, ok := baiduCodes[l]; ok {
 		return c, nil
+	}
+	if custom := strings.TrimSpace(string(l)); custom != "" {
+		return custom, nil
 	}
 	return "", fmt.Errorf(i18n.Current().BaiduUnsupportedLang, l)
 }
@@ -61,8 +73,6 @@ func fromBaiduCode(c string) Lang {
 	}
 	return Lang(c)
 }
-
-
 
 func (b *Baidu) Translate(ctx context.Context, req Request, partial func(string)) (Result, error) {
 	tr := i18n.Current()

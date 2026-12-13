@@ -17,15 +17,17 @@ const FileName = "config.json"
 
 type Config struct {
 	// Language sets the UI language: "auto" (follow Windows), "zh-CN", or "en".
-	Language   string         `json:"language"`
-	Appearance Appearance     `json:"appearance"`
-	OCR        OCR            `json:"ocr"`
-	Hotkeys    Hotkeys        `json:"hotkeys"`
-	Translate  Translate      `json:"translate"`
-	History    History        `json:"history"`
-	Clipboard  Clipboard      `json:"clipboard"`
-	Launcher   LauncherConfig `json:"launcher"`
-	Suite      SuiteConfig    `json:"suite"`
+	Language string `json:"language"`
+	// StartMinimized hides the main window at manual startup and keeps the app in the tray.
+	StartMinimized bool           `json:"start_minimized,omitempty"`
+	Appearance     Appearance     `json:"appearance"`
+	OCR            OCR            `json:"ocr"`
+	Hotkeys        Hotkeys        `json:"hotkeys"`
+	Translate      Translate      `json:"translate"`
+	History        History        `json:"history"`
+	Clipboard      Clipboard      `json:"clipboard"`
+	Launcher       LauncherConfig `json:"launcher"`
+	Suite          SuiteConfig    `json:"suite"`
 }
 
 // Appearance controls theme, Windows 11 backdrop material, system accent, and animations.
@@ -98,15 +100,24 @@ type History struct {
 }
 
 type Translate struct {
-	// Engine is the default engine: "index" (the default), "baidu", "ai" or
-	// "youdao". When empty or not configured, the first configured engine,
-	// Index-Translate when it is on, is used.
+	// Engine is the default engine: "index" (the default), "google", "baidu",
+	// "ai" or "youdao". When empty or not configured, the first configured
+	// engine is used.
 	Engine string `json:"engine"`
-	// TargetLang is what non-Chinese text is translated into; Chinese text
-	// always goes to English.
-	TargetLang string         `json:"target_lang"`
-	Baidu      Baidu          `json:"baidu"`
-	Index      IndexTranslate `json:"index"`
+	// TargetLang is a built-in language tag (e.g. "zh-Hans", "en") or a
+	// manually entered language code (e.g. "fa"). When set to Chinese,
+	// Chinese source text automatically translates to English.
+	TargetLang string          `json:"target_lang"`
+	Baidu      Baidu           `json:"baidu"`
+	Index      IndexTranslate  `json:"index"`
+	Google     GoogleTranslate `json:"google"`
+}
+
+// GoogleTranslate uses the free Google Translate endpoint without an API key.
+// It shares the proxy setting in Translate.Baidu.Proxy.
+type GoogleTranslate struct {
+	Enabled bool   `json:"enabled"`
+	BaseURL string `json:"base_url,omitempty"` // "" for https://translate.googleapis.com
 }
 
 // IndexTranslate is Bilibili's Index-Translate model behind an

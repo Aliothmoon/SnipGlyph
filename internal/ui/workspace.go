@@ -88,6 +88,8 @@ type WorkspaceOptions struct {
 	ProbeHotkey     func(raw string) string
 	ListenKeys      func(on bool)
 	TestBaidu       func(ctx context.Context, b config.Baidu) (string, error)
+	TestGoogle      func(ctx context.Context, g config.GoogleTranslate, proxy string, target translate.Lang) (string, error)
+	TestIndex       func(ctx context.Context, idx config.IndexTranslate, proxy string, target translate.Lang) (string, error)
 
 	// Stitching & Extended Settings hooks
 	StitchRecoveryDir       string
@@ -805,6 +807,17 @@ func (ws *Workspace) SyncTrayLivePreview(on bool) {
 func (ws *Workspace) SyncRecording(clipOn, histOn bool) {
 	ws.opts.ClipRecording = clipOn
 	ws.opts.HistRecording = histOn
+	ws.invalidate()
+}
+
+// SyncTranslate refreshes the translate page's engine list, default selection,
+// and custom target language after settings are saved.
+func (ws *Workspace) SyncTranslate() {
+	if ws.disposed || ws.transP == nil {
+		return
+	}
+	ws.transP.syncTargets()
+	ws.transP.syncEnginesReset(true)
 	ws.invalidate()
 }
 

@@ -44,6 +44,18 @@ var indexLangNames = map[Lang]string{
 	German:             "德语",
 	Spanish:            "西班牙语",
 	Russian:            "俄语",
+	Lang("fa"):         "波斯语",
+	Lang("ar"):         "阿拉伯语",
+	Lang("pt"):         "葡萄牙语",
+	Lang("it"):         "意大利语",
+	Lang("vi"):         "越南语",
+	Lang("th"):         "泰语",
+	Lang("id"):         "印尼语",
+	Lang("nl"):         "荷兰语",
+	Lang("pl"):         "波兰语",
+	Lang("tr"):         "土耳其语",
+	Lang("uk"):         "乌克兰语",
+	Lang("hi"):         "印地语",
 }
 
 // indexPrompt is the project's default translation prompt.

@@ -104,6 +104,8 @@ func (a *App) ensureWorkspace() error {
 		ProbeHotkey:       a.probeHotkey,
 		ListenKeys:        a.pauseHotkeys,
 		TestBaidu:         testBaidu,
+		TestGoogle:        testGoogle,
+		TestIndex:         testIndexTranslate,
 		StitchRecoveryDir: filepath.Join(a.dataDir(), "stitch_recovery"),
 		OnStitchEdit:      func(img *image.NRGBA) { a.openImageEditor(img, nil) },
 		OnStitchPin:       func(img *image.NRGBA) { a.pinImageSimple(img) },
@@ -363,6 +365,7 @@ func (a *App) saveSettings(cfg config.Config, autostartOn bool) ([]string, error
 	a.applyLauncherConfig()
 	if a.workspace != nil {
 		a.workspace.SyncRecording(cfg.Clipboard.Enabled, cfg.History.Enabled)
+		a.workspace.SyncTranslate()
 		if i18n.Active() != prevLang {
 			a.workspace.ReloadLabels()
 		}
@@ -500,6 +503,38 @@ func testBaidu(ctx context.Context, b config.Baidu) (string, error) {
 	}
 	eng := &translate.Baidu{AppID: b.AppID, Key: string(b.Key), HTTP: hc}
 	res, err := eng.Translate(ctx, translate.Request{Text: "hello", From: translate.English, To: translate.ChineseSimplified}, nil)
+	return res.Text, err
+}
+
+// testGoogle translates a sample word with Google Translate settings from the
+// settings window, before they are saved.
+func testGoogle(ctx context.Context, g config.GoogleTranslate, proxy string, target translate.Lang) (string, error) {
+	hc, err := netx.Client(proxy)
+	if err != nil {
+		return "", err
+	}
+	to := translate.Lang(strings.TrimSpace(string(target)))
+	if to == "" || to == translate.Auto || to == translate.English {
+		to = translate.ChineseSimplified
+	}
+	eng := &translate.Google{BaseURL: g.BaseURL, HTTP: hc}
+	res, err := eng.Translate(ctx, translate.Request{Text: "hello", From: translate.English, To: to}, nil)
+	return res.Text, err
+}
+
+// testIndexTranslate translates a sample word with Index-Translate settings
+// from the settings window, before they are saved.
+func testIndexTranslate(ctx context.Context, idx config.IndexTranslate, proxy string, target translate.Lang) (string, error) {
+	hc, err := netx.Client(proxy)
+	if err != nil {
+		return "", err
+	}
+	to := translate.Lang(strings.TrimSpace(string(target)))
+	if to == "" || to == translate.Auto || to == translate.English {
+		to = translate.ChineseSimplified
+	}
+	eng := &translate.IndexTranslate{BaseURL: idx.BaseURL, Model: idx.Model, HTTP: hc}
+	res, err := eng.Translate(ctx, translate.Request{Text: "hello", From: translate.English, To: to}, nil)
 	return res.Text, err
 }
 

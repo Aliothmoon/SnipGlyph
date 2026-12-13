@@ -66,6 +66,7 @@ type settingsPage struct {
 	// General
 	langCodes        []i18n.Lang
 	langDD           *widget.Dropdown
+	startMinTog      *widget.Toggle
 	autoTog          *widget.Toggle
 	ecoQoSTog        *widget.Toggle
 	storDesc         string
@@ -117,20 +118,34 @@ type settingsPage struct {
 	liveOSWarn []string
 
 	// Translate
-	langs      []translate.Lang
-	targetDD   *widget.Dropdown
-	baiduID    *text.Editor
-	baiduKey   *text.Editor
-	applyKeyBt widget.Button
-	proxySeg   *widget.SegmentedControl
-	proxyURL   *text.Editor
-	testBt     widget.Button
-	testStatus string
-	testErr    bool
-	testing    bool
-	indexTog   *widget.Toggle
-	indexURL   *text.Editor
-	indexModel *text.Editor
+	engineModes      []string
+	engineDD         *widget.Dropdown
+	langs            []translate.Lang
+	targetDD         *widget.Dropdown
+	customTargetEd   *text.Editor
+	baiduID          *text.Editor
+	baiduKey         *text.Editor
+	applyKeyBt       widget.Button
+	proxySeg         *widget.SegmentedControl
+	proxyURL         *text.Editor
+	testBt           widget.Button
+	testStatus       string
+	testErr          bool
+	testing          bool
+	googleTog        *widget.Toggle
+	googleURL        *text.Editor
+	googleTestBt     widget.Button
+	googleTestStatus string
+	googleTestErr    bool
+	googleTesting    bool
+	indexTog         *widget.Toggle
+	indexURL         *text.Editor
+	indexModel       *text.Editor
+	indexTestBt      widget.Button
+	indexTestStatus  string
+	indexTestErr     bool
+	indexTesting     bool
+	openAISettingsBt widget.Button
 
 	// Capture, pin, long shot, desktop and recorder
 	uiaTog        *widget.Toggle
@@ -302,6 +317,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	// General
 	p.langCodes = []i18n.Lang{i18n.Auto, i18n.ZhCN, i18n.En}
 	p.langDD = newDD([]string{tr.LangAuto, tr.LangZhCN, tr.LangEn}, 0)
+	p.startMinTog = newTog(false)
 	p.autoTog = newTog(false)
 	p.histTog = newTog(true)
 	p.clipTog = newTog(true)
@@ -573,8 +589,38 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	}
 
 	// Translate
+	p.engineModes = []string{"index", "google", "baidu", "ai"}
+	p.engineDD = newDD(nil, 0)
+	p.engineDD.OnChange = func(idx int) {
+		th := theme.Current()
+		switch pickMode(p.engineModes, idx) {
+		case "google":
+			if !p.googleTog.Checked {
+				p.googleTog.SetChecked(true, th)
+			}
+		case "index":
+			if !p.indexTog.Checked {
+				p.indexTog.SetChecked(true, th)
+			}
+		}
+		soon()
+		ws.invalidate()
+	}
 	p.langs = translate.Targets
 	p.targetDD = newDD(nil, 0)
+	p.customTargetEd = newEd(text.Config{Placeholder: "fa"})
+	p.targetDD.OnChange = func(idx int) {
+		if idx == len(p.langs) {
+			if ws.win != nil {
+				p.customTargetEd.Focus(ws.win, true, theme.Current().ReducedMotion)
+			}
+			if strings.TrimSpace(p.customTargetEd.Text()) == "" {
+				ws.invalidate()
+				return // saved once a language code is typed
+			}
+		}
+		soon()
+	}
 	p.baiduID = newEd(text.Config{Placeholder: "2024xxxxxxxx"})
 	p.baiduKey = newEd(text.Config{Password: true, PasswordEye: true, Placeholder: "••••••••••••••••"})
 	p.applyKeyBt = widget.Button{Kind: widget.ButtonHyperlink, OnClick: func() { openURL(baiduSignupURL) }}
@@ -592,9 +638,17 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		soon()
 	}
 	p.testBt = widget.Button{Kind: widget.ButtonStandard, OnClick: p.runTestBaidu}
+	p.googleTog = newTog(false)
+	p.googleURL = newEd(text.Config{Placeholder: translate.GoogleDefaultBaseURL})
+	p.googleTestBt = widget.Button{Kind: widget.ButtonStandard, OnClick: p.runTestGoogle}
 	p.indexTog = newTog(false)
 	p.indexURL = newEd(text.Config{Placeholder: translate.IndexDefaultBaseURL})
 	p.indexModel = newEd(text.Config{Placeholder: translate.IndexDefaultModel})
+	p.indexTestBt = widget.Button{Kind: widget.ButtonStandard, OnClick: p.runTestIndex}
+	p.openAISettingsBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
+		p.subTabs.SetTabs(settingsTabLabels(), 5, theme.Current())
+		p.subTabs.OnSelect(5)
+	}}
 
 	// Capture, pin, long shot, desktop and recorder
 	p.uiaTog = newTog(true)
@@ -972,6 +1026,7 @@ func (p *settingsPage) reloadFromConfig() {
 	}
 
 	p.langDD.Selected = max(0, slices.Index(p.langCodes, i18n.Parse(cfg.Language)))
+	p.startMinTog.SetChecked(cfg.StartMinimized, instant)
 	p.autoTog.SetChecked(autoOn, instant)
 	p.histTog.SetChecked(cfg.History.Enabled, instant)
 	p.clipTog.SetChecked(cfg.Clipboard.Enabled, instant)
@@ -1007,7 +1062,22 @@ func (p *settingsPage) reloadFromConfig() {
 		p.liveOSWarn[i] = ""
 	}
 
-	p.targetDD.Selected = max(0, slices.Index(p.langs, translate.Lang(cfg.Translate.TargetLang)))
+	engID := strings.ToLower(strings.TrimSpace(cfg.Translate.Engine))
+	if engID == "youdao" {
+		engID = "ai"
+	}
+	p.engineDD.Selected = max(0, slices.Index(p.engineModes, engID))
+	tl := translate.Lang(strings.TrimSpace(cfg.Translate.TargetLang))
+	if idx := slices.Index(p.langs, tl); idx >= 0 {
+		p.targetDD.Selected = idx
+		p.customTargetEd.SetText("")
+	} else if tl != "" {
+		p.targetDD.Selected = len(p.langs)
+		p.customTargetEd.SetText(string(tl))
+	} else {
+		p.targetDD.Selected = 0
+		p.customTargetEd.SetText("")
+	}
 	p.baiduID.SetText(cfg.Translate.Baidu.AppID)
 	p.baiduKey.SetText(string(cfg.Translate.Baidu.Key))
 	proxyIdx, customURL := 0, ""
@@ -1021,6 +1091,8 @@ func (p *settingsPage) reloadFromConfig() {
 	}
 	p.proxySeg.SetSelected(proxyIdx, instant)
 	p.proxyURL.SetText(customURL)
+	p.googleTog.SetChecked(cfg.Translate.Google.Enabled, instant)
+	p.googleURL.SetText(cfg.Translate.Google.BaseURL)
 	p.indexTog.SetChecked(cfg.Translate.Index.Enabled, instant)
 	p.indexURL.SetText(cfg.Translate.Index.BaseURL)
 	p.indexModel.SetText(cfg.Translate.Index.Model)
@@ -1105,10 +1177,12 @@ func (p *settingsPage) reloadLabels() {
 	p.backdropSeg.Items = []string{tr.BackdropMica, tr.BackdropAcrylic, tr.BackdropOpaque}
 	p.animSeg.Items = []string{tr.AnimAuto, tr.AnimOn, tr.AnimOff}
 	p.proxySeg.Items = []string{tr.ProxySystem, tr.ProxyDirect, tr.ProxyCustom}
-	langNames := make([]string, len(p.langs))
+	p.engineDD.Items = []string{"Index-Translate", i18n.Tr("Google 翻译"), tr.BaiduName, i18n.Tr("AI 服务")}
+	langNames := make([]string, len(p.langs)+1)
 	for i, l := range p.langs {
 		langNames[i] = l.Name()
 	}
+	langNames[len(p.langs)] = i18n.Tr("自定义语言代码…")
 	p.targetDD.Items = langNames
 
 	hkLabels := []string{
@@ -1126,6 +1200,9 @@ func (p *settingsPage) reloadLabels() {
 
 	p.applyKeyBt.Text = tr.BaiduApplyKey
 	p.testBt.Text = tr.SettingsTest
+	p.googleTestBt.Text = tr.SettingsTest
+	p.indexTestBt.Text = tr.SettingsTest
+	p.openAISettingsBt.Text = i18n.Tr("前往 AI 设置")
 	p.saveFmtDD.Items = []string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}
 	p.fbDropDD.Items = []string{i18n.Tr("贴到屏幕"), i18n.Tr("标注编辑"), i18n.Tr("图片工作台"), i18n.Tr("图片压缩")}
 	p.lsEntrySeg.Items = []string{i18n.Tr("纵向滚动"), i18n.Tr("横向滚动"), i18n.Tr("手动拼接")}
@@ -1192,6 +1269,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg := p.currentConfig()
 	var problems []string
 	cfg.Language = string(p.langCodes[max(0, min(p.langDD.Selected, len(p.langCodes)-1))])
+	cfg.StartMinimized = p.startMinTog.Checked
 	cfg.Appearance = p.currentAppearance()
 	cfg.History.Enabled = p.histTog.Checked
 	cfg.Clipboard.Enabled = p.clipTog.Checked
@@ -1214,7 +1292,14 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	for _, hk := range p.hotkeys {
 		*hk.ptr(&cfg.Hotkeys) = hk.box.Value
 	}
-	if p.targetDD.Selected >= 0 && p.targetDD.Selected < len(p.langs) {
+	cfg.Translate.Engine = pickMode(p.engineModes, p.engineDD.Selected)
+	if p.targetDD.Selected == len(p.langs) {
+		if code := strings.TrimSpace(p.customTargetEd.Text()); code != "" {
+			cfg.Translate.TargetLang = code
+		} else {
+			problems = append(problems, i18n.Tr("请输入自定义目标语言代码，例如 fa"))
+		}
+	} else if p.targetDD.Selected >= 0 && p.targetDD.Selected < len(p.langs) {
 		cfg.Translate.TargetLang = string(p.langs[p.targetDD.Selected])
 	}
 	b := &cfg.Translate.Baidu
@@ -1234,6 +1319,10 @@ func (p *settingsPage) collect() (config.Config, []string) {
 		} else {
 			problems = append(problems, tr.SettingsNeedProxy)
 		}
+	}
+	cfg.Translate.Google = config.GoogleTranslate{
+		Enabled: p.googleTog.Checked,
+		BaseURL: strings.TrimSpace(p.googleURL.Text()),
 	}
 	cfg.Translate.Index = config.IndexTranslate{
 		Enabled: p.indexTog.Checked,
@@ -1446,8 +1535,133 @@ func (p *settingsPage) runTestBaidu() {
 	}()
 }
 
+func (p *settingsPage) runTestGoogle() {
+	if p.googleTesting || p.ws.opts.TestGoogle == nil {
+		return
+	}
+	tr := i18n.Current()
+	fail := func(msg string) {
+		p.googleTestStatus = msg
+		p.googleTestErr = true
+		p.ws.invalidate()
+	}
+	g := config.GoogleTranslate{
+		Enabled: true,
+		BaseURL: strings.TrimSpace(p.googleURL.Text()),
+	}
+	var proxy string
+	switch p.proxySeg.Selected {
+	case 0:
+		proxy = ""
+	case 1:
+		proxy = "direct"
+	case 2:
+		proxy = strings.TrimSpace(p.proxyURL.Text())
+		if proxy == "" {
+			fail(tr.SettingsNeedProxy)
+			return
+		}
+	}
+	var target translate.Lang
+	if p.targetDD.Selected == len(p.langs) {
+		target = translate.Lang(strings.TrimSpace(p.customTargetEd.Text()))
+	} else if p.targetDD.Selected >= 0 && p.targetDD.Selected < len(p.langs) {
+		target = p.langs[p.targetDD.Selected]
+	}
+
+	p.googleTesting = true
+	p.googleTestBt.Disabled = true
+	p.googleTestStatus = tr.SettingsTesting
+	p.googleTestErr = false
+	p.ws.invalidate()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(Context(), 15*time.Second)
+		got, err := p.ws.opts.TestGoogle(ctx, g, proxy, target)
+		cancel()
+		Post(func() {
+			if p.ws.disposed {
+				return
+			}
+			p.googleTesting = false
+			p.googleTestBt.Disabled = false
+			if err != nil {
+				p.googleTestStatus = fmt.Sprintf(i18n.Current().SettingsTestFailed, err.Error())
+				p.googleTestErr = true
+			} else {
+				p.googleTestStatus = fmt.Sprintf(i18n.Current().SettingsTestOK, got)
+				p.googleTestErr = false
+			}
+			p.ws.invalidate()
+		})
+	}()
+}
+
+func (p *settingsPage) runTestIndex() {
+	if p.indexTesting || p.ws.opts.TestIndex == nil {
+		return
+	}
+	tr := i18n.Current()
+	fail := func(msg string) {
+		p.indexTestStatus = msg
+		p.indexTestErr = true
+		p.ws.invalidate()
+	}
+	idx := config.IndexTranslate{
+		Enabled: true,
+		BaseURL: strings.TrimSpace(p.indexURL.Text()),
+		Model:   strings.TrimSpace(p.indexModel.Text()),
+	}
+	var proxy string
+	switch p.proxySeg.Selected {
+	case 0:
+		proxy = ""
+	case 1:
+		proxy = "direct"
+	case 2:
+		proxy = strings.TrimSpace(p.proxyURL.Text())
+		if proxy == "" {
+			fail(tr.SettingsNeedProxy)
+			return
+		}
+	}
+	var target translate.Lang
+	if p.targetDD.Selected == len(p.langs) {
+		target = translate.Lang(strings.TrimSpace(p.customTargetEd.Text()))
+	} else if p.targetDD.Selected >= 0 && p.targetDD.Selected < len(p.langs) {
+		target = p.langs[p.targetDD.Selected]
+	}
+
+	p.indexTesting = true
+	p.indexTestBt.Disabled = true
+	p.indexTestStatus = tr.SettingsTesting
+	p.indexTestErr = false
+	p.ws.invalidate()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(Context(), 15*time.Second)
+		got, err := p.ws.opts.TestIndex(ctx, idx, proxy, target)
+		cancel()
+		Post(func() {
+			if p.ws.disposed {
+				return
+			}
+			p.indexTesting = false
+			p.indexTestBt.Disabled = false
+			if err != nil {
+				p.indexTestStatus = fmt.Sprintf(i18n.Current().SettingsTestFailed, err.Error())
+				p.indexTestErr = true
+			} else {
+				p.indexTestStatus = fmt.Sprintf(i18n.Current().SettingsTestOK, got)
+				p.indexTestErr = false
+			}
+			p.ws.invalidate()
+		})
+	}()
+}
+
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.aiProvDD, p.aiModelsDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
+	return []*widget.Dropdown{p.langDD, p.engineDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.aiProvDD, p.aiModelsDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
 }
 
 // parseFolderList splits a `;`-separated folder list, dropping blanks and trailing
@@ -1468,7 +1682,7 @@ func parseFolderList(s string) []string {
 
 func (p *settingsPage) allEditors() []*text.Editor {
 	return []*text.Editor{
-		p.clipLimitEd, p.fsExcludeEd, p.baiduID, p.baiduKey, p.proxyURL, p.indexURL, p.indexModel, p.ignoreProcEd,
+		p.clipLimitEd, p.fsExcludeEd, p.customTargetEd, p.baiduID, p.baiduKey, p.proxyURL, p.googleURL, p.indexURL, p.indexModel, p.ignoreProcEd,
 		p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret,
 		p.s3NameEd, p.s3EndpointEd, p.s3RegionEd, p.s3BucketEd, p.s3AKEd, p.s3SKEd, p.s3PrefixEd, p.s3CDNEd,
 	}
@@ -1606,6 +1820,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 	case 0: // General
 		header(i18n.Tr("通用"))
 		add(settingRow{icon: icons.Globe, title: tr.SettingsLanguage, desc: i18n.Tr("跟随系统，或指定界面显示的语言"), dd: p.langDD})
+		add(settingRow{icon: icons.Minimize, title: i18n.Tr("启动时最小化到托盘"), desc: i18n.Tr("手动启动软件时不自动弹出主窗口，直接在托盘中静默运行"), tog: p.startMinTog})
 		add(settingRow{icon: icons.Power, title: tr.SettingsAutostart, desc: i18n.Tr("登录 Windows 后在托盘中静默运行"), tog: p.autoTog})
 		add(settingRow{icon: icons.Eye, title: tr.SettingsTrayLivePreview, desc: tr.SettingsTrayLivePreviewDesc, tog: p.trayLiveTog})
 		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("省电模式 (EcoQoS)"), desc: i18n.Tr("启用 Windows 11 效率模式并在后台适度回收工作集内存"), tog: p.ecoQoSTog})
@@ -1732,32 +1947,99 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 
 	case 3: // Translate
 		header(i18n.Tr("翻译"))
+		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("默认翻译引擎"), desc: i18n.Tr("选择默认引擎并在下方配置参数；已启用的其他引擎仍可在翻译窗口中随时切换"), dd: p.engineDD})
 		add(settingRow{icon: icons.Translate, title: tr.SettingsTargetLang, desc: tr.SettingsTargetNote, dd: p.targetDD})
-		header(tr.BaiduName, &p.applyKeyBt)
-		add(settingRow{icon: icons.Document, title: tr.BaiduAppID, desc: i18n.Tr("在百度翻译开放平台的管理控制台中查看"), ed: p.baiduID, ctrlW: 260})
-		add(settingRow{icon: icons.Key, title: tr.BaiduKey, ed: p.baiduKey, ctrlW: 260})
-		add(settingRow{icon: icons.Globe, title: tr.SettingsProxy, desc: i18n.Tr("访问百度翻译与 Index-Translate 接口时使用的网络代理"), seg: p.proxySeg})
+		if p.targetDD.Selected == len(p.langs) {
+			add(settingRow{icon: icons.Edit, title: i18n.Tr("自定义语言代码"), desc: i18n.Tr("手动输入 ISO / BCP-47 语言代码，例如 fa（波斯语）、ar（阿拉伯语）、vi（越南语）"), ed: p.customTargetEd, ctrlW: 160})
+		}
+		add(settingRow{icon: icons.Globe, title: tr.SettingsProxy, desc: i18n.Tr("访问翻译与 AI 接口时使用的网络代理"), seg: p.proxySeg})
 		if p.proxySeg.Selected == 2 {
 			add(settingRow{icon: icons.Edit, title: i18n.Tr("代理地址"), ed: p.proxyURL, ctrlW: 260})
 		}
-		testRow := settingRow{icon: icons.Check, title: i18n.Tr("连接测试"), desc: i18n.Tr("用当前填写的凭据翻译一句话，检查密钥与网络"), btns: btns(&p.testBt)}
-		if p.testStatus != "" {
-			testRow.desc = p.testStatus
-			switch {
-			case p.testing:
-				testRow.dot = pal.Ink3
-			case p.testErr:
-				testRow.dot = pal.Danger
-			default:
-				testRow.dot = pal.Success
+
+		switch pickMode(p.engineModes, p.engineDD.Selected) {
+		case "index":
+			header("Index-Translate")
+			add(settingRow{icon: icons.Sparkles, title: i18n.Tr("启用 Index-Translate"), desc: i18n.Tr("哔哩哔哩开源的翻译大模型，官方接口免费且无需密钥；开启后待翻译文本会发送到该接口"), tog: p.indexTog})
+			if p.indexTog.Checked {
+				add(settingRow{icon: icons.Globe, title: i18n.Tr("接口地址"), desc: i18n.Tr("留空使用官方免费接口，也可填写自部署的 vLLM / SGLang 地址"), ed: p.indexURL, ctrlW: 280})
+				add(settingRow{icon: icons.Document, title: i18n.Tr("模型"), ed: p.indexModel, ctrlW: 220})
+				iTestRow := settingRow{icon: icons.Check, title: i18n.Tr("连接测试"), desc: i18n.Tr("用当前代理与目标语言翻译测试词，检查网络连通性"), btns: btns(&p.indexTestBt)}
+				if p.indexTestStatus != "" {
+					iTestRow.desc = p.indexTestStatus
+					switch {
+					case p.indexTesting:
+						iTestRow.dot = pal.Ink3
+					case p.indexTestErr:
+						iTestRow.dot = pal.Danger
+					default:
+						iTestRow.dot = pal.Success
+					}
+				}
+				add(iTestRow)
 			}
-		}
-		add(testRow)
-		header("Index-Translate")
-		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("启用 Index-Translate"), desc: i18n.Tr("哔哩哔哩开源的翻译大模型，官方接口免费且无需密钥；开启后待翻译文本会发送到该接口"), tog: p.indexTog})
-		if p.indexTog.Checked {
-			add(settingRow{icon: icons.Globe, title: i18n.Tr("接口地址"), desc: i18n.Tr("留空使用官方免费接口，也可填写自部署的 vLLM / SGLang 地址"), ed: p.indexURL, ctrlW: 280})
-			add(settingRow{icon: icons.Document, title: i18n.Tr("模型"), ed: p.indexModel, ctrlW: 220})
+		case "google":
+			header(i18n.Tr("Google 翻译"))
+			add(settingRow{icon: icons.Globe, title: i18n.Tr("启用 Google 翻译"), desc: i18n.Tr("使用 Google 翻译免费接口，无需密钥，支持手动输入任意语言代码（如 fa）"), tog: p.googleTog})
+			if p.googleTog.Checked {
+				add(settingRow{icon: icons.Globe, title: i18n.Tr("接口地址"), desc: i18n.Tr("留空使用官方免费接口，也可填写自建反向代理地址"), ed: p.googleURL, ctrlW: 280})
+				gTestRow := settingRow{icon: icons.Check, title: i18n.Tr("连接测试"), desc: i18n.Tr("用当前代理与目标语言翻译测试词，检查网络连通性"), btns: btns(&p.googleTestBt)}
+				if p.googleTestStatus != "" {
+					gTestRow.desc = p.googleTestStatus
+					switch {
+					case p.googleTesting:
+						gTestRow.dot = pal.Ink3
+					case p.googleTestErr:
+						gTestRow.dot = pal.Danger
+					default:
+						gTestRow.dot = pal.Success
+					}
+				}
+				add(gTestRow)
+			}
+		case "baidu":
+			header(tr.BaiduName, &p.applyKeyBt)
+			add(settingRow{icon: icons.Document, title: tr.BaiduAppID, desc: i18n.Tr("在百度翻译开放平台的管理控制台中查看"), ed: p.baiduID, ctrlW: 260})
+			add(settingRow{icon: icons.Key, title: tr.BaiduKey, ed: p.baiduKey, ctrlW: 260})
+			testRow := settingRow{icon: icons.Check, title: i18n.Tr("连接测试"), desc: i18n.Tr("用当前填写的凭据翻译一句话，检查密钥与网络"), btns: btns(&p.testBt)}
+			if p.testStatus != "" {
+				testRow.desc = p.testStatus
+				switch {
+				case p.testing:
+					testRow.dot = pal.Ink3
+				case p.testErr:
+					testRow.dot = pal.Danger
+				default:
+					testRow.dot = pal.Success
+				}
+			}
+			add(testRow)
+		case "ai":
+			header(i18n.Tr("AI 服务"))
+			aiCfg := p.currentConfig().Suite.AI
+			prov := ai.ProviderKind(aiCfg.Provider)
+			if prov == "" {
+				prov = ai.ProviderOpenAI
+			}
+			aiDot := pal.Ink3
+			aiDesc := i18n.Tr("尚未配置 AI 服务，请前往「AI 与迁移」页填写接口与密钥")
+			switch prov {
+			case ai.ProviderOpenAI:
+				if strings.TrimSpace(string(aiCfg.APIKey)) != "" || ai.IsLocalEndpoint(aiCfg.BaseURL) {
+					model := strings.TrimSpace(aiCfg.Model)
+					if model == "" {
+						model = ai.DefaultModel
+					}
+					aiDot = pal.Success
+					aiDesc = i18n.Trf("已启用 OpenAI 兼容接口（模型：%s）", model)
+				}
+			case ai.ProviderYoudao:
+				if strings.TrimSpace(aiCfg.AppID) != "" && strings.TrimSpace(string(aiCfg.AppSecret)) != "" {
+					aiDot = pal.Success
+					aiDesc = i18n.Tr("已启用有道智云翻译服务")
+				}
+			}
+			add(settingRow{icon: icons.Sparkles, title: i18n.Tr("AI 翻译配置"), desc: aiDesc, dot: aiDot, btns: btns(&p.openAISettingsBt)})
 		}
 
 	case 4: // Capture & pin

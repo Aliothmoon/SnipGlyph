@@ -56,8 +56,9 @@ func (e *aiTranslateEngine) Translate(ctx context.Context, req translate.Request
 	return translate.Result{Text: out, From: req.From}, nil
 }
 
-// buildEngines creates the configured engines (Index-Translate first, then Baidu, the
-// OpenAI-compatible LLM with SSE streaming, and Youdao) and returns any configuration problems.
+// buildEngines creates the configured engines (Index-Translate, Google Translate,
+// Baidu, the OpenAI-compatible LLM with SSE streaming, and Youdao) and returns any
+// configuration problems.
 func (a *App) buildEngines() []string {
 	a.engines, a.engineIDs = nil, nil
 	t := a.cfg.Translate
@@ -69,6 +70,15 @@ func (a *App) buildEngines() []string {
 		} else {
 			a.engines = append(a.engines, &translate.IndexTranslate{BaseURL: t.Index.BaseURL, Model: t.Index.Model, HTTP: hc})
 			a.engineIDs = append(a.engineIDs, "index")
+		}
+	}
+	if t.Google.Enabled {
+		hc, err := netx.Client(t.Baidu.Proxy)
+		if err != nil {
+			problems = append(problems, i18n.Trf("Google 翻译的代理设置有误：%s", err.Error()))
+		} else {
+			a.engines = append(a.engines, &translate.Google{BaseURL: t.Google.BaseURL, HTTP: hc})
+			a.engineIDs = append(a.engineIDs, "google")
 		}
 	}
 	if t.Baidu.Configured() {
@@ -96,15 +106,15 @@ func (a *App) buildEngines() []string {
 			model = ai.DefaultModel
 		}
 		cli := ai.NewClient(ai.Config{
-			Provider:       ai.ProviderOpenAI,
-			BaseURL:        baseURL,
-			APIKey:         string(ac.APIKey),
-			Model:          model,
-			Proxy:          t.Baidu.Proxy,
-			Vision:         ac.Vision,
-			DisableVision:  !ac.Vision,
+			Provider:        ai.ProviderOpenAI,
+			BaseURL:         baseURL,
+			APIKey:          string(ac.APIKey),
+			Model:           model,
+			Proxy:           t.Baidu.Proxy,
+			Vision:          ac.Vision,
+			DisableVision:   !ac.Vision,
 			ReasoningEffort: ac.ReasoningEffort,
-			MaxConcurrency: ac.MaxConcurrency,
+			MaxConcurrency:  ac.MaxConcurrency,
 		})
 		a.engines = append(a.engines, &aiTranslateEngine{
 			name:   "AI (" + model + ")",
@@ -125,7 +135,11 @@ func (a *App) buildEngines() []string {
 		a.engineIDs = append(a.engineIDs, "youdao")
 	}
 
-	a.defaultEngine = max(0, slices.Index(a.engineIDs, t.Engine))
+	defIdx := slices.Index(a.engineIDs, t.Engine)
+	if defIdx < 0 && t.Engine == "ai" {
+		defIdx = slices.Index(a.engineIDs, "youdao")
+	}
+	a.defaultEngine = max(0, defIdx)
 	slog.Info("translation engines", "engines", a.engineIDs, "default", a.defaultEngine)
 	return problems
 }
@@ -146,6 +160,7 @@ func (a *App) newSession(title string, anchor image.Rectangle, kind history.Kind
 		Anchor:            anchor,
 		Engines:           names,
 		Engine:            a.defaultEngine,
+		TargetLang:        translate.Lang(strings.TrimSpace(a.cfg.Translate.TargetLang)),
 		OnTranslate:       func(text string, engine int) { a.translateWithTarget(s, text, engine, "") },
 		OnTranslateTarget: func(text string, engine int, target translate.Lang) { a.translateWithTarget(s, text, engine, target) },
 		OnOpenMain:        a.openWorkspaceTranslate,

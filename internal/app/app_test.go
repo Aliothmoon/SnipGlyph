@@ -186,3 +186,70 @@ func TestBuildEnginesUsesDeepSeekDefaultEndpoint(t *testing.T) {
 		t.Fatalf("AI engine name = %q, want %q (ids=%v)", aiName, wantName, a.engineIDs)
 	}
 }
+
+func TestBuildEnginesSupportsGoogleAndCustomDefault(t *testing.T) {
+	cfg := config.Default()
+	cfg.Translate.Google.Enabled = true
+	cfg.Translate.Engine = "google"
+	a := &App{cfg: cfg}
+	if problems := a.buildEngines(); len(problems) > 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+	if got := a.engineIDs[a.defaultEngine]; got != "google" {
+		t.Fatalf("default engine = %q of %v, want google", got, a.engineIDs)
+	}
+	if len(a.engineIDs) < 2 || a.engineIDs[0] != "index" || a.engineIDs[1] != "google" {
+		t.Fatalf("expected index and google to coexist, got %v", a.engineIDs)
+	}
+
+	// Selecting "ai" as default also resolves when AI provider is Youdao.
+	cfg.Translate.Engine = "ai"
+	cfg.Suite.AI.Provider = string(ai.ProviderYoudao)
+	cfg.Suite.AI.AppID = "yd-id"
+	cfg.Suite.AI.AppSecret = "yd-secret"
+	a2 := &App{cfg: cfg}
+	if problems := a2.buildEngines(); len(problems) > 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+	if got := a2.engineIDs[a2.defaultEngine]; got != "youdao" {
+		t.Fatalf("default engine for ai+youdao = %q of %v, want youdao", got, a2.engineIDs)
+	}
+}
+
+func TestTrayMenuIncludesSilentOCR(t *testing.T) {
+	a := &App{cfg: config.Default()}
+	items := a.menu()
+	tr := i18n.Current()
+	ocrIdx, silentIdx, transIdx := -1, -1, -1
+	for i, it := range items {
+		switch it.Text {
+		case tr.ActionScreenshotOCR:
+			ocrIdx = i
+		case tr.ActionSilentOCR:
+			silentIdx = i
+		case tr.ActionScreenshotTranslate:
+			transIdx = i
+		}
+	}
+	if silentIdx < 0 {
+		t.Fatalf("tray menu missing Silent OCR (%q)", tr.ActionSilentOCR)
+	}
+	if !(ocrIdx >= 0 && ocrIdx < silentIdx && silentIdx < transIdx) {
+		t.Fatalf("expected Silent OCR between Screenshot OCR and Screenshot Translate, got indices (%d, %d, %d)", ocrIdx, silentIdx, transIdx)
+	}
+}
+
+func TestShouldOpenWorkspaceOnStartupRespectsStartMinimized(t *testing.T) {
+	cfg := config.Default()
+	if !shouldOpenWorkspaceOnStartup(Options{}, cfg) {
+		t.Fatal("manual startup with StartMinimized=false should open workspace")
+	}
+	cfg.StartMinimized = true
+	if shouldOpenWorkspaceOnStartup(Options{}, cfg) {
+		t.Fatal("manual startup with StartMinimized=true should stay hidden in tray")
+	}
+	cfg.StartMinimized = false
+	if shouldOpenWorkspaceOnStartup(Options{StartInBackground: true}, cfg) {
+		t.Fatal("--background startup should stay hidden in tray")
+	}
+}

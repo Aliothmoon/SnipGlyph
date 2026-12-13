@@ -26,10 +26,18 @@ const (
 	Russian            Lang = "ru"
 )
 
-
-
 // Targets are the languages offered as the translation target.
 var Targets = []Lang{ChineseSimplified, ChineseTraditional, English, Japanese, Korean, French, German, Spanish, Russian}
+
+// IsBuiltinTarget reports whether l is one of the built-in target presets.
+func IsBuiltinTarget(l Lang) bool {
+	for _, t := range Targets {
+		if t == l {
+			return true
+		}
+	}
+	return false
+}
 
 // Name is the localized display name, or the tag itself if unknown.
 func (l Lang) Name() string {
@@ -57,15 +65,17 @@ type Engine interface {
 	Translate(ctx context.Context, req Request, partial func(text string)) (Result, error)
 }
 
-// Direction picks the request languages for text: Chinese goes to English,
-// anything else to preferred.
+// Direction picks the request languages for text. When preferred is Chinese
+// (or empty), Chinese text goes to English and everything else goes to
+// preferred; when preferred is another language (such as "ja" or custom "fa"),
+// all text translates to preferred.
 func Direction(text string, preferred Lang) (from, to Lang) {
-	src := Detect(text)
-	if src == ChineseSimplified {
-		return src, English
-	}
 	if preferred == "" {
 		preferred = ChineseSimplified
+	}
+	src := Detect(text)
+	if src == ChineseSimplified && (preferred == ChineseSimplified || preferred == ChineseTraditional) {
+		return src, English
 	}
 	return src, preferred
 }

@@ -97,7 +97,7 @@ func newTranslatePage(ws *Workspace) *translatePage {
 		},
 	}
 
-	p.targetLangs = append([]translate.Lang{translate.Auto}, translate.Targets...)
+	p.targetLangs = buildTargetLangs(p.configuredTarget())
 	p.targetDD = widget.NewDropdown(p.targetLangLabels(), 0)
 	p.targetDD.OnChange = func(int) {
 		if strings.TrimSpace(p.source.Text()) != "" {
@@ -198,7 +198,46 @@ func newTranslatePage(ws *Workspace) *translatePage {
 	return p
 }
 
+func buildTargetLangs(custom translate.Lang) []translate.Lang {
+	out := make([]translate.Lang, 0, len(translate.Targets)+2)
+	out = append(out, translate.Auto)
+	out = append(out, translate.Targets...)
+	trimmed := translate.Lang(strings.TrimSpace(string(custom)))
+	if trimmed != "" && trimmed != translate.Auto && !translate.IsBuiltinTarget(trimmed) {
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func (p *translatePage) configuredTarget() translate.Lang {
+	if p.ws == nil || p.ws.opts.CurrentConfig == nil {
+		return ""
+	}
+	return translate.Lang(strings.TrimSpace(p.ws.opts.CurrentConfig().Translate.TargetLang))
+}
+
+func (p *translatePage) syncTargets() {
+	prev := p.selectedTarget()
+	p.targetLangs = buildTargetLangs(p.configuredTarget())
+	if p.targetDD == nil {
+		return
+	}
+	p.targetDD.Items = p.targetLangLabels()
+	sel := 0
+	for i, l := range p.targetLangs {
+		if l == prev {
+			sel = i
+			break
+		}
+	}
+	p.targetDD.Selected = sel
+}
+
 func (p *translatePage) syncEngines() {
+	p.syncEnginesReset(false)
+}
+
+func (p *translatePage) syncEnginesReset(resetDefault bool) {
 	var names []string
 	def := 0
 	if p.ws.opts.Engines != nil {
@@ -210,7 +249,7 @@ func (p *translatePage) syncEngines() {
 		p.engineDD.Selected = 0
 	} else {
 		prev := p.engineDD.Selected
-		hadSame := len(p.engineDD.Items) == len(names)
+		hadSame := !resetDefault && len(p.engineDD.Items) == len(names)
 		p.engineDD.Items = names
 		if hadSame && prev >= 0 && prev < len(names) {
 			p.engineDD.Selected = prev
@@ -256,9 +295,7 @@ func (p *translatePage) reloadLabels() {
 	if !p.translating && !p.resultErr && p.result.Text() == "" {
 		p.directionText = tr.PopupResult
 	}
-	if p.targetDD != nil {
-		p.targetDD.Items = p.targetLangLabels()
-	}
+	p.syncTargets()
 	p.syncEngines()
 }
 

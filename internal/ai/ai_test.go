@@ -247,3 +247,18 @@ func TestDefaultEndpointIsDeepSeek(t *testing.T) {
 		t.Fatalf("default model sent = %q, want %q", gotModel, DefaultModel)
 	}
 }
+
+func TestLookupLanguageHandlesChineseTagsAndCustomCodes(t *testing.T) {
+	if got := LookupLanguage("zh-Hans"); got.Code != "zh" || got.BaiduCode != "zh" {
+		t.Fatalf("LookupLanguage(zh-Hans) = %+v, want zh", got)
+	}
+	if got := LookupLanguage("zh-Hant"); got.Code != "zh-TW" || got.BaiduCode != "cht" {
+		t.Fatalf("LookupLanguage(zh-Hant) = %+v, want zh-TW", got)
+	}
+	if got := LookupLanguage("fa"); got.Code != "fa" || got.Name != "fa" {
+		t.Fatalf("LookupLanguage(fa) = %+v, want custom code fa", got)
+	}
+	if got := LookupLanguage(""); got.Code != "en" {
+		t.Fatalf("LookupLanguage(empty) = %+v, want en fallback", got)
+	}
+}

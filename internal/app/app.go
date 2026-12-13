@@ -361,7 +361,7 @@ func Run(opts Options) error {
 			slog.Error("make unified workspace", "err", err)
 			return
 		}
-		if !opts.StartInBackground && !opts.StartupViewOpen && len(opts.StartupViewFiles) == 0 {
+		if shouldOpenWorkspaceOnStartup(opts, a.cfg) {
 			a.workspace.OpenPage(ui.PageClipboard)
 		}
 		a.onStartupReady()
@@ -371,6 +371,10 @@ func Run(opts Options) error {
 	ui.Run()
 	slog.Info("exiting")
 	return nil
+}
+
+func shouldOpenWorkspaceOnStartup(opts Options, cfg config.Config) bool {
+	return !opts.StartInBackground && !cfg.StartMinimized && !opts.StartupViewOpen && len(opts.StartupViewFiles) == 0
 }
 
 // loadConfig reads the settings file, writing the defaults on first run.
@@ -483,6 +487,7 @@ func (a *App) menu() []ui.MenuItem {
 		item(InteractiveCapture),
 		item(PinClipboard),
 		item(ScreenshotOCR),
+		item(SilentOCR),
 		item(ScreenshotTranslate),
 		item(MinimizeToTray),
 		{Text: i18n.Tr("打开看图器"), OnClick: func() { a.openViewerFiles(nil, viewer.OpenOptions{}) }},

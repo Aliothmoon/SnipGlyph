@@ -139,6 +139,9 @@ func BuildRedactedDiagnostics(version string, cfg config.Config, stats StorageSt
 	fmt.Fprintf(&b, "AI Provider: %s | Vision=%v | Reasoning=%s | MaxConc=%d | KeySet=%v\n",
 		cfg.Suite.AI.Provider, cfg.Suite.AI.Vision, ai.NormalizeReasoningEffort(cfg.Suite.AI.ReasoningEffort),
 		cfg.Suite.AI.MaxConcurrency, strings.TrimSpace(string(cfg.Suite.AI.APIKey)) != "")
+	fmt.Fprintf(&b, "Translate: Engine=%s Target=%s Index=%v Google=%v Baidu=%v\n",
+		cfg.Translate.Engine, cfg.Translate.TargetLang,
+		cfg.Translate.Index.Enabled, cfg.Translate.Google.Enabled, cfg.Translate.Baidu.Configured())
 	fmt.Fprintf(&b, "Cloud Profiles: %d | Proxy: %s\n", len(cfg.Suite.Cloud.Profiles), proxyMode)
 	fmt.Fprintf(&b, "Storage: Clipboard=%s Pins=%s History=%s Cache=%s\n",
 		FormatByteSize(stats.ClipBytes), FormatByteSize(stats.PinBytes),

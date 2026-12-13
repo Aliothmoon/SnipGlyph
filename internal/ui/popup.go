@@ -27,10 +27,11 @@ const (
 
 // PopupOptions configures a floating OCR / translation window.
 type PopupOptions struct {
-	Title   string
-	Anchor  image.Rectangle
-	Engines []string
-	Engine  int
+	Title      string
+	Anchor     image.Rectangle
+	Engines    []string
+	Engine     int
+	TargetLang translate.Lang
 	// OnTranslate runs when the user asks to translate text with engine index.
 	OnTranslate func(text string, engine int)
 	// OnTranslateTarget runs when the user selects an explicit temporary target language.
@@ -165,7 +166,7 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 		OnClick:  p.requestTranslation,
 	}
 
-	p.targetLangs = append([]translate.Lang{translate.Auto}, translate.Targets...)
+	p.targetLangs = buildTargetLangs(opts.TargetLang)
 	tLabels := make([]string, len(p.targetLangs))
 	for i, l := range p.targetLangs {
 		if l == translate.Auto {

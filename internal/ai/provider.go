@@ -126,10 +126,20 @@ var SupportedLanguages = []Language{
 
 // LookupLanguage resolves a language code to its Language descriptor.
 func LookupLanguage(code string) Language {
+	trimmed := strings.TrimSpace(code)
+	switch strings.ToLower(trimmed) {
+	case "zh-hans", "zh-cn", "zh-chs":
+		return SupportedLanguages[0]
+	case "zh-hant", "zh-tw", "zh-cht":
+		return SupportedLanguages[1]
+	}
 	for _, l := range SupportedLanguages {
-		if strings.EqualFold(l.Code, code) {
+		if strings.EqualFold(l.Code, trimmed) {
 			return l
 		}
+	}
+	if trimmed != "" && !strings.EqualFold(trimmed, "auto") {
+		return Language{Code: trimmed, Name: trimmed, BaiduCode: trimmed, YoudaoCode: trimmed}
 	}
 	return SupportedLanguages[2] // English fallback
 }

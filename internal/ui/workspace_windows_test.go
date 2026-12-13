@@ -14,12 +14,14 @@ import (
 	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/cliphist"
 	"SnipGlyph/internal/config"
+	"SnipGlyph/internal/fluent/text"
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -1277,5 +1279,116 @@ func TestSettingsAIDeepSeekDefaultEndpoint(t *testing.T) {
 	}
 	if p.aiBaseURL.Text() != ai.DefaultBaseURL || p.aiModel.Text() != ai.DefaultModel {
 		t.Fatalf("initial AI fields = (%q, %q), want (%q, %q)", p.aiBaseURL.Text(), p.aiModel.Text(), ai.DefaultBaseURL, ai.DefaultModel)
+	}
+}
+
+func TestSettingsTranslationEngineSwitchingCustomLangAndStartMinimized(t *testing.T) {
+	cfg := config.Default()
+	ws := &Workspace{opts: WorkspaceOptions{
+		CurrentConfig: func() config.Config { return cfg },
+	}}
+	p := newSettingsPage(ws)
+	t.Cleanup(func() {
+		p.cancelPending()
+		ws.disposed = true
+	})
+	p.reloadFromConfig()
+
+	hasEd := func(ed *text.Editor) bool {
+		for _, r := range p.buildRows(nil) {
+			if r.ed == ed {
+				return true
+			}
+		}
+		return false
+	}
+	hasTog := func(tg *widget.Toggle) bool {
+		for _, r := range p.buildRows(nil) {
+			if r.tog == tg {
+				return true
+			}
+		}
+		return false
+	}
+
+	// General tab includes Start minimized toggle and persists it.
+	p.subTabs.Active = 0
+	if !hasTog(p.startMinTog) {
+		t.Fatal("General tab missing Start minimized toggle")
+	}
+	p.startMinTog.SetChecked(true, theme.Current())
+
+	// Translation tab: default is Index-Translate; Baidu & Google rows are hidden.
+	p.subTabs.Active = 3
+	if !hasTog(p.indexTog) || hasTog(p.googleTog) || hasEd(p.baiduID) {
+		t.Fatal("Translation tab should show only Index-Translate rows when engine=index")
+	}
+	hasIndexTest := false
+	for _, r := range p.buildRows(nil) {
+		for _, bt := range r.btns {
+			if bt == &p.indexTestBt {
+				hasIndexTest = true
+			}
+		}
+	}
+	if !hasIndexTest {
+		t.Fatal("Index-Translate panel missing connection test button")
+	}
+
+	// Switching default engine dropdown to Google enables Google and shows only Google rows.
+	p.engineDD.Selected = 1 // google
+	p.engineDD.OnChange(1)
+	if !p.googleTog.Checked {
+		t.Fatal("selecting Google as default engine should enable Google Translate")
+	}
+	if !hasTog(p.googleTog) || !hasEd(p.googleURL) || hasTog(p.indexTog) || hasEd(p.baiduID) {
+		t.Fatal("Translation tab should show only Google rows when engine=google")
+	}
+
+	// Switching to Baidu shows only Baidu rows.
+	p.engineDD.Selected = 2 // baidu
+	p.engineDD.OnChange(2)
+	if !hasEd(p.baiduID) || !hasEd(p.baiduKey) || hasTog(p.googleTog) || hasTog(p.indexTog) {
+		t.Fatal("Translation tab should show only Baidu rows when engine=baidu")
+	}
+
+	// Switch back to Google and configure custom language code "fa".
+	p.engineDD.Selected = 1
+	p.engineDD.OnChange(1)
+	p.targetDD.Selected = len(p.langs) // custom
+	if !hasEd(p.customTargetEd) {
+		t.Fatal("custom language editor should appear when Custom language code is selected")
+	}
+	p.customTargetEd.SetText("fa")
+
+	collected, problems := p.collect()
+	if len(problems) > 0 {
+		t.Fatalf("unexpected collect problems: %v", problems)
+	}
+	if !collected.StartMinimized {
+		t.Fatal("StartMinimized not collected")
+	}
+	if collected.Translate.Engine != "google" || !collected.Translate.Google.Enabled {
+		t.Fatalf("Google settings = engine:%q enabled:%v", collected.Translate.Engine, collected.Translate.Google.Enabled)
+	}
+	if collected.Translate.TargetLang != "fa" {
+		t.Fatalf("TargetLang = %q, want fa", collected.Translate.TargetLang)
+	}
+
+	// Reloading saved custom language restores custom selection and code, and buildTargetLangs appends it.
+	cfg = collected
+	p.reloadFromConfig()
+	if p.targetDD.Selected != len(p.langs) || p.customTargetEd.Text() != "fa" {
+		t.Fatalf("reload custom target = (%d, %q), want (%d, fa)", p.targetDD.Selected, p.customTargetEd.Text(), len(p.langs))
+	}
+	if p.engineDD.Selected != 1 {
+		t.Fatalf("reload engineDD.Selected = %d, want 1 (google)", p.engineDD.Selected)
+	}
+	if !p.startMinTog.Checked {
+		t.Fatal("reload startMinTog = false, want true")
+	}
+	langs := buildTargetLangs(translate.Lang(cfg.Translate.TargetLang))
+	if langs[len(langs)-1] != translate.Lang("fa") {
+		t.Fatalf("buildTargetLangs did not append custom code fa: %v", langs)
 	}
 }

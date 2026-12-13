@@ -25,12 +25,21 @@ func TestDetect(t *testing.T) {
 
 func TestDirection(t *testing.T) {
 	if from, to := Direction("中文文本", ChineseSimplified); from != ChineseSimplified || to != English {
-		t.Errorf("zh: %s -> %s", from, to)
+		t.Errorf("zh with zh-Hans: %s -> %s", from, to)
+	}
+	if from, to := Direction("中文文本", ChineseTraditional); from != ChineseSimplified || to != English {
+		t.Errorf("zh with zh-Hant: %s -> %s", from, to)
+	}
+	if from, to := Direction("中文文本", Lang("fa")); from != ChineseSimplified || to != Lang("fa") {
+		t.Errorf("zh with custom fa: %s -> %s, want zh-Hans -> fa", from, to)
 	}
 	if from, to := Direction("English text", ""); from != Auto || to != ChineseSimplified {
 		t.Errorf("en with default: %s -> %s", from, to)
 	}
 	if _, to := Direction("English text", Japanese); to != Japanese {
 		t.Errorf("preferred target ignored: %s", to)
+	}
+	if !IsBuiltinTarget(English) || IsBuiltinTarget(Lang("fa")) {
+		t.Error("IsBuiltinTarget mismatch")
 	}
 }
