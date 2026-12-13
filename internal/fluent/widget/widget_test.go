@@ -111,3 +111,61 @@ func TestSegmentedChoicesLayoutAndHits(t *testing.T) {
 		t.Fatalf("click on the third button = (%d, %d), want (2, 2)", seg.Selected, gotIdx)
 	}
 }
+
+func TestDropdownScrollIndicatorAndKeyboardScroll(t *testing.T) {
+	th := theme.Resolve(theme.DefaultSettings())
+	items := []string{
+		"自动", "简体中文", "繁体中文", "英语", "日语",
+		"韩语", "法语", "德语", "西班牙语", "俄语", "葡萄牙语", "自定义…",
+	}
+	dd := NewDropdown(items, 0)
+	dd.Bounds = gfx.Rect{X: 172, Y: 170, W: 86, H: 26}
+	changedTo := -1
+	dd.OnChange = func(i int) { changedTo = i }
+
+	dd.Open(th)
+	const winH float32 = 310
+	pr := dd.computePopupRect(winH)
+	track, thumb, maxScroll, ok := dd.scrollbarMetrics(pr)
+	if !ok || maxScroll <= 0 {
+		t.Fatalf("expected overflowing dropdown to report scrollbar metrics, got ok=%v maxScroll=%v pr=%+v", ok, maxScroll, pr)
+	}
+	if thumb.H < 20 || thumb.Y < track.Y || thumb.Bottom() > track.Bottom()+0.1 {
+		t.Fatalf("thumb %+v out of track %+v", thumb, track)
+	}
+
+	// Clicking the lower scrollbar track scrolls without closing or selecting an item.
+	consumed, dirty := dd.HandleOverlayEvent(nil, host.Event{
+		Kind:   host.EventMouseDown,
+		Button: host.ButtonLeft,
+		X:      pr.Right() - 4,
+		Y:      pr.Bottom() - 12,
+	}, th, winH)
+	if !consumed || !dirty || !dd.open || changedTo != -1 || dd.scrollY <= 0 {
+		t.Fatalf("scrollbar track click = (consumed=%v dirty=%v open=%v changed=%d scrollY=%v)", consumed, dirty, dd.open, changedTo, dd.scrollY)
+	}
+	dd.HandleOverlayEvent(nil, host.Event{Kind: host.EventMouseUp, Button: host.ButtonLeft, X: pr.Right() - 4, Y: pr.Bottom() - 12}, th, winH)
+	if dd.draggingBar {
+		t.Fatal("expected mouse-up to end scrollbar drag")
+	}
+
+	// Up arrow from item 0 wraps to last item ("自定义…"), scrolls it into view, and Enter selects it.
+	dd.scrollY = 0
+	dd.hotItem = 0
+	dd.HandleOverlayEvent(nil, host.Event{Kind: host.EventKeyDown, VK: 0x26}, th, winH)
+	if dd.hotItem != len(items)-1 || dd.scrollY < maxScroll-1 {
+		t.Fatalf("wrap-up keyboard scroll = (hotItem=%d scrollY=%v maxScroll=%v)", dd.hotItem, dd.scrollY, maxScroll)
+	}
+	dd.HandleOverlayEvent(nil, host.Event{Kind: host.EventKeyDown, VK: 0x0D}, th, winH)
+	if dd.Selected != len(items)-1 || changedTo != len(items)-1 || dd.open {
+		t.Fatalf("Enter on last item = (sel=%d changed=%d open=%v)", dd.Selected, changedTo, dd.open)
+	}
+
+	// Re-opening scrolls the previously selected last item into view automatically.
+	dd.scrollY = 0
+	dd.Open(th)
+	dd.computePopupRect(winH)
+	if dd.scrollY < maxScroll-1 {
+		t.Fatalf("Open() did not scroll selected last item into view: scrollY=%v maxScroll=%v", dd.scrollY, maxScroll)
+	}
+}

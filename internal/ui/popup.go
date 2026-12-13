@@ -5,6 +5,7 @@ package ui
 import (
 	"image"
 	"math"
+	"strings"
 	"time"
 
 	"SnipGlyph/internal/fluent/icons"
@@ -44,20 +45,21 @@ type PopupOptions struct {
 
 // Popup is the Argus-style GPU Mica floating OCR & translation window.
 type Popup struct {
-	opts        PopupOptions
-	win         *host.Window
-	unsub       func()
-	titleBar    *widget.TitleBar
-	pinBt       *widget.Button
-	source      *text.Editor
-	result      *text.Editor
-	copySrc     widget.Button
-	copyRes     widget.Button
-	translBt    widget.Button
-	targetLangs []translate.Lang
-	targetDD    *widget.Dropdown
-	engineDD    *widget.Dropdown
-	tooltip     widget.Tooltip
+	opts         PopupOptions
+	win          *host.Window
+	unsub        func()
+	titleBar     *widget.TitleBar
+	pinBt        *widget.Button
+	source       *text.Editor
+	result       *text.Editor
+	copySrc      widget.Button
+	copyRes      widget.Button
+	translBt     widget.Button
+	targetLangs  []translate.Lang
+	targetDD     *widget.Dropdown
+	customLangEd *text.Editor
+	engineDD     *widget.Dropdown
+	tooltip      widget.Tooltip
 
 	heightAnim    motion.FloatTween
 	shimmerStart  time.Time
@@ -167,22 +169,43 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 	}
 
 	p.targetLangs = buildTargetLangs(opts.TargetLang)
-	tLabels := make([]string, len(p.targetLangs))
-	for i, l := range p.targetLangs {
-		if l == translate.Auto {
-			if tr.Lang == i18n.En {
-				tLabels[i] = "Auto"
-			} else {
-				tLabels[i] = i18n.Tr("自动")
+	p.customLangEd = text.New(text.Config{
+		FontSize:    12,
+		Placeholder: "fa",
+		OnSubmit: func(string) {
+			if p.expanded && p.Source() != "" {
+				p.requestTranslation()
 			}
-		} else {
-			tLabels[i] = l.Name()
+		},
+	})
+	p.targetDD = widget.NewDropdown(p.targetLangLabels(), 0)
+	p.targetDD.OnChange = func(idx int) {
+		if p.win != nil {
+			p.layout(p.win.WidthDIP(), p.win.HeightDIP())
 		}
-	}
-	p.targetDD = widget.NewDropdown(tLabels, 0)
-	p.targetDD.OnChange = func(int) {
+		reduced := theme.Current().ReducedMotion
+		if idx == len(p.targetLangs) {
+			if p.win != nil {
+				p.source.Focus(p.win, false, reduced)
+				p.result.Focus(p.win, false, reduced)
+				p.customLangEd.Focus(p.win, true, reduced)
+			}
+			if strings.TrimSpace(p.customLangEd.Text()) != "" && p.expanded && p.Source() != "" {
+				p.requestTranslation()
+			}
+			if p.win != nil {
+				p.win.Invalidate()
+			}
+			return
+		}
+		if p.customLangEd.Focused() && p.win != nil {
+			p.customLangEd.Focus(p.win, false, reduced)
+		}
 		if p.expanded && p.Source() != "" {
 			p.requestTranslation()
+		}
+		if p.win != nil {
+			p.win.Invalidate()
 		}
 	}
 
@@ -269,6 +292,7 @@ func (p *Popup) closeAnimated() {
 	p.closing = true
 	p.source.Focus(p.win, false, true)
 	p.result.Focus(p.win, false, true)
+	p.customLangEd.Focus(p.win, false, true)
 	// Dissolve the whole Mica popup smoothly via layered alpha before destroying HWND.
 	p.win.FadeClose(theme.Current().ReducedMotion, p.finishClose)
 }
@@ -289,6 +313,7 @@ func (p *Popup) finishClose() {
 	}
 	p.source.Close()
 	p.result.Close()
+	p.customLangEd.Close()
 	if p.win != nil {
 		p.win.Close()
 		p.win = nil
@@ -296,6 +321,41 @@ func (p *Popup) finishClose() {
 	if p.opts.OnClose != nil {
 		p.opts.OnClose()
 	}
+}
+
+func (p *Popup) isCustomTarget() bool {
+	return p.targetDD != nil && p.targetDD.Selected == len(p.targetLangs)
+}
+
+func (p *Popup) targetLangLabels() []string {
+	tr := i18n.Current()
+	out := make([]string, len(p.targetLangs)+1)
+	for i, l := range p.targetLangs {
+		if l == translate.Auto {
+			if tr.Lang == i18n.En {
+				out[i] = "Auto"
+			} else {
+				out[i] = i18n.Tr("自动")
+			}
+		} else {
+			out[i] = l.Name()
+		}
+	}
+	out[len(p.targetLangs)] = i18n.Tr("自定义…")
+	return out
+}
+
+func (p *Popup) selectedTarget() translate.Lang {
+	if p.isCustomTarget() {
+		if code := strings.TrimSpace(p.customLangEd.Text()); code != "" {
+			return translate.Lang(code)
+		}
+		return translate.Auto
+	}
+	if p.targetDD != nil && p.targetDD.Selected >= 0 && p.targetDD.Selected < len(p.targetLangs) {
+		return p.targetLangs[p.targetDD.Selected]
+	}
+	return translate.Auto
 }
 
 func (p *Popup) requestTranslation() {
@@ -306,10 +366,7 @@ func (p *Popup) requestTranslation() {
 	if s == "" {
 		return
 	}
-	var target translate.Lang
-	if p.targetDD != nil && p.targetDD.Selected >= 0 && p.targetDD.Selected < len(p.targetLangs) {
-		target = p.targetLangs[p.targetDD.Selected]
-	}
+	target := p.selectedTarget()
 	if p.opts.OnTranslateTarget != nil {
 		p.opts.OnTranslateTarget(s, p.engineDD.Selected, target)
 		return
@@ -535,11 +592,36 @@ func (p *Popup) layout(w, h float32) {
 	if p.expanded {
 		p.copyRes.Bounds = gfx.Rect{X: p.trCardR.Right() - 86, Y: p.trCardR.Y + 8, W: 78, H: 24}
 		if len(p.opts.Engines) > 0 {
-			p.engineDD.Bounds = gfx.Rect{X: p.copyRes.Bounds.X - 116, Y: p.trCardR.Y + 6, W: 108, H: 26}
-			p.targetDD.Bounds = gfx.Rect{X: p.engineDD.Bounds.X - 88, Y: p.trCardR.Y + 6, W: 82, H: 26}
+			const gap float32 = 6
+			avail := max(0, p.copyRes.Bounds.X-(p.trCardR.X+12)-8)
+			if p.isCustomTarget() {
+				engineW := float32(108)
+				targetW := float32(86)
+				customW := float32(60)
+				const minDirW float32 = 44
+				if need := engineW + gap + targetW + gap + customW + minDirW; avail < need {
+					over := need - avail
+					shrink := min(over, engineW-76)
+					engineW -= shrink
+					over -= shrink
+					shrink = min(over, targetW-72)
+					targetW -= shrink
+					over -= shrink
+					shrink = min(over, customW-48)
+					customW -= shrink
+				}
+				p.engineDD.Bounds = gfx.Rect{X: p.copyRes.Bounds.X - engineW - 8, Y: p.trCardR.Y + 6, W: engineW, H: 26}
+				p.targetDD.Bounds = gfx.Rect{X: p.engineDD.Bounds.X - targetW - gap, Y: p.trCardR.Y + 6, W: targetW, H: 26}
+				p.customLangEd.SetBounds(gfx.Rect{X: p.targetDD.Bounds.X - customW - gap, Y: p.trCardR.Y + 6, W: customW, H: 26})
+			} else {
+				p.engineDD.Bounds = gfx.Rect{X: p.copyRes.Bounds.X - 116, Y: p.trCardR.Y + 6, W: 108, H: 26}
+				p.targetDD.Bounds = gfx.Rect{X: p.engineDD.Bounds.X - 92, Y: p.trCardR.Y + 6, W: 86, H: 26}
+				p.customLangEd.SetBounds(gfx.Rect{})
+			}
 		} else {
 			p.engineDD.Bounds = gfx.Rect{}
 			p.targetDD.Bounds = gfx.Rect{}
+			p.customLangEd.SetBounds(gfx.Rect{})
 		}
 		p.result.SetBounds(gfx.Rect{
 			X: p.trCardR.X + 12,
@@ -549,6 +631,7 @@ func (p *Popup) layout(w, h float32) {
 		})
 	} else {
 		p.targetDD.Bounds = gfx.Rect{}
+		p.customLangEd.SetBounds(gfx.Rect{})
 		p.engineDD.Bounds = gfx.Rect{}
 		p.copyRes.Bounds = gfx.Rect{}
 	}
@@ -618,6 +701,9 @@ func (p *Popup) handleEvent(ev host.Event) {
 		if !p.result.Bounds().Contains(ev.X, ev.Y) {
 			p.result.Focus(p.win, false, th.ReducedMotion)
 		}
+		if !p.customLangEd.Bounds().Contains(ev.X, ev.Y) {
+			p.customLangEd.Focus(p.win, false, th.ReducedMotion)
+		}
 	}
 
 	dirty := false
@@ -630,6 +716,14 @@ func (p *Popup) handleEvent(ev host.Event) {
 		}
 	}
 	if p.expanded && len(p.opts.Engines) > 0 {
+		if p.isCustomTarget() {
+			if c, d := p.customLangEd.HandleEvent(p.win, ev, th); c {
+				p.win.Invalidate()
+				return
+			} else if d {
+				dirty = true
+			}
+		}
 		if c, d := p.targetDD.HandleEvent(p.win, ev, th); c {
 			p.engineDD.Close(th)
 			p.win.Invalidate()
@@ -743,11 +837,19 @@ func (p *Popup) render(c *gfx.Canvas, now time.Time) bool {
 		dirRight := p.copyRes.Bounds.X - 8
 		if len(p.opts.Engines) > 0 {
 			dirRight = p.targetDD.Bounds.X - 8
+			if p.isCustomTarget() && !p.customLangEd.Bounds().Empty() {
+				dirRight = p.customLangEd.Bounds().X - 8
+			}
 		}
-		c.DrawText(p.directionText, gfx.Rect{X: p.trCardR.X + 12, Y: p.trCardR.Y + 8, W: max(40, dirRight-(p.trCardR.X+12)), H: 22}, gfx.TextStyle{
-			Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
-		}, dirCol)
+		if dirW := dirRight - (p.trCardR.X + 12); dirW >= 16 {
+			c.DrawText(p.directionText, gfx.Rect{X: p.trCardR.X + 12, Y: p.trCardR.Y + 8, W: dirW, H: 22}, gfx.TextStyle{
+				Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter, Ellipsis: true,
+			}, dirCol)
+		}
 		if len(p.opts.Engines) > 0 {
+			if p.isCustomTarget() && p.customLangEd.Draw(c, th, now) {
+				keep = true
+			}
 			if p.targetDD.Draw(c, th, now) {
 				keep = true
 			}

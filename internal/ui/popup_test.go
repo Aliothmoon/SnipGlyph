@@ -5,6 +5,12 @@ package ui
 import (
 	"image"
 	"testing"
+
+	"SnipGlyph/internal/fluent/icons"
+	"SnipGlyph/internal/fluent/text"
+	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/translate"
 )
 
 func TestCenterIn(t *testing.T) {
@@ -48,5 +54,72 @@ func TestGrowDown(t *testing.T) {
 	low := Rect{X: 400, Y: 800, Width: 480, Height: 200}
 	if got, want := growDown(low, 480, 500, work), (Rect{X: 400, Y: 540, Width: 480, Height: 500}); got != want {
 		t.Errorf("growDown clamped = %+v, want %+v", got, want)
+	}
+}
+
+func TestPopupInlineCustomTargetLanguage(t *testing.T) {
+	p := &Popup{
+		opts: PopupOptions{
+			Title:   "SnipGlyph · 截图翻译",
+			Engines: []string{"Google 翻译", "百度翻译"},
+		},
+		titleBar:     widget.NewTitleBar("SnipGlyph · 截图翻译", icons.Translate),
+		source:       text.New(text.Config{Multiline: true, Borderless: true, FontSize: 14}),
+		result:       text.New(text.Config{Multiline: true, ReadOnly: true, Borderless: true, FontSize: 14}),
+		customLangEd: text.New(text.Config{FontSize: 12, Placeholder: "fa"}),
+		targetLangs:  buildTargetLangs(""),
+		engineDD:     widget.NewDropdown([]string{"Google 翻译", "百度翻译"}, 0),
+		expanded:     true,
+	}
+	defer p.source.Close()
+	defer p.result.Close()
+	defer p.customLangEd.Close()
+
+	labels := p.targetLangLabels()
+	if got, want := labels[len(labels)-1], i18n.Tr("自定义…"); got != want {
+		t.Fatalf("last popup target label = %q, want %q", got, want)
+	}
+	p.targetDD = widget.NewDropdown(labels, 0)
+
+	// Default auto target hides the inline custom editor.
+	p.layout(popupWidthDIP, 320)
+	if p.isCustomTarget() {
+		t.Fatal("expected Auto selection not to be custom")
+	}
+	if !p.customLangEd.Bounds().Empty() {
+		t.Fatalf("expected customLangEd hidden for Auto, got %+v", p.customLangEd.Bounds())
+	}
+	if got := p.selectedTarget(); got != translate.Auto {
+		t.Fatalf("selectedTarget() = %q, want %q", got, translate.Auto)
+	}
+
+	// Selecting 自定义… reveals customLangEd without overlapping targetDD or leaving trCardR.
+	p.targetDD.Selected = len(p.targetLangs)
+	if !p.isCustomTarget() {
+		t.Fatal("expected custom target active")
+	}
+	p.layout(popupWidthDIP, 320)
+	edB := p.customLangEd.Bounds()
+	if edB.Empty() {
+		t.Fatal("expected customLangEd visible when custom target is selected")
+	}
+	if edB.X < p.trCardR.X || edB.Right() >= p.targetDD.Bounds.X || p.targetDD.Bounds.Right() >= p.engineDD.Bounds.X {
+		t.Fatalf("overlapping default layout: card=%+v custom=%+v target=%+v engine=%+v", p.trCardR, edB, p.targetDD.Bounds, p.engineDD.Bounds)
+	}
+
+	// Empty custom code falls back to Auto; trimmed code is returned verbatim.
+	if got := p.selectedTarget(); got != translate.Auto {
+		t.Fatalf("empty custom target = %q, want %q", got, translate.Auto)
+	}
+	p.customLangEd.SetText(" fa ")
+	if got := p.selectedTarget(); got != translate.Lang("fa") {
+		t.Fatalf("selectedTarget() = %q, want fa", got)
+	}
+
+	// Minimum popup width still keeps all translation header controls inside trCardR without overlap.
+	p.layout(360, 320)
+	edB = p.customLangEd.Bounds()
+	if edB.Empty() || edB.X < p.trCardR.X || edB.Right() >= p.targetDD.Bounds.X || p.targetDD.Bounds.Right() >= p.engineDD.Bounds.X || p.engineDD.Bounds.Right() >= p.copyRes.Bounds.X {
+		t.Fatalf("overlapping narrow layout: card=%+v custom=%+v target=%+v engine=%+v copy=%+v", p.trCardR, edB, p.targetDD.Bounds, p.engineDD.Bounds, p.copyRes.Bounds)
 	}
 }

@@ -161,15 +161,15 @@ func (e *Editor) fontFamily(th *theme.Theme) string {
 	return th.FontSans
 }
 
-func (e *Editor) Bounds() gfx.Rect                 { return e.bounds }
-func (e *Editor) SetBounds(r gfx.Rect)             { e.bounds = r }
-func (e *Editor) Focused() bool                    { return e.focused }
+func (e *Editor) Bounds() gfx.Rect     { return e.bounds }
+func (e *Editor) SetBounds(r gfx.Rect) { e.bounds = r }
+func (e *Editor) Focused() bool        { return e.focused }
 
 // CanUndo reports whether Ctrl+Z has typing to take back.
-func (e *Editor) CanUndo() bool { return !e.cfg.ReadOnly && len(e.undoStack) > 0 }
-func (e *Editor) ReadOnly() bool                   { return e.cfg.ReadOnly }
-func (e *Editor) SetReadOnly(ro bool)              { e.cfg.ReadOnly = ro }
-func (e *Editor) SetPlaceholder(s string)          { e.cfg.Placeholder = s }
+func (e *Editor) CanUndo() bool           { return !e.cfg.ReadOnly && len(e.undoStack) > 0 }
+func (e *Editor) ReadOnly() bool          { return e.cfg.ReadOnly }
+func (e *Editor) SetReadOnly(ro bool)     { e.cfg.ReadOnly = ro }
+func (e *Editor) SetPlaceholder(s string) { e.cfg.Placeholder = s }
 func (e *Editor) Text() string {
 	if len(e.runes) == 0 {
 		return ""
@@ -374,6 +374,9 @@ func (e *Editor) textViewport() gfx.Rect {
 	padL := float32(10)
 	padR := float32(10)
 	padY := float32(6)
+	if !e.cfg.Multiline && !e.cfg.Borderless && e.bounds.H > 0 {
+		padY = min(6, max(2, (e.bounds.H-18)*0.5))
+	}
 	if e.cfg.Multiline {
 		padR = 13
 		padY = 8
