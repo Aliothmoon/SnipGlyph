@@ -50,11 +50,13 @@ func (p *SnipGlyphProvider) Query(_ context.Context, raw string, mode Mode) []It
 	p.mu.RUnlock()
 	var items []Item
 	for _, c := range cmds {
-		ok, sc, idx := MatchAny(q, c.Title, c.Aliases...)
+		m, ok := MatchAny(q, c.Title, c.Aliases...)
 		if !ok {
 			continue
 		}
-		items = append(items, p.toItem(c, sc+60, idx))
+		it := p.toItem(c, m.Score+60, m.Indices)
+		it.Quality = m.Quality
+		items = append(items, it)
 	}
 	return items
 }

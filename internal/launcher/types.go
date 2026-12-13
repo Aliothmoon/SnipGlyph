@@ -132,6 +132,7 @@ type Item struct {
 	AccentColor  string // Optional "#RRGGBB" for live color swatch
 	MatchIndices []int
 	Score        int
+	Quality      MatchQuality // how the query matched; MatchUnrated for computed rows
 
 	// File metadata (populated by FilesProvider for dedicated column view)
 	FileSize  uint64

@@ -288,12 +288,45 @@ func buildPinyinForms(targetRunes []rune) (initials string, initMap []int, full 
 	return f.initials, f.initMap, f.full, f.fullMap
 }
 
+// MatchQuality grades where a query landed in a title. Ranking lets usage history lift a
+// match only when it starts where people start typing a name.
+type MatchQuality uint8
+
+const (
+	MatchUnrated   MatchQuality = iota // not a text match: computed answers, suggestions
+	MatchFuzzy                         // scattered subsequence ("gld" in GoLand)
+	MatchInfix                         // contiguous, but from inside a word ("and" in GoLand)
+	MatchWordStart                     // from a word start, CamelCase hump, Han character or initials
+	MatchPrefix                        // from the start of the title or of its Pinyin
+	MatchExact                         // the whole title or its full Pinyin
+)
+
+// Match is how a query matched one title.
+type Match struct {
+	Score   int
+	Quality MatchQuality
+	Indices []int // matched rune indices in the title, for highlighting
+}
+
+// better reports whether m outranks o: the better quality wins, then the higher score.
+func (m Match) better(o Match) bool {
+	if m.Quality != o.Quality {
+		return m.Quality > o.Quality
+	}
+	return m.Score > o.Score
+}
+
 // MatchText scores query against target across:
 // Exact (1000) > Prefix (880) > Initials/CamelCase (820) > Full Pinyin (780) > Substring (660) > Subsequence Fuzzy (300..560).
 func MatchText(query, target string) (matched bool, score int, indices []int) {
+	m, ok := matchText(query, target)
+	return ok, m.Score, m.Indices
+}
+
+func matchText(query, target string) (Match, bool) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
-		return true, 500, nil
+		return Match{Score: 500}, true
 	}
 	tRunes := []rune(target)
 	tlRunes := make([]rune, len(tRunes))
@@ -305,85 +338,81 @@ func MatchText(query, target string) (matched bool, score int, indices []int) {
 
 	// 1. Exact match
 	if tl == q {
-		return true, 1000, seqIndices(0, len(tRunes))
+		return Match{1000, MatchExact, seqIndices(0, len(tRunes))}, true
 	}
 	// 2. Prefix match
 	if strings.HasPrefix(tl, q) {
 		sc := 880 - min(len(tRunes)-len(qRunes), 60)
-		return true, sc, seqIndices(0, len(qRunes))
+		return Match{sc, MatchPrefix, seqIndices(0, len(qRunes))}, true
 	}
-	// 3. Direct substring match
-	if subPos := findRuneSubstr(tlRunes, qRunes); subPos >= 0 {
-		boundary := subPos == 0 || isWordSep(tRunes[subPos-1]) || (unicode.IsUpper(tRunes[subPos]) && unicode.IsLower(tRunes[subPos-1]))
-		base := 660
-		if boundary {
-			base = 760
+	// 3. Direct substring match, preferring an occurrence that starts a word
+	if subPos, atWord := findWordSubstr(tRunes, tlRunes, qRunes); subPos >= 0 {
+		base, quality := 660, MatchInfix
+		if atWord {
+			base, quality = 760, MatchWordStart
 		}
 		sc := base - min(subPos*3, 80) - min(len(tRunes), 60)/2
-		return true, sc, seqIndices(subPos, len(qRunes))
+		return Match{sc, quality, seqIndices(subPos, len(qRunes))}, true
 	}
 
 	// 4. ASCII query against cached Pinyin initials / CamelCase initials / Full Pinyin (including polyphones)
 	if isASCIIString(q) {
-		forms := cachedPinyinForms(target, tRunes)
-		bestSc := -1
-		var bestIdx []int
-		for _, f := range forms {
+		best := Match{Score: -1}
+		consider := func(m Match) {
+			if best.Score < 0 || m.better(best) {
+				best = m
+			}
+		}
+		for _, f := range cachedPinyinForms(target, tRunes) {
 			if f.initials != "" {
 				if idx := strings.Index(f.initials, q); idx >= 0 {
-					sc := 820
+					m := Match{820, MatchPrefix, dedupIndices(f.initMap[idx : idx+len(q)])}
 					if idx > 0 {
-						sc = 740 - min(idx*10, 60)
+						m.Score, m.Quality = 740-min(idx*10, 60), MatchWordStart
 					}
-					if sc > bestSc {
-						bestSc = sc
-						bestIdx = dedupIndices(f.initMap[idx : idx+len(q)])
+					consider(m)
+				}
+				// Subsequence on initials (e.g. "vc" in "Visual Studio Code")
+				if pos, ok := subseqASCII(f.initials, q); ok {
+					mapped := make([]int, len(pos))
+					for i, p := range pos {
+						mapped[i] = f.initMap[p]
 					}
+					consider(Match{720 - min(len(f.initials)-len(q), 50), MatchWordStart, dedupIndices(mapped)})
 				}
 			}
 			if f.full != "" {
 				if idx := strings.Index(f.full, q); idx >= 0 {
-					sc := 790
-					if idx > 0 {
-						sc = 700 - min(idx*4, 80)
+					m := Match{790, MatchPrefix, dedupIndices(f.fullMap[idx : idx+len(q)])}
+					switch {
+					case f.full == q:
+						m.Quality = MatchExact
+					case idx == 0:
+					case f.fullMap[idx-1] != f.fullMap[idx] && wordStartAt(tRunes, f.fullMap[idx]):
+						m.Score, m.Quality = 700-min(idx*4, 80), MatchWordStart
+					default: // from inside a syllable or an ASCII word
+						m.Score, m.Quality = 620-min(idx*4, 80), MatchInfix
 					}
-					if sc > bestSc {
-						bestSc = sc
-						bestIdx = dedupIndices(f.fullMap[idx : idx+len(q)])
-					}
-				}
-				// Subsequence on initials (e.g. "vsc" in "Visual Studio Code")
-				if pos, ok := subseqASCII(f.initials, q); ok {
-					sc := 720 - min(len(f.initials)-len(q), 50)
-					if sc > bestSc {
-						mapped := make([]int, len(pos))
-						for i, p := range pos {
-							mapped[i] = f.initMap[p]
-						}
-						bestSc = sc
-						bestIdx = dedupIndices(mapped)
-					}
+					consider(m)
 				}
 			}
 		}
-		if bestSc >= 0 {
-			return true, bestSc, bestIdx
+		if best.Score >= 0 {
+			return best, true
 		}
 	}
 
 	// 5. General subsequence fuzzy match on runes
 	pos, ok := subseqRunes(tlRunes, qRunes)
 	if !ok {
-		return false, 0, nil
+		return Match{}, false
 	}
 	sc := 420
-	consecutive := 0
 	for i, p := range pos {
-		if p == 0 || isWordSep(tRunes[p-1]) || (unicode.IsUpper(tRunes[p]) && unicode.IsLower(tRunes[p-1])) {
+		if wordStartAt(tRunes, p) {
 			sc += 25
 		}
 		if i > 0 && p == pos[i-1]+1 {
-			consecutive++
 			sc += 18
 		}
 	}
@@ -392,29 +421,71 @@ func MatchText(query, target string) (matched bool, score int, indices []int) {
 	if sc < 200 {
 		sc = 200
 	}
-	return true, sc, pos
+	return Match{sc, MatchFuzzy, pos}, true
 }
 
 // MatchAny matches query against primary target and optional extra keywords/aliases,
-// returning the best score (keeping highlight indices only when matched on primary).
-func MatchAny(query, primary string, aliases ...string) (bool, int, []int) {
-	ok, sc, idx := MatchText(query, primary)
-	bestOK, bestSc, bestIdx := ok, sc, idx
+// keeping the best match (and highlight indices only when it matched the primary).
+func MatchAny(query, primary string, aliases ...string) (Match, bool) {
+	best, bestOK := matchText(query, primary)
 	for _, al := range aliases {
 		if al == "" {
 			continue
 		}
-		if aok, asc, _ := MatchText(query, al); aok {
-			// Slight preference for matching the visible primary title
-			adj := asc - 25
-			if !bestOK || adj > bestSc {
-				bestOK = true
-				bestSc = adj
-				bestIdx = nil
+		if m, ok := matchText(query, al); ok {
+			m.Score -= 25 // slight preference for matching the visible primary title
+			m.Indices = nil
+			if !bestOK || m.better(best) {
+				best, bestOK = m, true
 			}
 		}
 	}
-	return bestOK, bestSc, bestIdx
+	return best, bestOK
+}
+
+// wordStartAt reports whether a match beginning at rs[i] starts a word: the title start,
+// after a separator, at a CamelCase hump ("Land" in GoLand, "Code" in VSCode), at a
+// letter/digit change, or at any Han character, each of which reads as a word.
+func wordStartAt(rs []rune, i int) bool {
+	if i <= 0 {
+		return true
+	}
+	prev, r := rs[i-1], rs[i]
+	switch {
+	case isHan(r) || isHan(prev):
+		return true
+	case !unicode.IsLetter(prev) && !unicode.IsDigit(prev):
+		return true
+	case unicode.IsDigit(r) != unicode.IsDigit(prev):
+		return true
+	case unicode.IsUpper(r) && unicode.IsLower(prev):
+		return true
+	case unicode.IsUpper(r) && unicode.IsUpper(prev) && i+1 < len(rs) && unicode.IsLower(rs[i+1]):
+		return true
+	}
+	return false
+}
+
+func isHan(r rune) bool { return r >= 0x4E00 && r <= 0x9FFF }
+
+// findWordSubstr finds needle in the lowercased hay, preferring the first occurrence that
+// starts a word of the original runes; it returns -1 when needle does not occur.
+func findWordSubstr(orig, hay, needle []rune) (pos int, atWord bool) {
+	first := -1
+	for off := 0; ; {
+		i := findRuneSubstr(hay[off:], needle)
+		if i < 0 {
+			return first, false
+		}
+		i += off
+		if wordStartAt(orig, i) {
+			return i, true
+		}
+		if first < 0 {
+			first = i
+		}
+		off = i + 1
+	}
 }
 
 func isWordSep(r rune) bool {

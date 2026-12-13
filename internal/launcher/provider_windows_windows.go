@@ -156,16 +156,17 @@ func (p *WindowsProvider) Query(_ context.Context, raw string, mode Mode) []Item
 	for i, w := range wins {
 		sc := 900 - i*5
 		var idx []int
+		var quality MatchQuality
 		if q != "" {
-			ok, msc, mi := MatchAny(q, w.title, w.procName)
+			m, ok := MatchAny(q, w.title, w.procName)
 			if !ok {
 				continue
 			}
-			sc = msc
+			sc = m.Score
 			if mode == ModeWindows {
 				sc += 200
 			}
-			idx = mi
+			idx, quality = m.Indices, m.Quality
 		}
 		winEntry := w
 		sub := winEntry.procName
@@ -179,6 +180,7 @@ func (p *WindowsProvider) Query(_ context.Context, raw string, mode Mode) []Item
 			IconPath:     winEntry.exePath,
 			MatchIndices: idx,
 			Score:        sc,
+			Quality:      quality,
 			CopyText:     winEntry.title,
 			Primary: func() ActionResult {
 				activateWindow(winEntry.hwnd)

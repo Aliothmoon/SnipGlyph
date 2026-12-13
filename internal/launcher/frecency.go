@@ -262,43 +262,32 @@ func (s *FrecencyStore) Record(rawQuery, itemKey string) {
 	})
 }
 
-// Bonus returns the combined Frecency (0..400) + Query-Prefix Binding (0..600) score boost.
-func (s *FrecencyStore) Bonus(rawQuery, itemKey string) int {
+// UsageBonus returns the frecency score boost (0..400): use count with a one-week half-life.
+func (s *FrecencyStore) UsageBonus(itemKey string) int {
 	if s == nil || itemKey == "" {
 		return 0
 	}
-	now := float64(time.Now().Unix())
-	normQ := normalizePrefix(rawQuery)
-
 	s.mu.RLock()
-	u, hasU := s.usage[itemKey]
-	var pr usageRec
-	var hasP bool
-	if normQ != "" {
-		if m := s.prefix[normQ]; m != nil {
-			pr, hasP = m[itemKey]
-		}
-	}
+	u, ok := s.usage[itemKey]
 	s.mu.RUnlock()
+	if !ok || u.count <= 0 {
+		return 0
+	}
+	days := math.Max(0, (float64(time.Now().Unix())-float64(u.lastUsed))/86400.0)
+	frec := 80.0 * math.Log(1.0+float64(u.count)) * math.Pow(0.5, days/7.0)
+	return int(math.Min(frec, 400))
+}
 
-	bonus := 0
-	if hasU && u.count > 0 {
-		days := math.Max(0, (now-float64(u.lastUsed))/86400.0)
-		decay := math.Pow(0.5, days/7.0)
-		frec := 80.0 * math.Log(1.0+float64(u.count)) * decay
-		if frec > 400 {
-			frec = 400
-		}
-		bonus += int(frec)
+// QueryPickedAt reports when itemKey was last picked after typing exactly rawQuery.
+func (s *FrecencyStore) QueryPickedAt(rawQuery, itemKey string) (int64, bool) {
+	normQ := normalizePrefix(rawQuery)
+	if s == nil || itemKey == "" || normQ == "" {
+		return 0, false
 	}
-	if hasP && pr.count > 0 {
-		if pr.count >= 2 {
-			bonus += 600
-		} else {
-			bonus += 300
-		}
-	}
-	return bonus
+	s.mu.RLock()
+	pr, ok := s.prefix[normQ][itemKey]
+	s.mu.RUnlock()
+	return pr.lastUsed, ok && pr.count > 0
 }
 
 // TopRecentKeys returns up to limit recently/frequently used item keys for empty-state suggestions.

@@ -107,7 +107,7 @@ func (p *SystemProvider) Query(_ context.Context, raw string, mode Mode) []Item 
 	// 2. Built-in OS commands
 	var items []Item
 	for _, c := range builtinSysCmds {
-		ok, sc, idx := MatchAny(s, c.title, c.aliases...)
+		m, ok := MatchAny(s, c.title, c.aliases...)
 		if !ok {
 			continue
 		}
@@ -119,8 +119,9 @@ func (p *SystemProvider) Query(_ context.Context, raw string, mode Mode) []Item 
 			Subtitle:     cmd.subtitle,
 			Badge:        "系统",
 			IconKind:     IconSystem,
-			MatchIndices:  idx,
-			Score:         sc,
+			MatchIndices:  m.Indices,
+			Score:         m.Score,
+			Quality:       m.Quality,
 			ConfirmPrompt: cmd.confirmPrompt,
 			Primary: func() ActionResult {
 				if cmd.run != nil {

@@ -91,6 +91,7 @@ func (p *ShortcutsProvider) Query(_ context.Context, raw string, mode Mode) []It
 		hasParam := strings.Contains(sc.Target, "{query}") || strings.Contains(sc.Args, "{query}")
 		bestScore := 0
 		var bestIdx []int
+		quality := MatchExact
 		paramVal := ""
 
 		// 1. Check parameterized keyword prefix: `<kw> <argument>`
@@ -120,26 +121,27 @@ func (p *ShortcutsProvider) Query(_ context.Context, raw string, mode Mode) []It
 					break
 				}
 				if strings.HasPrefix(kwL, qLower) && bestScore < 1120 {
-					bestScore = 1120
+					bestScore, quality = 1120, MatchPrefix
 				}
 			}
 		}
 
 		// 3. Name / keywords Pinyin & fuzzy match
 		if bestScore == 0 {
-			if ok, scScore, idx := MatchAny(q, sc.Name, sc.Keywords...); ok {
-				bestScore = scScore + 120
-				bestIdx = idx
+			if m, ok := MatchAny(q, sc.Name, sc.Keywords...); ok {
+				bestScore, bestIdx, quality = m.Score+120, m.Indices, m.Quality
 			}
 		}
 
 		if bestScore > 0 {
-			items = append(items, p.shortcutToItem(sc, paramVal, bestScore, bestIdx))
+			it := p.shortcutToItem(sc, paramVal, bestScore, bestIdx)
+			it.Quality = quality
+			items = append(items, it)
 		}
 	}
 
 	// Built-in quick command to open inline shortcut registration form
-	if ok, scScore, idx := MatchAny(q, "注册快捷启动项", "add", "reg", "register", "shortcut", "zhuce", "zc", "kuaijie", "kj"); ok {
+	if m, ok := MatchAny(q, "注册快捷启动项", "add", "reg", "register", "shortcut", "zhuce", "zc", "kuaijie", "kj"); ok {
 		items = append(items, Item{
 			Key:          "shortcut:action:register",
 			ProviderID:   ProviderShortcuts,
@@ -147,8 +149,9 @@ func (p *ShortcutsProvider) Query(_ context.Context, raw string, mode Mode) []It
 			Subtitle:     "",
 			Badge:        "注册",
 			IconKind:     IconSnip,
-			MatchIndices: idx,
-			Score:        scScore + 30,
+			MatchIndices: m.Indices,
+			Score:        m.Score + 30,
+			Quality:      m.Quality,
 			Primary: func() ActionResult {
 				return ActionResult{OpenShortcutReg: &ShortcutDraft{}}
 			},

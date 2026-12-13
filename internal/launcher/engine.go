@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"math"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -457,9 +458,6 @@ func (e *Engine) wrapRecentActions(rec RecentRecord, openFn func() ActionResult,
 }
 
 const (
-	// recentMatchFloor is the weakest match that still lifts a recently used item to the
-	// top; scattered subsequence matches score below it.
-	recentMatchFloor = 600
 	// instantAnswerScore marks computed answers (calculator, conversions, the file search
 	// action), which stay above recently used items.
 	instantAnswerScore = 1100
@@ -468,26 +466,44 @@ const (
 	appsFolderPrefix = `shell:AppsFolder\`
 )
 
-// applyRanking orders the best matches: instant answers and custom shortcuts whose keyword
-// was typed, then matching items of the Recent Items list (most recently used first), then
-// the rest by match score plus usage frequency and query muscle memory.
+// Ranking tiers, best first.
+const (
+	tierInstant = iota // computed answers and custom shortcuts whose keyword was typed
+	tierPicked         // picked before after typing this exact query, last picked first
+	tierExact          // the whole name (or its full Pinyin) was typed
+	tierRecent         // Recent Items matched from a word start, most recently used first
+	tierRest           // everything else, by match score plus usage frequency
+)
+
+// applyRanking orders the best matches by tier. Usage history only lifts a match that
+// starts where people start typing a name: typing "and" puts Android Studio ahead of a
+// recently used GoLand, while "land" or "gl" still find GoLand first. Within the last tier
+// usage reorders matches, but never lifts one from inside a word above one from a word
+// start; picking an item after typing a query is what teaches it to win that query.
 func (e *Engine) applyRanking(raw string, items []Item) {
 	tier := make([]int, len(items))
 	used := make([]int64, len(items))
 	for i := range items {
-		eligible := IsRecentEligibleProvider(items[i].ProviderID)
-		keywordHit := items[i].ProviderID == ProviderShortcuts && items[i].Score >= shortcutKeywordScore
-		if !eligible && items[i].Score >= instantAnswerScore || keywordHit {
-			tier[i] = 0
-		} else if t, ok := e.frecency.RecentLastUsed(items[i].Key); ok && eligible && items[i].Score >= recentMatchFloor {
-			tier[i], used[i] = 1, t
-		} else {
-			tier[i] = 2
-		}
-		if e.frecency != nil {
-			items[i].Score += e.frecency.Bonus(raw, items[i].Key)
+		tier[i], used[i] = e.tierOf(raw, &items[i])
+		items[i].Score += e.frecency.UsageBonus(items[i].Key)
+	}
+
+	// Rank weak matches (inside a word, or scattered) just under the weakest word-start
+	// match of the last tier however often they were used; their own score still orders them.
+	rank := make([]int, len(items))
+	floor := math.MaxInt
+	for i := range items {
+		rank[i] = items[i].Score
+		if tier[i] == tierRest && items[i].Quality >= MatchWordStart {
+			floor = min(floor, items[i].Score)
 		}
 	}
+	for i := range items {
+		if q := items[i].Quality; tier[i] == tierRest && (q == MatchInfix || q == MatchFuzzy) {
+			rank[i] = min(rank[i], floor-1)
+		}
+	}
+
 	order := make([]int, len(items))
 	for i := range order {
 		order[i] = i
@@ -500,6 +516,9 @@ func (e *Engine) applyRanking(raw string, items []Item) {
 		if used[i] != used[j] {
 			return used[i] > used[j]
 		}
+		if rank[i] != rank[j] {
+			return rank[i] > rank[j]
+		}
 		if items[i].Score != items[j].Score {
 			return items[i].Score > items[j].Score
 		}
@@ -510,6 +529,28 @@ func (e *Engine) applyRanking(raw string, items []Item) {
 		sorted[k] = items[i]
 	}
 	copy(items, sorted)
+}
+
+// tierOf places one match in a ranking tier, with the use time that orders the tier.
+func (e *Engine) tierOf(raw string, it *Item) (int, int64) {
+	eligible := IsRecentEligibleProvider(it.ProviderID)
+	keywordHit := it.ProviderID == ProviderShortcuts && it.Score >= shortcutKeywordScore
+	switch {
+	case !eligible && it.Score >= instantAnswerScore || keywordHit:
+		return tierInstant, 0
+	case !eligible: // not tracked by usage history
+		return tierRest, 0
+	}
+	if t, ok := e.frecency.QueryPickedAt(raw, it.Key); ok {
+		return tierPicked, t
+	}
+	if it.Quality == MatchExact {
+		return tierExact, 0
+	}
+	if t, ok := e.frecency.RecentLastUsed(it.Key); ok && it.Quality >= MatchWordStart {
+		return tierRecent, t
+	}
+	return tierRest, 0
 }
 
 func truncateSuggestion(s string, maxRunes int) string {

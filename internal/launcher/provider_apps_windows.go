@@ -376,7 +376,7 @@ func (p *AppsProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 
 	var items []Item
 	for _, e := range entries {
-		ok, sc, idx := MatchAny(q, e.name, e.aliases...)
+		m, ok := MatchAny(q, e.name, e.aliases...)
 		if !ok {
 			continue
 		}
@@ -395,8 +395,9 @@ func (p *AppsProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 			Badge:        badge,
 			IconKind:     kind,
 			IconPath:     entry.iconPath,
-			MatchIndices: idx,
-			Score:        sc + 40, // slight preference for apps over random files
+			MatchIndices: m.Indices,
+			Score:        m.Score + 40, // slight preference for apps over random files
+			Quality:      m.Quality,
 			LaunchTarget: entry.target,
 			CopyText:     entry.target,
 			Primary: func() ActionResult {
