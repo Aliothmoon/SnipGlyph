@@ -21,12 +21,14 @@ func TestFileSearchColumnsFillTheRow(t *testing.T) {
 		{900, config.FileSearchColumns{Name: 420, Size: 90, Mtime: 140}},
 		{1600, config.FileSearchColumns{Name: 600}},
 		{480, config.FileSearchColumns{Name: 400}}, // too wide a name for the row: it gives way
+		{400, config.FileSearchColumns{Mtime: 240}}, // a wide date in a narrow row: size and date give way too
+		{360, config.FileSearchColumns{Size: 240, Mtime: 240}},
 	} {
 		cw := fsColumnWidths(tc.total, tc.c)
 		if got := cw.sum() + fsColFixed; got != tc.total {
 			t.Errorf("%v at %v: columns %+v span %v", tc.c, tc.total, cw, got)
 		}
-		if cw.path < fsColMinPt || cw.name < fsColMinNm {
+		if cw.path < fsColMinPt || cw.name < fsColMinNm || cw.size < fsColMinSz || cw.mtime < fsColMinMt {
 			t.Errorf("%v at %v: %+v below a minimum", tc.c, tc.total, cw)
 		}
 	}

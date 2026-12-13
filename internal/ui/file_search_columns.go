@@ -51,7 +51,25 @@ func fsColumnWidths(total float32, c config.FileSearchColumns) fsColWidths {
 	if room := avail - size - mtime - fsColMinPt; name > room {
 		name = max(fsColMinNm, room)
 	}
+	// Narrower still: the size and date give way too, so the date stays inside the row.
+	if over := name + size + mtime + fsColMinPt - avail; over > 0 {
+		size, mtime = fsShrinkSizeDate(size, mtime, over)
+	}
 	return fsColWidths{name: name, path: max(fsColMinPt, avail-name-size-mtime), size: size, mtime: mtime}
+}
+
+// fsShrinkSizeDate takes up to over DIPs off the size and date columns, in proportion to
+// how far each is above its minimum, and never below it.
+func fsShrinkSizeDate(size, mtime, over float32) (float32, float32) {
+	slackSz, slackMt := size-fsColMinSz, mtime-fsColMinMt
+	slack := slackSz + slackMt
+	if over <= 0 || slack <= 0 {
+		return size, mtime
+	}
+	cut := min(over, slack)
+	cutSz := min(slackSz, float32(math.Ceil(float64(cut*slackSz/slack))))
+	cutMt := min(slackMt, cut-cutSz)
+	return size - cutSz, mtime - cutMt
 }
 
 // fsDragDivider returns c after divider div of the layout from moved dx DIPs.
@@ -205,8 +223,11 @@ func (w *FileSearchWindow) fitColumns(div int) {
 		mtimeFit, _ := widest(i18n.Tr("修改时间"), 0, func(_, j int, pg *fsPage) (string, gfx.TextStyle) {
 			return pg.disp[j].mtimeStr, gfx.TextStyle{Family: th.FontSans, Size: 11, Tabular: true}
 		})
-		c.Size = clampF(sizeFit, fsColMinSz, fsColMaxSz)
-		c.Mtime = clampF(mtimeFit, fsColMinMt, fsColMaxSz)
+		// Both come out of the path, which keeps its minimum, as when dragging.
+		size := clampF(sizeFit, fsColMinSz, fsColMaxSz)
+		mtime := clampF(mtimeFit, fsColMinMt, fsColMaxSz)
+		size, mtime = fsShrinkSizeDate(size, mtime, size+mtime-(from.size+from.mtime+from.path-fsColMinPt))
+		c.Size, c.Mtime = size, mtime
 	}
 	if c != w.cols {
 		w.cols = c
