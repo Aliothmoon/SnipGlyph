@@ -100,7 +100,7 @@ func newTranslatePage(ws *Workspace) *translatePage {
 		},
 	}
 
-	p.targetLangs = buildTargetLangs(p.configuredTarget())
+	p.targetLangs = buildTargetLangs(p.ws.configuredTarget())
 	p.customLangEd = text.New(text.Config{
 		FontSize:    12.5,
 		Placeholder: "fa",
@@ -247,13 +247,6 @@ func buildTargetLangs(custom translate.Lang) []translate.Lang {
 	return out
 }
 
-func (p *translatePage) configuredTarget() translate.Lang {
-	if p.ws == nil || p.ws.opts.CurrentConfig == nil {
-		return ""
-	}
-	return translate.Lang(strings.TrimSpace(p.ws.opts.CurrentConfig().Translate.TargetLang))
-}
-
 func (p *translatePage) isCustomTarget() bool {
 	return p.targetDD != nil && p.targetDD.Selected == len(p.targetLangs)
 }
@@ -267,7 +260,7 @@ func (p *translatePage) customTargetEmpty() bool {
 func (p *translatePage) syncTargets() {
 	wasCustom := p.isCustomTarget()
 	prev := p.selectedTarget()
-	p.targetLangs = buildTargetLangs(p.configuredTarget())
+	p.targetLangs = buildTargetLangs(p.ws.configuredTarget())
 	if p.targetDD == nil {
 		return
 	}
@@ -448,7 +441,7 @@ func (p *translatePage) startTranslate() {
 	target := p.selectedTarget()
 	resolvedTarget := target
 	if resolvedTarget == "" || resolvedTarget == translate.Auto {
-		_, resolvedTarget = translate.Direction(src, p.configuredTarget())
+		resolvedTarget = p.ws.autoTarget(src)
 	}
 	go func() {
 		var dir, translated string

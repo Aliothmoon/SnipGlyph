@@ -1049,7 +1049,9 @@ func wrapTranslatedLines(text string, maxCharsPerLine int) []string {
 // RenderTranslatedImage clones `src`, samples local background color around each OCR text block,
 // paints a seamless rounded cover patch, and renders translated text in place using crisp resvg
 // system-font typography (supporting all 17 languages including CJK, Arabic, Thai, Cyrillic, Latin).
-func RenderTranslatedImage(src *image.NRGBA, blocks []ai.TranslateBlock) *image.NRGBA {
+// target is the translation's target language; RTL targets lay blocks out right to left (empty
+// or auto guesses from each block's text).
+func RenderTranslatedImage(src *image.NRGBA, blocks []ai.TranslateBlock, target translate.Lang) *image.NRGBA {
 	if src == nil {
 		return nil
 	}
@@ -1059,7 +1061,7 @@ func RenderTranslatedImage(src *image.NRGBA, blocks []ai.TranslateBlock) *image.
 	copy(out.Pix, src.Pix)
 
 	for _, blk := range blocks {
-		renderSingleBlockInto(out, src, blk)
+		renderSingleBlockInto(out, src, blk, target)
 	}
 	return out
 }
@@ -1067,7 +1069,7 @@ func RenderTranslatedImage(src *image.NRGBA, blocks []ai.TranslateBlock) *image.
 // RenderTranslatedBlock patches ONLY the edited block's padded region on dst (restoring
 // src pixels first, then re-rendering that single block), avoiding an O(W*H) full-image
 // clone and N-1 redundant resvg renders during inline translation editing.
-func RenderTranslatedBlock(dst, src *image.NRGBA, blk ai.TranslateBlock) *image.NRGBA {
+func RenderTranslatedBlock(dst, src *image.NRGBA, blk ai.TranslateBlock, target translate.Lang) *image.NRGBA {
 	if src == nil {
 		return dst
 	}
@@ -1095,13 +1097,13 @@ func RenderTranslatedBlock(dst, src *image.NRGBA, blk ai.TranslateBlock) *image.
 		}
 		return dst
 	}
-	renderSingleBlockInto(dst, src, blk)
+	renderSingleBlockInto(dst, src, blk, target)
 	return dst
 }
 
 // renderBlockPatch renders ONLY blk's padded box into a tiny standalone patch image so
 // background goroutines can rasterize text off the UI thread without mutating translatedImg.
-func renderBlockPatch(src *image.NRGBA, blk ai.TranslateBlock) (*image.NRGBA, image.Rectangle) {
+func renderBlockPatch(src *image.NRGBA, blk ai.TranslateBlock, target translate.Lang) (*image.NRGBA, image.Rectangle) {
 	if src == nil || blk.Box.Empty() {
 		return nil, image.Rectangle{}
 	}
@@ -1135,7 +1137,7 @@ func renderBlockPatch(src *image.NRGBA, blk ai.TranslateBlock) (*image.NRGBA, im
 			row[o+3] = 255
 		}
 	}
-	drawTranslatedBlockText(patch, bg, tr, image.Rect(0, 0, bw, bh))
+	drawTranslatedBlockText(patch, bg, tr, image.Rect(0, 0, bw, bh), target)
 	return patch, padR
 }
 
@@ -1162,7 +1164,7 @@ func blitNRGBARect(dst, patch *image.NRGBA, dstX, dstY int) {
 	}
 }
 
-func renderSingleBlockInto(out, src *image.NRGBA, blk ai.TranslateBlock) {
+func renderSingleBlockInto(out, src *image.NRGBA, blk ai.TranslateBlock, target translate.Lang) {
 	tr := strings.TrimSpace(blk.Translated)
 	if tr == "" || blk.Box.Empty() {
 		return
@@ -1184,10 +1186,10 @@ func renderSingleBlockInto(out, src *image.NRGBA, blk ai.TranslateBlock) {
 			row[o+3] = 255
 		}
 	}
-	drawTranslatedBlockText(out, bg, tr, padR)
+	drawTranslatedBlockText(out, bg, tr, padR, target)
 }
 
-func drawTranslatedBlockText(out *image.NRGBA, bg color.NRGBA, tr string, padR image.Rectangle) {
+func drawTranslatedBlockText(out *image.NRGBA, bg color.NRGBA, tr string, padR image.Rectangle, target translate.Lang) {
 	if !native.Available() {
 		return
 	}
@@ -1210,7 +1212,7 @@ func drawTranslatedBlockText(out *image.NRGBA, bg color.NRGBA, tr string, padR i
 		fontSize = math.Max(9, fontSize*scale)
 		lineH = fontSize * 1.22
 	}
-	svg := translatedBlockSVG(bw, bh, fgHex, fontSize, lineH, wrapped, translate.IsRTLText(tr))
+	svg := translatedBlockSVG(bw, bh, fgHex, fontSize, lineH, wrapped, translate.UseRTL(target, tr))
 	if rendered, err := native.SVGToBGRA([]byte(svg), uint32(bw), uint32(bh), 1.0); err == nil {
 		blitBGRAOver(out, rendered.Pix, rendered.Width, rendered.Height, padR.Min.X, padR.Min.Y)
 	}

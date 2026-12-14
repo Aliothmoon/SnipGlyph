@@ -1481,3 +1481,59 @@ func TestTranslatePageKeepsPickedEngineAcrossSettingsSaves(t *testing.T) {
 		t.Fatalf("new default engine = %d, want 1", p.engineDD.Selected)
 	}
 }
+
+// The clipboard page's inline translation lays an RTL target right to left, even
+// when an untranslated Latin name outweighs the Persian words around it.
+func TestClipInlineTranslateRTLGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	cfg.Translate.TargetLang = "fa"
+	const persian = "Christopher Nolan Smith گفت"
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			SearchHistory: func(context.Context, string, int) ([]history.Entry, int, error) { return nil, 0, nil },
+			Engines:       func() ([]string, int) { return []string{"Google"}, 0 },
+			TranslateText: func(context.Context, string, int) (string, string, error) {
+				return "", persian, nil
+			},
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenQuickClip()
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(350 * time.Millisecond)
+
+	Do(func() {
+		ws.clipP.setSel(0, false)
+		ws.clipP.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x54, Mods: host.Modifiers{Ctrl: true}}, theme.Current())
+	})
+	time.Sleep(220 * time.Millisecond)
+
+	var text string
+	var rtl, clearedRTL bool
+	Do(func() {
+		text, rtl = ws.clipP.trResultEd.Text(), ws.clipP.trResultEd.RTL()
+		snapWindowIfRequested(t, ws.win, "workspace_clip_translated_rtl.png")
+		ws.clipP.clearInlineTranslate()
+		clearedRTL = ws.clipP.trResultEd.RTL()
+	})
+	if text != persian {
+		t.Fatalf("inline translation = %q, want %q", text, persian)
+	}
+	if !rtl {
+		t.Fatal("inline translation into fa should be RTL")
+	}
+	if clearedRTL {
+		t.Fatal("closing the inline translation should reset RTL")
+	}
+}

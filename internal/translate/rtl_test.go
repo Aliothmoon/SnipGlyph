@@ -38,6 +38,11 @@ func TestIsRTLText(t *testing.T) {
 		{"مرحبا بالعالم", true},
 		{"شلوم שלום עולם", true},
 		{"Hello 123 یک آزمایش کامل است", true},
+		// A nickname longer than the RTL text around it is still one word.
+		{"Christopher گفت", true},
+		{"Christopher Nolan گفت که فیلم بعدی را می‌سازد", true},
+		{"李明 گفت که فردا می‌آید", true},
+		{"阿拉伯语的你好是 مرحبا", false},
 		{"GGGGGG is a test", false},
 		{"The word سلام means hello in Persian", false},
 		{"你好世界", false},

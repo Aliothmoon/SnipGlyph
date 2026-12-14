@@ -723,13 +723,15 @@ func (h *historyPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect,
 	}, pal.Ink3)
 
 	// Regular weight: Medium would render the Latin words of mixed text heavier than the Chinese ones.
-	c.DrawText(preview(e.Source), gfx.Rect{X: r.X + 12, Y: r.Y + 29, W: r.W - 24, H: 16}, gfx.TextStyle{
-		Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter, Ellipsis: true, RTL: translate.IsRTLText(e.Source),
+	srcLine := preview(e.Source)
+	c.DrawText(srcLine, gfx.Rect{X: r.X + 12, Y: r.Y + 29, W: r.W - 24, H: 16}, gfx.TextStyle{
+		Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter, Ellipsis: true, RTL: translate.IsRTLText(srcLine),
 	}, pal.Ink)
 
 	if e.Translation != "" {
-		c.DrawText(preview(e.Translation), gfx.Rect{X: r.X + 12, Y: r.Y + 46, W: r.W - 24, H: 15}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, RTL: translate.IsRTLText(e.Translation),
+		trLine := preview(e.Translation)
+		c.DrawText(trLine, gfx.Rect{X: r.X + 12, Y: r.Y + 46, W: r.W - 24, H: 15}, gfx.TextStyle{
+			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, RTL: translate.IsRTLText(trLine),
 		}, pal.Ink2)
 	}
 }

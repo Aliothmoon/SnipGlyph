@@ -111,17 +111,32 @@ func isRTLRune(r rune) bool {
 // direction based on its characters alone (used when no explicit language tag
 // is known, such as source input or saved history entries).
 //
-// Unlike strict first-strong detection, a leading untranslated Latin word or
-// nickname (e.g. "GGGGGG یک آزمایش است") still resolves to RTL because RTL
-// letters make up at least half of the strong letters in the text.
+// It counts words rather than letters, so an untranslated Latin nickname
+// stays a single vote however long it is: "GGGGGG یک آزمایش است" and
+// "Christopher گفت" both resolve to RTL, while an English sentence quoting one
+// Persian word stays LTR. A word is a run of letters in one direction, ended
+// by whitespace or a direction change. Han and kana are written without
+// spaces, so each one counts as a word of its own.
 func IsRTLText(text string) bool {
-	var rtl, ltr int
+	const noRun, rtlRun, ltrRun = 0, 1, 2
+	var rtl, ltr, run int
 	for _, r := range text {
 		switch {
 		case isRTLRune(r):
-			rtl++
-		case unicode.IsLetter(r):
+			if run != rtlRun {
+				rtl++
+				run = rtlRun
+			}
+		case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana):
 			ltr++
+			run = noRun
+		case unicode.IsLetter(r):
+			if run != ltrRun {
+				ltr++
+				run = ltrRun
+			}
+		case unicode.IsSpace(r):
+			run = noRun
 		}
 	}
 	return rtl > 0 && rtl >= ltr

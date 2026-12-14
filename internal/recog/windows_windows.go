@@ -660,35 +660,35 @@ func buildRecogTranslateLangs(primaryLang, fallbackLang, rawText string) (langs 
 func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, client *ai.Client, primaryLang, fallbackLang string, cb CommonCallbacks) (*host.Window, error) {
 	th := theme.Current()
 	var (
-		mu             sync.Mutex
-		win            *host.Window
-		topMost        = false
-		tb             = newRecogTitleBar(i18n.Tr("SnipGlyph AI 截图与原位翻译"), icons.Translate, &win, &topMost)
-		viewMode       = ViewOriginalAndTranslated
-		langIdx        = 0
-		smartMerge     = true
-		blocks         []ai.TranslateBlock
-		editBlkIdx     = -1
-		blockEd        = text.New(text.Config{Placeholder: i18n.Tr("点击译图中的文字块可直接修改译文...")})
-		syncingBlkEd   = false
-		cmp            = save.NewSplitCompareView() // zoomable original / translation view
-		cmpTr          *image.NRGBA                 // the translation cmp shows
-		pressed        bool                         // a left press on the image, to tell a click from a pan
-		pressX, pressY float32
+		mu               sync.Mutex
+		win              *host.Window
+		topMost          = false
+		tb               = newRecogTitleBar(i18n.Tr("SnipGlyph AI 截图与原位翻译"), icons.Translate, &win, &topMost)
+		viewMode         = ViewOriginalAndTranslated
+		langIdx          = 0
+		smartMerge       = true
+		blocks           []ai.TranslateBlock
+		editBlkIdx       = -1
+		blockEd          = text.New(text.Config{Placeholder: i18n.Tr("点击译图中的文字块可直接修改译文...")})
+		syncingBlkEd     = false
+		cmp              = save.NewSplitCompareView() // zoomable original / translation view
+		cmpTr            *image.NRGBA                 // the translation cmp shows
+		pressed          bool                         // a left press on the image, to tell a click from a pan
+		pressX, pressY   float32
 		translatedImg    *image.NRGBA
 		translatedText   string
 		translatedTarget string
-		loading        bool
-		ring           widget.ProgressRing
-		errMsg         string
-		transGen       uint64
-		transCancel    context.CancelFunc
-		editGen        uint64
-		editTimer      *time.Timer
-		trDirty        bool
-		scrollY        float32
-		hits           []hitBtn
-		hot            string
+		loading          bool
+		ring             widget.ProgressRing
+		errMsg           string
+		transGen         uint64
+		transCancel      context.CancelFunc
+		editGen          uint64
+		editTimer        *time.Timer
+		trDirty          bool
+		scrollY          float32
+		hits             []hitBtn
+		hot              string
 	)
 	if img == nil {
 		viewMode = ViewTextOnly
@@ -716,6 +716,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		}
 		blocks[editBlkIdx].Translated = val
 		blkSnap := blocks[editBlkIdx]
+		blkTarget := translate.Lang(translatedTarget)
 		lines := make([]string, len(blocks))
 		for i, b := range blocks {
 			lines[i] = b.Translated
@@ -731,7 +732,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			editTimer.Stop()
 		}
 		editTimer = time.AfterFunc(100*time.Millisecond, func() {
-			patch, padR := renderBlockPatch(img, blkSnap)
+			patch, padR := renderBlockPatch(img, blkSnap, blkTarget)
 			if patch == nil || padR.Empty() {
 				return
 			}
@@ -745,7 +746,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 					return
 				}
 				if translatedImg == nil || translatedImg.Bounds() != img.Bounds() {
-					translatedImg = RenderTranslatedImage(img, blocks)
+					translatedImg = RenderTranslatedImage(img, blocks, translate.Lang(translatedTarget))
 				} else {
 					blitNRGBARect(translatedImg, patch, padR.Min.X, padR.Min.Y)
 				}
@@ -836,7 +837,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 					}
 					translatedText = strings.Join(lines, "\n")
 					translatedTarget = targetCode
-					translatedImg = RenderTranslatedImage(img, resBlks)
+					translatedImg = RenderTranslatedImage(img, resBlks, translate.Lang(targetCode))
 					trDirty = true
 				}
 				mu.Unlock()

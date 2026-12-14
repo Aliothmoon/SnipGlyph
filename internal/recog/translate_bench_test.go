@@ -25,7 +25,7 @@ func BenchmarkRenderTranslatedImage_Full20Blocks(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		out := RenderTranslatedImage(src, blocks)
+		out := RenderTranslatedImage(src, blocks, "")
 		if out == nil {
 			b.Fatal("nil")
 		}
@@ -46,13 +46,13 @@ func BenchmarkRenderTranslatedBlock_SingleEdit(b *testing.B) {
 			Translated: "这是一个用于压测原位翻译重绘耗时的中文句子示例",
 		}
 	}
-	dst := RenderTranslatedImage(src, blocks)
+	dst := RenderTranslatedImage(src, blocks, "")
 	edited := blocks[5]
 	edited.Translated = "修改后的单行译文内容测试"
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		dst = RenderTranslatedBlock(dst, src, edited)
+		dst = RenderTranslatedBlock(dst, src, edited, "")
 	}
 }
 
@@ -68,18 +68,18 @@ func TestRenderTranslatedBlockMatchesFullAndRestoresOnClear(t *testing.T) {
 		{Box: image.Rect(10, 10, 110, 44), Source: "A", Translated: "第一块"},
 		{Box: image.Rect(10, 60, 110, 94), Source: "B", Translated: "第二块"},
 	}
-	dst := RenderTranslatedImage(src, blocks)
+	dst := RenderTranslatedImage(src, blocks, "")
 	blocks[1].Translated = "更新后的第二块"
-	dst = RenderTranslatedBlock(dst, src, blocks[1])
-	want := RenderTranslatedImage(src, blocks)
+	dst = RenderTranslatedBlock(dst, src, blocks[1], "")
+	want := RenderTranslatedImage(src, blocks, "")
 	if !bytes.Equal(dst.Pix, want.Pix) {
 		t.Fatal("RenderTranslatedBlock pixel output diverged from RenderTranslatedImage")
 	}
 
 	// Clearing the block must restore exact source pixels inside its padded box.
 	blocks[1].Translated = ""
-	dst = RenderTranslatedBlock(dst, src, blocks[1])
-	wantCleared := RenderTranslatedImage(src, blocks)
+	dst = RenderTranslatedBlock(dst, src, blocks[1], "")
+	wantCleared := RenderTranslatedImage(src, blocks, "")
 	if !bytes.Equal(dst.Pix, wantCleared.Pix) {
 		t.Fatal("cleared RenderTranslatedBlock did not restore source pixels")
 	}

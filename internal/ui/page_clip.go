@@ -33,6 +33,7 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/imgcodec"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/viewer"
 	"SnipGlyph/internal/winclip"
 )
@@ -1445,6 +1446,7 @@ func (p *clipPage) clearInlineTranslate() {
 	p.trSource = ""
 	p.trLoading = false
 	p.trErr = false
+	p.trResultEd.SetRTL(false)
 	p.trResultEd.SetText("")
 	p.copyTrBt.Disabled = true
 }
@@ -1492,6 +1494,7 @@ func (p *clipPage) translateItem(id int64, openWorkbench bool) {
 	if p.ws.opts.TranslateText == nil {
 		p.trLoading = false
 		p.trErr = true
+		p.trResultEd.SetRTL(false)
 		p.trResultEd.SetText(tr.NoTranslateEngine)
 		p.ws.invalidate()
 		return
@@ -1503,8 +1506,10 @@ func (p *clipPage) translateItem(id int64, openWorkbench bool) {
 	p.trLoading = true
 	p.trErr = false
 	p.trShimmer = time.Now()
+	p.trResultEd.SetRTL(false)
 	p.trResultEd.SetText(tr.PopupTranslating)
 	p.ws.invalidate()
+	target := p.ws.autoTarget(src)
 
 	go func() {
 		dir, translated, err := p.ws.opts.TranslateText(ctx, src, -1)
@@ -1520,10 +1525,12 @@ func (p *clipPage) translateItem(id int64, openWorkbench bool) {
 			}
 			if err != nil {
 				p.trErr = true
+				p.trResultEd.SetRTL(false)
 				p.trResultEd.SetText(err.Error())
 				p.copyTrBt.Disabled = true
 			} else {
 				p.trErr = false
+				p.trResultEd.SetRTL(translate.UseRTL(target, translated))
 				p.trResultEd.SetText(translated)
 				p.copyTrBt.Text = i18n.Current().PopupCopy
 				p.copyTrBt.Icon = icons.None

@@ -161,7 +161,7 @@ func TestDocumentExportsAndInPlaceImageTranslation(t *testing.T) {
 	}
 	translated := RenderTranslatedImage(src, []ai.TranslateBlock{
 		{Box: image.Rect(10, 20, 180, 50), Source: "Hello World", Translated: "你好世界"},
-	})
+	}, "zh")
 	if translated == nil || translated.Bounds() != src.Bounds() {
 		t.Fatalf("RenderTranslatedImage returned invalid image")
 	}

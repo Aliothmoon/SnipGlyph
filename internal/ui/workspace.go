@@ -383,6 +383,21 @@ func (ws *Workspace) invalidate() {
 	}
 }
 
+// configuredTarget is the default target language from the settings.
+func (ws *Workspace) configuredTarget() translate.Lang {
+	if ws == nil || ws.opts.CurrentConfig == nil {
+		return ""
+	}
+	return translate.Lang(strings.TrimSpace(ws.opts.CurrentConfig().Translate.TargetLang))
+}
+
+// autoTarget is the language a translation of src without an explicit target
+// goes into, mirroring how the app picks it (see translate.Direction).
+func (ws *Workspace) autoTarget(src string) translate.Lang {
+	_, to := translate.Direction(src, ws.configuredTarget())
+	return to
+}
+
 func workspaceNavItems(tr *i18n.Catalog) []widget.NavItem {
 	return []widget.NavItem{
 		{Icon: icons.Clipboard, Label: tr.NavClipboard},
