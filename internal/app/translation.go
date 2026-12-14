@@ -215,6 +215,7 @@ func (a *App) translateWithTarget(s *session, text string, engine int, overrideT
 	seq := s.seq
 	ctx, cancel := context.WithTimeout(ui.Context(), translateTimeout)
 	s.cancel = cancel
+	s.popup.SetResultLang(to)
 	s.popup.ShowTranslating(direction(from, to))
 
 	go func() {

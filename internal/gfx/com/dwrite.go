@@ -46,6 +46,11 @@ const (
 	DWRITE_PARAGRAPH_ALIGNMENT_FAR    uint32 = 1
 	DWRITE_PARAGRAPH_ALIGNMENT_CENTER uint32 = 2
 
+	DWRITE_READING_DIRECTION_LEFT_TO_RIGHT uint32 = 0
+	DWRITE_READING_DIRECTION_RIGHT_TO_LEFT uint32 = 1
+	DWRITE_READING_DIRECTION_TOP_TO_BOTTOM uint32 = 2
+	DWRITE_READING_DIRECTION_BOTTOM_TO_TOP uint32 = 3
+
 	DWRITE_WORD_WRAPPING_WRAP            uint32 = 0
 	DWRITE_WORD_WRAPPING_NO_WRAP         uint32 = 1
 	DWRITE_WORD_WRAPPING_EMERGENCY_BREAK uint32 = 2
@@ -252,6 +257,16 @@ func (tf *IDWriteTextFormat) SetParagraphAlignment(align uint32) HRESULT {
 func (tf *IDWriteTextFormat) SetWordWrapping(wrap uint32) HRESULT {
 	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tf), 5), uintptr(unsafe.Pointer(tf)), uintptr(wrap))
 	return HRESULT(r1)
+}
+
+func (tf *IDWriteTextFormat) SetReadingDirection(dir uint32) HRESULT {
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tf), 6), uintptr(unsafe.Pointer(tf)), uintptr(dir))
+	return HRESULT(r1)
+}
+
+func (tf *IDWriteTextFormat) GetReadingDirection() uint32 {
+	r1, _, _ := syscall.SyscallN(directTrampoline, vtblSlot(unsafe.Pointer(tf), 14), uintptr(unsafe.Pointer(tf)))
+	return uint32(r1)
 }
 
 func (tf *IDWriteTextFormat) SetTrimming(opt *DWRITE_TRIMMING, sign *IDWriteInlineObject) HRESULT {

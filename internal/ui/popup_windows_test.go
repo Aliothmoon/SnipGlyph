@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/translate"
 )
 
 func TestMain(m *testing.M) {
@@ -138,4 +139,76 @@ func TestTrayLifecycleGPU(t *testing.T) {
 	}
 	time.Sleep(100 * time.Millisecond)
 	Do(func() { tr.Dispose() })
+}
+
+func TestPopupRTLTranslationGPU(t *testing.T) {
+	requireUITests(t)
+	var p *Popup
+	var openErr error
+	closed := make(chan struct{})
+	Do(func() {
+		p, openErr = NewPopup(PopupOptions{
+			Title:       "SnipGlyph · Screenshot Translate",
+			Anchor:      image.Rect(200, 200, 600, 300),
+			Engines:     []string{"Google Translate"},
+			TargetLang:  translate.Lang("fa"),
+			OnTranslate: func(string, int) {},
+			OnOpenMain:  func(string, string) {},
+			OnClose:     func() { close(closed) },
+		})
+		if openErr == nil {
+			p.setPinned(true)
+		}
+	})
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+
+	var loadingRTL, translatedRTL, errRTL, srcRTL bool
+	var gotResultText string
+	Do(func() {
+		p.SetSource("GGGGGG is a test")
+		srcRTL = p.source.RTL()
+		p.SetResultLang(translate.Lang("fa"))
+		p.ShowTranslating("English → Persian")
+		loadingRTL = p.result.RTL()
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	Do(func() {
+		p.SetTranslation("English → Persian", "GGGGGG یک آزمایش است")
+		translatedRTL = p.result.RTL()
+		gotResultText = p.result.Text()
+	})
+	time.Sleep(300 * time.Millisecond)
+
+	Do(func() {
+		p.win.RenderNow()
+		snapWindowIfRequested(t, p.win, "popup_rtl.png")
+		p.SetTranslationError("network error")
+		errRTL = p.result.RTL()
+		p.finishClose()
+	})
+
+	if srcRTL {
+		t.Fatal("expected English source editor to stay LTR")
+	}
+	if loadingRTL {
+		t.Fatal("expected loading placeholder in popup result to stay LTR")
+	}
+	if !translatedRTL {
+		t.Fatal("expected Persian translation in popup result to use RTL")
+	}
+	if gotResultText != "GGGGGG یک آزمایش است" {
+		t.Fatalf("result text = %q, want unmodified Persian translation", gotResultText)
+	}
+	if errRTL {
+		t.Fatal("expected error message in popup result to reset to LTR")
+	}
+
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("popup OnClose did not fire")
+	}
 }

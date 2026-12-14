@@ -555,6 +555,7 @@ func (a *App) openEntry(e history.Entry) {
 		if s.fromOCR {
 			src = ocr.Unwrap(src)
 		}
+		s.popup.SetResultLang(translate.Auto)
 		s.popup.SetTranslation(direction(translate.Direction(src, translate.Lang(a.cfg.Translate.TargetLang))), e.Translation)
 	}
 }

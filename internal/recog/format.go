@@ -26,6 +26,7 @@ import (
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/pin"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/translate"
 )
 
 // ---------- 1. Enhanced Offline OCR Formatting & Dual-Pane Cross-Highlighting ----------
@@ -1209,17 +1210,31 @@ func drawTranslatedBlockText(out *image.NRGBA, bg color.NRGBA, tr string, padR i
 		fontSize = math.Max(9, fontSize*scale)
 		lineH = fontSize * 1.22
 	}
+	svg := translatedBlockSVG(bw, bh, fgHex, fontSize, lineH, wrapped, translate.IsRTLText(tr))
+	if rendered, err := native.SVGToBGRA([]byte(svg), uint32(bw), uint32(bh), 1.0); err == nil {
+		blitBGRAOver(out, rendered.Pix, rendered.Width, rendered.Height, padR.Min.X, padR.Min.Y)
+	}
+}
+
+func translatedBlockSVG(bw, bh int, fgHex string, fontSize, lineH float64, wrapped []string, rtl bool) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d">`, bw, bh)
 	startY := fontSize + max(0, (float64(bh)-float64(len(wrapped))*lineH)*0.45)
 	for li, ln := range wrapped {
-		fmt.Fprintf(&sb, `<text x="3" y="%.1f" font-family="Microsoft YaHei UI, Segoe UI, Arial, sans-serif" font-size="%.1f" fill="%s">%s</text>`,
-			startY+float64(li)*lineH, fontSize, fgHex, html.EscapeString(ln))
+		if rtl {
+			// resvg/usvg does not apply the SVG direction="rtl" attribute to BiDi
+			// base levels, so wrap each rasterized line in Unicode RLI/PDI
+			// (U+2067..U+2069) purely inside the throwaway SVG without mutating
+			// the underlying translated text.
+			fmt.Fprintf(&sb, `<text x="%d" y="%.1f" text-anchor="end" font-family="Microsoft YaHei UI, Segoe UI, Arial, sans-serif" font-size="%.1f" fill="%s">&#x2067;%s&#x2069;</text>`,
+				max(3, bw-3), startY+float64(li)*lineH, fontSize, fgHex, html.EscapeString(ln))
+		} else {
+			fmt.Fprintf(&sb, `<text x="3" y="%.1f" font-family="Microsoft YaHei UI, Segoe UI, Arial, sans-serif" font-size="%.1f" fill="%s">%s</text>`,
+				startY+float64(li)*lineH, fontSize, fgHex, html.EscapeString(ln))
+		}
 	}
 	sb.WriteString("</svg>")
-	if rendered, err := native.SVGToBGRA([]byte(sb.String()), uint32(bw), uint32(bh), 1.0); err == nil {
-		blitBGRAOver(out, rendered.Pix, rendered.Width, rendered.Height, padR.Min.X, padR.Min.Y)
-	}
+	return sb.String()
 }
 
 func sampleBoxBorderColor(img *image.NRGBA, r image.Rectangle) color.NRGBA {

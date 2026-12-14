@@ -58,6 +58,7 @@ type Config struct {
 	ReadOnly    bool
 	Password    bool
 	Borderless  bool // inside a card that already draws its own border
+	RTL         bool // right-to-left reading direction and leading-edge right alignment
 	Placeholder string
 	FontSize    float32 // 0 = theme.BaseFontSize
 	LeadingIcon icons.ID
@@ -118,6 +119,7 @@ type Editor struct {
 	layoutW     float32
 	layoutSize  float32
 	layoutFam   string
+	layoutRTL   bool
 	layoutEpoch uint64
 	contentH    float32
 	lineH       float32
@@ -170,6 +172,16 @@ func (e *Editor) CanUndo() bool           { return !e.cfg.ReadOnly && len(e.undo
 func (e *Editor) ReadOnly() bool          { return e.cfg.ReadOnly }
 func (e *Editor) SetReadOnly(ro bool)     { e.cfg.ReadOnly = ro }
 func (e *Editor) SetPlaceholder(s string) { e.cfg.Placeholder = s }
+func (e *Editor) RTL() bool               { return e.cfg.RTL }
+
+func (e *Editor) SetRTL(rtl bool) {
+	if e.cfg.RTL == rtl {
+		return
+	}
+	e.cfg.RTL = rtl
+	e.scrollX = 0
+	e.invalidateLayout()
+}
 func (e *Editor) Text() string {
 	if len(e.runes) == 0 {
 		return ""
@@ -467,8 +479,8 @@ func (e *Editor) ensureLayout(dev *gfx.Device, th *theme.Theme) *com.IDWriteText
 	}
 	vp := e.textViewport()
 	maxW := vp.W
-	if !e.cfg.Multiline {
-		maxW = 100000 // single line extends horizontally
+	if !e.cfg.Multiline && !e.cfg.RTL {
+		maxW = 100000 // single-line LTR extends horizontally
 	}
 	mask := e.cfg.Password && !e.revealPwd
 	lo, hi := e.selRange()
@@ -482,6 +494,7 @@ func (e *Editor) ensureLayout(dev *gfx.Device, th *theme.Theme) *com.IDWriteText
 		math.Abs(float64(e.layoutW-maxW)) < 0.5 &&
 		e.layoutSize == e.cfg.FontSize &&
 		e.layoutFam == fam &&
+		e.layoutRTL == e.cfg.RTL &&
 		e.layoutEpoch == epoch {
 		return e.layout
 	}
@@ -494,6 +507,7 @@ func (e *Editor) ensureLayout(dev *gfx.Device, th *theme.Theme) *com.IDWriteText
 		Weight:      com.DWRITE_FONT_WEIGHT_REGULAR,
 		Wrap:        e.cfg.Multiline,
 		LineSpacing: e.cfg.FontSize * theme.LineHeight,
+		RTL:         e.cfg.RTL,
 	}
 	tf, err := dev.TextFormat(style)
 	if err != nil {
@@ -521,6 +535,7 @@ func (e *Editor) ensureLayout(dev *gfx.Device, th *theme.Theme) *com.IDWriteText
 	e.layoutW = maxW
 	e.layoutSize = e.cfg.FontSize
 	e.layoutFam = fam
+	e.layoutRTL = e.cfg.RTL
 	e.layoutEpoch = epoch
 	if e.cfg.Multiline {
 		e.scroller.SetBounds(e.contentH, vp.H)
@@ -563,10 +578,14 @@ func (e *Editor) caretOriginDIP(dev *gfx.Device, th *theme.Theme) (x, y, h float
 			return vp.X + cx, vp.Y + cy - e.scroller.Offset(), lineH
 		}
 	}
-	if !e.cfg.Multiline {
-		return vp.X, vp.Y + (vp.H-e.lineH)*0.5, e.lineH
+	fallbackX := vp.X
+	if e.cfg.RTL {
+		fallbackX = vp.Right()
 	}
-	return vp.X, vp.Y, e.lineH
+	if !e.cfg.Multiline {
+		return fallbackX, vp.Y + (vp.H-e.lineH)*0.5, e.lineH
+	}
+	return fallbackX, vp.Y, e.lineH
 }
 
 func (e *Editor) keepCaretVisible(dev *gfx.Device, th *theme.Theme, now time.Time) {
@@ -589,6 +608,14 @@ func (e *Editor) keepCaretVisibleMode(dev *gfx.Device, th *theme.Theme, now time
 		return
 	}
 	if !e.cfg.Multiline {
+		if e.cfg.RTL {
+			if cx-e.scrollX > vp.W-4 {
+				e.scrollX = min(0, cx-vp.W+8)
+			} else if cx-e.scrollX < 4 {
+				e.scrollX = min(0, cx-8)
+			}
+			return
+		}
 		if cx-e.scrollX > vp.W-4 {
 			e.scrollX = cx - vp.W + 8
 		} else if cx-e.scrollX < 0 {
@@ -1059,31 +1086,30 @@ func (e *Editor) handleKeyDown(win *host.Window, ev host.Event, th *theme.Theme,
 		e.syncIMECaret(win)
 		return true, true
 
-	case vkLeft:
+	case vkLeft, vkRight:
+		forward := ev.VK == vkRight
+		if e.cfg.RTL {
+			forward = !forward
+		}
 		if e.HasSelection() && !ev.Mods.Shift {
-			lo, _ := e.selRange()
-			e.caret = lo
+			lo, hi := e.selRange()
+			if forward {
+				e.caret = hi
+			} else {
+				e.caret = lo
+			}
 		} else if ev.Mods.Ctrl {
-			e.caret = prevWordBoundary(e.runes, e.caret)
+			if forward {
+				e.caret = nextWordBoundary(e.runes, e.caret)
+			} else {
+				e.caret = prevWordBoundary(e.runes, e.caret)
+			}
+		} else if forward {
+			if e.caret < len(e.runes) {
+				e.caret++
+			}
 		} else if e.caret > 0 {
 			e.caret--
-		}
-		if !ev.Mods.Shift {
-			e.anchor = e.caret
-		}
-		e.resetBlink()
-		e.keepCaretVisible(host.Device(), th, now)
-		e.syncIMECaret(win)
-		return true, true
-
-	case vkRight:
-		if e.HasSelection() && !ev.Mods.Shift {
-			_, hi := e.selRange()
-			e.caret = hi
-		} else if ev.Mods.Ctrl {
-			e.caret = nextWordBoundary(e.runes, e.caret)
-		} else if e.caret < len(e.runes) {
-			e.caret++
 		}
 		if !ev.Mods.Shift {
 			e.anchor = e.caret
@@ -1320,6 +1346,9 @@ func (e *Editor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		phase := (elapsed / (530 * time.Millisecond)) % 2
 		if phase == 0 {
 			cx, cy, ch := e.caretOriginDIP(c.Device(), th)
+			if cx > vp.Right()-1.5 && cx <= vp.Right()+0.5 {
+				cx = vp.Right() - 1.5
+			}
 			c.FillRoundedRect(gfx.Rect{X: cx, Y: cy + 1, W: 1.5, H: max(ch-2, 10)}, 0.75, pal.Accent)
 		}
 		// Keep gentle blink cadence only while focused.

@@ -69,6 +69,7 @@ type Popup struct {
 	sourceBusy    bool
 	sourceErr     bool
 	resultErr     bool
+	resultLang    translate.Lang
 	directionText string
 	hintText      string
 	heightArmed   bool
@@ -134,6 +135,7 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 		Borderless: true,
 		FontSize:   14,
 		OnChange: func(s string) {
+			p.source.SetRTL(translate.IsRTLText(s))
 			has := s != ""
 			p.copySrc.Disabled = !has
 			p.copySrc.Text = i18n.Current().PopupCopy
@@ -427,6 +429,7 @@ func (p *Popup) SetSourceBusy(msg string) {
 	p.sourceBusy = true
 	p.sourceErr = false
 	p.source.SetReadOnly(true)
+	p.source.SetRTL(false)
 	p.source.SetText(msg)
 	p.copySrc.Disabled = true
 	p.translBt.Disabled = true
@@ -441,6 +444,7 @@ func (p *Popup) SetSource(s string) {
 	p.sourceBusy = false
 	p.sourceErr = false
 	p.source.SetReadOnly(false)
+	p.source.SetRTL(translate.IsRTLText(s))
 	p.source.SetText(s)
 	p.copySrc.Text = i18n.Current().PopupCopy
 	p.copySrc.Icon = icons.None
@@ -467,6 +471,7 @@ func (p *Popup) SetSourceError(msg string) {
 	p.sourceBusy = false
 	p.sourceErr = true
 	p.source.SetReadOnly(true)
+	p.source.SetRTL(false)
 	p.source.SetText(msg)
 	p.copySrc.Disabled = true
 	p.translBt.Disabled = true
@@ -482,6 +487,20 @@ func (p *Popup) SetHint(s string) {
 	p.win.Invalidate()
 }
 
+// SetResultLang records the target language of the current or upcoming
+// translation so RTL layout follows the target language even when the output
+// begins with an untranslated Latin word or nickname.
+func (p *Popup) SetResultLang(lang translate.Lang) {
+	if p.gone() {
+		return
+	}
+	p.resultLang = lang
+	if p.expanded && !p.translating && !p.resultErr && p.result.Text() != "" {
+		p.result.SetRTL(translate.UseRTL(lang, p.result.Text()))
+		p.win.Invalidate()
+	}
+}
+
 // ShowTranslating expands the translation card with a smooth shimmer indicator.
 func (p *Popup) ShowTranslating(direction string) {
 	if p.gone() {
@@ -494,6 +513,7 @@ func (p *Popup) ShowTranslating(direction string) {
 	if direction != "" {
 		p.directionText = direction
 	}
+	p.result.SetRTL(false)
 	p.result.SetText(i18n.Current().PopupTranslating)
 	p.copyRes.Disabled = true
 	p.refit(true)
@@ -510,6 +530,7 @@ func (p *Popup) SetTranslation(direction, s string) {
 	if direction != "" {
 		p.directionText = direction
 	}
+	p.result.SetRTL(translate.UseRTL(p.resultLang, s))
 	p.result.SetText(s)
 	p.copyRes.Text = i18n.Current().PopupCopy
 	p.copyRes.Icon = icons.None
@@ -525,6 +546,7 @@ func (p *Popup) SetTranslationError(msg string) {
 	p.expanded = true
 	p.translating = false
 	p.resultErr = true
+	p.result.SetRTL(false)
 	p.result.SetText(msg)
 	p.copyRes.Disabled = true
 	p.refit(true)

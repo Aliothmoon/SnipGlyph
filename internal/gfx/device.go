@@ -63,6 +63,7 @@ type TextStyle struct {
 	Ellipsis    bool
 	LineSpacing float32 // 0 = default; >0 = uniform line height in DIPs
 	Tabular     bool    // enable OpenType 'tnum' tabular numerals
+	RTL         bool    // right-to-left reading direction (BiDi base level + leading edge on right)
 }
 
 // Device owns the process-wide Direct3D 11, DXGI, DirectComposition, Direct2D,
@@ -342,6 +343,9 @@ func (d *Device) TextFormat(style TextStyle) (*com.IDWriteTextFormat, error) {
 		tf.SetWordWrapping(com.DWRITE_WORD_WRAPPING_WRAP)
 	} else {
 		tf.SetWordWrapping(com.DWRITE_WORD_WRAPPING_NO_WRAP)
+	}
+	if style.RTL {
+		tf.SetReadingDirection(com.DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)
 	}
 	if style.Ellipsis {
 		sign, _ := d.DWrite.CreateEllipsisTrimmingSign(tf)

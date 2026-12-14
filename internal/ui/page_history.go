@@ -22,6 +22,7 @@ import (
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/translate"
 )
 
 const historyRowH = float32(66)
@@ -274,7 +275,9 @@ func (h *historyPage) syncDetail() {
 	h.copyResBt.Text = tr.PopupCopy
 	h.copyResBt.Icon = icons.None
 	if !ok {
+		h.srcView.SetRTL(false)
 		h.srcView.SetText("")
+		h.resView.SetRTL(false)
 		h.resView.SetText("")
 		h.copySrcBt.Disabled = true
 		h.copyResBt.Disabled = true
@@ -283,7 +286,9 @@ func (h *historyPage) syncDetail() {
 		h.delBt.Disabled = true
 		return
 	}
+	h.srcView.SetRTL(translate.IsRTLText(e.Source))
 	h.srcView.SetText(e.Source)
+	h.resView.SetRTL(translate.IsRTLText(e.Translation))
 	h.resView.SetText(e.Translation)
 	h.copySrcBt.Disabled = e.Source == ""
 	h.copyResBt.Disabled = e.Translation == ""
@@ -719,12 +724,12 @@ func (h *historyPage) drawRow(c *gfx.Canvas, th *theme.Theme, i int, r gfx.Rect,
 
 	// Regular weight: Medium would render the Latin words of mixed text heavier than the Chinese ones.
 	c.DrawText(preview(e.Source), gfx.Rect{X: r.X + 12, Y: r.Y + 29, W: r.W - 24, H: 16}, gfx.TextStyle{
-		Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
+		Family: th.FontSans, Size: 12.5, VAlign: gfx.VAlignCenter, Ellipsis: true, RTL: translate.IsRTLText(e.Source),
 	}, pal.Ink)
 
 	if e.Translation != "" {
 		c.DrawText(preview(e.Translation), gfx.Rect{X: r.X + 12, Y: r.Y + 46, W: r.W - 24, H: 15}, gfx.TextStyle{
-			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
+			Family: th.FontSans, Size: 11.5, VAlign: gfx.VAlignCenter, Ellipsis: true, RTL: translate.IsRTLText(e.Translation),
 		}, pal.Ink2)
 	}
 }

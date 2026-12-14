@@ -29,6 +29,7 @@ import (
 	"SnipGlyph/internal/pin"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/shellexec"
+	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -674,8 +675,9 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		cmpTr          *image.NRGBA                 // the translation cmp shows
 		pressed        bool                         // a left press on the image, to tell a click from a pan
 		pressX, pressY float32
-		translatedImg  *image.NRGBA
-		translatedText string
+		translatedImg    *image.NRGBA
+		translatedText   string
+		translatedTarget string
 		loading        bool
 		ring           widget.ProgressRing
 		errMsg         string
@@ -833,6 +835,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 						lines = append(lines, b.Translated)
 					}
 					translatedText = strings.Join(lines, "\n")
+					translatedTarget = targetCode
 					translatedImg = RenderTranslatedImage(img, resBlks)
 					trDirty = true
 				}
@@ -849,6 +852,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 					errMsg = err.Error()
 				} else {
 					translatedText = tr
+					translatedTarget = targetCode
 				}
 				mu.Unlock()
 			}
@@ -922,6 +926,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			vm := viewMode
 			li := langIdx
 			trTxt := translatedText
+			trTarget := translatedTarget
 			trImg := translatedImg
 			busy := loading
 			eMsg := errMsg
@@ -1019,7 +1024,10 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 					c.StrokeRoundedRect(r, 8, pal.Stroke, 1)
 					c.PushClip(gfx.Rect{X: r.X + 8, Y: r.Y + 8, W: r.W - 16, H: r.H - 16})
 					c.DrawText(txt, gfx.Rect{X: r.X + 14, Y: r.Y + 12 - scrollY, W: r.W - 28, H: max(r.H*4, 2400)},
-						gfx.TextStyle{Family: th.FontSans, Size: 13.5, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear, Wrap: true}, pal.Ink)
+						gfx.TextStyle{
+							Family: th.FontSans, Size: 13.5, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear, Wrap: true,
+							RTL: translate.UseRTL(translate.Lang(trTarget), txt),
+						}, pal.Ink)
 					c.PopClip()
 				}
 
@@ -1080,12 +1088,14 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 				}
 				editBlkIdx = found
 				var curVal string
+				trTarget := translatedTarget
 				if found >= 0 {
 					curVal = blocks[found].Translated
 				}
 				mu.Unlock()
 				if found >= 0 {
 					syncingBlkEd = true
+					blockEd.SetRTL(translate.UseRTL(translate.Lang(trTarget), curVal))
 					blockEd.SetText(curVal)
 					syncingBlkEd = false
 					blockEd.Focus(win, true, curTh.ReducedMotion)

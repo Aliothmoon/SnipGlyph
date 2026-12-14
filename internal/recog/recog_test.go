@@ -196,3 +196,15 @@ func TestMergeLayoutBlocksKeepsColumnsSeparate(t *testing.T) {
 		t.Fatalf("unexpected right column merge: %q", merged[1].Source)
 	}
 }
+
+func TestTranslatedBlockSVGRTL(t *testing.T) {
+	ltr := translatedBlockSVG(200, 40, "#111827", 14, 17.5, []string{"Hello world"}, false)
+	if !strings.Contains(ltr, `x="3"`) || strings.Contains(ltr, "&#x2067;") {
+		t.Fatalf("unexpected LTR SVG: %s", ltr)
+	}
+
+	rtl := translatedBlockSVG(200, 40, "#111827", 14, 17.5, []string{"GGGGGG یک آزمایش است"}, true)
+	if !strings.Contains(rtl, `x="197"`) || !strings.Contains(rtl, `text-anchor="end"`) || !strings.Contains(rtl, "&#x2067;GGGGGG یک آزمایش است&#x2069;") {
+		t.Fatalf("unexpected RTL SVG: %s", rtl)
+	}
+}

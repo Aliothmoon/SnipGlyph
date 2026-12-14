@@ -9,6 +9,7 @@ import (
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/text"
 	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/translate"
 )
@@ -121,5 +122,60 @@ func TestPopupInlineCustomTargetLanguage(t *testing.T) {
 	edB = p.customLangEd.Bounds()
 	if edB.Empty() || edB.X < p.trCardR.X || edB.Right() >= p.targetDD.Bounds.X || p.targetDD.Bounds.Right() >= p.engineDD.Bounds.X || p.engineDD.Bounds.Right() >= p.copyRes.Bounds.X {
 		t.Fatalf("overlapping narrow layout: card=%+v custom=%+v target=%+v engine=%+v copy=%+v", p.trCardR, edB, p.targetDD.Bounds, p.engineDD.Bounds, p.copyRes.Bounds)
+	}
+}
+
+func TestTranslateWorkbenchAndHistoryRTLState(t *testing.T) {
+	ws := &Workspace{}
+	tp := newTranslatePage(ws)
+	defer tp.close()
+
+	tp.LoadText("GGGGGG is a test", "GGGGGG یک آزمایش است")
+	if tp.source.RTL() {
+		t.Fatal("expected English source to stay LTR")
+	}
+	if !tp.result.RTL() {
+		t.Fatal("expected Persian translation to enable RTL")
+	}
+
+	tp.LoadText("یک متن فارسی برای ترجمه", "A Persian text to translate")
+	if !tp.source.RTL() {
+		t.Fatal("expected Persian source to enable RTL")
+	}
+	if tp.result.RTL() {
+		t.Fatal("expected English translation to stay LTR")
+	}
+}
+
+func TestHistoryDetailRTLState(t *testing.T) {
+	hp := newHistoryPage(&Workspace{})
+	defer hp.close()
+
+	hp.entries = []history.Entry{
+		{Source: "GGGGGG is a test", Translation: "GGGGGG یک آزمایش است"},
+		{Source: "سلام دنیا", Translation: "Hello world"},
+	}
+	hp.sel = 0
+	hp.syncDetail()
+	if hp.srcView.RTL() {
+		t.Fatal("expected LTR source in history detail")
+	}
+	if !hp.resView.RTL() {
+		t.Fatal("expected RTL translation in history detail")
+	}
+
+	hp.sel = 1
+	hp.syncDetail()
+	if !hp.srcView.RTL() {
+		t.Fatal("expected RTL source in history detail")
+	}
+	if hp.resView.RTL() {
+		t.Fatal("expected LTR translation in history detail")
+	}
+
+	hp.sel = -1
+	hp.syncDetail()
+	if hp.srcView.RTL() || hp.resView.RTL() {
+		t.Fatal("expected cleared history detail to reset RTL to false")
 	}
 }

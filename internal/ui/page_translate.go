@@ -180,6 +180,7 @@ func newTranslatePage(ws *Workspace) *translatePage {
 		FontSize:    14,
 		Placeholder: tr.InputHintEmpty,
 		OnChange: func(s string) {
+			p.source.SetRTL(translate.IsRTLText(s))
 			has := strings.TrimSpace(s) != ""
 			p.clearSrc.Disabled = s == ""
 			p.copySrc.Disabled = !has
@@ -204,7 +205,9 @@ func newTranslatePage(ws *Workspace) *translatePage {
 		Disabled: true,
 		OnClick: func() {
 			p.cancelInFlight()
+			p.source.SetRTL(false)
 			p.source.SetText("")
+			p.result.SetRTL(false)
 			p.result.SetText("")
 			p.resultErr = false
 			p.directionText = i18n.Current().PopupResult
@@ -327,7 +330,9 @@ func (p *translatePage) syncEnginesReset(resetDefault bool) {
 func (p *translatePage) LoadText(source, translation string) {
 	p.cancelInFlight()
 	tr := i18n.Current()
+	p.source.SetRTL(translate.IsRTLText(source))
 	p.source.SetText(source)
+	p.result.SetRTL(translate.IsRTLText(translation))
 	p.result.SetText(translation)
 	p.resultErr = false
 	p.directionText = tr.PopupResult
@@ -419,6 +424,7 @@ func (p *translatePage) startTranslate() {
 	}
 	if !p.hasEngines || p.ws.opts.TranslateText == nil {
 		p.resultErr = true
+		p.result.SetRTL(false)
 		p.result.SetText(i18n.Current().NoTranslateEngine)
 		p.copyRes.Disabled = true
 		p.ws.invalidate()
@@ -433,12 +439,17 @@ func (p *translatePage) startTranslate() {
 	p.translating = true
 	p.resultErr = false
 	p.shimmerStart = time.Now()
+	p.result.SetRTL(false)
 	p.result.SetText(i18n.Current().PopupTranslating)
 	p.copyRes.Disabled = true
 	p.ws.invalidate()
 
 	engIdx := p.engineDD.Selected
 	target := p.selectedTarget()
+	resolvedTarget := target
+	if resolvedTarget == "" || resolvedTarget == translate.Auto {
+		_, resolvedTarget = translate.Direction(src, p.configuredTarget())
+	}
 	go func() {
 		var dir, translated string
 		var err error
@@ -446,6 +457,7 @@ func (p *translatePage) startTranslate() {
 			dir, translated, err = p.ws.opts.TranslateTextStream(ctx, src, engIdx, target, func(partial string) {
 				Post(func() {
 					if !p.ws.disposed && seq == p.seq {
+						p.result.SetRTL(translate.UseRTL(resolvedTarget, partial))
 						p.result.SetText(partial)
 						p.ws.invalidate()
 					}
@@ -466,10 +478,12 @@ func (p *translatePage) startTranslate() {
 			}
 			if err != nil {
 				p.resultErr = true
+				p.result.SetRTL(false)
 				p.result.SetText(err.Error())
 				p.copyRes.Disabled = true
 			} else {
 				p.resultErr = false
+				p.result.SetRTL(translate.UseRTL(resolvedTarget, translated))
 				p.result.SetText(translated)
 				p.copyRes.Text = i18n.Current().PopupCopy
 				p.copyRes.Icon = icons.None
