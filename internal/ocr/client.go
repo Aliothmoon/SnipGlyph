@@ -322,24 +322,16 @@ func (c *Client) armTimer() {
 // Warm starts the worker in the background if it is not running, so that a
 // following Recognize does not wait for the engine to load.
 
-
 // Version is the Snipping Tool version the last worker loaded, or "".
-
 
 // Recognize runs OCR on img. Cancelling ctx kills the worker.
 
-
 // Close stops the worker. The client may still be used afterwards.
-
 
 // ensure starts a worker unless a live one exists. c.mu must be held.
 
-
-
-
 // stop shuts the worker down: politely (close stdin, wait briefly) or not.
 // c.mu must be held.
-
 
 func (w *worker) kill() {
 	w.stdin.Close()
@@ -349,7 +341,6 @@ func (w *worker) kill() {
 }
 
 // armTimer schedules an idle shutdown. c.mu must be held.
-
 
 // forwardLog copies the worker's stderr (its slog output and any crash
 // trace) into our log.

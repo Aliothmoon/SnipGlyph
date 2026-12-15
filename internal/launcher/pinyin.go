@@ -100,7 +100,7 @@ var commonFullPinyin = map[rune]string{
 	'浅': "qian", '暗': "an", '黑': "hei", '白': "bai", '灰': "hui", '绿': "lv",
 	'黄': "huang", '紫': "zi", '橙': "cheng", '粉': "fen", '青': "qing", '棕': "zong",
 	'个': "ge", '化': "hua", '观': "guan", '效': "xiao",
-	 '局': "ju", '域': "yu",
+	'局': "ju", '域': "yu",
 	'穿': "chuan", '隧': "sui", '桥': "qiao", '由': "you",
 	'发': "fa", '吊': "diao", '审': "shen", '核': "he",
 	'觉': "jue", '省': "sheng", '都': "dou", '着': "zhe", '得': "de", '没': "mei", '给': "gei",

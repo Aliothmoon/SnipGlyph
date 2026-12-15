@@ -249,8 +249,6 @@ func startMenuDirs() []string {
 	return dirs
 }
 
-
-
 func getShellItemDisplayName(item unsafe.Pointer, sigdn uint32) string {
 	var ptr *uint16
 	hr := com.Call(item, 5, uintptr(sigdn), uintptr(unsafe.Pointer(&ptr)))

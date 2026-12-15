@@ -185,8 +185,8 @@ type Window struct {
 	fade        windowFade
 	destroyRan  bool
 
-	fullscreen     bool
-	customOpacity  uint8 // 0 or 255 = opaque; 1..254 = active WS_EX_LAYERED alpha
+	fullscreen    bool
+	customOpacity uint8 // 0 or 255 = opaque; 1..254 = active WS_EX_LAYERED alpha
 	fsSavedBounds image.Rectangle
 	fsSavedMax    bool
 	fsSavedRound  RoundMode

@@ -30,8 +30,8 @@ const (
 )
 
 var (
-	procGetObjectW = winapi.Gdi32.NewProc("GetObjectW")
-	procGetDIBits  = winapi.Gdi32.NewProc("GetDIBits")
+	procGetObjectW   = winapi.Gdi32.NewProc("GetObjectW")
+	procGetDIBits    = winapi.Gdi32.NewProc("GetDIBits")
 	procCreateCompDC = winapi.Gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC     = winapi.Gdi32.NewProc("DeleteDC")
 )

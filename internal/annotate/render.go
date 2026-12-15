@@ -18,7 +18,7 @@ import (
 
 // RenderOptions controls annotation compositing onto a base image.
 type RenderOptions struct {
-	IncludeWatermark bool // Set false when entering OCR/Translation/Table/Formula 
+	IncludeWatermark bool // Set false when entering OCR/Translation/Table/Formula
 	Now              time.Time
 }
 
@@ -452,8 +452,6 @@ func fillPolygon(img *image.NRGBA, pts []Pt, c Color, op float32) {
 		}
 	}
 }
-
-
 
 // ---------- 1. Geometry (Rect / RoundedRect / Ellipse / Sector / Annular Sector / Ring) ----------
 
@@ -2114,8 +2112,6 @@ func rasterizeCapsuleMask(mask []uint8, mw, mh, ox, oy int, pts []Pt, rad float3
 	}
 }
 
-
-
 func blurRGBAFast(pix, tmp []byte, colSums []uint32, w, h, r int) {
 	if r <= 0 || w <= 0 || h <= 0 {
 		return
@@ -2719,8 +2715,6 @@ func inRoundedRect(px, py float32, r RectF, cr, rotDeg float32) bool {
 	hw, hh := r.W/2, r.H/2
 	return sdRoundedBox(lx, ly, hw, hh, clampF32(cr, 0, min(hw, hh))) <= 0
 }
-
-
 
 func itemOpacity(it *Item) float32 {
 	if it.Opacity <= 0 {

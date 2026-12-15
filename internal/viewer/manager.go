@@ -15,7 +15,7 @@ import (
 // Settings holds runtime-configurable Image Viewer preferences (mapped from config.ViewerSettings).
 type Settings struct {
 	MultiWindow          bool
-	DefaultZoomMode      string  // "auto", "fit", "lock", "fill", "width", "height", "actual"
+	DefaultZoomMode      string // "auto", "fit", "lock", "fill", "width", "height", "actual"
 	FreePan              bool
 	NearestThreshold     float32 // physical zoom >= this uses NearestNeighbor (default 2.0)
 	CheckerMode          int     // 0=none, 1=image, 2=canvas

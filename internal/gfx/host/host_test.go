@@ -45,14 +45,14 @@ func TestWindowDirectCompositionAndRender(t *testing.T) {
 
 		frames := 0
 		w, err := NewWindow(WindowConfig{
-			Title:       "SnipGlyph Host Test",
-			WidthDIP:    360,
-			HeightDIP:   240,
-			Frameless:   true,
-			ToolWindow:  true,
-			NoActivate:  true,
-			Backdrop:    BackdropMica,
-			Dark:        IsSystemDarkMode(),
+			Title:      "SnipGlyph Host Test",
+			WidthDIP:   360,
+			HeightDIP:  240,
+			Frameless:  true,
+			ToolWindow: true,
+			NoActivate: true,
+			Backdrop:   BackdropMica,
+			Dark:       IsSystemDarkMode(),
 			OnRender: func(c *gfx.Canvas, now time.Time) bool {
 				frames++
 				c.DrawFluentSurface(

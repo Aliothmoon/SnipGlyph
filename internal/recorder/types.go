@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"math"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -82,21 +82,21 @@ const (
 
 // Config defines recording session settings matching standard/3.7 defaults.
 type Config struct {
-	Mode               Mode
-	FPS                int // 5, 16, 24 (default), 30, 60
-	DelaySec           int // 0, 1, 2, 3, 5, 10
-	Quality            QualityPreset
-	RecordSystemAudio  bool
-	RecordMic          bool
-	RecordInputEvents  bool
-	UseHardwareAccel   bool // Windows default false (with TestHardwareAccel probe)
-	ToolbarOverlap     ToolbarOverlapMode
-	RecoveryRootDir    string
-	QuickOutputPath    string
-	Webcam             WebcamConfig
-	SystemGain         float64 // 0 means default 1.0 (0 dB); range 0.063..15.85 (-24..+24 dB)
-	MicGain            float64 // 0 means default 1.0 (0 dB); range 0.063..15.85 (-24..+24 dB)
-	FollowMouse        bool    // smooth dead-zone camera tracking for small recording regions
+	Mode              Mode
+	FPS               int // 5, 16, 24 (default), 30, 60
+	DelaySec          int // 0, 1, 2, 3, 5, 10
+	Quality           QualityPreset
+	RecordSystemAudio bool
+	RecordMic         bool
+	RecordInputEvents bool
+	UseHardwareAccel  bool // Windows default false (with TestHardwareAccel probe)
+	ToolbarOverlap    ToolbarOverlapMode
+	RecoveryRootDir   string
+	QuickOutputPath   string
+	Webcam            WebcamConfig
+	SystemGain        float64 // 0 means default 1.0 (0 dB); range 0.063..15.85 (-24..+24 dB)
+	MicGain           float64 // 0 means default 1.0 (0 dB); range 0.063..15.85 (-24..+24 dB)
+	FollowMouse       bool    // smooth dead-zone camera tracking for small recording regions
 }
 
 // DefaultConfig returns recording defaults.
@@ -298,18 +298,18 @@ type CropInsets struct {
 
 // EditParams captures all non-destructive adjustments configured in the Playback & Edit window.
 type EditParams struct {
-	TrimStartMs      int64
-	TrimEndMs        int64 // 0 = full duration
-	Crop             CropInsets
-	Speed            float64 // 0.2.. 2.0 (default 1.0)
-	SystemGain       float64 // 0.0.. 2.0 (default 1.0)
-	SystemMuted      bool
+	TrimStartMs         int64
+	TrimEndMs           int64 // 0 = full duration
+	Crop                CropInsets
+	Speed               float64 // 0.2.. 2.0 (default 1.0)
+	SystemGain          float64 // 0.0.. 2.0 (default 1.0)
+	SystemMuted         bool
 	MicGain             float64 // 0.0.. 2.0 (default 1.0)
 	MicMuted            bool
 	SeparateAudioTracks bool // export System Audio and Mic as 2 independent MP4 AAC streams
 	Quality             QualityPreset
-	UseHardwareAccel bool
-	Overlay          OverlayStyle
+	UseHardwareAccel    bool
+	Overlay             OverlayStyle
 }
 
 // DefaultEditParams returns non-destructive neutral defaults.
@@ -336,17 +336,17 @@ type FrameIndexEntry struct {
 
 // SessionManifest is written incrementally so crashed recordings can be recovered on next launch.
 type SessionManifest struct {
-	ID          string            `json:"id"`
-	CreatedAt   time.Time         `json:"created_at"`
-	Width       int               `json:"width"`
-	Height      int               `json:"height"`
-	FPS         int               `json:"fps"`
+	ID             string            `json:"id"`
+	CreatedAt      time.Time         `json:"created_at"`
+	Width          int               `json:"width"`
+	Height         int               `json:"height"`
+	FPS            int               `json:"fps"`
 	DurationMs     int64             `json:"duration_ms"`
 	RecordingEnded bool              `json:"recording_ended,omitempty"`
 	Completed      bool              `json:"completed"`
-	HasSysAudio bool              `json:"has_sys_audio"`
-	HasMicAudio bool              `json:"has_mic_audio"`
-	Frames      []FrameIndexEntry `json:"frames"`
+	HasSysAudio    bool              `json:"has_sys_audio"`
+	HasMicAudio    bool              `json:"has_mic_audio"`
+	Frames         []FrameIndexEntry `json:"frames"`
 }
 
 // SessionArchive stores a recorded session on disk (compressed frames + dual PCM tracks + events.json)

@@ -38,7 +38,7 @@ func makeRichPhoto(w, h int) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			r := uint8((x*3 + y*5 + (x^y)) & 0xFF)
+			r := uint8((x*3 + y*5 + (x ^ y)) & 0xFF)
 			g := uint8((x*7 + y*2 + ((x * y) >> 3)) & 0xFF)
 			b := uint8((x*11 + y*13 + (x ^ (y >> 1))) & 0xFF)
 			img.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})

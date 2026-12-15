@@ -42,8 +42,8 @@ const (
 	fosPathMustExist    = 0x00000800
 	fosFileMustExist    = 0x00001000
 
-	sigdnFileSysPath  = 0x80058000
-	hresultCancelled  = com.HRESULT(0x800704C7 - 0x100000000) // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+	sigdnFileSysPath = 0x80058000
+	hresultCancelled = com.HRESULT(0x800704C7 - 0x100000000) // HRESULT_FROM_WIN32(ERROR_CANCELLED)
 )
 
 // RecycleFile safely moves path to the Windows Recycle Bin using STA COM IFileOperation

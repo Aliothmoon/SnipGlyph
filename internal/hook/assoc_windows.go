@@ -60,11 +60,11 @@ func BuildViewerCommand(exePath string) (string, error) {
 
 // RegisterImageViewerAssociations registers SnipGlyph as a Windows 10/11 Default Photo Viewer candidate
 // strictly under HKCU (zero UAC admin elevation required; never tampers with protected UserChoice/UCPD):
-//   1. HKCU\Software\Classes\SnipGlyph.Image.<ext> (ProgID + DefaultIcon + shell\open\command)
-//   2. HKCU\Software\Classes\Applications\snipglyph.exe (Open With candidate + SupportedTypes)
-//   3. HKCU\Software\SnipGlyph\Capabilities\FileAssociations + HKCU\Software\RegisteredApplications\SnipGlyph
-//   4. HKCU\Software\Classes\.<ext>\OpenWithProgids
-//   5. HKCU\Software\Classes\SystemFileAssociations\image\shell\SnipGlyphView (image-only Explorer context menu)
+//  1. HKCU\Software\Classes\SnipGlyph.Image.<ext> (ProgID + DefaultIcon + shell\open\command)
+//  2. HKCU\Software\Classes\Applications\snipglyph.exe (Open With candidate + SupportedTypes)
+//  3. HKCU\Software\SnipGlyph\Capabilities\FileAssociations + HKCU\Software\RegisteredApplications\SnipGlyph
+//  4. HKCU\Software\Classes\.<ext>\OpenWithProgids
+//  5. HKCU\Software\Classes\SystemFileAssociations\image\shell\SnipGlyphView (image-only Explorer context menu)
 func RegisterImageViewerAssociations(exePath string, exts []string) error {
 	cmd, err := BuildViewerCommand(exePath)
 	if err != nil {

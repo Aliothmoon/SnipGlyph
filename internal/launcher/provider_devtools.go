@@ -337,12 +337,12 @@ func (p *DevToolsProvider) queryKill(filter string) []Item {
 		pid := pr.pid
 		name := pr.name
 		items = append(items, Item{
-			Key:          fmt.Sprintf("dev:kill:%d", pid),
-			ProviderID:   ProviderDevTools,
-			Title:        name,
-			Subtitle:     fmt.Sprintf("PID %d", pid),
-			Badge:        "结束进程",
-			IconKind:     IconSystem,
+			Key:           fmt.Sprintf("dev:kill:%d", pid),
+			ProviderID:    ProviderDevTools,
+			Title:         name,
+			Subtitle:      fmt.Sprintf("PID %d", pid),
+			Badge:         "结束进程",
+			IconKind:      IconSystem,
 			MatchIndices:  idx,
 			Score:         sc,
 			CopyText:      strconv.Itoa(int(pid)),

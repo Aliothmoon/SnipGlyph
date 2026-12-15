@@ -733,8 +733,6 @@ func RoundPolygonCorners(pts []PointF, radiusPx float64) []PointF {
 	return out
 }
 
-
-
 func clamp01(v float64) float64 {
 	if v < 0 {
 		return 0

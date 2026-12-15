@@ -61,8 +61,6 @@ func NewSystemProvider(engines []WebEngine) *SystemProvider {
 	return &SystemProvider{engines: append([]WebEngine(nil), engines...)}
 }
 
-
-
 func (p *SystemProvider) ID() string { return ProviderSystem }
 
 func (p *SystemProvider) Query(_ context.Context, raw string, mode Mode) []Item {
@@ -113,12 +111,12 @@ func (p *SystemProvider) Query(_ context.Context, raw string, mode Mode) []Item 
 		}
 		cmd := c
 		items = append(items, Item{
-			Key:          cmd.key,
-			ProviderID:   ProviderSystem,
-			Title:        cmd.title,
-			Subtitle:     cmd.subtitle,
-			Badge:        "系统",
-			IconKind:     IconSystem,
+			Key:           cmd.key,
+			ProviderID:    ProviderSystem,
+			Title:         cmd.title,
+			Subtitle:      cmd.subtitle,
+			Badge:         "系统",
+			IconKind:      IconSystem,
 			MatchIndices:  m.Indices,
 			Score:         m.Score,
 			Quality:       m.Quality,

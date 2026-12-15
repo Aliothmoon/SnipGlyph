@@ -87,10 +87,10 @@ type Window struct {
 	curMeta        imgcodec.Meta
 	curFileModTime time.Time
 	curPageIdx     int
-	loading      bool
-	loadErr      string
-	loadGen      atomic.Uint64
-	loadCancel   context.CancelFunc
+	loading        bool
+	loadErr        string
+	loadGen        atomic.Uint64
+	loadCancel     context.CancelFunc
 
 	// Window modes (combinable: Frameless + WindowFit; Fullscreen exclusive)
 	frameless     bool
@@ -104,18 +104,18 @@ type Window struct {
 	slideStart    time.Time
 
 	// Interaction state
-	panning       bool
-	panStartX     float32
-	panStartY     float32
-	panBaseX      float32
-	panBaseY      float32
-	interacting   bool
-	settleTimer   *time.Timer
-	hoverX        float32
-	hoverY        float32
-	hoverInStage  bool
-	hoverInfo     string
-	hoverHex      string
+	panning      bool
+	panStartX    float32
+	panStartY    float32
+	panBaseX     float32
+	panBaseY     float32
+	interacting  bool
+	settleTimer  *time.Timer
+	hoverX       float32
+	hoverY       float32
+	hoverInStage bool
+	hoverInfo    string
+	hoverHex     string
 
 	// Filmstrip scroll state
 	filmScrollX float32
@@ -158,14 +158,14 @@ type Window struct {
 	btnSave      widget.Button
 
 	// Dynamic nav / anim / drawer buttons
-	edgePrevRect gfx.Rect
-	edgeNextRect gfx.Rect
-	edgeHot      int // -1 prev, +1 next, 0 none
-	animPlayRect gfx.Rect
-	animPrevRect gfx.Rect
-	animNextRect   gfx.Rect
-	animSpdRect    gfx.Rect
-	animTrackRect  gfx.Rect
+	edgePrevRect    gfx.Rect
+	edgeNextRect    gfx.Rect
+	edgeHot         int // -1 prev, +1 next, 0 none
+	animPlayRect    gfx.Rect
+	animPrevRect    gfx.Rect
+	animNextRect    gfx.Rect
+	animSpdRect     gfx.Rect
+	animTrackRect   gfx.Rect
 	animTrackHover  bool
 	animScrubbing   bool
 	animWasPlaying  bool
@@ -269,12 +269,12 @@ type Window struct {
 	copyPromptBt   widget.Button
 
 	// Overlays: inline F2 rename + permanent delete confirm
-	confirmDlg    *widget.ConfirmDialog
-	renameActive  bool
-	renameEd      *text.Editor
-	renameOkBt    widget.Button
-	renameCancel  widget.Button
-	renameCardR   gfx.Rect
+	confirmDlg   *widget.ConfirmDialog
+	renameActive bool
+	renameEd     *text.Editor
+	renameOkBt   widget.Button
+	renameCancel widget.Button
+	renameCardR  gfx.Rect
 
 	closed bool
 }
@@ -282,18 +282,18 @@ type Window struct {
 func newViewerWindow(mgr *Manager, settings Settings, keys *bind.KeyTable, cb Callbacks) (*Window, error) {
 	th := theme.Current()
 	v := &Window{
-		mgr:           mgr,
-		settings:      settings,
-		keys:          keys,
-		cb:            cb,
-		col:           imglist.NewCollection(imglist.ParseSortField(settings.SortField), settings.SortDesc),
-		preloader:     imglist.NewSpiralPreloader(settings.CacheMemoryMB),
-		thumbs:        imglist.NewThumbCache(128, 192),
-		camera:        imgview.NewCamera(),
-		chkMode:       imgview.CheckerMode(settings.CheckerMode % 3),
-		showToolbar:   settings.ShowToolbar,
-		showFilmstrip: settings.ShowFilmstrip,
-		showStatus:    settings.ShowStatusBar,
+		mgr:            mgr,
+		settings:       settings,
+		keys:           keys,
+		cb:             cb,
+		col:            imglist.NewCollection(imglist.ParseSortField(settings.SortField), settings.SortDesc),
+		preloader:      imglist.NewSpiralPreloader(settings.CacheMemoryMB),
+		thumbs:         imglist.NewThumbCache(128, 192),
+		camera:         imgview.NewCamera(),
+		chkMode:        imgview.CheckerMode(settings.CheckerMode % 3),
+		showToolbar:    settings.ShowToolbar,
+		showFilmstrip:  settings.ShowFilmstrip,
+		showStatus:     settings.ShowStatusBar,
 		showPixelGrid:  true,
 		winOpacityPct:  100,
 		filmHover:      -1,
@@ -302,7 +302,7 @@ func newViewerWindow(mgr *Manager, settings Settings, keys *bind.KeyTable, cb Ca
 		compareAltSlot: -1,
 		compareWipePos: 0.5,
 		selectedKeys:   make(map[string]bool),
-		confirmDlg:    widget.NewConfirmDialog(),
+		confirmDlg:     widget.NewConfirmDialog(),
 	}
 	v.camera.Mode = imgview.ParseZoomMode(settings.DefaultZoomMode)
 	v.camera.FreePan = settings.FreePan
@@ -330,23 +330,23 @@ func newViewerWindow(mgr *Manager, settings Settings, keys *bind.KeyTable, cb Ca
 	}
 
 	win, err := host.NewWindow(host.WindowConfig{
-		Title:       i18n.Tr("SnipGlyph 看图器"),
-		WidthDIP:    wDIP,
-		HeightDIP:   hDIP,
-		MinWidthDIP: 520,
+		Title:        i18n.Tr("SnipGlyph 看图器"),
+		WidthDIP:     wDIP,
+		HeightDIP:    hDIP,
+		MinWidthDIP:  520,
 		MinHeightDIP: 360,
-		Resizable:   true,
-		Maximizable: true,
-		Frameless:   true,
-		Backdrop:    host.BackdropMica,
-		Dark:        th.Dark,
-		Round:       host.RoundDefault,
-		OpaqueBg:    th.Palette.WindowBg,
-		OnHitTest:   v.onHitTest,
-		OnRender:    v.onRender,
-		OnEvent:     v.onEvent,
-		OnDropFiles: v.onDropFiles,
-		OnDestroy:   v.onDestroy,
+		Resizable:    true,
+		Maximizable:  true,
+		Frameless:    true,
+		Backdrop:     host.BackdropMica,
+		Dark:         th.Dark,
+		Round:        host.RoundDefault,
+		OpaqueBg:     th.Palette.WindowBg,
+		OnHitTest:    v.onHitTest,
+		OnRender:     v.onRender,
+		OnEvent:      v.onEvent,
+		OnDropFiles:  v.onDropFiles,
+		OnDestroy:    v.onDestroy,
 	})
 	if err != nil {
 		v.cleanup()
@@ -1120,7 +1120,7 @@ func (v *Window) clampCamera() {
 }
 
 func (v *Window) rotate(delta int) {
-	v.xform.Rot90 = ((v.xform.Rot90 + delta) % 4 + 4) % 4
+	v.xform.Rot90 = ((v.xform.Rot90+delta)%4 + 4) % 4
 	v.resetCamera()
 	if v.windowFit && !v.win.IsFullscreen() {
 		v.applyWindowFit()

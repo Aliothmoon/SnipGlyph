@@ -22,10 +22,10 @@ import (
 )
 
 const (
-	seeMaskInvokeIDList  = 0x0000000C
-	spiSetDeskWallpaper  = 0x0014
-	spifUpdateIniFile    = 0x01
-	spifSendChange       = 0x02
+	seeMaskInvokeIDList = 0x0000000C
+	spiSetDeskWallpaper = 0x0014
+	spifUpdateIniFile   = 0x01
+	spifSendChange      = 0x02
 )
 
 // RecycleFile safely moves path to the Windows Recycle Bin using STA COM IFileOperation

@@ -29,12 +29,12 @@ func Open(dir, name string) (*os.File, error) {
 // name+".1" (replacing any previous backup), opens a fresh file, and rebinds
 // runtime/debug.SetCrashOutput if enabled.
 type Log struct {
-	mu          sync.Mutex
-	path        string
-	maxBytes    int64
-	file        *os.File
-	size        int64
-	bindCrash   bool
+	mu        sync.Mutex
+	path      string
+	maxBytes  int64
+	file      *os.File
+	size      int64
+	bindCrash bool
 }
 
 // OpenRotating opens a live size-rotating log at dir/name capped at MaxSize bytes.

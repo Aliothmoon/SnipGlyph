@@ -91,8 +91,8 @@ type PinRecord struct {
 	IgnoreFmt bool           `json:"ignore_fmt"` // Text pin F toggle
 	AlphaMode AlphaMode      `json:"alpha_mode"`
 	Transform TransformState `json:"transform"`
-	TextBody  string         `json:"text_body"` // Plain text, color string, or LaTeX formula
-	HTMLBody  string         `json:"html_body"` // Rich CF_HTML / Markdown
+	TextBody  string         `json:"text_body"`            // Plain text, color string, or LaTeX formula
+	HTMLBody  string         `json:"html_body"`            // Rich CF_HTML / Markdown
 	BlobPath  string         `json:"blob_path"`            // Internal copy of PNG / GIF / WebP / APNG
 	AnnotJSON string         `json:"annot_json,omitempty"` // Persisted vector/mosaic annotations for KindImage
 	Files     []string       `json:"files"`                // Path references for KindFile
@@ -256,7 +256,7 @@ func ExtractPureOMML(omml string) string {
 }
 
 // BuildDOCXWithOMML constructs a valid minimal Word `.docx` containing an editable native OMML equation.
-func BuildDOCXWithOMML(ommlFragments...string) ([]byte, error) {
+func BuildDOCXWithOMML(ommlFragments ...string) ([]byte, error) {
 	var body strings.Builder
 	for _, frag := range ommlFragments {
 		pure := ExtractPureOMML(frag)

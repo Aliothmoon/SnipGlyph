@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/ui"

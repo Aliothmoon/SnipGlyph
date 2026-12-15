@@ -245,7 +245,6 @@ func sanitizeFilename(name string) string {
 
 // ResolveConflict returns a non-colliding path according to policy.
 
-
 func newUUIDv4() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])

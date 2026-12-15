@@ -108,11 +108,11 @@ const (
 type SerialFormat int
 
 const (
-	SerialArabic SerialFormat = iota // 1, 2, 3
-	SerialRoman                      // I, II, III
-	SerialLowerAlpha                 // a, b, c
-	SerialUpperAlpha                 // A, B, C
-	SerialChinese                    // 一, 二, 三
+	SerialArabic     SerialFormat = iota // 1, 2, 3
+	SerialRoman                          // I, II, III
+	SerialLowerAlpha                     // a, b, c
+	SerialUpperAlpha                     // A, B, C
+	SerialChinese                        // 一, 二, 三
 )
 
 // SerialStyle covers 5 visual badge appearances.
@@ -220,9 +220,9 @@ type AutoMosaicTarget struct {
 type WatermarkSpec struct {
 	Text      string            `json:"text"`
 	Position  WatermarkPosition `json:"position"`
-	Opacity   int               `json:"opacity"` // 10..100, default 30
+	Opacity   int               `json:"opacity"`   // 10..100, default 30
 	FontSize  int               `json:"font_size"` // 8..80, default 18
-	Spacing   int               `json:"spacing"` // 0..100, default 20 (Tile only)
+	Spacing   int               `json:"spacing"`   // 0..100, default 20 (Tile only)
 	Color     Color             `json:"color"`
 	Stroke    bool              `json:"stroke"` // Auto-contrasting outline
 	FontName  string            `json:"font_name"`
@@ -415,4 +415,3 @@ type ToolbarColumn struct {
 }
 
 // DefaultToolbarColumns returns exact 7-column default grouping of all 13 annotation tools.
-

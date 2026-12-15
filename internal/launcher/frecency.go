@@ -292,7 +292,6 @@ func (s *FrecencyStore) QueryPickedAt(rawQuery, itemKey string) (int64, bool) {
 
 // TopRecentKeys returns up to limit recently/frequently used item keys for empty-state suggestions.
 
-
 // RecordRecent persists a launchable item snapshot into the Recent Items table.
 func (s *FrecencyStore) RecordRecent(rec RecentRecord) {
 	if s == nil || rec.Key == "" || rec.Title == "" {

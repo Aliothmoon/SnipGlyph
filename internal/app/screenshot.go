@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx/host"

@@ -51,7 +51,9 @@ func TestTranslateWindowZoomGPU(t *testing.T) {
 
 	var win *host.Window
 	var openErr error
-	Do(func() { win, openErr = recog.OpenTranslateWindow(img, res, "", client, "zh", "en", recog.CommonCallbacks{}) })
+	Do(func() {
+		win, openErr = recog.OpenTranslateWindow(img, res, "", client, "zh", "en", recog.CommonCallbacks{})
+	})
 	if openErr != nil {
 		t.Fatalf("open translate window: %v", openErr)
 	}

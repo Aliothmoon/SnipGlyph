@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	
+
 	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/app"
@@ -228,13 +228,13 @@ func run(cli cliArgs) int {
 		autostartArgs = append([]string{portableFlag}, autostartArgs...)
 	}
 	err = app.Run(app.Options{
-		Version:           version,
-		Portable:          paths.Portable,
-		StartInBackground: background,
-		ConfigPath:          filepath.Join(paths.ConfigDir, config.FileName),
-		ConfigDir:           paths.ConfigDir,
-		DataDir:             paths.DataDir,
-		LogDir:              paths.LogDir,
+		Version:               version,
+		Portable:              paths.Portable,
+		StartInBackground:     background,
+		ConfigPath:            filepath.Join(paths.ConfigDir, config.FileName),
+		ConfigDir:             paths.ConfigDir,
+		DataDir:               paths.DataDir,
+		LogDir:                paths.LogDir,
 		StartupScriptInline:   cli.scriptInline,
 		StartupScriptFile:     cli.scriptFile,
 		StartupPinFiles:       cli.pinFiles,
@@ -242,10 +242,10 @@ func run(cli cliArgs) int {
 		StartupViewFiles:      cli.viewFiles,
 		StartupViewFullscreen: cli.viewFullscreen,
 		StartupViewSlideshow:  cli.viewSlideshow,
-		HistoryPath:   filepath.Join(paths.DataDir, history.FileName),
-		ClipboardPath: filepath.Join(paths.DataDir, cliphist.FileName),
-		Exe:           exe,
-		AutostartArgs: autostartArgs,
+		HistoryPath:           filepath.Join(paths.DataDir, history.FileName),
+		ClipboardPath:         filepath.Join(paths.DataDir, cliphist.FileName),
+		Exe:                   exe,
+		AutostartArgs:         autostartArgs,
 		OCRWorker: func(customDir string) *exec.Cmd {
 			if customDir != "" {
 				return exec.Command(exe, workerFlag, paths.OCRCacheDir, customDir)

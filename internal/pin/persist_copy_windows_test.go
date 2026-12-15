@@ -14,9 +14,9 @@ func TestPersistPinSurfacesClosedStoreErrorViaToast(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	rec := &PinRecord{
-		GroupID: st.DefaultGroupID(),
-		Kind:    KindText,
-		State:   StateOpen,
+		GroupID:  st.DefaultGroupID(),
+		Kind:     KindText,
+		State:    StateOpen,
 		TextBody: "hello",
 	}
 	if err := st.SavePin(rec); err != nil {

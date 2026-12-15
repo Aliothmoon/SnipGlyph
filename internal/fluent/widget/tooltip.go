@@ -15,15 +15,15 @@ import (
 // Tooltip implements a stationary-pointer tooltip overlay with automatic
 // stationary wakeup (no dead VSync timer!) and fast warm-scrub handoff.
 type Tooltip struct {
-	text       string
-	shortcut   string
-	anchor     gfx.Rect
-	armedAt    time.Time
-	lastShown  time.Time
-	shown      bool
-	gen        uint64
-	fade       motion.FloatTween
-	OnWake     func() // optional invalidation callback; falls back to global frame request
+	text      string
+	shortcut  string
+	anchor    gfx.Rect
+	armedAt   time.Time
+	lastShown time.Time
+	shown     bool
+	gen       uint64
+	fade      motion.FloatTween
+	OnWake    func() // optional invalidation callback; falls back to global frame request
 
 	beside  bool // placed right of the anchor instead of below it
 	tracked bool // inside BeginMove..EndMove

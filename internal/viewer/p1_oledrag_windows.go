@@ -86,13 +86,13 @@ var (
 )
 
 type oleFormatEtc struct {
-	Format  uint16
-	_pad0   [6]byte
-	Ptd     uintptr
-	Aspect  uint32
-	Lindex  int32
-	Tymed   uint32
-	_pad1   uint32
+	Format uint16
+	_pad0  [6]byte
+	Ptd    uintptr
+	Aspect uint32
+	Lindex int32
+	Tymed  uint32
+	_pad1  uint32
 }
 
 type oleStgMedium struct {

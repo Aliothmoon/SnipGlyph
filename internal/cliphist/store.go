@@ -551,15 +551,15 @@ type Filter struct {
 
 // ExportRecord is a lightweight, blob-free record used for Markdown/JSON export.
 type ExportRecord struct {
-	ID      int64     `json:"id"`
-	Kind    Kind      `json:"kind"`
-	Text    string    `json:"text,omitempty"`
-	Width   int       `json:"width,omitempty"`
-	Height  int       `json:"height,omitempty"`
-	Source  string    `json:"source,omitempty"`
-	Pinned  bool      `json:"pinned,omitempty"`
-	Used    time.Time `json:"used"`
-	Note    string    `json:"note,omitempty"`
+	ID     int64     `json:"id"`
+	Kind   Kind      `json:"kind"`
+	Text   string    `json:"text,omitempty"`
+	Width  int       `json:"width,omitempty"`
+	Height int       `json:"height,omitempty"`
+	Source string    `json:"source,omitempty"`
+	Pinned bool      `json:"pinned,omitempty"`
+	Used   time.Time `json:"used"`
+	Note   string    `json:"note,omitempty"`
 }
 
 // List returns up to limit items of a tab, pinned first, then the most

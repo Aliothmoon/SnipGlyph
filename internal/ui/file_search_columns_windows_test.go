@@ -20,7 +20,7 @@ func TestFileSearchColumnsFillTheRow(t *testing.T) {
 		{900, config.FileSearchColumns{}},
 		{900, config.FileSearchColumns{Name: 420, Size: 90, Mtime: 140}},
 		{1600, config.FileSearchColumns{Name: 600}},
-		{480, config.FileSearchColumns{Name: 400}}, // too wide a name for the row: it gives way
+		{480, config.FileSearchColumns{Name: 400}},  // too wide a name for the row: it gives way
 		{400, config.FileSearchColumns{Mtime: 240}}, // a wide date in a narrow row: size and date give way too
 		{360, config.FileSearchColumns{Size: 240, Mtime: 240}},
 	} {

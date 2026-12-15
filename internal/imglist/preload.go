@@ -162,7 +162,7 @@ func GenerateSpiralOrder(center, total, radius int, forwardOnly bool) []int {
 			out = append(out, fwd)
 		}
 		if !forwardOnly {
-			bwd := ((center - step) % total + total) % total
+			bwd := ((center-step)%total + total) % total
 			if !seen[bwd] {
 				seen[bwd] = true
 				out = append(out, bwd)

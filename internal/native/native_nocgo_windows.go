@@ -32,12 +32,14 @@ func NewHTMLSession(string, bool, uint32, float32, bool) (*HTMLSession, error) {
 	return nil, ErrUnavailable
 }
 
-func (*HTMLSession) Close() error                                         { return nil }
-func (*HTMLSession) Measure(uint32, float32) (int, int, error)            { return 0, 0, ErrUnavailable }
-func (*HTMLSession) RenderBGRA(uint32, uint32, int32) (BGRAImage, error)  { return BGRAImage{}, ErrUnavailable }
+func (*HTMLSession) Close() error                              { return nil }
+func (*HTMLSession) Measure(uint32, float32) (int, int, error) { return 0, 0, ErrUnavailable }
+func (*HTMLSession) RenderBGRA(uint32, uint32, int32) (BGRAImage, error) {
+	return BGRAImage{}, ErrUnavailable
+}
 func (*HTMLSession) Pointer(PointerKind, int32, int32, uint32, uint32) error { return ErrUnavailable }
-func (*HTMLSession) SelectedText() (string, error)                        { return "", ErrUnavailable }
-func (*HTMLSession) PlainText() (string, error)                           { return "", ErrUnavailable }
+func (*HTMLSession) SelectedText() (string, error)                           { return "", ErrUnavailable }
+func (*HTMLSession) PlainText() (string, error)                              { return "", ErrUnavailable }
 
 func SVGToBGRA([]byte, uint32, uint32, float32) (BGRAImage, error) {
 	return BGRAImage{}, ErrUnavailable
@@ -53,10 +55,10 @@ func EncodeWebPBGRA([]byte, int, int, int, []byte) ([]byte, error) {
 
 type GIFEncoder struct{}
 
-func NewGIFEncoder(int, int, uint32) (*GIFEncoder, error)       { return nil, ErrUnavailable }
-func (*GIFEncoder) AddFrameBGRA([]byte, uint32, uint32) error   { return ErrUnavailable }
-func (*GIFEncoder) Finish() ([]byte, error)                     { return nil, ErrUnavailable }
-func (*GIFEncoder) Abort()                                      {}
+func NewGIFEncoder(int, int, uint32) (*GIFEncoder, error)     { return nil, ErrUnavailable }
+func (*GIFEncoder) AddFrameBGRA([]byte, uint32, uint32) error { return ErrUnavailable }
+func (*GIFEncoder) Finish() ([]byte, error)                   { return nil, ErrUnavailable }
+func (*GIFEncoder) Abort()                                    {}
 
 func ProbeImage([]byte) (ImageMeta, []byte, error) {
 	return ImageMeta{}, nil, ErrUnavailable
@@ -78,9 +80,11 @@ type SVGDocument struct {
 	Height float32
 }
 
-func OpenSVG([]byte) (*SVGDocument, error)                                                 { return nil, ErrUnavailable }
-func (*SVGDocument) RenderViewport(int, int, float32, float32, float32) (BGRAImage, error) { return BGRAImage{}, ErrUnavailable }
-func (*SVGDocument) Close()                                                                {}
+func OpenSVG([]byte) (*SVGDocument, error) { return nil, ErrUnavailable }
+func (*SVGDocument) RenderViewport(int, int, float32, float32, float32) (BGRAImage, error) {
+	return BGRAImage{}, ErrUnavailable
+}
+func (*SVGDocument) Close() {}
 
 func ApplyICCBGRA([]byte, []byte, []byte) ([]byte, error) { return nil, ErrUnavailable }
 

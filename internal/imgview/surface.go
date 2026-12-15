@@ -213,11 +213,11 @@ type RenderOptions struct {
 // ImageSurface manages GPU bitmaps, 2x MIP pyramids, oversized virtual tile atlases (>16384px),
 // D2D1 Effect chains (ICC ColorManagement + ColorMatrix), and cached SVG vector re-rasterization.
 type ImageSurface struct {
-	img     *imgcodec.DecodedImage
-	svgDoc  *native.SVGDocument
-	anim    *AnimPlayer
-	epoch   uint64
-	maxTex  int
+	img    *imgcodec.DecodedImage
+	svgDoc *native.SVGDocument
+	anim   *AnimPlayer
+	epoch  uint64
+	maxTex int
 
 	// Standard image + 2x MIP pyramid (level 0 = full res, level 1 = 1/2, level 2 = 1/4 ...)
 	mips []mipLevel
@@ -264,9 +264,9 @@ func (s *ImageSurface) SetAnimation(anim *AnimPlayer) {
 	s.anim = anim
 }
 
-func (s *ImageSurface) Anim() *AnimPlayer          { return s.anim }
+func (s *ImageSurface) Anim() *AnimPlayer               { return s.anim }
 func (s *ImageSurface) Decoded() *imgcodec.DecodedImage { return s.img }
-func (s *ImageSurface) IsTiled() bool              { return s.tiled }
+func (s *ImageSurface) IsTiled() bool                   { return s.tiled }
 
 // RawSize returns the pre-transform pixel dimensions of the active media.
 func (s *ImageSurface) RawSize() (int, int) {

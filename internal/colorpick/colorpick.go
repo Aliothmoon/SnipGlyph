@@ -650,8 +650,6 @@ func RGBToCMYK255(r, g, b byte) (c, m, y, k int) {
 	return int(math.Round(cf * 255)), int(math.Round(mf * 255)), int(math.Round(yf * 255)), int(math.Round(kf * 255))
 }
 
-
-
 var srgbLinearLUT [256]float64
 
 func srgbLinear(v byte) float64 {

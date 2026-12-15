@@ -70,23 +70,23 @@ type TextStyle struct {
 // and DirectWrite factories/devices shared by all SnipGlyph windows.
 // Must be created and used on the single UI thread.
 type Device struct {
-	D3D         *com.ID3D11Device
-	D3DCtx      *com.ID3D11DeviceContext
-	DXGI        *com.IDXGIDevice
-	Factory2    *com.IDXGIFactory2
-	DComp       *com.IDCompositionDevice
-	D2DFactory  *com.ID2D1Factory1
-	D2DDev      *com.ID2D1Device
-	DWrite      *com.IDWriteFactory
-	TextParams  *com.IDWriteRenderingParams
-	Tabular     *com.IDWriteTypography
+	D3D          *com.ID3D11Device
+	D3DCtx       *com.ID3D11DeviceContext
+	DXGI         *com.IDXGIDevice
+	Factory2     *com.IDXGIFactory2
+	DComp        *com.IDCompositionDevice
+	D2DFactory   *com.ID2D1Factory1
+	D2DDev       *com.ID2D1Device
+	DWrite       *com.IDWriteFactory
+	TextParams   *com.IDWriteRenderingParams
+	Tabular      *com.IDWriteTypography
 	RoundStroke  *com.ID2D1StrokeStyle
 	DashedStroke *com.ID2D1StrokeStyle
 	IsWARP       bool
 
-	epoch      atomic.Uint64
-	formats    map[TextStyle]*com.IDWriteTextFormat
-	ellipsis   map[TextStyle]*com.IDWriteInlineObject
+	epoch       atomic.Uint64
+	formats     map[TextStyle]*com.IDWriteTextFormat
+	ellipsis    map[TextStyle]*com.IDWriteInlineObject
 	curLayouts  map[layoutCacheKey]cachedTextLayout
 	oldLayouts  map[layoutCacheKey]cachedTextLayout
 	roundedGeos map[roundedGeoKey]*com.ID2D1RoundedRectangleGeometry

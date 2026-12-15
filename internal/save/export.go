@@ -58,20 +58,20 @@ type ExportSource struct {
 type ExportOptions struct {
 	Format         Format
 	Lossless       bool
-	Quality        int                 // 1..100
-	Effort         int                 // 0..6 (PNG: 0..5=oxipng libdeflate, 6=Zopfli; WebP: 0..6)
-	OptimizeAlpha  bool                // PNG: zero RGB under alpha==0
-	PNGQuantize    bool                // PNG-8 via quantette/exoquant
-	PNGColors      int                 // 2..256
-	PNGDither      bool                // Floyd-Steinberg dithering for PNG-8
-	NearLossless   bool                // WebP VP8L near_lossless preprocessing
-	Chroma444      bool                // JPEG 4:4:4 (sharp UI text) vs 4:2:0
-	Progressive    bool                // JPEG progressive scan
-	MatteRGB       [3]uint8            // JPEG alpha flatten background
-	HasMatte       bool                // false => default white (255,255,255)
-	MetadataMode   MetadataMode        // "privacy" | "keep" | "strip"
-	ConvertSRGB    bool                // Convert embedded ICC -> sRGB before encoding
-	WriteEXIF      bool                // Synthesize SnipGlyph minimal EXIF when MetadataMode == keep & no source EXIF
+	Quality        int          // 1..100
+	Effort         int          // 0..6 (PNG: 0..5=oxipng libdeflate, 6=Zopfli; WebP: 0..6)
+	OptimizeAlpha  bool         // PNG: zero RGB under alpha==0
+	PNGQuantize    bool         // PNG-8 via quantette/exoquant
+	PNGColors      int          // 2..256
+	PNGDither      bool         // Floyd-Steinberg dithering for PNG-8
+	NearLossless   bool         // WebP VP8L near_lossless preprocessing
+	Chroma444      bool         // JPEG 4:4:4 (sharp UI text) vs 4:2:0
+	Progressive    bool         // JPEG progressive scan
+	MatteRGB       [3]uint8     // JPEG alpha flatten background
+	HasMatte       bool         // false => default white (255,255,255)
+	MetadataMode   MetadataMode // "privacy" | "keep" | "strip"
+	ConvertSRGB    bool         // Convert embedded ICC -> sRGB before encoding
+	WriteEXIF      bool         // Synthesize SnipGlyph minimal EXIF when MetadataMode == keep & no source EXIF
 	AppVersion     string
 	Now            time.Time
 	ResizeW        int                 // 0 = keep original width

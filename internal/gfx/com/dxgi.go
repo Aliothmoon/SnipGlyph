@@ -23,8 +23,8 @@ var (
 )
 
 const (
-	DXGI_FORMAT_UNKNOWN            uint32 = 0
-	DXGI_FORMAT_B8G8R8A8_UNORM     uint32 = 87
+	DXGI_FORMAT_UNKNOWN             uint32 = 0
+	DXGI_FORMAT_B8G8R8A8_UNORM      uint32 = 87
 	DXGI_USAGE_RENDER_TARGET_OUTPUT uint32 = 1 << (1 + 4) // 0x20
 
 	DXGI_SCALING_STRETCH              uint32 = 0
@@ -76,6 +76,7 @@ func (d *IDXGIDevice) Trim() {
 		Release(&dev3)
 	}
 }
+
 type IDXGISurface struct{ IUnknown }
 type IDXGIFactory2 struct{ IUnknown }
 type IDXGISwapChain1 struct{ IUnknown }

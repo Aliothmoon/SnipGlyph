@@ -1,10 +1,10 @@
 package winclip
 
 import (
-	"os"
 	"encoding/binary"
 	"image"
 	"image/color"
+	"os"
 	"slices"
 	"testing"
 )

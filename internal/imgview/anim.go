@@ -24,10 +24,10 @@ type AnimPlayer struct {
 	frameCount int
 	format     string
 	playing    bool
-	speed    float64
-	curFrame imgcodec.AnimFrame
-	hasFrame bool
-	nextDue  time.Time
+	speed      float64
+	curFrame   imgcodec.AnimFrame
+	hasFrame   bool
+	nextDue    time.Time
 
 	queue       chan imgcodec.AnimFrame
 	stopCh      chan struct{}
@@ -355,7 +355,7 @@ func (p *AnimPlayer) Step(delta int) {
 	if p.pendingSeek >= 0 {
 		base = p.pendingSeek
 	}
-	target := ((base + delta) % n + n) % n
+	target := ((base+delta)%n + n) % n
 	p.pendingSeek = target
 	p.mu.Unlock()
 	select {
@@ -379,13 +379,13 @@ func (p *AnimPlayer) CurrentDecoded() *imgcodec.DecodedImage {
 		Stride:     p.curFrame.Width * 4,
 		PremulBGRA: cp,
 		Meta: imgcodec.Meta{
-			Width:      p.curFrame.Width,
-			Height:     p.curFrame.Height,
-			Kind:       imgcodec.MediaAnimated,
+			Width:       p.curFrame.Width,
+			Height:      p.curFrame.Height,
+			Kind:        imgcodec.MediaAnimated,
 			FrameCount:  p.frameCount,
 			Orientation: 1,
 			Format:      p.format,
-			HasAlpha:   true,
+			HasAlpha:    true,
 		},
 	}
 }

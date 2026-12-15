@@ -1095,23 +1095,23 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 	var deltaRect gfx.Rect
 	var compCardRect gfx.Rect
 	var secPos struct {
-		pathY    float32
-		fmtY     float32
-		qualY    float32
-		effortY  float32
-		colorsY  float32
-		alphaY   float32
-		ditherY  float32
-		chromaY  float32
-		progY    float32
-		matteY   float32
-		staticY  float32
-		targetY  float32
-		scaleY   float32
-		resizeY  float32
-		filterY  float32
-		metaY    float32
-		srgbY    float32
+		pathY   float32
+		fmtY    float32
+		qualY   float32
+		effortY float32
+		colorsY float32
+		alphaY  float32
+		ditherY float32
+		chromaY float32
+		progY   float32
+		matteY  float32
+		staticY float32
+		targetY float32
+		scaleY  float32
+		resizeY float32
+		filterY float32
+		metaY   float32
+		srgbY   float32
 	}
 
 	allEds := []*text.Editor{edName, edTargetKB, edW, edH}

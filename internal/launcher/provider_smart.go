@@ -73,31 +73,31 @@ func (p *SmartProvider) Query(_ context.Context, raw string, mode Mode) []Item {
 		expanded := expandWinEnv(s)
 		if isSafeLocalPath(expanded) {
 			if st, err := os.Stat(expanded); err == nil {
-			kind := IconFile
-			badge := "打开文件"
-			if st.IsDir() {
-				kind = IconFolder
-				badge = "打开目录"
-			}
-			target := expanded
-			items = append(items, Item{
-				Key:          "smart:path:" + strings.ToLower(target),
-				ProviderID:   ProviderSmart,
-				Title:        target,
-				Subtitle:     "",
-				Badge:        badge,
-				IconKind:     kind,
-				IconPath:     target,
-				Score:        1150,
-				CopyText:     target,
-				CopyFilePath: target,
-				Primary: func() ActionResult {
-					if p.OpenPath != nil {
-						p.OpenPath(target)
-					}
-					return ActionResult{Hide: true}
-				},
-			})
+				kind := IconFile
+				badge := "打开文件"
+				if st.IsDir() {
+					kind = IconFolder
+					badge = "打开目录"
+				}
+				target := expanded
+				items = append(items, Item{
+					Key:          "smart:path:" + strings.ToLower(target),
+					ProviderID:   ProviderSmart,
+					Title:        target,
+					Subtitle:     "",
+					Badge:        badge,
+					IconKind:     kind,
+					IconPath:     target,
+					Score:        1150,
+					CopyText:     target,
+					CopyFilePath: target,
+					Primary: func() ActionResult {
+						if p.OpenPath != nil {
+							p.OpenPath(target)
+						}
+						return ActionResult{Hide: true}
+					},
+				})
 				return items
 			}
 		}

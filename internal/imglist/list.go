@@ -388,7 +388,7 @@ func (c *Collection) Move(delta int) (Entry, int, bool) {
 		}
 		return Entry{}, 0, false
 	}
-	next := ((c.index + delta) % n + n) % n
+	next := ((c.index+delta)%n + n) % n
 	if next == c.index {
 		return c.entries[c.index], c.index, false
 	}

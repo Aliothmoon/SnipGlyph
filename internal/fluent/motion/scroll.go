@@ -47,12 +47,12 @@ type SmoothScroller struct {
 	target   float32
 
 	// Active C1-continuous cubic Hermite curve state.
-	active   bool
-	t0       time.Time
-	dur      time.Duration
-	y0       float32
-	m0       float32 // start tangent = v0 * durSec
-	y1       float32
+	active bool
+	t0     time.Time
+	dur    time.Duration
+	y0     float32
+	m0     float32 // start tangent = v0 * durSec
+	y1     float32
 
 	// Overlay scrollbar state.
 	lastActivity time.Time

@@ -501,11 +501,11 @@ func downscaleBGRA(src *DecodedImage, maxDim int) *DecodedImage {
 
 // AnimFrame is one composited premultiplied BGRA8888 animation frame.
 type AnimFrame struct {
-	Width   int
-	Height  int
-	BGRA    []byte
-	Delay   time.Duration
-	Index   int
+	Width  int
+	Height int
+	BGRA   []byte
+	Delay  time.Duration
+	Index  int
 }
 
 // AnimStream streams composited frames for animated GIF, WebP, APNG, and JXL.

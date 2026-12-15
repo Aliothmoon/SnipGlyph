@@ -93,20 +93,20 @@ var (
 )
 
 const (
-	DurHover         = 100 * time.Millisecond
-	DurHoverOut      = 140 * time.Millisecond
-	DurPress         = 60 * time.Millisecond
-	DurDropdownOpen  = 167 * time.Millisecond
-	DurDropdownClose = 83 * time.Millisecond
-	DurIndicator     = 250 * time.Millisecond
-	DurFastIndicator = 167 * time.Millisecond
-	DurPageSlide     = 250 * time.Millisecond
-	DurScrim         = 167 * time.Millisecond
-	DurDialogInScale = 250 * time.Millisecond
-	DurDialogInFade  = 83 * time.Millisecond
+	DurHover          = 100 * time.Millisecond
+	DurHoverOut       = 140 * time.Millisecond
+	DurPress          = 60 * time.Millisecond
+	DurDropdownOpen   = 167 * time.Millisecond
+	DurDropdownClose  = 83 * time.Millisecond
+	DurIndicator      = 250 * time.Millisecond
+	DurFastIndicator  = 167 * time.Millisecond
+	DurPageSlide      = 250 * time.Millisecond
+	DurScrim          = 167 * time.Millisecond
+	DurDialogInScale  = 250 * time.Millisecond
+	DurDialogInFade   = 83 * time.Millisecond
 	DurDialogOutScale = 167 * time.Millisecond
-	DurDialogOutFade = 100 * time.Millisecond
-	DurTooltipDelay  = 500 * time.Millisecond
+	DurDialogOutFade  = 100 * time.Millisecond
+	DurTooltipDelay   = 500 * time.Millisecond
 )
 
 func clamp01(v float32) float32 {
@@ -228,8 +228,9 @@ func (ct *ColorTween) Sample(now time.Time) (gfx.Color, bool) {
 func (ct *ColorTween) Value() gfx.Color { return ct.cur }
 
 // Presence implements Argus's exact dialog/popup enter & exit choreography:
-//   Enter: scale 0.96 -> 1.00 (250ms FastOut), opacity 0 -> 1 (83ms Linear)
-//   Exit:  scale cur -> 0.96 (167ms FastOut), opacity cur -> 0 (100ms Linear)
+//
+//	Enter: scale 0.96 -> 1.00 (250ms FastOut), opacity 0 -> 1 (83ms Linear)
+//	Exit:  scale cur -> 0.96 (167ms FastOut), opacity cur -> 0 (100ms Linear)
 type Presence struct {
 	scale   FloatTween
 	opacity FloatTween
