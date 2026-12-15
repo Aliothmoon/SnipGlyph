@@ -413,6 +413,10 @@ func SetFiles(ctx context.Context, paths []string) error {
 	return Write(ctx, items, WriteOptions{})
 }
 
+// HTMLFragment returns the copied HTML inside a "HTML Format" clipboard payload, without
+// its header and surrounding document.
+func HTMLFragment(raw string) string { return extractCFHTMLFragment(raw) }
+
 func extractCFHTMLFragment(raw string) string {
 	const startTag = "<!--StartFragment-->"
 	const endTag = "<!--EndFragment-->"
