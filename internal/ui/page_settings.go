@@ -2174,7 +2174,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			add(settingRow{icon: icons.Camera, title: i18n.Tr("允许读取屏幕"), desc: i18n.Tr("截图、获取屏幕布局，以及识别屏幕上的文字与条码"), tog: p.mcpScreenTog})
 			add(settingRow{icon: icons.Clipboard, title: i18n.Tr("允许读取剪贴板历史"), desc: i18n.Tr("搜索并读取已记录的剪贴板条目"), tog: p.mcpClipTog})
 			add(settingRow{icon: icons.Search, title: i18n.Tr("允许搜索文件"), desc: i18n.Tr("按文件名或路径搜索本机文件"), tog: p.mcpFilesTog})
-			add(settingRow{icon: icons.Translate, title: i18n.Tr("允许翻译"), desc: i18n.Tr("调用已配置的翻译引擎（文本会发送到对应在线服务），并检索翻译历史"), tog: p.mcpTransTog})
+			add(settingRow{icon: icons.Translate, title: i18n.Tr("允许翻译"), desc: i18n.Tr("调用已配置的翻译引擎并检索翻译历史；文本会发送到对应的在线服务"), tog: p.mcpTransTog})
 			add(settingRow{icon: icons.Pin, title: i18n.Tr("允许钉图到桌面"), desc: i18n.Tr("把文本、公式、图片或文件钉成桌面置顶窗口"), tog: p.mcpPinTog})
 		}
 

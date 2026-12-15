@@ -1769,7 +1769,7 @@ var enDict = map[string]string{
 	"允许搜索文件":                  "Allow file search",
 	"按文件名或路径搜索本机文件":           "Search local files by name or path",
 	"允许翻译": "Allow translation",
-	"调用已配置的翻译引擎（文本会发送到对应在线服务），并检索翻译历史": "Use the configured translation engines (text is sent to their online services) and search translation history",
+	"调用已配置的翻译引擎并检索翻译历史；文本会发送到对应的在线服务": "Use the configured translation engines and search translation history; text is sent to their online services",
 	"允许钉图到桌面": "Allow pinning to the desktop",
 	"把文本、公式、图片或文件钉成桌面置顶窗口":       "Pin text, formulas, images or files as always-on-top desktop windows",
 	"上传云图床并复制链接":                 "Upload to cloud & copy link",
