@@ -248,7 +248,7 @@ type TranslationHistoryArgs struct {
 type TranslationEntry struct {
 	ID          int64  `json:"id"`
 	Time        string `json:"time" desc:"RFC 3339"`
-	Kind        string `json:"kind" desc:"How the text was captured: screenshot, selection or input"`
+	Kind        string `json:"kind" desc:"How the text was captured: ocr (screenshot OCR), screenshot (screenshot translation), selection or input"`
 	Source      string `json:"source"`
 	Translation string `json:"translation,omitempty"`
 	Engine      string `json:"engine,omitempty"`
