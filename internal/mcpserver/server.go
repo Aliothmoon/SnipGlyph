@@ -10,105 +10,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-const ProtocolVersion = "2024-11-05"
+// ProtocolVersions are the MCP revisions this server speaks, newest first.
+var ProtocolVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
-type ToolResult struct {
-	Text        string `json:"text,omitempty"`
-	ImageBase64 string `json:"image_base64,omitempty"`
-	ImageMIME   string `json:"image_mime,omitempty"`
-}
+// Instructions tell the model how the tools fit together.
+const Instructions = `SnipGlyph is a Windows desktop app on this machine for screenshots, offline OCR, clipboard history, file search and translation.
+Screen coordinates are physical pixels in the Windows virtual screen; they can be negative on multi-monitor setups. Call get_screen_info first to learn the monitor layout.
+capture_screen returns a downscaled image plus the full-resolution PNG path; map image pixels back with screen = region origin + image pixel / scale.
+The user can turn tool groups off in SnipGlyph Settings; such calls return an error that says so.`
 
 type ToolDispatcher func(ctx context.Context, name string, args json.RawMessage) (ToolResult, error)
-
-type ToolDef struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
-}
-
-func BuiltInTools() []ToolDef {
-	return []ToolDef{
-		{
-			Name:        "capture_region",
-			Description: "Capture a screen region (or full virtual screen when width/height omitted) to PNG and optional base64.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"x":              map[string]any{"type": "integer", "description": "Left screen pixel"},
-					"y":              map[string]any{"type": "integer", "description": "Top screen pixel"},
-					"width":          map[string]any{"type": "integer", "description": "Region width in pixels"},
-					"height":         map[string]any{"type": "integer", "description": "Region height in pixels"},
-					"include_base64": map[string]any{"type": "boolean", "description": "Include inline base64 PNG image content"},
-				},
-			},
-		},
-		{
-			Name:        "capture_window",
-			Description: "Capture the monitor under the active cursor to PNG and optional base64.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"include_base64": map[string]any{"type": "boolean", "description": "Include inline base64 PNG image content"},
-				},
-			},
-		},
-		{
-			Name:        "ocr_image",
-			Description: "Run SnipGlyph offline OneOCR on a local image file or a screen region and return extracted text and lines.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"file_path": map[string]any{"type": "string", "description": "Path to a local image file; if empty, captures screen region"},
-					"x":         map[string]any{"type": "integer"},
-					"y":         map[string]any{"type": "integer"},
-					"width":     map[string]any{"type": "integer"},
-					"height":    map[string]any{"type": "integer"},
-				},
-			},
-		},
-		{
-			Name:        "clipboard_search",
-			Description: "Search SnipGlyph FTS5 clipboard history (matches copied text, screenshot OCR text, and user notes).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"query": map[string]any{"type": "string", "description": "Search keyword (empty returns most recent items)"},
-					"limit": map[string]any{"type": "integer", "description": "Maximum results (1..50, default 15)"},
-				},
-			},
-		},
-		{
-			Name:        "pin_content",
-			Description: "Pin text/Markdown, a LaTeX formula, or an image file as a floating desktop window.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"kind":      map[string]any{"type": "string", "enum": []string{"text", "formula", "image", "file"}},
-					"text":      map[string]any{"type": "string", "description": "Plain text or LaTeX source"},
-					"html":      map[string]any{"type": "string", "description": "Optional HTML body for rich text pins"},
-					"file_path": map[string]any{"type": "string", "description": "Local file path when kind is image or file"},
-				},
-				"required": []string{"kind"},
-			},
-		},
-		{
-			Name:        "search_files",
-			Description: "Query SnipGlyph instant local file search (NTFS MFT/USN index when online, or fallback folders).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"query": map[string]any{"type": "string", "description": "Filename or path search query"},
-					"limit": map[string]any{"type": "integer", "description": "Maximum results (1..100, default 25)"},
-				},
-				"required": []string{"query"},
-			},
-		},
-	}
-}
 
 func ClientConfigJSON(exePath string) string {
 	if strings.TrimSpace(exePath) == "" {
@@ -145,10 +61,18 @@ type rpcResponse struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
+// session is the state of one client connection.
+type session struct {
+	version  string // negotiated protocol version
+	appVer   string
+	dispatch ToolDispatcher
+}
+
 func RunStdio(r io.Reader, w io.Writer, version string, dispatch ToolDispatcher) error {
 	if version == "" {
 		version = "dev"
 	}
+	s := &session{version: ProtocolVersions[len(ProtocolVersions)-1], appVer: version, dispatch: dispatch}
 	br := bufio.NewReaderSize(r, 256*1024)
 	bw := bufio.NewWriterSize(w, 256*1024)
 
@@ -171,7 +95,7 @@ func RunStdio(r io.Reader, w io.Writer, version string, dispatch ToolDispatcher)
 		if len(req.ID) == 0 || string(req.ID) == "null" {
 			continue
 		}
-		resp := handleRequest(context.Background(), req, version, dispatch)
+		resp := s.handle(context.Background(), req)
 		if err := writeRPCMessage(bw, resp, framed); err != nil {
 			return err
 		}
@@ -239,81 +163,100 @@ func writeRPCMessage(bw *bufio.Writer, resp rpcResponse, framed bool) error {
 	return bw.Flush()
 }
 
-func handleRequest(ctx context.Context, req rpcRequest, version string, dispatch ToolDispatcher) rpcResponse {
+// negotiate picks the protocol version: the client's when supported, otherwise the newest.
+func negotiate(requested string) string {
+	if slices.Contains(ProtocolVersions, requested) {
+		return requested
+	}
+	return ProtocolVersions[0]
+}
+
+func (s *session) handle(ctx context.Context, req rpcRequest) rpcResponse {
+	ok := func(result any) rpcResponse { return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result} }
+	fail := func(code int, msg string) rpcResponse {
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: code, Message: msg}}
+	}
 	switch req.Method {
 	case "initialize":
-		return rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"protocolVersion": ProtocolVersion,
-				"capabilities": map[string]any{
-					"tools": map[string]any{},
-				},
-				"serverInfo": map[string]any{
-					"name":    "snipglyph",
-					"version": version,
-				},
-			},
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
 		}
+		_ = json.Unmarshal(req.Params, &p)
+		s.version = negotiate(p.ProtocolVersion)
+		return ok(map[string]any{
+			"protocolVersion": s.version,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "snipglyph", "title": "SnipGlyph", "version": s.appVer},
+			"instructions":    Instructions,
+		})
 	case "ping":
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+		return ok(map[string]any{})
 	case "tools/list":
-		return rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"tools": BuiltInTools(),
-			},
+		tools := make([]map[string]any, 0, len(builtInTools))
+		for _, t := range builtInTools {
+			tools = append(tools, t.wire(s.version))
 		}
+		return ok(map[string]any{"tools": tools})
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(p.Name) == "" {
-			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid tools/call params"}}
+			return fail(-32602, "invalid tools/call params")
 		}
-		if dispatch == nil {
-			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32603, Message: "tool dispatcher unavailable"}}
+		tool, found := LookupTool(p.Name)
+		if !found {
+			return fail(-32602, fmt.Sprintf("unknown tool: %s", p.Name))
 		}
-		tr, err := dispatch(ctx, p.Name, p.Arguments)
+		// Bad arguments are reported as a tool error so the model can correct its call.
+		if err := tool.ValidateArgs(p.Arguments); err != nil {
+			return ok(errorResult(err))
+		}
+		if s.dispatch == nil {
+			return fail(-32603, "tool dispatcher unavailable")
+		}
+		tr, err := s.dispatch(ctx, p.Name, p.Arguments)
 		if err != nil {
-			return rpcResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Result: map[string]any{
-					"isError": true,
-					"content": []map[string]any{{"type": "text", "text": err.Error()}},
-				},
-			}
+			return ok(errorResult(err))
 		}
-		var content []map[string]any
-		if tr.Text != "" {
-			content = append(content, map[string]any{"type": "text", "text": tr.Text})
-		}
-		if tr.ImageBase64 != "" {
-			mime := tr.ImageMIME
-			if mime == "" {
-				mime = "image/png"
-			}
-			content = append(content, map[string]any{"type": "image", "data": tr.ImageBase64, "mimeType": mime})
-		}
-		if len(content) == 0 {
-			content = append(content, map[string]any{"type": "text", "text": "ok"})
-		}
-		return rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"content": content,
-			},
-		}
+		return ok(s.callResult(tr))
 	default:
-		return rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Error:   &rpcError{Code: -32601, Message: fmt.Sprintf("method not found: %s", req.Method)},
-		}
+		return fail(-32601, fmt.Sprintf("method not found: %s", req.Method))
 	}
+}
+
+func errorResult(err error) map[string]any {
+	return map[string]any{
+		"isError": true,
+		"content": []map[string]any{{"type": "text", "text": err.Error()}},
+	}
+}
+
+// callResult renders a tool result for the session's protocol version. Structured results
+// are also sent as JSON text, which is what clients before 2025-06-18 show the model.
+func (s *session) callResult(tr ToolResult) map[string]any {
+	var content []map[string]any
+	text := tr.Text
+	if len(tr.Structured) > 0 && text == "" {
+		text = string(tr.Structured)
+	}
+	if text != "" {
+		content = append(content, map[string]any{"type": "text", "text": text})
+	}
+	if tr.ImageBase64 != "" {
+		mime := tr.ImageMIME
+		if mime == "" {
+			mime = "image/png"
+		}
+		content = append(content, map[string]any{"type": "image", "data": tr.ImageBase64, "mimeType": mime})
+	}
+	if len(content) == 0 {
+		content = append(content, map[string]any{"type": "text", "text": "ok"})
+	}
+	res := map[string]any{"content": content}
+	if len(tr.Structured) > 0 && s.version >= "2025-06-18" {
+		res["structuredContent"] = tr.Structured
+	}
+	return res
 }

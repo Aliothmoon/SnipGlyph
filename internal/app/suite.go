@@ -210,9 +210,6 @@ func (a *App) initSuite() {
 	a.scriptEng = script.NewEngine(&appScriptHost{app: a})
 	a.stopIPC = script.StartIPCServer(func(req script.IPCRequest) script.IPCResponse {
 		if req.MCPTool != "" {
-			// The pipe serves several clients at once now; MCP tools still run one at a time.
-			a.mcpMu.Lock()
-			defer a.mcpMu.Unlock()
 			return a.handleMCPRequest(req)
 		}
 		type cliResult struct {

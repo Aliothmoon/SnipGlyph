@@ -209,7 +209,8 @@ const ocrIdle = 10 * time.Minute
 type App struct {
 	opts            Options
 	cfgMu           sync.RWMutex
-	mcpMu           sync.Mutex // MCP tool calls run one at a time (OCR and capture engines)
+	mcpMu           sync.Mutex    // MCP screen grabs, OCR and barcode scans run one at a time
+	ready           chan struct{} // closed once startup is done; MCP calls wait for it
 	cfg             config.Config
 	hk              *hotkey.Manager
 	tray            *ui.Tray
@@ -270,7 +271,7 @@ func Run(opts Options) error {
 	}
 	defer ui.Shutdown()
 
-	a := &App{opts: opts}
+	a := &App{opts: opts, ready: make(chan struct{})}
 	a.ocrDir.Store("")
 	a.ocr = ocr.NewClient(func() *exec.Cmd { return opts.OCRWorker(a.currentOCRDir()) }, ocrIdle)
 	defer a.ocr.Close()
@@ -310,6 +311,7 @@ func Run(opts Options) error {
 	}
 	defer a.closeSuite()
 	a.initLauncher()
+	close(a.ready)
 	defer a.closeWhiteboard()
 	defer a.closeLauncher()
 	if a.tray, err = ui.NewTray("SnipGlyph", a.menu()); err != nil {
