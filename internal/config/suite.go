@@ -47,19 +47,19 @@ type PinMouseBinding struct {
 
 // CaptureSettings configures two-phase UIA interactive capture & color picker preferences.
 type CaptureSettings struct {
-	AutoDetectElements      bool   `json:"auto_detect_elements"`
-	ElementMarginPx         int    `json:"element_margin_px"`
-	DefaultRoundRadius      int    `json:"default_round_radius"`
-	DefaultEffect           string `json:"default_effect"` // "none", "shadow", "border"
-	IncludeCursor           bool   `json:"capture_include_cursor"`
-	DirectCopyOCR           bool   `json:"direct_copy_ocr"`
-	DirectCopySelectedOCR   bool   `json:"direct_copy_selected_ocr"`
-	RememberAnnotTool       bool   `json:"remember_annot_tool"`
-	ClampAnnotToSelection   bool   `json:"clamp_annot_to_selection"`
-	QuickAnnotPaddingPx     int    `json:"quick_annot_padding_px"`
-	DisableWheelToolResize  bool   `json:"disable_wheel_tool_resize"`
-	ColorFormatIndex        int    `json:"color_format_index"`
-	WatermarkText           string `json:"watermark_text"`
+	AutoDetectElements     bool   `json:"auto_detect_elements"`
+	ElementMarginPx        int    `json:"element_margin_px"`
+	DefaultRoundRadius     int    `json:"default_round_radius"`
+	DefaultEffect          string `json:"default_effect"` // "none", "shadow", "border"
+	IncludeCursor          bool   `json:"capture_include_cursor"`
+	DirectCopyOCR          bool   `json:"direct_copy_ocr"`
+	DirectCopySelectedOCR  bool   `json:"direct_copy_selected_ocr"`
+	RememberAnnotTool      bool   `json:"remember_annot_tool"`
+	ClampAnnotToSelection  bool   `json:"clamp_annot_to_selection"`
+	QuickAnnotPaddingPx    int    `json:"quick_annot_padding_px"`
+	DisableWheelToolResize bool   `json:"disable_wheel_tool_resize"`
+	ColorFormatIndex       int    `json:"color_format_index"`
+	WatermarkText          string `json:"watermark_text"`
 }
 
 // PinSettings configures the 7-type Pin Window engine & SQLite groups.
@@ -111,17 +111,17 @@ type RecorderSettings struct {
 
 // AISettings configures pluggable zero-paywall multimodal VLM / translation providers.
 type AISettings struct {
-	Provider     string `json:"provider"` // openai, baidu, youdao
-	BaseURL      string `json:"base_url"`
-	APIKey       Secret `json:"api_key"`
-	Model        string `json:"model"`
-	AppID        string `json:"app_id"`
-	AppSecret    Secret `json:"app_secret"`
-	PrimaryLang    string `json:"primary_lang"`
-	FallbackLang   string `json:"fallback_lang"`
-	Vision         bool   `json:"vision"`
+	Provider        string `json:"provider"` // openai, baidu, youdao
+	BaseURL         string `json:"base_url"`
+	APIKey          Secret `json:"api_key"`
+	Model           string `json:"model"`
+	AppID           string `json:"app_id"`
+	AppSecret       Secret `json:"app_secret"`
+	PrimaryLang     string `json:"primary_lang"`
+	FallbackLang    string `json:"fallback_lang"`
+	Vision          bool   `json:"vision"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty"` // none / low / medium / high; empty means low
-	MaxConcurrency int    `json:"max_concurrency,omitempty"`
+	MaxConcurrency  int    `json:"max_concurrency,omitempty"`
 }
 
 // CloudProfile holds one S3-compatible object storage target (R2, OSS, COS, MinIO, AWS S3).
@@ -162,8 +162,24 @@ func (c CloudSettings) ActiveProfile() (CloudProfile, bool) {
 }
 
 // MCPSettings controls the zero-port local stdio MCP integration (forwarded over Named Pipe IPC).
+// The Allow switches gate groups of tools while the server is enabled.
 type MCPSettings struct {
 	Enabled bool `json:"enabled"`
+	// AllowScreen: screenshots, the screen layout, and OCR or barcode scans of the screen.
+	AllowScreen bool `json:"allow_screen"`
+	// AllowClipboard: reading clipboard history.
+	AllowClipboard bool `json:"allow_clipboard"`
+	// AllowFiles: file search.
+	AllowFiles bool `json:"allow_files"`
+	// AllowTranslate: translating text and reading translation history.
+	AllowTranslate bool `json:"allow_translate"`
+	// AllowPin: pinning content to the desktop.
+	AllowPin bool `json:"allow_pin"`
+}
+
+// DefaultMCPSettings has the server off and every tool group allowed once it is on.
+func DefaultMCPSettings() MCPSettings {
+	return MCPSettings{AllowScreen: true, AllowClipboard: true, AllowFiles: true, AllowTranslate: true, AllowPin: true}
 }
 
 // TrayMinSettings configures Traymond-style minimize-to-tray behavior.
@@ -176,22 +192,22 @@ type TrayMinSettings struct {
 
 // ViewerSettings configures the built-in Fluent 2 GPU Image Viewer.
 type ViewerSettings struct {
-	MultiWindow          bool    `json:"multi_window"`
-	DefaultZoomMode      string  `json:"default_zoom_mode"`
-	FreePan              bool    `json:"free_pan"`
-	NearestThreshold     float32 `json:"nearest_threshold"`
-	CheckerMode          int     `json:"checker_mode"`
-	CheckerSize          int     `json:"checker_size"`
-	CacheMemoryMB        int     `json:"cache_memory_mb"`
-	ShowToolbar          bool    `json:"show_toolbar"`
-	ShowFilmstrip        bool    `json:"show_filmstrip"`
-	ShowStatusBar        bool    `json:"show_status_bar"`
-	WatchDirectory       bool    `json:"watch_directory"`
-	ColorManagement      bool    `json:"color_management"`
-	WheelAction          string  `json:"wheel_action"`
-	SortField            string  `json:"sort_field"`
-	SortDesc             bool    `json:"sort_desc"`
-	SlideshowIntervalSec int     `json:"slideshow_interval_sec"`
+	MultiWindow          bool     `json:"multi_window"`
+	DefaultZoomMode      string   `json:"default_zoom_mode"`
+	FreePan              bool     `json:"free_pan"`
+	NearestThreshold     float32  `json:"nearest_threshold"`
+	CheckerMode          int      `json:"checker_mode"`
+	CheckerSize          int      `json:"checker_size"`
+	CacheMemoryMB        int      `json:"cache_memory_mb"`
+	ShowToolbar          bool     `json:"show_toolbar"`
+	ShowFilmstrip        bool     `json:"show_filmstrip"`
+	ShowStatusBar        bool     `json:"show_status_bar"`
+	WatchDirectory       bool     `json:"watch_directory"`
+	ColorManagement      bool     `json:"color_management"`
+	WheelAction          string   `json:"wheel_action"`
+	SortField            string   `json:"sort_field"`
+	SortDesc             bool     `json:"sort_desc"`
+	SlideshowIntervalSec int      `json:"slideshow_interval_sec"`
 	WindowWidth          int      `json:"window_width"`
 	WindowHeight         int      `json:"window_height"`
 	ExternalEditors      []string `json:"external_editors,omitempty"`
@@ -307,6 +323,7 @@ func DefaultSuiteConfig() SuiteConfig {
 			LivePreview: true,
 		},
 		Viewer: DefaultViewerSettings(),
+		MCP:    DefaultMCPSettings(),
 	}
 }
 

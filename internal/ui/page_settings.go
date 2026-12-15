@@ -200,6 +200,12 @@ type settingsPage struct {
 	impConfBt   widget.Button
 	mcpTog      *widget.Toggle
 	mcpCopyBt   widget.Button
+	// Per-group MCP tool permissions, shown while the server is on.
+	mcpScreenTog *widget.Toggle
+	mcpClipTog   *widget.Toggle
+	mcpFilesTog  *widget.Toggle
+	mcpTransTog  *widget.Toggle
+	mcpPinTog    *widget.Toggle
 
 	// S3-compatible cloud image upload
 	s3Profiles   []config.CloudProfile
@@ -773,6 +779,11 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		}()
 	}}
 	p.mcpTog = newTog(false)
+	p.mcpScreenTog = newTog(true)
+	p.mcpClipTog = newTog(true)
+	p.mcpFilesTog = newTog(true)
+	p.mcpTransTog = newTog(true)
+	p.mcpPinTog = newTog(true)
 	p.s3ProfDD = widget.NewDropdown(nil, 0)
 	p.s3ProfDD.OnChange = func(idx int) {
 		p.syncS3EditorsToProfile() // saves the edits to the profile being left; resets Selected
@@ -1142,6 +1153,11 @@ func (p *settingsPage) reloadFromConfig() {
 	}
 	p.aiConcSeg.Selected = concIdx
 	p.mcpTog.SetChecked(cfg.Suite.MCP.Enabled, instant)
+	p.mcpScreenTog.SetChecked(cfg.Suite.MCP.AllowScreen, instant)
+	p.mcpClipTog.SetChecked(cfg.Suite.MCP.AllowClipboard, instant)
+	p.mcpFilesTog.SetChecked(cfg.Suite.MCP.AllowFiles, instant)
+	p.mcpTransTog.SetChecked(cfg.Suite.MCP.AllowTranslate, instant)
+	p.mcpPinTog.SetChecked(cfg.Suite.MCP.AllowPin, instant)
 	p.s3Profiles = append([]config.CloudProfile(nil), cfg.Suite.Cloud.Profiles...)
 	p.s3Idx = 0
 	for i, pr := range p.s3Profiles {
@@ -1377,6 +1393,11 @@ func (p *settingsPage) collect() (config.Config, []string) {
 		cfg.Suite.AI.MaxConcurrency = p.aiConcModes[p.aiConcSeg.Selected]
 	}
 	cfg.Suite.MCP.Enabled = p.mcpTog.Checked
+	cfg.Suite.MCP.AllowScreen = p.mcpScreenTog.Checked
+	cfg.Suite.MCP.AllowClipboard = p.mcpClipTog.Checked
+	cfg.Suite.MCP.AllowFiles = p.mcpFilesTog.Checked
+	cfg.Suite.MCP.AllowTranslate = p.mcpTransTog.Checked
+	cfg.Suite.MCP.AllowPin = p.mcpPinTog.Checked
 	p.syncS3EditorsToProfile()
 	cfg.Suite.Cloud.Profiles = append([]config.CloudProfile(nil), p.s3Profiles...)
 	if p.s3Idx >= 0 && p.s3Idx < len(p.s3Profiles) {
@@ -2149,6 +2170,13 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		}
 		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("启用本机 MCP 服务"), desc: mcpDesc, dot: mcpDot, tog: p.mcpTog})
 		add(settingRow{icon: icons.Copy, title: i18n.Tr("客户端配置片段"), desc: i18n.Tr("复制含当前可执行路径的 JSON 配置到 AI 客户端"), btns: btns(&p.mcpCopyBt)})
+		if p.mcpTog.Checked {
+			add(settingRow{icon: icons.Camera, title: i18n.Tr("允许读取屏幕"), desc: i18n.Tr("截图、获取屏幕布局，以及识别屏幕上的文字与条码"), tog: p.mcpScreenTog})
+			add(settingRow{icon: icons.Clipboard, title: i18n.Tr("允许读取剪贴板历史"), desc: i18n.Tr("搜索并读取已记录的剪贴板条目"), tog: p.mcpClipTog})
+			add(settingRow{icon: icons.Search, title: i18n.Tr("允许搜索文件"), desc: i18n.Tr("按文件名或路径搜索本机文件"), tog: p.mcpFilesTog})
+			add(settingRow{icon: icons.Translate, title: i18n.Tr("允许翻译"), desc: i18n.Tr("调用已配置的翻译引擎（文本会发送到对应在线服务），并检索翻译历史"), tog: p.mcpTransTog})
+			add(settingRow{icon: icons.Pin, title: i18n.Tr("允许钉图到桌面"), desc: i18n.Tr("把文本、公式、图片或文件钉成桌面置顶窗口"), tog: p.mcpPinTog})
+		}
 
 		header(i18n.Tr("S3 兼容云图床"))
 		if len(p.s3Profiles) == 0 {
