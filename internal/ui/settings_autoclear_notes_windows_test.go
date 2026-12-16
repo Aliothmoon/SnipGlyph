@@ -40,12 +40,16 @@ func TestSettingsAutoClearAndReleaseNotesGPU(t *testing.T) {
 		ReleaseNotes:   longNotes.String(),
 	}
 	var dlTriggered atomic.Bool
+	var histExpired atomic.Int64 // what CountHistoryOlderThan reports
 
 	var ws *Workspace
 	var wsErr error
 	Do(func() {
 		ws, wsErr = NewWorkspace(WorkspaceOptions{
-			ClipStore:     clipStore,
+			ClipStore: clipStore,
+			CountHistoryOlderThan: func(context.Context, time.Time) (int, error) {
+				return int(histExpired.Load()), nil
+			},
 			AppVersion:    "v0.8.0",
 			CurrentConfig: func() config.Config { return cfg },
 			SaveSettings: func(c config.Config, _ bool) ([]string, error) {
@@ -107,6 +111,50 @@ func TestSettingsAutoClearAndReleaseNotesGPU(t *testing.T) {
 	if !savedHist.Enabled || savedHist.Policy != config.AutoClear6Hours {
 		t.Fatalf("saved History.AutoClear = %+v, want Enabled=true Policy=%q", savedHist, config.AutoClear6Hours)
 	}
+
+	// 2. Shortening the retention while records would expire asks first; nothing is
+	// saved (so nothing pruned) until the user confirms.
+	histExpired.Store(3)
+	var confirmOpen bool
+	var histSel int
+	tightenHist := func() {
+		p := ws.setP
+		p.histAutoClearDD.Selected = 1 // 1h, tighter than the saved 6h
+		p.histAutoClearDD.OnChange(1)
+	}
+	Do(func() {
+		tightenHist()
+		confirmOpen, histSel = ws.confirm.Active(), ws.setP.histAutoClearDD.Selected
+	})
+	if !confirmOpen || histSel != 2 {
+		t.Fatalf("tightening history auto-clear: confirm open=%v dropdown=%d, want true and held at 2 (6h)", confirmOpen, histSel)
+	}
+	Do(func() { snapWindowIfRequested(t, ws.win, "settings_autoclear_confirm.png") })
+	time.Sleep(3 * settingsSaveSoon)
+	Do(func() { savedHist = cfg.History.AutoClear })
+	if savedHist.Policy != config.AutoClear6Hours {
+		t.Fatalf("unconfirmed change saved: History.AutoClear = %+v, want policy %q", savedHist, config.AutoClear6Hours)
+	}
+
+	Do(func() { ws.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x1B}) }) // Esc cancels
+	time.Sleep(400 * time.Millisecond)
+	Do(func() { confirmOpen, histSel = ws.confirm.Active(), ws.setP.histAutoClearDD.Selected })
+	if confirmOpen || histSel != 2 {
+		t.Fatalf("after cancel: confirm open=%v dropdown=%d, want false and 2 (6h)", confirmOpen, histSel)
+	}
+
+	Do(func() {
+		tightenHist()
+		ws.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x25}) // Left: focus the confirm button
+		ws.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x0D}) // Enter presses it
+		histSel = ws.setP.histAutoClearDD.Selected
+	})
+	time.Sleep(3 * settingsSaveSoon)
+	Do(func() { savedHist = cfg.History.AutoClear })
+	if histSel != 1 || savedHist.Policy != config.AutoClear1Hour {
+		t.Fatalf("after confirm: dropdown=%d saved=%+v, want 1 and policy %q", histSel, savedHist, config.AutoClear1Hour)
+	}
+	time.Sleep(400 * time.Millisecond) // let the confirm dialog finish closing
 
 	// Scroll to show History & Clipboard section and snap if requested.
 	Do(func() {

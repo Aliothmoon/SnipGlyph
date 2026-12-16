@@ -215,6 +215,9 @@ func TestPruneOlderThan(t *testing.T) {
 	}
 	_ = oldID
 
+	if c, err := s.CountOlderThan(ctx, now.Add(-6*time.Hour)); err != nil || c != 1 {
+		t.Fatalf("CountOlderThan = (%d, %v), want (1, nil)", c, err)
+	}
 	n, err := s.PruneOlderThan(ctx, now.Add(-6*time.Hour))
 	if err != nil {
 		t.Fatal(err)

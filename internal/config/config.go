@@ -123,6 +123,21 @@ func (a AutoClear) MaxAge() (time.Duration, bool) {
 	}
 }
 
+// TightensFrom reports whether switching from prev to a makes the running
+// time-based pruner delete records that prev kept, returning a's retention.
+// Enabling a timed policy, shortening one, or moving from on-restart to a
+// timed policy all qualify; restart-only policies never prune while running.
+func (a AutoClear) TightensFrom(prev AutoClear) (time.Duration, bool) {
+	next, ok := a.MaxAge()
+	if !ok {
+		return 0, false
+	}
+	if old, ok := prev.MaxAge(); ok && old <= next {
+		return 0, false
+	}
+	return next, true
+}
+
 type Clipboard struct {
 	// Enabled records everything copied, for the clipboard history panel.
 	Enabled bool `json:"enabled"`

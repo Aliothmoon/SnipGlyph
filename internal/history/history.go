@@ -229,6 +229,13 @@ func (s *Store) PruneOlderThan(ctx context.Context, cutoff time.Time) (int64, er
 	return n, nil
 }
 
+// CountOlderThan reports how many entries PruneOlderThan(ctx, cutoff) would delete.
+func (s *Store) CountOlderThan(ctx context.Context, cutoff time.Time) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM entries WHERE created < ?`, cutoff.UnixMilli()).Scan(&n)
+	return n, err
+}
+
 // Count returns the number of entries.
 func (s *Store) Count(ctx context.Context) (int, error) {
 	var n int

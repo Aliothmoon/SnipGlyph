@@ -66,7 +66,9 @@ type WorkspaceOptions struct {
 	DeleteHistory  func(ctx context.Context, id int64) error
 	RestoreHistory func(ctx context.Context, e history.Entry) error // undoes DeleteHistory
 	ClearHistory   func(ctx context.Context) error
-	OpenEntryPopup func(e history.Entry)
+	// CountHistoryOlderThan reports how many entries an auto-clear prune at cutoff would delete.
+	CountHistoryOlderThan func(ctx context.Context, cutoff time.Time) (int, error)
+	OpenEntryPopup        func(e history.Entry)
 
 	// Translate workbench
 	Engines                    func() (names []string, defaultIdx int)

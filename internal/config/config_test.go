@@ -177,3 +177,33 @@ func TestAutoClearPolicyParsing(t *testing.T) {
 		t.Fatalf("disabled MaxAge ok = true")
 	}
 }
+
+func TestAutoClearTightensFrom(t *testing.T) {
+	off24 := AutoClear{Policy: AutoClear24Hours}
+	on1h := AutoClear{Enabled: true, Policy: AutoClear1Hour}
+	on24 := AutoClear{Enabled: true, Policy: AutoClear24Hours}
+	on7d := AutoClear{Enabled: true, Policy: AutoClear7Days}
+	onRestart := AutoClear{Enabled: true, Policy: AutoClearOnRestart}
+
+	cases := []struct {
+		name       string
+		prev, next AutoClear
+		want       time.Duration
+		ok         bool
+	}{
+		{"enable timed", off24, on24, 24 * time.Hour, true},
+		{"shorten", on7d, on1h, time.Hour, true},
+		{"restart to timed", onRestart, on24, 24 * time.Hour, true},
+		{"lengthen", on1h, on7d, 0, false},
+		{"unchanged", on24, on24, 0, false},
+		{"disable", on24, off24, 0, false},
+		{"enable restart only", off24, onRestart, 0, false},
+		{"timed to restart", on1h, onRestart, 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := tc.next.TightensFrom(tc.prev)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("%s: TightensFrom = (%v, %v), want (%v, %v)", tc.name, got, ok, tc.want, tc.ok)
+		}
+	}
+}

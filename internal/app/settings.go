@@ -42,6 +42,7 @@ func (a *App) ensureWorkspace() error {
 	var deleteHist func(ctx context.Context, id int64) error
 	var restoreHist func(ctx context.Context, e history.Entry) error
 	var clearHist func(ctx context.Context) error
+	var countHistOld func(ctx context.Context, cutoff time.Time) (int, error)
 	if st := a.hist; st != nil {
 		searchHist = func(ctx context.Context, query string, limit int) ([]history.Entry, int, error) {
 			entries, err := st.Search(ctx, query, limit)
@@ -54,6 +55,7 @@ func (a *App) ensureWorkspace() error {
 		deleteHist = st.Delete
 		restoreHist = st.Restore
 		clearHist = st.Clear
+		countHistOld = st.CountOlderThan
 	}
 
 	ws, err := ui.NewWorkspace(ui.WorkspaceOptions{
@@ -68,7 +70,9 @@ func (a *App) ensureWorkspace() error {
 		DeleteHistory:  deleteHist,
 		RestoreHistory: restoreHist,
 		ClearHistory:   clearHist,
-		OpenEntryPopup: a.openEntry,
+
+		CountHistoryOlderThan: countHistOld,
+		OpenEntryPopup:        a.openEntry,
 
 		Engines: func() ([]string, int) {
 			names := make([]string, len(a.engines))

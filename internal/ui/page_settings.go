@@ -5,6 +5,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -93,21 +94,25 @@ type settingsPage struct {
 	clipTog          *widget.Toggle
 	clipAutoClearTog *widget.Toggle
 	clipAutoClearDD  *widget.Dropdown
-	clipLimitEd      *text.Editor
-	trayLiveTog      *widget.Toggle
-	launcherTog      *widget.Toggle
-	launcherIdxTog   *widget.Toggle
-	fsHiddenTog      *widget.Toggle
-	fsSystemTog      *widget.Toggle
-	fsPinyinTog      *widget.Toggle
-	fsExcludeEd      *text.Editor
-	launcherOpenBt   widget.Button
-	idxInstallBt     widget.Button
-	idxUninstallBt   widget.Button
-	idxRefreshBt     widget.Button
-	shortcutRegBt    widget.Button
-	idxSummary       LauncherIndexSummary
-	idxSummaryLoaded bool
+	// The auto-clear values the settings carry (saved or about to be), which
+	// guardAutoClear compares a change against.
+	histAutoClearApplied config.AutoClear
+	clipAutoClearApplied config.AutoClear
+	clipLimitEd          *text.Editor
+	trayLiveTog          *widget.Toggle
+	launcherTog          *widget.Toggle
+	launcherIdxTog       *widget.Toggle
+	fsHiddenTog          *widget.Toggle
+	fsSystemTog          *widget.Toggle
+	fsPinyinTog          *widget.Toggle
+	fsExcludeEd          *text.Editor
+	launcherOpenBt       widget.Button
+	idxInstallBt         widget.Button
+	idxUninstallBt       widget.Button
+	idxRefreshBt         widget.Button
+	shortcutRegBt        widget.Button
+	idxSummary           LauncherIndexSummary
+	idxSummaryLoaded     bool
 
 	// Appearance (previewed live)
 	themeModes    []string
@@ -333,9 +338,35 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.histTog = newTog(true)
 	p.histAutoClearTog = newTog(false)
 	p.histAutoClearDD = newDD(autoClearPolicyLabels(), 4)
+	histAutoClearChanged := func() {
+		p.guardAutoClear(p.histAutoClearTog, p.histAutoClearDD, &p.histAutoClearApplied, ws.opts.CountHistoryOlderThan,
+			func(n int, keep string) string {
+				if n < 0 {
+					return i18n.Trf("将立即删除超过 %s 的识别与翻译历史，之后也会按此规则自动清理。此操作不可撤销。", keep)
+				}
+				return i18n.Trf("将立即删除 %d 条超过 %s 的识别与翻译历史，之后也会按此规则自动清理。此操作不可撤销。", n, keep)
+			})
+	}
+	p.histAutoClearTog.OnChange = func(bool) { histAutoClearChanged() }
+	p.histAutoClearDD.OnChange = func(int) { histAutoClearChanged() }
 	p.clipTog = newTog(true)
 	p.clipAutoClearTog = newTog(false)
 	p.clipAutoClearDD = newDD(autoClearPolicyLabels(), 4)
+	clipAutoClearChanged := func() {
+		var count func(context.Context, time.Time) (int, error)
+		if st := ws.opts.ClipStore; st != nil {
+			count = st.CountOlderThan
+		}
+		p.guardAutoClear(p.clipAutoClearTog, p.clipAutoClearDD, &p.clipAutoClearApplied, count,
+			func(n int, keep string) string {
+				if n < 0 {
+					return i18n.Trf("将立即删除超过 %s 未使用的未置顶剪贴板记录，之后也会按此规则自动清理。此操作不可撤销。", keep)
+				}
+				return i18n.Trf("将立即删除 %d 条超过 %s 未使用的未置顶剪贴板记录，之后也会按此规则自动清理。此操作不可撤销。", n, keep)
+			})
+	}
+	p.clipAutoClearTog.OnChange = func(bool) { clipAutoClearChanged() }
+	p.clipAutoClearDD.OnChange = func(int) { clipAutoClearChanged() }
 	p.clipLimitEd = newEd(text.Config{Placeholder: strconv.Itoa(cliphist.DefaultLimit)})
 	p.trayLiveTog = newTog(true)
 	p.ecoQoSTog = newTog(false)
@@ -1058,9 +1089,11 @@ func (p *settingsPage) reloadFromConfig() {
 	p.histTog.SetChecked(cfg.History.Enabled, instant)
 	p.histAutoClearTog.SetChecked(cfg.History.AutoClear.Enabled, instant)
 	p.histAutoClearDD.Selected = autoClearPolicyIndex(cfg.History.AutoClear.NormalizedPolicy())
+	p.histAutoClearApplied = cfg.History.AutoClear
 	p.clipTog.SetChecked(cfg.Clipboard.Enabled, instant)
 	p.clipAutoClearTog.SetChecked(cfg.Clipboard.AutoClear.Enabled, instant)
 	p.clipAutoClearDD.Selected = autoClearPolicyIndex(cfg.Clipboard.AutoClear.NormalizedPolicy())
+	p.clipAutoClearApplied = cfg.Clipboard.AutoClear
 	p.clipLimitEd.SetText(strconv.Itoa(p.savedClipLimit))
 	p.trayLiveTog.SetChecked(cfg.Suite.TrayMin.LivePreview, instant)
 	p.ecoQoSTog.SetChecked(cfg.Suite.EcoQoS, instant)
@@ -2588,6 +2621,53 @@ func pickAutoClearPolicy(idx int) string {
 		return config.AutoClearPolicies[idx]
 	}
 	return config.AutoClear24Hours
+}
+
+// guardAutoClear runs after an auto-clear toggle or policy changes. Settings save on
+// their own a moment later, and a saved timed policy prunes at once, so a change that
+// would delete records right away is held back for confirmation: the controls snap
+// back to the applied value (keeping any pending save from persisting it) and only
+// the confirm button applies it. message gets the record count, or -1 when counting
+// failed, and the retention label.
+func (p *settingsPage) guardAutoClear(tog *widget.Toggle, dd *widget.Dropdown, applied *config.AutoClear,
+	count func(ctx context.Context, cutoff time.Time) (int, error), message func(n int, keep string) string) {
+	next := config.AutoClear{Enabled: tog.Checked, Policy: pickAutoClearPolicy(dd.Selected)}
+	accept := func() {
+		*applied = next
+		p.scheduleSave(settingsSaveSoon)
+	}
+	keep, tightens := next.TightensFrom(*applied)
+	if !tightens || count == nil {
+		accept()
+		return
+	}
+	ctx, cancel := storeCtx()
+	n, err := count(ctx, time.Now().Add(-keep))
+	cancel()
+	if err == nil && n == 0 {
+		accept()
+		return
+	}
+	if err != nil {
+		slog.Warn("count records an auto-clear change would delete", "err", err)
+		n = -1
+	}
+
+	th := theme.Current()
+	prev := *applied
+	tog.SetChecked(prev.Enabled, th)
+	dd.Selected = autoClearPolicyIndex(prev.NormalizedPolicy())
+	label := autoClearPolicyLabels()[autoClearPolicyIndex(next.NormalizedPolicy())]
+	p.ws.confirm.Open(i18n.Tr("立即清理过期记录？"), message(n, label), i18n.Tr("确认清理"), i18n.Current().SettingsCancel, true,
+		func() {
+			tog.SetChecked(next.Enabled, theme.Current())
+			dd.Selected = autoClearPolicyIndex(next.NormalizedPolicy())
+			accept()
+			p.ws.invalidate()
+		},
+		th,
+	)
+	p.ws.invalidate()
 }
 
 func (p *settingsPage) currentWhatsNew() *updater.WhatsNew {

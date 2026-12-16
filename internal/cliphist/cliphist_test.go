@@ -1083,12 +1083,18 @@ func TestPruneOlderThanRespectsUsedPinnedAndCustomTabs(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if c, err := s.CountOlderThan(ctx, cutoff); err != nil || c != 1 {
+		t.Fatalf("CountOlderThan = (%d, %v), want (1, nil)", c, err)
+	}
 	n, err := s.PruneOlderThan(ctx, cutoff)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {
 		t.Fatalf("PruneOlderThan deleted %d, want 1", n)
+	}
+	if c, err := s.CountOlderThan(ctx, cutoff); err != nil || c != 0 {
+		t.Fatalf("CountOlderThan after prune = (%d, %v), want (0, nil)", c, err)
 	}
 	if got := listIDs(t, s, DefaultTab, ""); !slices.Equal(got, []int64{oldPinned, freshUnpinned}) {
 		t.Fatalf("default tab after prune = %v, want [%d %d]", got, oldPinned, freshUnpinned)

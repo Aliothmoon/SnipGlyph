@@ -2022,4 +2022,9 @@ var enDict = map[string]string{
 	"版本 %s": "Version %s",
 	"置顶后将保留在顶部，不会被条数上限或自动清空删除 (Ctrl+P)": "Keep pinned at top; protected from limit trimming and auto-clear (Ctrl+P)",
 	"已置顶：不会被条数上限或自动清空删除 (Ctrl+P 取消)":    "Pinned: protected from limit trimming and auto-clear (Ctrl+P to unpin)",
+	"立即清理过期记录？": "Clear expired records now?",
+	"将立即删除超过 %s 的识别与翻译历史，之后也会按此规则自动清理。此操作不可撤销。":          "This immediately deletes OCR and translation history older than %s, and keeps clearing it by this rule. This cannot be undone.",
+	"将立即删除 %d 条超过 %s 的识别与翻译历史，之后也会按此规则自动清理。此操作不可撤销。":     "This immediately deletes %d OCR and translation history entries older than %s, and keeps clearing them by this rule. This cannot be undone.",
+	"将立即删除超过 %s 未使用的未置顶剪贴板记录，之后也会按此规则自动清理。此操作不可撤销。":      "This immediately deletes unpinned clipboard items unused for over %s, and keeps clearing them by this rule. This cannot be undone.",
+	"将立即删除 %d 条超过 %s 未使用的未置顶剪贴板记录，之后也会按此规则自动清理。此操作不可撤销。": "This immediately deletes %d unpinned clipboard items unused for over %s, and keeps clearing them by this rule. This cannot be undone.",
 }

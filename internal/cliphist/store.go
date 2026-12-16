@@ -1119,6 +1119,15 @@ func (s *Store) PruneOlderThan(ctx context.Context, cutoff time.Time) (int64, er
 	return n, nil
 }
 
+// CountOlderThan reports how many items PruneOlderThan(ctx, cutoff) would delete.
+func (s *Store) CountOlderThan(ctx context.Context, cutoff time.Time) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM items WHERE tab = ? AND pinned = 0 AND used < ?`,
+		DefaultTab, cutoff.UnixMilli()).Scan(&n)
+	return n, err
+}
+
 // Count returns how many items a tab holds.
 func (s *Store) Count(ctx context.Context, tab int64) (int, error) {
 	var n int
