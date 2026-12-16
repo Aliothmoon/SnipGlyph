@@ -86,3 +86,35 @@ func TestFormatReleaseNotes(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatReleaseNotesDropsDownloadsAndIndentsContinuations(t *testing.T) {
+	raw := "<!-- downloads:start -->\n\n" +
+		"**[下载 SnipGlyph v0.6.1（单文件直装版 .exe）](https://example.com/a.exe)**：双击即用\n\n" +
+		"<details>\n<summary>其他安装包与 SHA-256 校验</summary>\n\n" +
+		"| 安装包 | SHA-256 |\n| :--- | :--- |\n| [a.zip](https://example.com/a.zip) | `8758211c` |\n\n" +
+		"</details>\n\n<!-- downloads:end -->\n\n" +
+		"## [0.6.1](https://example.com/v0.6.1) - 2026-12-14\n\n" +
+		"### 🐛 修复 | Bug Fixes\n" +
+		"- 更新全盘索引服务时先等旧服务完全退出再替换\n" +
+		"  Updating the index service now waits for the old service to exit\n" +
+		"  - 子项\n" +
+		"    Sub item\n\n" +
+		"**Full Changelog**: https://example.com/compare\n"
+
+	got := FormatReleaseNotes(raw)
+	for _, leaked := range []string{"下载", "details", "summary", "SHA-256", "| :---", "8758211c"} {
+		if strings.Contains(got, leaked) {
+			t.Errorf("downloads block leaked %q:\n%s", leaked, got)
+		}
+	}
+	want := "0.6.1 - 2026-12-14\n\n" +
+		"🐛 修复 | Bug Fixes\n" +
+		"• 更新全盘索引服务时先等旧服务完全退出再替换\n" +
+		"   Updating the index service now waits for the old service to exit\n" +
+		"   ◦ 子项\n" +
+		"      Sub item\n\n" +
+		"Full Changelog: https://example.com/compare"
+	if got != want {
+		t.Fatalf("formatted notes =\n%s\n\nwant\n%s", got, want)
+	}
+}

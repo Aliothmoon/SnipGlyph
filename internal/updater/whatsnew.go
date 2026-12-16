@@ -112,6 +112,9 @@ func whatsNewMatchesVersion(current, from, to string) bool {
 }
 
 var (
+	// The release workflow puts the download links, a size/SHA-256 table and mirror
+	// links between these markers: the user is already running the update.
+	reDownloads   = regexp.MustCompile(`(?s)<!--\s*downloads:start\s*-->.*?<!--\s*downloads:end\s*-->`)
 	reHTMLComment = regexp.MustCompile(`(?s)<!--.*?-->`)
 	reMDImage     = regexp.MustCompile(`!\[([^\]]*)\]\([^)]+\)`)
 	reMDLink      = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
@@ -124,17 +127,23 @@ var (
 func FormatReleaseNotes(raw string) string {
 	s := strings.ReplaceAll(raw, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
+	s = reDownloads.ReplaceAllString(s, "")
 	s = reHTMLComment.ReplaceAllString(s, "")
 
 	lines := strings.Split(s, "\n")
 	out := make([]string, 0, len(lines))
 	inFence := false
 	prevBlank := true
+	// A line right under a list item continues it (the English half of a bilingual
+	// entry), so it is indented to line up with the item text.
+	inItem := false
+	contPad := ""
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
 			inFence = !inFence
+			inItem = false
 			continue
 		}
 		if trimmed == "" {
@@ -142,6 +151,7 @@ func FormatReleaseNotes(raw string) string {
 				out = append(out, "")
 				prevBlank = true
 			}
+			inItem = false
 			continue
 		}
 		if inFence {
@@ -164,6 +174,7 @@ func FormatReleaseNotes(raw string) string {
 				out = append(out, heading)
 				prevBlank = false
 			}
+			inItem = false
 			continue
 		}
 
@@ -172,6 +183,7 @@ func FormatReleaseNotes(raw string) string {
 			q := strings.TrimSpace(strings.TrimLeft(trimmed, ">"))
 			out = append(out, cleanInlineMarkdown(q))
 			prevBlank = false
+			inItem = false
 			continue
 		}
 
@@ -186,10 +198,16 @@ func FormatReleaseNotes(raw string) string {
 			}
 			out = append(out, pad+bullet+cleanInlineMarkdown(bulletBody))
 			prevBlank = false
+			inItem = true
+			contPad = pad + "   "
 			continue
 		}
 
-		out = append(out, cleanInlineMarkdown(trimmed))
+		if inItem {
+			out = append(out, contPad+cleanInlineMarkdown(trimmed))
+		} else {
+			out = append(out, cleanInlineMarkdown(trimmed))
+		}
 		prevBlank = false
 	}
 
