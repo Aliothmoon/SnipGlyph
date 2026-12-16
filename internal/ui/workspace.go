@@ -108,9 +108,10 @@ type WorkspaceOptions struct {
 	CopyDiagnostics         func() error
 	AppVersion              string
 	CachedUpdate            func() *updater.CheckResult
+	WhatsNew                func() *updater.WhatsNew
 	CheckUpdate             func(ctx context.Context) (updater.CheckResult, error)
 	DownloadUpdate          func(ctx context.Context, res updater.CheckResult, onProgress func(done, total int64)) (string, error)
-	ApplyUpdate             func(stagedPath string) error
+	ApplyUpdate             func(stagedPath string, res updater.CheckResult) error
 	OnPrtScTakeover         func(enable bool) error
 	OnExplorerMenu          func(enable bool) error
 	OnOpenViewer            func(initial *image.NRGBA, title string, gallery []ImageViewerEntry, initialIdx int)
@@ -168,6 +169,7 @@ type Workspace struct {
 	search      *text.Editor
 	nav         *widget.NavRail
 	confirm     *widget.ConfirmDialog
+	notesDlg    *releaseNotesDialog
 	tooltip     widget.Tooltip
 
 	// Pages
@@ -216,6 +218,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		navWidthAnim: motion.NewFloatTween(navWidthExpanded),
 		pageSlide:    motion.NewFloatTween(0),
 		confirm:      widget.NewConfirmDialog(),
+		notesDlg:     newReleaseNotesDialog(),
 		page:         PageClipboard,
 	}
 
@@ -750,8 +753,38 @@ func (ws *Workspace) hideMode(immediate bool) {
 	ws.win.FadeHide(theme.Current().ReducedMotion)
 }
 
+func (ws *Workspace) modalActive() bool {
+	return ws.confirm.Active() || (ws.notesDlg != nil && ws.notesDlg.Active())
+}
+
+// ShowWhatsNew opens the scrollable post-update release notes dialog. UI thread.
+func (ws *Workspace) ShowWhatsNew(wn updater.WhatsNew) {
+	if ws == nil || ws.disposed || ws.notesDlg == nil {
+		return
+	}
+	sub := ""
+	if strings.TrimSpace(wn.FromVersion) != "" && strings.TrimSpace(wn.ToVersion) != "" {
+		sub = fmt.Sprintf("%s → %s", wn.FromVersion, wn.ToVersion)
+	}
+	ws.showReleaseNotes(releaseNotesSpec{
+		Title:      i18n.Trf("已更新至 %s", wn.ToVersion),
+		Subtitle:   sub,
+		Body:       wn.ReleaseNotes,
+		ReleaseURL: wn.ReleaseURL,
+		CloseText:  i18n.Tr("知道了"),
+	})
+}
+
+func (ws *Workspace) showReleaseNotes(spec releaseNotesSpec) {
+	if ws == nil || ws.disposed || ws.notesDlg == nil {
+		return
+	}
+	ws.notesDlg.Open(spec, theme.Current())
+	ws.invalidate()
+}
+
 func (ws *Workspace) onExternalBlur() {
-	if ws.disposed || ws.win == nil || ws.pinned || ws.captureActive || ws.holdOpen || ws.clipP.menuOpen || ws.confirm.Active() || !ws.Visible() {
+	if ws.disposed || ws.win == nil || ws.pinned || ws.captureActive || ws.holdOpen || ws.clipP.menuOpen || ws.modalActive() || !ws.Visible() {
 		return
 	}
 	// Focus moving to another SnipGlyph window (capture overlay, viewer, pin, popup, dialog)
@@ -1084,7 +1117,7 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		ws.tooltip.BeginMove()
 		defer func() {
 			// Nothing under the pointer has a tooltip of its own: name text cut short there.
-			if !ws.tooltip.Touched() && !ws.confirm.Active() {
+			if !ws.tooltip.Touched() && !ws.modalActive() {
 				if ct, ok := ws.clipTips.at(ev.X, ev.Y); ok {
 					ws.tooltip.SetTarget(ct.text, ct.r, now)
 				}
@@ -1093,9 +1126,15 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		}()
 	}
 
-	// 1. Modal confirm dialog intercepts everything
+	// 1. Modal dialogs intercept everything
 	if ws.confirm.Active() {
 		if _, d := ws.confirm.HandleEvent(ws.win, ev, th); d {
+			ws.invalidate()
+		}
+		return
+	}
+	if ws.notesDlg != nil && ws.notesDlg.Active() {
+		if _, d := ws.notesDlg.HandleEvent(ws.win, ev, th, now); d {
 			ws.invalidate()
 		}
 		return
@@ -1396,6 +1435,9 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		keep = true
 	}
 	if ws.confirm.Draw(c, th, now) {
+		keep = true
+	}
+	if ws.notesDlg != nil && ws.notesDlg.Draw(c, th, now) {
 		keep = true
 	}
 	if ws.tooltip.Draw(c, th, now) {

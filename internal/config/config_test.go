@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadMissingFileGivesDefaults(t *testing.T) {
@@ -125,5 +126,54 @@ func TestRecordingAudioOffByDefault(t *testing.T) {
 	r := Default().Suite.Recorder
 	if r.RecordSystemAudio || r.RecordMic {
 		t.Fatalf("recording defaults: system audio=%v mic=%v, want both off", r.RecordSystemAudio, r.RecordMic)
+	}
+}
+
+func TestAutoClearPolicyParsing(t *testing.T) {
+	def := Default()
+	if def.Clipboard.AutoClear.Enabled || def.History.AutoClear.Enabled {
+		t.Fatalf("auto_clear should default to disabled: clip=%+v hist=%+v", def.Clipboard.AutoClear, def.History.AutoClear)
+	}
+	if def.Clipboard.AutoClear.NormalizedPolicy() != AutoClear24Hours {
+		t.Fatalf("default policy = %q, want %q", def.Clipboard.AutoClear.NormalizedPolicy(), AutoClear24Hours)
+	}
+
+	onRestart := AutoClear{Enabled: true, Policy: AutoClearOnRestart}
+	if !onRestart.ClearOnRestart() {
+		t.Fatalf("ClearOnRestart = false, want true")
+	}
+	if _, ok := onRestart.MaxAge(); ok {
+		t.Fatalf("on_restart should not report a MaxAge duration")
+	}
+
+	cases := []struct {
+		policy string
+		want   time.Duration
+	}{
+		{AutoClear1Hour, time.Hour},
+		{AutoClear6Hours, 6 * time.Hour},
+		{AutoClear12Hours, 12 * time.Hour},
+		{AutoClear24Hours, 24 * time.Hour},
+		{AutoClear7Days, 7 * 24 * time.Hour},
+		{"unknown", 24 * time.Hour},
+		{"", 24 * time.Hour},
+	}
+	for _, tc := range cases {
+		ac := AutoClear{Enabled: true, Policy: tc.policy}
+		got, ok := ac.MaxAge()
+		if !ok || got != tc.want {
+			t.Errorf("policy %q: MaxAge = (%v, %v), want (%v, true)", tc.policy, got, ok, tc.want)
+		}
+		if ac.ClearOnRestart() {
+			t.Errorf("policy %q: ClearOnRestart = true, want false", tc.policy)
+		}
+	}
+
+	disabled := AutoClear{Enabled: false, Policy: AutoClear6Hours}
+	if disabled.ClearOnRestart() {
+		t.Fatalf("disabled ClearOnRestart = true")
+	}
+	if _, ok := disabled.MaxAge(); ok {
+		t.Fatalf("disabled MaxAge ok = true")
 	}
 }

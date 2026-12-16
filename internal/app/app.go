@@ -251,6 +251,11 @@ type App struct {
 	whiteboard *whiteboard.Overlay
 	updateMu   sync.Mutex
 	lastUpdate *updater.CheckResult
+	whatsNew   *updater.WhatsNew
+
+	autoClearStop context.CancelFunc
+	autoClearWake chan struct{}
+	autoClearDone chan struct{}
 
 	clipboard
 	suiteState
@@ -302,6 +307,8 @@ func Run(opts Options) error {
 		problems = append(problems, p)
 	}
 	defer a.closeClipboard()
+	a.startAutoClear()
+	defer a.stopAutoClear()
 	a.initSuite()
 	if a.cfg.Suite.EcoQoS {
 		_ = ApplyEcoQoS(true)
@@ -356,6 +363,15 @@ func Run(opts Options) error {
 	// Sync any existing autostart entry so sign-in launches stay silent (--background).
 	a.syncExistingAutostart()
 
+	// Consume any release notes saved right before a self-update relaunch.
+	if wn, err := updater.ConsumePendingWhatsNew(a.dataDir(), opts.Version); err != nil {
+		slog.Warn("consume pending release notes", "err", err)
+	} else if wn != nil {
+		a.updateMu.Lock()
+		a.whatsNew = wn
+		a.updateMu.Unlock()
+	}
+
 	// Pre-create the unified Workspace once the message loop runs; when launched
 	// manually (without --background), show it immediately instead of hiding straight to tray.
 	ui.Post(func() {
@@ -363,8 +379,23 @@ func Run(opts Options) error {
 			slog.Error("make unified workspace", "err", err)
 			return
 		}
-		if shouldOpenWorkspaceOnStartup(opts, a.cfg) {
+		a.updateMu.Lock()
+		var wnCopy *updater.WhatsNew
+		if a.whatsNew != nil {
+			cp := *a.whatsNew
+			wnCopy = &cp
+		}
+		a.updateMu.Unlock()
+
+		openNow := shouldOpenWorkspaceOnStartup(opts, a.cfg)
+		if !openNow && wnCopy != nil && !opts.StartInBackground {
+			openNow = true
+		}
+		if openNow {
 			a.workspace.OpenPage(ui.PageClipboard)
+		}
+		if wnCopy != nil && !opts.StartInBackground {
+			a.workspace.ShowWhatsNew(*wnCopy)
 		}
 		a.onStartupReady()
 	})

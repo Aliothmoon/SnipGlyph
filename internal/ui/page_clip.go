@@ -246,7 +246,7 @@ func newClipPage(ws *Workspace) *clipPage {
 		cp.clearInlineTranslate()
 		ws.invalidate()
 	}}
-	cp.pinItemBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Pin, Text: i18n.Tr("置顶"), OnClick: func() {
+	cp.pinItemBt = widget.Button{Kind: widget.ButtonLink, Icon: icons.Pin, Text: i18n.Tr("置顶"), Tooltip: i18n.Tr("置顶后将保留在顶部，不会被条数上限或自动清空删除 (Ctrl+P)"), OnClick: func() {
 		if sel, ok := cp.selected(); ok {
 			cp.togglePinItem(sel.ID, sel.Pinned)
 		}
@@ -1963,10 +1963,12 @@ func (p *clipPage) layout(area gfx.Rect) {
 			if sel.Pinned {
 				p.pinItemBt.Icon = icons.PinFilled
 				p.pinItemBt.Text = i18n.Tr("已置顶")
+				p.pinItemBt.Tooltip = i18n.Tr("已置顶：不会被条数上限或自动清空删除 (Ctrl+P 取消)")
 				p.pinItemBt.Active = true
 			} else {
 				p.pinItemBt.Icon = icons.Pin
 				p.pinItemBt.Text = i18n.Tr("置顶")
+				p.pinItemBt.Tooltip = i18n.Tr("置顶后将保留在顶部，不会被条数上限或自动清空删除 (Ctrl+P)")
 				p.pinItemBt.Active = false
 			}
 			placeHdrBtn(&p.pinItemBt)

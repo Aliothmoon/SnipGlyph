@@ -1008,3 +1008,92 @@ PRAGMA user_version = 2;
 		t.Errorf("note not searchable after migration: %v", again)
 	}
 }
+
+func TestClearUnpinnedKeepsPinnedAndCustomTabs(t *testing.T) {
+	s := openStore(t, 50)
+	ctx := context.Background()
+
+	unpinned1 := record(t, s, textItem("temp one"))
+	pinned := record(t, s, textItem("keep pinned"))
+	unpinned2 := record(t, s, textItem("temp two"))
+	if err := s.SetPinned(ctx, pinned, true); err != nil {
+		t.Fatal(err)
+	}
+	tab, err := s.AddTab(ctx, "Snippets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inCustom := record(t, s, textItem("in custom tab"))
+	if err := s.MoveTo(ctx, inCustom, tab.ID); err != nil {
+		t.Fatal(err)
+	}
+	_ = unpinned1
+	_ = unpinned2
+
+	n, err := s.ClearUnpinned(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("ClearUnpinned deleted %d, want 2", n)
+	}
+	if got := listIDs(t, s, DefaultTab, ""); !slices.Equal(got, []int64{pinned}) {
+		t.Fatalf("default tab after ClearUnpinned = %v, want [%d]", got, pinned)
+	}
+	if got := listIDs(t, s, tab.ID, ""); !slices.Equal(got, []int64{inCustom}) {
+		t.Fatalf("custom tab after ClearUnpinned = %v, want [%d]", got, inCustom)
+	}
+	// FTS index must also drop deleted entries.
+	if got := listIDs(t, s, DefaultTab, "temp"); len(got) != 0 {
+		t.Fatalf("deleted unpinned text still matched FTS: %v", got)
+	}
+}
+
+func TestPruneOlderThanRespectsUsedPinnedAndCustomTabs(t *testing.T) {
+	s := openStore(t, 50)
+	ctx := context.Background()
+
+	now := time.Now().Truncate(time.Millisecond)
+	oldTime := now.Add(-10 * time.Hour)
+	freshTime := now.Add(-2 * time.Hour)
+	cutoff := now.Add(-6 * time.Hour)
+
+	oldUnpinned := record(t, s, textItem("old unpinned"))
+	oldPinned := record(t, s, textItem("old pinned"))
+	freshUnpinned := record(t, s, textItem("fresh unpinned"))
+	if err := s.SetPinned(ctx, oldPinned, true); err != nil {
+		t.Fatal(err)
+	}
+	tab, err := s.AddTab(ctx, "Favorites")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCustom := record(t, s, textItem("old custom"))
+	if err := s.MoveTo(ctx, oldCustom, tab.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Backdate timestamps directly to test deterministic age cutoff.
+	for _, id := range []int64{oldUnpinned, oldPinned, oldCustom} {
+		if _, err := s.db.ExecContext(ctx, `UPDATE items SET created = ?, used = ? WHERE id = ?`, oldTime.UnixMilli(), oldTime.UnixMilli(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE items SET created = ?, used = ? WHERE id = ?`, freshTime.UnixMilli(), freshTime.UnixMilli(), freshUnpinned); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := s.PruneOlderThan(ctx, cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("PruneOlderThan deleted %d, want 1", n)
+	}
+	if got := listIDs(t, s, DefaultTab, ""); !slices.Equal(got, []int64{oldPinned, freshUnpinned}) {
+		t.Fatalf("default tab after prune = %v, want [%d %d]", got, oldPinned, freshUnpinned)
+	}
+	if got := listIDs(t, s, tab.ID, ""); !slices.Equal(got, []int64{oldCustom}) {
+		t.Fatalf("custom tab after prune = %v, want [%d]", got, oldCustom)
+	}
+}

@@ -1088,6 +1088,37 @@ func (s *Store) CopyTo(ctx context.Context, id, tab int64) (int64, error) {
 	return newID, tx.Commit()
 }
 
+// ClearUnpinned deletes every unpinned item in the default tab, keeping pinned
+// items and items in user-created tabs untouched.
+func (s *Store) ClearUnpinned(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM items WHERE tab = ? AND pinned = 0`, DefaultTab)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
+	}
+	return n, nil
+}
+
+// PruneOlderThan deletes unpinned items in the default tab whose last-used
+// timestamp is strictly earlier than cutoff, keeping pinned items and custom
+// tabs untouched.
+func (s *Store) PruneOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM items WHERE tab = ? AND pinned = 0 AND used < ?`,
+		DefaultTab, cutoff.UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
+	}
+	return n, nil
+}
+
 // Count returns how many items a tab holds.
 func (s *Store) Count(ctx context.Context, tab int64) (int, error) {
 	var n int

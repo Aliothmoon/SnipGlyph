@@ -167,6 +167,15 @@ func (a *App) ensureWorkspace() error {
 			cp := *a.lastUpdate
 			return &cp
 		},
+		WhatsNew: func() *updater.WhatsNew {
+			a.updateMu.Lock()
+			defer a.updateMu.Unlock()
+			if a.whatsNew == nil {
+				return nil
+			}
+			cp := *a.whatsNew
+			return &cp
+		},
 		CheckUpdate: func(ctx context.Context) (updater.CheckResult, error) {
 			cli := updater.NewClient(updater.Options{
 				CurrentVersion: a.opts.Version,
@@ -188,15 +197,38 @@ func (a *App) ensureWorkspace() error {
 			})
 			return cli.DownloadAndVerify(ctx, res, filepath.Join(a.dataDir(), "updates"), onProgress)
 		},
-		ApplyUpdate: func(stagedPath string) error {
+		ApplyUpdate: func(stagedPath string, res updater.CheckResult) error {
 			if a.hasActiveWorkForUpdate() {
 				return fmt.Errorf("%s", i18n.Tr("当前正在录屏或存在未保存编辑，请先完成后再重启更新"))
+			}
+			if strings.TrimSpace(res.LatestVersion) == "" {
+				a.updateMu.Lock()
+				if a.lastUpdate != nil {
+					res = *a.lastUpdate
+				}
+				a.updateMu.Unlock()
+			}
+			savedNotes := false
+			if strings.TrimSpace(res.LatestVersion) != "" {
+				if err := updater.SavePendingWhatsNew(a.dataDir(), updater.WhatsNew{
+					FromVersion:  a.opts.Version,
+					ToVersion:    res.LatestVersion,
+					ReleaseNotes: res.ReleaseNotes,
+					ReleaseURL:   res.ReleaseURL,
+				}); err != nil {
+					slog.Warn("save pending release notes", "err", err)
+				} else {
+					savedNotes = true
+				}
 			}
 			var args []string
 			if a.opts.Portable {
 				args = append(args, "--portable")
 			}
 			if err := updater.ApplyAndRelaunch(a.opts.Exe, stagedPath, args); err != nil {
+				if savedNotes {
+					updater.RemovePendingWhatsNew(a.dataDir())
+				}
 				return err
 			}
 			ui.Exit(0)
@@ -361,6 +393,7 @@ func (a *App) saveSettings(cfg config.Config, autostartOn bool) ([]string, error
 	if p := a.applyClipboard(); p != "" {
 		problems = append(problems, p)
 	}
+	a.triggerAutoClearNow()
 	a.applySuiteConfig()
 	a.applyLauncherConfig()
 	if a.workspace != nil {

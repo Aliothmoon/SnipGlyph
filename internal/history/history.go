@@ -216,6 +216,19 @@ func (s *Store) Clear(ctx context.Context) error {
 	return err
 }
 
+// PruneOlderThan deletes entries created strictly before cutoff.
+func (s *Store) PruneOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM entries WHERE created < ?`, cutoff.UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
+	}
+	return n, nil
+}
+
 // Count returns the number of entries.
 func (s *Store) Count(ctx context.Context) (int, error) {
 	var n int

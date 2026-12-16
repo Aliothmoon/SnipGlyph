@@ -199,3 +199,37 @@ func TestRestoreAfterDelete(t *testing.T) {
 		t.Errorf("restored entry not searchable or changed: %+v", r)
 	}
 }
+
+func TestPruneOlderThan(t *testing.T) {
+	s := open(t, 0)
+	ctx := context.Background()
+
+	now := time.Now().Truncate(time.Millisecond)
+	oldID, err := s.Add(ctx, Entry{Time: now.Add(-12 * time.Hour), Kind: OCR, Source: "old ocr text"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepID, err := s.Add(ctx, Entry{Time: now.Add(-2 * time.Hour), Kind: Screenshot, Source: "fresh ocr text", Translation: "新翻译"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = oldID
+
+	n, err := s.PruneOlderThan(ctx, now.Add(-6*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("PruneOlderThan deleted %d, want 1", n)
+	}
+	got, err := s.Search(ctx, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids(got), []int64{keepID}) {
+		t.Fatalf("remaining entries = %v, want [%d]", ids(got), keepID)
+	}
+	if r, _ := s.Search(ctx, "old ocr", 10); len(r) != 0 {
+		t.Fatalf("pruned entry still in FTS: %+v", r)
+	}
+}

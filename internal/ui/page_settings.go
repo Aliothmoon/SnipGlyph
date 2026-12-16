@@ -75,6 +75,7 @@ type settingsPage struct {
 	diagCopyBt       widget.Button
 	diagMsg          string
 	autoUpdTog       *widget.Toggle
+	updNotesBt       widget.Button
 	updCheckBt       widget.Button
 	updDlBt          widget.Button
 	updCancelBt      widget.Button
@@ -87,7 +88,11 @@ type settingsPage struct {
 	updMsg           string
 	updErr           bool
 	histTog          *widget.Toggle
+	histAutoClearTog *widget.Toggle
+	histAutoClearDD  *widget.Dropdown
 	clipTog          *widget.Toggle
+	clipAutoClearTog *widget.Toggle
+	clipAutoClearDD  *widget.Dropdown
 	clipLimitEd      *text.Editor
 	trayLiveTog      *widget.Toggle
 	launcherTog      *widget.Toggle
@@ -326,7 +331,11 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.startMinTog = newTog(false)
 	p.autoTog = newTog(false)
 	p.histTog = newTog(true)
+	p.histAutoClearTog = newTog(false)
+	p.histAutoClearDD = newDD(autoClearPolicyLabels(), 4)
 	p.clipTog = newTog(true)
+	p.clipAutoClearTog = newTog(false)
+	p.clipAutoClearDD = newDD(autoClearPolicyLabels(), 4)
 	p.clipLimitEd = newEd(text.Config{Placeholder: strconv.Itoa(cliphist.DefaultLimit)})
 	p.trayLiveTog = newTog(true)
 	p.ecoQoSTog = newTog(false)
@@ -374,6 +383,9 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		}
 	}}
 	p.autoUpdTog = newTog(false)
+	p.updNotesBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Document, OnClick: func() {
+		p.openReleaseNotes()
+	}}
 	p.updCheckBt = widget.Button{Kind: widget.ButtonStandard, Icon: icons.Refresh, OnClick: func() {
 		if ws.opts.CheckUpdate == nil || p.updBusy || p.updDownloading {
 			return
@@ -475,7 +487,11 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		p.updMsg = i18n.Tr("正在应用更新并重启…")
 		p.updErr = false
 		ws.invalidate()
-		if err := ws.opts.ApplyUpdate(p.updStagedPath); err != nil {
+		var res updater.CheckResult
+		if p.updRes != nil {
+			res = *p.updRes
+		}
+		if err := ws.opts.ApplyUpdate(p.updStagedPath, res); err != nil {
 			p.updErr = true
 			p.updMsg = err.Error()
 			ws.invalidate()
@@ -1040,7 +1056,11 @@ func (p *settingsPage) reloadFromConfig() {
 	p.startMinTog.SetChecked(cfg.StartMinimized, instant)
 	p.autoTog.SetChecked(autoOn, instant)
 	p.histTog.SetChecked(cfg.History.Enabled, instant)
+	p.histAutoClearTog.SetChecked(cfg.History.AutoClear.Enabled, instant)
+	p.histAutoClearDD.Selected = autoClearPolicyIndex(cfg.History.AutoClear.NormalizedPolicy())
 	p.clipTog.SetChecked(cfg.Clipboard.Enabled, instant)
+	p.clipAutoClearTog.SetChecked(cfg.Clipboard.AutoClear.Enabled, instant)
+	p.clipAutoClearDD.Selected = autoClearPolicyIndex(cfg.Clipboard.AutoClear.NormalizedPolicy())
 	p.clipLimitEd.SetText(strconv.Itoa(p.savedClipLimit))
 	p.trayLiveTog.SetChecked(cfg.Suite.TrayMin.LivePreview, instant)
 	p.ecoQoSTog.SetChecked(cfg.Suite.EcoQoS, instant)
@@ -1230,6 +1250,9 @@ func (p *settingsPage) reloadLabels() {
 	p.storRefBt.Text = i18n.Tr("刷新")
 	p.storClrBt.Text = i18n.Tr("清理缓存")
 	p.diagCopyBt.Text = i18n.Tr("复制诊断包")
+	p.histAutoClearDD.Items = autoClearPolicyLabels()
+	p.clipAutoClearDD.Items = autoClearPolicyLabels()
+	p.updNotesBt.Text = i18n.Tr("更新内容")
 	p.updCheckBt.Text = i18n.Tr("检查更新")
 	p.updDlBt.Text = i18n.Tr("下载并校验")
 	p.updCancelBt.Text = i18n.Tr("取消下载")
@@ -1288,7 +1311,15 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.StartMinimized = p.startMinTog.Checked
 	cfg.Appearance = p.currentAppearance()
 	cfg.History.Enabled = p.histTog.Checked
+	cfg.History.AutoClear = config.AutoClear{
+		Enabled: p.histAutoClearTog.Checked,
+		Policy:  pickAutoClearPolicy(p.histAutoClearDD.Selected),
+	}
 	cfg.Clipboard.Enabled = p.clipTog.Checked
+	cfg.Clipboard.AutoClear = config.AutoClear{
+		Enabled: p.clipAutoClearTog.Checked,
+		Policy:  pickAutoClearPolicy(p.clipAutoClearDD.Selected),
+	}
 	if raw := strings.TrimSpace(p.clipLimitEd.Text()); raw == "" {
 		cfg.Clipboard.Limit = cliphist.DefaultLimit
 	} else if lim, err := strconv.Atoi(raw); err != nil || lim < 10 || lim > 1000000 {
@@ -1682,7 +1713,7 @@ func (p *settingsPage) runTestIndex() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.engineDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.aiProvDD, p.aiModelsDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
+	return []*widget.Dropdown{p.langDD, p.histAutoClearDD, p.clipAutoClearDD, p.engineDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.aiProvDD, p.aiModelsDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
 }
 
 // parseFolderList splits a `;`-separated folder list, dropping blanks and trailing
@@ -1852,7 +1883,9 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			clipLimit = v
 		}
 		add(settingRow{icon: icons.History, title: fmt.Sprintf(tr.SettingsSaveHistory, history.DefaultLimit), desc: i18n.Tr("保留截图识字与翻译的结果，可在「历史」页查找"), tog: p.histTog})
+		add(settingRow{icon: icons.Broom, title: i18n.Tr("自动清空识别与翻译历史"), desc: i18n.Tr("定时或重启后自动清理历史记录中的过期条目"), dd: p.histAutoClearDD, ctrlW: 124, tog: p.histAutoClearTog})
 		add(settingRow{icon: icons.Clipboard, title: fmt.Sprintf(tr.SettingsSaveClipboard, clipLimit), desc: i18n.Tr("记录复制过的文本、图片与文件"), tog: p.clipTog})
+		add(settingRow{icon: icons.Broom, title: i18n.Tr("自动清空剪贴板"), desc: i18n.Tr("定时或重启后清理默认列表中的未置顶条目，已置顶内容与自定义分组不受影响"), dd: p.clipAutoClearDD, ctrlW: 124, tog: p.clipAutoClearTog})
 		add(settingRow{icon: icons.Serial, title: tr.SettingsClipboardLimit, desc: tr.SettingsClipboardLimitDesc, ed: p.clipLimitEd, ctrlW: 120})
 
 		header(i18n.Tr("快捷启动器"))
@@ -1904,8 +1937,12 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			ver = p.ws.opts.AppVersion
 		}
 		updRow := settingRow{icon: icons.Refresh, title: i18n.Trf("当前版本 %s", ver), desc: i18n.Tr("检查更新")}
-		if p.updMsg != "" {
+		wn := p.currentWhatsNew()
+		switch {
+		case p.updMsg != "":
 			updRow.desc = p.updMsg
+		case wn != nil:
+			updRow.desc = i18n.Trf("已更新至 %s · 可查看更新内容", wn.ToVersion)
 		}
 		switch {
 		case p.updErr:
@@ -1916,18 +1953,37 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			updRow.dot = pal.Accent
 		case p.updRes != nil && !p.updRes.HasUpdate:
 			updRow.dot = pal.Success
+		case wn != nil:
+			updRow.dot = pal.Success
 		default:
 			updRow.dot = pal.Ink3
 		}
+		showNotes := p.hasReleaseNotes()
 		switch {
 		case p.updDownloading:
-			updRow.btns = btns(&p.updCancelBt)
+			if showNotes {
+				updRow.btns = btns(&p.updNotesBt, &p.updCancelBt)
+			} else {
+				updRow.btns = btns(&p.updCancelBt)
+			}
 		case p.updStagedPath != "":
-			updRow.btns = btns(&p.updApplyBt, &p.updCheckBt)
+			if showNotes {
+				updRow.btns = btns(&p.updNotesBt, &p.updApplyBt, &p.updCheckBt)
+			} else {
+				updRow.btns = btns(&p.updApplyBt, &p.updCheckBt)
+			}
 		case p.updRes != nil && p.updRes.HasUpdate && p.updRes.AssetURL != "":
-			updRow.btns = btns(&p.updDlBt, &p.updCheckBt)
+			if showNotes {
+				updRow.btns = btns(&p.updNotesBt, &p.updDlBt, &p.updCheckBt)
+			} else {
+				updRow.btns = btns(&p.updDlBt, &p.updCheckBt)
+			}
 		default:
-			updRow.btns = btns(&p.updCheckBt)
+			if showNotes {
+				updRow.btns = btns(&p.updNotesBt, &p.updCheckBt)
+			} else {
+				updRow.btns = btns(&p.updCheckBt)
+			}
 		}
 		add(updRow)
 		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("静默定期检查更新"), desc: i18n.Tr("启动后按需静默检查 GitHub Releases，仅在设置页提示，不弹打扰横幅"), tog: p.autoUpdTog})
@@ -2507,4 +2563,83 @@ func (p *settingsPage) refreshStorageStats() {
 			p.ws.invalidate()
 		})
 	}()
+}
+
+func autoClearPolicyLabels() []string {
+	return []string{
+		i18n.Tr("重启后"),
+		i18n.Tr("1 小时"),
+		i18n.Tr("6 小时"),
+		i18n.Tr("12 小时"),
+		i18n.Tr("24 小时"),
+		i18n.Tr("7 天"),
+	}
+}
+
+func autoClearPolicyIndex(policy string) int {
+	if idx := slices.Index(config.AutoClearPolicies, policy); idx >= 0 {
+		return idx
+	}
+	return slices.Index(config.AutoClearPolicies, config.AutoClear24Hours)
+}
+
+func pickAutoClearPolicy(idx int) string {
+	if idx >= 0 && idx < len(config.AutoClearPolicies) {
+		return config.AutoClearPolicies[idx]
+	}
+	return config.AutoClear24Hours
+}
+
+func (p *settingsPage) currentWhatsNew() *updater.WhatsNew {
+	if p.ws == nil || p.ws.opts.WhatsNew == nil {
+		return nil
+	}
+	return p.ws.opts.WhatsNew()
+}
+
+func (p *settingsPage) hasReleaseNotes() bool {
+	if p.updRes != nil && (p.updRes.HasUpdate || strings.TrimSpace(p.updRes.ReleaseNotes) != "" || strings.TrimSpace(p.updRes.ReleaseURL) != "") {
+		return true
+	}
+	return p.currentWhatsNew() != nil
+}
+
+func (p *settingsPage) openReleaseNotes() {
+	if p.ws == nil {
+		return
+	}
+	if p.updRes != nil && (p.updRes.HasUpdate || strings.TrimSpace(p.updRes.ReleaseNotes) != "" || strings.TrimSpace(p.updRes.ReleaseURL) != "") {
+		res := *p.updRes
+		spec := releaseNotesSpec{
+			Body:       res.ReleaseNotes,
+			ReleaseURL: res.ReleaseURL,
+		}
+		if res.HasUpdate {
+			spec.Title = i18n.Trf("发现新版本 %s", res.LatestVersion)
+			if strings.TrimSpace(res.CurrentVersion) != "" {
+				spec.Subtitle = fmt.Sprintf("%s → %s", res.CurrentVersion, res.LatestVersion)
+			}
+			switch {
+			case p.updStagedPath != "":
+				spec.PrimaryText = i18n.Tr("重启并更新")
+				spec.OnPrimary = p.updApplyBt.OnClick
+				spec.CloseText = i18n.Tr("关闭")
+			case res.AssetURL != "" && !p.updDownloading:
+				spec.PrimaryText = i18n.Tr("下载并校验")
+				spec.OnPrimary = p.updDlBt.OnClick
+				spec.CloseText = i18n.Tr("关闭")
+			default:
+				spec.CloseText = i18n.Tr("知道了")
+			}
+		} else {
+			spec.Title = i18n.Trf("版本 %s", res.LatestVersion)
+			spec.Subtitle = i18n.Trf("当前版本 %s", res.CurrentVersion)
+			spec.CloseText = i18n.Tr("知道了")
+		}
+		p.ws.showReleaseNotes(spec)
+		return
+	}
+	if wn := p.currentWhatsNew(); wn != nil {
+		p.ws.ShowWhatsNew(*wn)
+	}
 }

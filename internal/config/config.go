@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 )
 
 // FileName is the settings file inside the roaming app directory.
@@ -49,11 +51,85 @@ type OCR struct {
 	Dir string `json:"dir"`
 }
 
+// Auto-clear policy values for Clipboard.AutoClear and History.AutoClear.
+const (
+	AutoClearOnRestart = "on_restart"
+	AutoClear1Hour     = "1h"
+	AutoClear6Hours    = "6h"
+	AutoClear12Hours   = "12h"
+	AutoClear24Hours   = "24h"
+	AutoClear7Days     = "7d"
+)
+
+// AutoClearPolicies lists the selectable auto-clear timing policies in UI order.
+var AutoClearPolicies = []string{
+	AutoClearOnRestart,
+	AutoClear1Hour,
+	AutoClear6Hours,
+	AutoClear12Hours,
+	AutoClear24Hours,
+	AutoClear7Days,
+}
+
+// AutoClear configures automatic clearing of stored clipboard or history items.
+type AutoClear struct {
+	Enabled bool   `json:"enabled,omitempty"`
+	Policy  string `json:"policy,omitempty"`
+}
+
+// NormalizedPolicy returns a valid canonical policy, falling back to AutoClear24Hours.
+func (a AutoClear) NormalizedPolicy() string {
+	switch strings.ToLower(strings.TrimSpace(a.Policy)) {
+	case AutoClearOnRestart:
+		return AutoClearOnRestart
+	case AutoClear1Hour:
+		return AutoClear1Hour
+	case AutoClear6Hours:
+		return AutoClear6Hours
+	case AutoClear12Hours:
+		return AutoClear12Hours
+	case AutoClear24Hours:
+		return AutoClear24Hours
+	case AutoClear7Days:
+		return AutoClear7Days
+	default:
+		return AutoClear24Hours
+	}
+}
+
+// ClearOnRestart reports whether stored items should be cleared each time the app restarts.
+func (a AutoClear) ClearOnRestart() bool {
+	return a.Enabled && a.NormalizedPolicy() == AutoClearOnRestart
+}
+
+// MaxAge returns the retention duration when time-based auto-clearing is enabled.
+func (a AutoClear) MaxAge() (time.Duration, bool) {
+	if !a.Enabled {
+		return 0, false
+	}
+	switch a.NormalizedPolicy() {
+	case AutoClear1Hour:
+		return time.Hour, true
+	case AutoClear6Hours:
+		return 6 * time.Hour, true
+	case AutoClear12Hours:
+		return 12 * time.Hour, true
+	case AutoClear24Hours:
+		return 24 * time.Hour, true
+	case AutoClear7Days:
+		return 7 * 24 * time.Hour, true
+	default:
+		return 0, false
+	}
+}
+
 type Clipboard struct {
 	// Enabled records everything copied, for the clipboard history panel.
 	Enabled bool `json:"enabled"`
 	// Limit is how many unpinned items the default tab keeps.
 	Limit int `json:"limit"`
+	// AutoClear controls automatic pruning of unpinned items in the default tab.
+	AutoClear AutoClear `json:"auto_clear,omitempty"`
 }
 
 // LauncherShortcut defines a user-registered custom quick-launch entry with trigger keywords.
@@ -97,6 +173,8 @@ type History struct {
 	// Enabled records the text of OCR and translation results for the
 	// history window.
 	Enabled bool `json:"enabled"`
+	// AutoClear controls automatic pruning of OCR/translation history entries.
+	AutoClear AutoClear `json:"auto_clear,omitempty"`
 }
 
 type Translate struct {
@@ -193,8 +271,8 @@ func Default() Config {
 			TargetLang: "zh-Hans",
 			Index:      IndexTranslate{Enabled: true},
 		},
-		History:   History{Enabled: true},
-		Clipboard: Clipboard{Enabled: true, Limit: 20000},
+		History:   History{Enabled: true, AutoClear: AutoClear{Policy: AutoClear24Hours}},
+		Clipboard: Clipboard{Enabled: true, Limit: 20000, AutoClear: AutoClear{Policy: AutoClear24Hours}},
 		Launcher:  LauncherConfig{Enabled: true, UseIndexService: true},
 		Suite:     DefaultSuiteConfig(),
 	}
