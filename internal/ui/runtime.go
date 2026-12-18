@@ -13,6 +13,7 @@ import (
 
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/shellexec"
@@ -142,6 +143,37 @@ func copyTextAsync(text string, onDone func(err error)) {
 		if onDone != nil {
 			Post(func() { onDone(err) })
 		}
+	})
+}
+
+// clipboardText reads the clipboard; tests swap it so they leave the user's clipboard alone.
+var clipboardText = winclip.Text
+
+// pasteTextAsync reads the clipboard's text away from the UI thread and hands it to onDone on
+// the UI thread, "" when the clipboard holds none.
+func pasteTextAsync(onDone func(s string)) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		s, _ := clipboardText(ctx)
+		Post(func() { onDone(s) })
+	}()
+}
+
+// flashButton shows msg on btn for a moment, then puts back its label while alive holds. UI thread.
+func flashButton(btn *widget.Button, timer **time.Timer, msg string, label func() string, alive func() bool, invalidate func()) {
+	btn.Text = msg
+	if *timer != nil {
+		(*timer).Stop()
+	}
+	*timer = time.AfterFunc(1600*time.Millisecond, func() {
+		Post(func() {
+			if alive() {
+				*timer = nil
+				btn.Text = label()
+				invalidate()
+			}
+		})
 	})
 }
 

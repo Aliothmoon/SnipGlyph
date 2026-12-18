@@ -43,6 +43,8 @@ type translatePage struct {
 	result      *text.Editor
 	clearSrc    widget.Button
 	copySrc     widget.Button
+	pasteSrc    widget.Button
+	pasteSrcTm  *time.Timer
 	copyRes     widget.Button
 	copySrcTm   *time.Timer
 	copyResTm   *time.Timer
@@ -225,6 +227,12 @@ func newTranslatePage(ws *Workspace) *translatePage {
 		Disabled: true,
 		OnClick:  func() { p.copyFrom(&p.copySrc, &p.copySrcTm, lf(p.source.Text())) },
 	}
+	p.pasteSrc = widget.Button{
+		Kind:    widget.ButtonLink,
+		Text:    i18n.Tr("粘贴"),
+		Tooltip: i18n.Tr("用剪贴板中的文字替换原文并翻译"),
+		OnClick: p.pasteSource,
+	}
 	p.copyRes = widget.Button{
 		Kind:     widget.ButtonLink,
 		Text:     tr.PopupCopy,
@@ -349,6 +357,10 @@ func (p *translatePage) reloadLabels() {
 	p.autoTransBt.Text = i18n.Tr("自动翻译")
 	p.autoTransBt.Tooltip = i18n.Tr("输入停顿 550ms 自动翻译（输入法拼写期间延迟触发）")
 	p.clearSrc.Tooltip = i18n.Tr("清空")
+	p.pasteSrc.Tooltip = i18n.Tr("用剪贴板中的文字替换原文并翻译")
+	if p.pasteSrcTm == nil {
+		p.pasteSrc.Text = i18n.Tr("粘贴")
+	}
 	p.source.SetPlaceholder(tr.InputHintEmpty)
 	if p.copySrc.Icon == icons.None {
 		p.copySrc.Text = tr.PopupCopy
@@ -516,10 +528,33 @@ func (p *translatePage) copyFrom(btn *widget.Button, timer **time.Timer, val str
 	})
 }
 
+// pasteSource replaces the source with the clipboard's text and translates it.
+func (p *translatePage) pasteSource() {
+	pasteTextAsync(func(s string) {
+		if p.ws.disposed {
+			return
+		}
+		if strings.TrimSpace(s) == "" {
+			flashButton(&p.pasteSrc, &p.pasteSrcTm, i18n.Tr("剪贴板没有文字"), func() string { return i18n.Tr("粘贴") },
+				func() bool { return !p.ws.disposed }, p.ws.invalidate)
+			p.ws.invalidate()
+			return
+		}
+		p.LoadText(s, "")
+		if p.ws.win != nil {
+			p.source.Focus(p.ws.win, true, theme.Current().ReducedMotion)
+		}
+		p.startTranslate()
+	})
+}
+
 func (p *translatePage) close() {
 	p.cancelInFlight()
 	if p.copySrcTm != nil {
 		p.copySrcTm.Stop()
+	}
+	if p.pasteSrcTm != nil {
+		p.pasteSrcTm.Stop()
 	}
 	if p.copyResTm != nil {
 		p.copyResTm.Stop()
@@ -581,7 +616,9 @@ func (p *translatePage) layout(r gfx.Rect) {
 
 	wCopySrc := uiLinkBtnWidth(&p.copySrc)
 	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 10 - wCopySrc, Y: p.srcCardR.Y + 8, W: wCopySrc, H: 24}
-	p.clearSrc.Bounds = gfx.Rect{X: p.copySrc.Bounds.X - 4 - 24, Y: p.srcCardR.Y + 8, W: 24, H: 24}
+	wPaste := uiLinkBtnWidth(&p.pasteSrc)
+	p.pasteSrc.Bounds = gfx.Rect{X: p.copySrc.Bounds.X - 2 - wPaste, Y: p.srcCardR.Y + 8, W: wPaste, H: 24}
+	p.clearSrc.Bounds = gfx.Rect{X: p.pasteSrc.Bounds.X - 4 - 24, Y: p.srcCardR.Y + 8, W: 24, H: 24}
 	wAuto := uiLinkBtnWidth(&p.autoTransBt) + 8
 	p.autoTransBt.Bounds = gfx.Rect{X: p.clearSrc.Bounds.X - 6 - wAuto, Y: p.srcCardR.Y + 8, W: wAuto, H: 24}
 	p.source.SetBounds(gfx.Rect{
@@ -625,7 +662,7 @@ func (p *translatePage) focusables() []widget.Focusable {
 	if p.hasEngines {
 		items = append(items, p.engineDD)
 	}
-	items = append(items, &p.translBt, editorFocus{p.source}, &p.clearSrc, &p.copySrc)
+	items = append(items, &p.translBt, editorFocus{p.source}, &p.clearSrc, &p.pasteSrc, &p.copySrc)
 	if p.result.Text() != "" {
 		items = append(items, editorFocus{p.result})
 	}
@@ -662,7 +699,7 @@ func (p *translatePage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool)
 	}
 
 	now := time.Now()
-	for _, bt := range []*widget.Button{&p.ocrBt, &p.shotTrBt, &p.translBt, &p.autoTransBt, &p.clearSrc, &p.copySrc, &p.copyRes} {
+	for _, bt := range []*widget.Button{&p.ocrBt, &p.shotTrBt, &p.translBt, &p.autoTransBt, &p.clearSrc, &p.pasteSrc, &p.copySrc, &p.copyRes} {
 		c, d := bt.HandleEvent(p.ws.win, ev, th)
 		p.ws.buttonTip(bt, ev, now)
 		if c {
@@ -739,6 +776,9 @@ func (p *translatePage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 		keep = true
 	}
 	if p.clearSrc.Draw(c, th, now) {
+		keep = true
+	}
+	if p.pasteSrc.Draw(c, th, now) {
 		keep = true
 	}
 	if p.copySrc.Draw(c, th, now) {

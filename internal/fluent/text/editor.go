@@ -43,6 +43,8 @@ const (
 	vkX      = 0x58
 	vkY      = 0x59
 	vkZ      = 0x5A
+	vkApps   = 0x5D // the context menu key
+	vkF10    = 0x79
 )
 
 type undoSnap struct {
@@ -108,6 +110,7 @@ type Editor struct {
 	blinkBase    time.Time
 	lastClickAt  time.Time
 	clickCount   int
+	rightDown    bool // a right-click started here: its release opens the edit menu
 
 	// Cached DirectWrite layout.
 	contentVer  uint64
@@ -256,7 +259,7 @@ func (e *Editor) CopySelection() string {
 	if s == "" {
 		return ""
 	}
-	writeClipboardAsync(s)
+	clipWrite(s)
 	if e.cfg.OnCopy != nil {
 		e.cfg.OnCopy(s)
 	}
@@ -332,6 +335,7 @@ func (e *Editor) Focus(win *host.Window, on bool, reducedMotion bool) {
 		return
 	}
 	e.focused = on
+	e.noteFocus(win, on)
 	e.dragging = false
 	e.wordDrag = false
 	if on {
@@ -816,6 +820,19 @@ func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 		}
 
 	case host.EventMouseDown:
+		if ev.Button == host.ButtonRight && e.bounds.Contains(ev.X, ev.Y) {
+			// Focus, and move the caret to the click unless it lands in the selection the
+			// menu is about to act on.
+			e.takeFocus(win, th)
+			idx := e.hitIndex(host.Device(), th, ev.X, ev.Y)
+			if lo, hi := e.selRange(); idx < lo || idx > hi || lo == hi {
+				e.caret, e.anchor = idx, idx
+			}
+			e.rightDown = true
+			e.resetBlink()
+			e.syncIMECaret(win)
+			return true, true
+		}
 		if ev.Button != host.ButtonLeft {
 			return false, false
 		}
@@ -895,6 +912,13 @@ func (e *Editor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (
 		}
 
 	case host.EventMouseUp:
+		if ev.Button == host.ButtonRight && e.rightDown {
+			e.rightDown = false
+			if e.bounds.Contains(ev.X, ev.Y) {
+				e.showContextMenu(win, host.CursorPos())
+			}
+			return true, false
+		}
 		if e.dragging && ev.Button == host.ButtonLeft {
 			e.dragging = false
 			e.wordDrag = false
@@ -982,51 +1006,28 @@ func (e *Editor) handleKeyDown(win *host.Window, ev host.Event, th *theme.Theme,
 			return true, false
 		case vkX:
 			if !e.cfg.ReadOnly {
-				if s := e.SelectedText(); s != "" {
-					writeClipboardAsync(s)
-					e.replaceSelection("", true)
-					e.keepCaretVisible(host.Device(), th, now)
-				}
+				e.cut(win, th)
 				return true, true
 			}
 		case vkV:
 			if !e.cfg.ReadOnly {
-				if s := readClipboardSync(); s != "" {
-					e.replaceSelection(s, true)
-					e.keepCaretVisible(host.Device(), th, now)
-					e.syncIMECaret(win)
-				}
+				e.paste(win, th)
 				return true, true
 			}
 		case vkZ:
-			if !e.cfg.ReadOnly && len(e.undoStack) > 0 {
-				e.redoStack = append(e.redoStack, undoSnap{text: string(e.runes), caret: e.caret, anch: e.anchor})
-				snap := e.undoStack[len(e.undoStack)-1]
-				e.undoStack = e.undoStack[:len(e.undoStack)-1]
-				e.runes = []rune(snap.text)
-				e.caret, e.anchor = snap.caret, snap.anch
-				e.invalidateLayout()
-				e.keepCaretVisible(host.Device(), th, now)
-				if e.cfg.OnChange != nil {
-					e.cfg.OnChange(snap.text)
-				}
+			if e.undo(win, th) {
 				return true, true
 			}
 		case vkY:
-			if !e.cfg.ReadOnly && len(e.redoStack) > 0 {
-				e.undoStack = append(e.undoStack, undoSnap{text: string(e.runes), caret: e.caret, anch: e.anchor})
-				snap := e.redoStack[len(e.redoStack)-1]
-				e.redoStack = e.redoStack[:len(e.redoStack)-1]
-				e.runes = []rune(snap.text)
-				e.caret, e.anchor = snap.caret, snap.anch
-				e.invalidateLayout()
-				e.keepCaretVisible(host.Device(), th, now)
-				if e.cfg.OnChange != nil {
-					e.cfg.OnChange(snap.text)
-				}
+			if e.redo(win, th) {
 				return true, true
 			}
 		}
+	}
+	// The menu key or Shift+F10 opens the edit menu under the caret.
+	if ev.VK == vkApps || (ev.VK == vkF10 && ev.Mods.Shift && !ev.Mods.Ctrl && !ev.Mods.Alt) {
+		e.showContextMenu(win, e.caretScreenPoint(win, th))
+		return true, false
 	}
 
 	switch ev.VK {

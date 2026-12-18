@@ -2036,4 +2036,7 @@ var enDict = map[string]string{
 	"轮盘最多放 %d 个工具，请先把其他工具移到“更多”": "The wheel holds at most %d tools. Move another tool to More first.",
 	"快捷键 %s": "Hotkey %s",
 	"鼠标停在悬浮球上会展开轮盘，最多放 %d 个工具，其余进“更多”菜单；列表顺序即轮盘从上到下的顺序。": "Resting the pointer on the floating ball opens a wheel of up to %d tools; the rest go in the More menu. The list order is the wheel's top-to-bottom order.",
+	"剪切": "Cut",
+	"用剪贴板中的文字替换原文并翻译": "Replace the source with the clipboard's text and translate it",
+	"剪贴板没有文字":         "No text on the clipboard",
 }

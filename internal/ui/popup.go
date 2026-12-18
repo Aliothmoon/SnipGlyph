@@ -53,6 +53,7 @@ type Popup struct {
 	source       *text.Editor
 	result       *text.Editor
 	copySrc      widget.Button
+	pasteSrc     widget.Button
 	copyRes      widget.Button
 	translBt     widget.Button
 	targetLangs  []translate.Lang
@@ -78,6 +79,7 @@ type Popup struct {
 	disposed      bool
 
 	copySrcTimer *time.Timer
+	pasteTimer   *time.Timer
 	copyResTimer *time.Timer
 
 	// Layout rects (DIP)
@@ -156,6 +158,12 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 		Text:     tr.PopupCopy,
 		Disabled: true,
 		OnClick:  func() { p.copyFrom(&p.copySrc, &p.copySrcTimer, p.Source()) },
+	}
+	p.pasteSrc = widget.Button{
+		Kind:    widget.ButtonLink,
+		Text:    i18n.Tr("粘贴"),
+		Tooltip: i18n.Tr("用剪贴板中的文字替换原文并翻译"),
+		OnClick: p.pasteSource,
 	}
 	p.copyRes = widget.Button{
 		Kind:     widget.ButtonLink,
@@ -307,6 +315,9 @@ func (p *Popup) finishClose() {
 	if p.copySrcTimer != nil {
 		p.copySrcTimer.Stop()
 	}
+	if p.pasteTimer != nil {
+		p.pasteTimer.Stop()
+	}
 	if p.copyResTimer != nil {
 		p.copyResTimer.Stop()
 	}
@@ -413,6 +424,23 @@ func (p *Popup) copyFrom(btn *widget.Button, timer **time.Timer, val string) {
 	})
 }
 
+// pasteSource replaces the source with the clipboard's text and translates it.
+func (p *Popup) pasteSource() {
+	pasteTextAsync(func(s string) {
+		if p.gone() {
+			return
+		}
+		if strings.TrimSpace(s) == "" {
+			flashButton(&p.pasteSrc, &p.pasteTimer, i18n.Tr("剪贴板没有文字"), func() string { return i18n.Tr("粘贴") },
+				func() bool { return !p.gone() }, p.win.Invalidate)
+			p.win.Invalidate()
+			return
+		}
+		p.SetSource(s)
+		p.requestTranslation()
+	})
+}
+
 // Source returns the user-editable source text.
 func (p *Popup) Source() string {
 	if p.disposed {
@@ -430,6 +458,7 @@ func (p *Popup) SetSourceBusy(msg string) {
 	p.sourceErr = false
 	p.source.SetReadOnly(true)
 	p.source.SetRTL(false)
+	p.pasteSrc.Disabled = true // the source is on its way
 	p.source.SetText(msg)
 	p.copySrc.Disabled = true
 	p.translBt.Disabled = true
@@ -444,6 +473,7 @@ func (p *Popup) SetSource(s string) {
 	p.sourceBusy = false
 	p.sourceErr = false
 	p.source.SetReadOnly(false)
+	p.pasteSrc.Disabled = false
 	p.source.SetRTL(translate.IsRTLText(s))
 	p.source.SetText(s)
 	p.copySrc.Text = i18n.Current().PopupCopy
@@ -470,6 +500,7 @@ func (p *Popup) SetSourceError(msg string) {
 	}
 	p.sourceBusy = false
 	p.sourceErr = true
+	p.pasteSrc.Disabled = false // pasting text in is a way past the failure
 	p.source.SetReadOnly(true)
 	p.source.SetRTL(false)
 	p.source.SetText(msg)
@@ -612,6 +643,10 @@ func (p *Popup) layout(w, h float32) {
 	}
 
 	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 86, Y: p.srcCardR.Y + 8, W: 78, H: 24}
+	wPaste := uiLinkBtnWidth(&p.pasteSrc)
+	// The copy button is wide enough for its "copied" state; sit beside its centered label.
+	copyInset := max(0, (p.copySrc.Bounds.W-uiLinkBtnWidth(&p.copySrc))/2)
+	p.pasteSrc.Bounds = gfx.Rect{X: p.copySrc.Bounds.X + copyInset - 2 - wPaste, Y: p.srcCardR.Y + 8, W: wPaste, H: 24}
 	p.source.SetBounds(gfx.Rect{
 		X: p.srcCardR.X + 12,
 		Y: p.srcCardR.Y + 34,
@@ -678,7 +713,8 @@ func (p *Popup) handleEvent(ev host.Event) {
 	p.layout(p.win.WidthDIP(), p.win.HeightDIP())
 
 	if ev.Kind == host.EventDeactivate {
-		if !p.pinned && !p.engineDD.IsOpen() && !p.targetDD.IsOpen() {
+		// A menu it opened (a text box's right-click menu) takes the activation: no reason to close.
+		if !p.pinned && !p.engineDD.IsOpen() && !p.targetDD.IsOpen() && !widget.IsMenuOpen() {
 			p.closeAnimated()
 		}
 		return
@@ -737,7 +773,7 @@ func (p *Popup) handleEvent(ev host.Event) {
 	}
 
 	dirty := false
-	for _, bt := range []*widget.Button{&p.copySrc, &p.copyRes, &p.translBt} {
+	for _, bt := range []*widget.Button{&p.copySrc, &p.pasteSrc, &p.copyRes, &p.translBt} {
 		if c, d := bt.HandleEvent(p.win, ev, th); c {
 			p.win.Invalidate()
 			return
@@ -835,6 +871,9 @@ func (p *Popup) render(c *gfx.Canvas, now time.Time) bool {
 		Family: th.FontSans, Size: 12, Weight: com.DWRITE_FONT_WEIGHT_MEDIUM, VAlign: gfx.VAlignCenter,
 	}, srcTitleCol)
 	if p.copySrc.Draw(c, th, now) {
+		keep = true
+	}
+	if p.pasteSrc.Draw(c, th, now) {
 		keep = true
 	}
 	if p.source.Draw(c, th, now) {

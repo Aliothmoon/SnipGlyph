@@ -638,6 +638,14 @@ func (w *Window) ResizeDIP(widthDIP, heightDIP int) {
 		Call(w.hwnd, 0, 0, 0, uintptr(wPx), uintptr(hPx), swpNoMove|swpNoZOrder|swpNoActivate)
 }
 
+// ClientDIPToScreen converts a point of the client area, in DIP, to screen pixels.
+func (w *Window) ClientDIPToScreen(xDIP, yDIP float32) image.Point {
+	sc := float32(w.dpi) / 96
+	pt := struct{ X, Y int32 }{int32(xDIP * sc), int32(yDIP * sc)}
+	procClientToScreen.Call(w.hwnd, uintptr(unsafe.Pointer(&pt)))
+	return image.Pt(int(pt.X), int(pt.Y))
+}
+
 func (w *Window) BoundsPx() image.Rectangle {
 	var r rectW
 	winapi.GetWindowRect.
