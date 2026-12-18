@@ -92,7 +92,7 @@ func abs(v float64) float64 { return max(v, -v) }
 func TestThemeHTMLLeavesTextAndScriptsAlone(t *testing.T) {
 	for _, src := range []string{
 		`<p>write <code>&lt;div style="color: black"&gt;</code> like style="color: black"</p>`,
-		`<style>.a { background: white; color: black }</style><p class="a">x</p>`,
+		`<script>if (a<b) { x.style="color: black" }</script>`,
 		`<!-- style="color: black" --><p>x</p>`,
 		`no markup, style="color: black"`,
 		`<p title='a > b' style=''>x</p>`,
@@ -141,5 +141,36 @@ func TestParseCSSColor(t *testing.T) {
 		if _, ok := parseCSSColor(in); ok {
 			t.Errorf("parseCSSColor(%q) read a colour", in)
 		}
+	}
+}
+
+// Word and Excel copy a style sheet, wrapped in a comment, whose classes carry the look.
+func TestThemeHTMLStyleSheets(t *testing.T) {
+	src := `<style><!--
+@font-face {font-family:等线; panose-1:2 1 6 0 3 1 1 1 1 1;}
+p.MsoNormal {margin:0cm; font-size:10.5pt; font-family:等线; color:windowtext;}
+td.xl65 {background:#FFC000; mso-pattern:black none;}
+td.xl66 {content:"{ } ;"; background:white;}
+@media print { body {background:white; color:black;} }
+/* a comment { color: black } */
+--></style><p class=MsoNormal>x</p>`
+	got := themeHTML(src, true)
+	for _, gone := range []string{"等线", "windowtext", "background:white", "background: white", "color:black"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("%q kept:\n%s", gone, got)
+		}
+	}
+	for _, kept := range []string{"<!--", "-->", "@font-face {", "margin: 0cm", "font-size: 10.5pt", "background: #FFC000",
+		"mso-pattern: black none", `content: "{ } ;"`, "@media print {", "/* a comment { color: black } */", "<p class=MsoNormal>x</p>"} {
+		if !strings.Contains(got, kept) {
+			t.Errorf("%q lost:\n%s", kept, got)
+		}
+	}
+	// Word's black text reads on the dark pin; the yellow cell gets dark text.
+	if !strings.Contains(got, "p.MsoNormal {margin: 0cm; font-size: 10.5pt; color: rgb(255, 255, 255)}") {
+		t.Errorf("Word's text colour not adapted:\n%s", got)
+	}
+	if !strings.Contains(got, "td.xl65 {background: #FFC000; mso-pattern: black none; color: rgb(") {
+		t.Errorf("the yellow cell's text not given a colour:\n%s", got)
 	}
 }

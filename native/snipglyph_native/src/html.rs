@@ -388,6 +388,9 @@ fn strip_html_to_plain(html: &str) -> String {
         .to_string()
 }
 
+/// The tallest a document measures, in device px: a text pin scrolls through all of it.
+const MAX_DOC_HEIGHT_PX: u32 = 1 << 20;
+
 fn measure_doc_height(doc: &BaseDocument, scale: f32) -> u32 {
     let root = doc.root_element();
     let fl = root.final_layout();
@@ -431,7 +434,7 @@ fn create_local(
     let mut doc: BaseDocument = HtmlDocument::from_html(&html, cfg).into_inner();
     doc.resolve(0.0);
 
-    let measured_h = measure_doc_height(&doc, scale).clamp(32, 8192);
+    let measured_h = measure_doc_height(&doc, scale).clamp(32, MAX_DOC_HEIGHT_PX);
     let final_vp = Viewport::new(width_px, measured_h, scale, scheme);
     doc.set_viewport(final_vp);
     doc.resolve(0.0);
@@ -483,7 +486,7 @@ fn measure_local(
     let fit = content_width_px(&sess.doc, scale).clamp(1, w);
     sess.doc.set_viewport(Viewport::new(fit, 600, scale, scheme));
     sess.doc.resolve(0.0);
-    let h = measure_doc_height(&sess.doc, scale).clamp(32, 8192);
+    let h = measure_doc_height(&sess.doc, scale).clamp(32, MAX_DOC_HEIGHT_PX);
     sess.width_px = fit;
     sess.height_px = h;
     sess.measured_for = Some((w, scale));
@@ -601,8 +604,11 @@ fn pointer_local(
         .get_mut(&handle)
         .ok_or_else(|| "invalid html handle".to_string())?;
 
+    // Client coordinates, in the viewport; page coordinates, in the document scrolled under it.
     let cx = (x_px as f32) / sess.scale;
     let cy = (y_px as f32) / sess.scale;
+    let scroll = sess.doc.viewport_scroll();
+    let (px, py) = (cx + scroll.x as f32, cy + scroll.y as f32);
     let mut mods = Modifiers::empty();
     if mods_mask & 1 != 0 {
         mods |= Modifiers::SHIFT;
@@ -624,8 +630,8 @@ fn pointer_local(
         id: BlitzPointerId::mouse(),
         is_primary: true,
         coords: PointerCoords {
-            page_x: cx,
-            page_y: cy,
+            page_x: px,
+            page_y: py,
             screen_x: cx,
             screen_y: cy,
             client_x: cx,
@@ -642,7 +648,7 @@ fn pointer_local(
             pressure: if buttons_mask != 0 { 0.5 } else { 0.0 },
             ..PointerDetails::default()
         },
-        element: Point { x: cx, y: cy },
+        element: Point { x: px, y: py },
         active_pointers: Arc::new(AtomicRefCell::new(Vec::new())),
     };
     let ui_ev = match kind {

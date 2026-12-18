@@ -25,7 +25,9 @@ var (
 //     on a light one, keeping its hue, so grey stays grey and blue stays blue;
 //   - a font family goes unless it is monospace, so code stays code.
 //
-// Everything else, the structure and the rest of the styles, is left as it was.
+// Style sheets in the HTML (Word and Excel copy theirs, with a class on each paragraph or
+// cell) are adapted rule by rule the same way. Everything else, the structure and the rest
+// of the styles, is left as it was.
 func themeHTML(src string, dark bool) string {
 	if !strings.Contains(src, "<") {
 		return src
@@ -67,10 +69,13 @@ func themeHTML(src string, dark bool) string {
 			if name := tagName(tag); name == "script" || name == "style" {
 				close := strings.Index(strings.ToLower(src[i:]), "</"+name)
 				if close < 0 {
-					b.WriteString(src[i:])
-					return b.String()
+					close = len(src) - i
 				}
-				b.WriteString(src[i : i+close])
+				if name == "style" {
+					b.WriteString(themeStyleSheet(src[i:i+close], bg))
+				} else {
+					b.WriteString(src[i : i+close])
+				}
 				i += close
 			}
 		default:
@@ -79,6 +84,109 @@ func themeHTML(src string, dark bool) string {
 		}
 	}
 	return b.String()
+}
+
+// themeStyleSheet adapts the declarations of each rule of a style sheet as themeStyle does
+// an element's, keeping its selectors, at-rules and comments.
+func themeStyleSheet(css string, page rgba) string {
+	var b strings.Builder
+	b.Grow(len(css))
+	for i := 0; i < len(css); {
+		c := css[i]
+		switch {
+		case c == '/' && strings.HasPrefix(css[i:], "/*"):
+			end := strings.Index(css[i+2:], "*/")
+			if end < 0 {
+				b.WriteString(css[i:])
+				return b.String()
+			}
+			b.WriteString(css[i : i+end+4])
+			i += end + 4
+		case c == '"' || c == '\'':
+			end := strings.IndexByte(css[i+1:], c)
+			if end < 0 {
+				b.WriteString(css[i:])
+				return b.String()
+			}
+			b.WriteString(css[i : i+end+2])
+			i += end + 2
+		case c == '{':
+			end := blockEnd(css, i)
+			body := css[i+1 : end]
+			if hasBlock(body) {
+				// @media and the like: rules inside rules.
+				b.WriteByte('{')
+				b.WriteString(themeStyleSheet(body, page))
+			} else {
+				b.WriteByte('{')
+				b.WriteString(themeStyle(body, page))
+			}
+			if end < len(css) {
+				b.WriteByte('}')
+			}
+			i = end + 1
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return b.String()
+}
+
+// hasBlock reports whether css opens a block outside its strings and comments.
+func hasBlock(css string) bool {
+	var quote byte
+	for i := 0; i < len(css); i++ {
+		c := css[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '/' && strings.HasPrefix(css[i:], "/*"):
+			end := strings.Index(css[i+2:], "*/")
+			if end < 0 {
+				return false
+			}
+			i += end + 3
+		case c == '{':
+			return true
+		}
+	}
+	return false
+}
+
+// blockEnd returns the index of the '}' closing the block opened at css[open], or len(css).
+func blockEnd(css string, open int) int {
+	depth := 0
+	var quote byte
+	for i := open; i < len(css); i++ {
+		c := css[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '/' && strings.HasPrefix(css[i:], "/*"):
+			if end := strings.Index(css[i+2:], "*/"); end >= 0 {
+				i += end + 3
+			} else {
+				return len(css)
+			}
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(css)
 }
 
 func isTagStart(c byte) bool {
@@ -465,34 +573,41 @@ func hslColor(h, s, l float64) rgba {
 
 var namedColors = map[string]rgba{
 	"transparent": {0, 0, 0, 0},
-	"black":       {0, 0, 0, 1},
-	"white":       {255, 255, 255, 1},
-	"gray":        {128, 128, 128, 1},
-	"grey":        {128, 128, 128, 1},
-	"silver":      {192, 192, 192, 1},
-	"lightgray":   {211, 211, 211, 1},
-	"lightgrey":   {211, 211, 211, 1},
-	"darkgray":    {169, 169, 169, 1},
-	"darkgrey":    {169, 169, 169, 1},
-	"dimgray":     {105, 105, 105, 1},
-	"dimgrey":     {105, 105, 105, 1},
-	"whitesmoke":  {245, 245, 245, 1},
-	"gainsboro":   {220, 220, 220, 1},
-	"red":         {255, 0, 0, 1},
-	"maroon":      {128, 0, 0, 1},
-	"orange":      {255, 165, 0, 1},
-	"yellow":      {255, 255, 0, 1},
-	"olive":       {128, 128, 0, 1},
-	"lime":        {0, 255, 0, 1},
-	"green":       {0, 128, 0, 1},
-	"aqua":        {0, 255, 255, 1},
-	"cyan":        {0, 255, 255, 1},
-	"teal":        {0, 128, 128, 1},
-	"blue":        {0, 0, 255, 1},
-	"navy":        {0, 0, 128, 1},
-	"fuchsia":     {255, 0, 255, 1},
-	"magenta":     {255, 0, 255, 1},
-	"purple":      {128, 0, 128, 1},
+	// System colours, which Word and Excel write: as on a default light Windows.
+	"windowtext": {0, 0, 0, 1},
+	"window":     {255, 255, 255, 1},
+	"canvastext": {0, 0, 0, 1},
+	"canvas":     {255, 255, 255, 1},
+	"buttontext": {0, 0, 0, 1},
+	"buttonface": {240, 240, 240, 1},
+	"black":      {0, 0, 0, 1},
+	"white":      {255, 255, 255, 1},
+	"gray":       {128, 128, 128, 1},
+	"grey":       {128, 128, 128, 1},
+	"silver":     {192, 192, 192, 1},
+	"lightgray":  {211, 211, 211, 1},
+	"lightgrey":  {211, 211, 211, 1},
+	"darkgray":   {169, 169, 169, 1},
+	"darkgrey":   {169, 169, 169, 1},
+	"dimgray":    {105, 105, 105, 1},
+	"dimgrey":    {105, 105, 105, 1},
+	"whitesmoke": {245, 245, 245, 1},
+	"gainsboro":  {220, 220, 220, 1},
+	"red":        {255, 0, 0, 1},
+	"maroon":     {128, 0, 0, 1},
+	"orange":     {255, 165, 0, 1},
+	"yellow":     {255, 255, 0, 1},
+	"olive":      {128, 128, 0, 1},
+	"lime":       {0, 255, 0, 1},
+	"green":      {0, 128, 0, 1},
+	"aqua":       {0, 255, 255, 1},
+	"cyan":       {0, 255, 255, 1},
+	"teal":       {0, 128, 128, 1},
+	"blue":       {0, 0, 255, 1},
+	"navy":       {0, 0, 128, 1},
+	"fuchsia":    {255, 0, 255, 1},
+	"magenta":    {255, 0, 255, 1},
+	"purple":     {128, 0, 128, 1},
 }
 
 // parseCSSColor reads a hex, rgb(), hsl() or basic named colour.

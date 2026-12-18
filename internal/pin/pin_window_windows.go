@@ -79,9 +79,12 @@ type PinWindow struct {
 	htmlScale   uint32 // the document's scale, in hundredths, as the engine takes it
 	richW       int    // DIP: the formatted text's size, under the drag header
 	richH       int
+	richTextH   int // DIP at 100%: the formatted text's whole height
 	textSelect  bool
-	htmlPressed bool // selecting text in the formatted text, the button held
-	textScroll  float32
+	htmlPressed bool    // selecting text in the formatted text, the button held
+	textScroll  float32 // DIP at 100%: how far the text is scrolled
+	plainTextH  float32 // DIP at 100%: the plain text's whole height, wrapped at plainWrap
+	plainWrap   float32
 
 	// Color & File cached metadata
 	parsedColor color.NRGBA
@@ -422,7 +425,77 @@ func (p *PinWindow) openRichText(dark bool) bool {
 	p.htmlSess, p.htmlScale, p.htmlDirty = sess, 100, true
 	p.richW = max(richTextPinMinW, mw)
 	p.richH = min(richTextPinMaxH, max(56, mh+textPinHeader+2))
+	p.richTextH = mh
 	return true
+}
+
+// textOverflow returns how far, in DIP at 100%, a text pin's text runs past its window:
+// how far it scrolls. Call it on the UI thread.
+func (p *PinWindow) textOverflow() float32 {
+	if p.rec.Kind != KindText || p.win == nil || p.win.Closed() {
+		return 0
+	}
+	z := float32(p.rec.Zoom)
+	if p.richText() {
+		return max(0, float32(p.richTextH)-(p.win.HeightDIP()-textPinHeader)/z)
+	}
+	wrap := max(20, p.win.WidthDIP()/z-2*textPinPad)
+	if wrap != p.plainWrap {
+		dev := host.Device()
+		if dev == nil {
+			return 0
+		}
+		text := strings.TrimRight(p.rec.TextBody, " \t\r\n")
+		_, p.plainTextH = dev.MeasureText(text, plainTextStyle(theme.Current()), wrap, 1e6)
+		p.plainWrap = wrap
+	}
+	return max(0, p.plainTextH+2*textPinPad-p.win.HeightDIP()/z)
+}
+
+// scrollText scrolls a text pin's text by dy DIP at 100%, within it.
+func (p *PinWindow) scrollText(dy float32) {
+	s := min(max(0, p.textScroll+dy), p.textOverflow())
+	if s != p.textScroll {
+		p.textScroll = s
+		p.htmlDirty = true
+		p.win.Invalidate()
+	}
+}
+
+// drawTextScrollbar draws where the text of a text pin that scrolls is scrolled to, at the
+// window's right edge below top.
+func (p *PinWindow) drawTextScrollbar(c *gfx.Canvas, top, over float32, col gfx.Color) {
+	w, h := c.Width(), c.Height()
+	view := h - top
+	content := view + over*float32(p.rec.Zoom)
+	track := view - 6
+	thumb := max(24, track*view/content)
+	y := top + 3 + (track-thumb)*p.textScroll/over
+	c.FillRoundedRect(gfx.Rect{X: w - 6, Y: y, W: 3, H: thumb}, 1.5, col)
+}
+
+// applyTheme shows the pin in theme th: its window, and what it drew in the old one.
+func (p *PinWindow) applyTheme(th *theme.Theme) {
+	if p.win == nil || p.win.Closed() {
+		return
+	}
+	backdrop := host.BackdropMica
+	if p.rec.Kind == KindWindow {
+		backdrop = host.BackdropTransparent
+	}
+	p.win.SetTheme(th.Dark, backdrop, th.Palette.WindowBg)
+	switch p.rec.Kind {
+	case KindText:
+		// The formatted text, adapted to the theme anew; the pin keeps its size.
+		if p.htmlSess != nil {
+			_ = p.htmlSess.Close()
+			p.htmlSess, p.htmlPressed = nil, false
+			p.openRichText(th.Dark)
+		}
+	case KindFormula:
+		p.rerenderFormula(float32(p.rec.Zoom), false)
+	}
+	p.win.Invalidate()
 }
 
 // toggleIgnoreFmt shows the text of a text pin plain or formatted, and fits the pin to it.
@@ -1250,9 +1323,9 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 			}
 			return
 		}
-		if p.rec.Kind == KindText && p.rec.IgnoreFmt && !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt {
-			p.textScroll = max(0, p.textScroll-float32(step)*26)
-			p.win.Invalidate()
+		// A text longer than its pin scrolls under the wheel; a shorter one zooms.
+		if p.rec.Kind == KindText && !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt && p.textOverflow() > 0 {
+			p.scrollText(-float32(ev.WheelDelta) / 120 * textPinWheelStep / float32(p.rec.Zoom))
 			return
 		}
 		if p.gestureMatch("opacity", "wheel", ev.Mods, true, false, false) {
@@ -3357,6 +3430,12 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		c.FillRect(c.Bounds(), pal.WindowBg)
 		// Subtle drag header on Rich Text Pins so users can drag effortlessly without holding Alt!
 		z := float32(p.rec.Zoom)
+		// Zooming or resizing out may leave less to scroll.
+		over := p.textOverflow()
+		if p.textScroll > over {
+			p.textScroll = over
+			p.htmlDirty = true
+		}
 		if p.richText() {
 			const topPad = textPinHeader
 			c.FillRect(gfx.Rect{X: 0, Y: 0, W: w, H: topPad}, pal.Layer)
@@ -3384,7 +3463,8 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 				}
 			}
 			if p.htmlDirty || p.bmp == nil || p.cachedW != int(rw) || p.cachedH != int(rh) {
-				if ras, err := p.htmlSess.RenderBGRA(uint32(max(1, rw)), uint32(max(1, rh)), 0); err == nil && len(ras.Pix) > 0 {
+				scroll := int32(math.Round(float64(p.textScroll) * float64(p.htmlScale) / 100))
+				if ras, err := p.htmlSess.RenderBGRA(uint32(max(1, rw)), uint32(max(1, rh)), scroll); err == nil && len(ras.Pix) > 0 {
 					com.Release(&p.bmp)
 					nrgba := unpremultiplyBGRA(ras.Pix, ras.Width, ras.Height)
 					if bmp, bErr := p.win.Surface().NewBitmapFromNRGBA(ras.Width, ras.Height, nrgba.Pix); bErr == nil {
@@ -3398,13 +3478,19 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 			if p.bmp != nil {
 				c.DrawBitmap(p.bmp, gfx.Rect{X: 0, Y: topPad, W: w, H: max(1, h-topPad)}, 1.0, false)
 			}
+			if over > 0 {
+				p.drawTextScrollbar(c, topPad, over, pal.Ink3)
+			}
 		} else {
 			// The text at the pin's zoom: it wraps where it does at 100%.
 			pad, st := textPinPad*z, plainTextStyle(th)
 			st.Size *= z
 			c.PushClip(c.Bounds().Inset(pad, pad))
-			c.DrawText(p.rec.TextBody, gfx.Rect{X: pad, Y: pad - p.textScroll*z, W: max(20, w-2*pad), H: 4000 * z}, st, pal.Ink)
+			c.DrawText(p.rec.TextBody, gfx.Rect{X: pad, Y: pad - p.textScroll*z, W: max(20, w-2*pad), H: (p.plainTextH + 2*textPinPad) * z}, st, pal.Ink)
 			c.PopClip()
+			if over > 0 {
+				p.drawTextScrollbar(c, 0, over, pal.Ink3)
+			}
 		}
 
 	case KindDynamic:
@@ -3626,12 +3712,13 @@ func loadImageFile(path string) (*image.NRGBA, error) {
 }
 
 const (
-	textPinPad      = 10  // DIP round a plain text pin's text
-	textPinMaxW     = 560 // DIP: a text pin's wider text wraps
-	textPinMaxH     = 560 // DIP: a plain text pin's taller text scrolls
-	textPinHeader   = 22  // DIP: a formatted text pin's drag header
-	richTextPinMinW = 72  // DIP: room for the drag header's grip
-	richTextPinMaxH = 680 // DIP: a formatted text pin's height, header included, at most
+	textPinPad       = 10  // DIP round a plain text pin's text
+	textPinMaxW      = 560 // DIP: a text pin's wider text wraps
+	textPinMaxH      = 560 // DIP: a plain text pin's taller text scrolls
+	textPinHeader    = 22  // DIP: a formatted text pin's drag header
+	textPinWheelStep = 60  // DIP a wheel notch scrolls a text pin's text
+	richTextPinMinW  = 72  // DIP: room for the drag header's grip
+	richTextPinMaxH  = 680 // DIP: a formatted text pin's height, header included, at most
 )
 
 // richTextPin reports whether a text pin of text and html shows it formatted: HTML or

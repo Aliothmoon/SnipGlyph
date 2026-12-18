@@ -73,6 +73,7 @@ type Manager struct {
 	allHidden     bool
 	groupHUD      *host.Window
 	ocrSem        chan struct{}
+	unsubTheme    func()
 }
 
 // NewManager opens pins.db and initializes the Pin Manager.
@@ -104,7 +105,23 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		selectedIDs:   make(map[int64]bool),
 		ocrSem:        make(chan struct{}, 2),
 	}
+	m.unsubTheme = theme.Subscribe(func(th *theme.Theme) {
+		host.Post(func() { m.applyTheme(th) })
+	})
 	return m, nil
+}
+
+// applyTheme shows every pin in theme th. Call it on the UI thread.
+func (m *Manager) applyTheme(th *theme.Theme) {
+	m.mu.Lock()
+	list := make([]*PinWindow, 0, len(m.pins))
+	for _, p := range m.pins {
+		list = append(list, p)
+	}
+	m.mu.Unlock()
+	for _, p := range list {
+		p.applyTheme(th)
+	}
 }
 
 func (m *Manager) Store() *Store { return m.store }
@@ -197,6 +214,9 @@ func (m *Manager) ActiveGroupID() int64 {
 
 // Close shuts down all open pin windows (preserving unclosed state in SQLite) and closes pins.db.
 func (m *Manager) Close() {
+	if m.unsubTheme != nil {
+		m.unsubTheme()
+	}
 	m.mu.Lock()
 	list := make([]*PinWindow, 0, len(m.pins))
 	for _, p := range m.pins {

@@ -22,7 +22,9 @@ import (
 
 // RichContent holds decoded multi-format clipboard content for auto-routing.
 type RichContent struct {
-	Text  string
+	Text string
+	// HTML is the copied HTML document: the fragment in the context it was copied from,
+	// with the style sheets and ancestors it needs to show as it did.
 	HTML  string
 	Image *image.NRGBA
 	GIF   []byte
@@ -293,7 +295,7 @@ func ReadRich(ctx context.Context) (RichContent, error) {
 	if cfHTMLFormat != 0 {
 		if raw, err := cb.Data(cfHTMLFormat); err == nil && len(raw) > 0 {
 			rawHTML = raw
-			out.HTML = extractCFHTMLFragment(string(raw))
+			out.HTML = extractCFHTMLDocument(string(raw))
 		}
 	}
 	if cfGIFFormat != 0 {
@@ -416,6 +418,44 @@ func SetFiles(ctx context.Context, paths []string) error {
 // HTMLFragment returns the copied HTML inside a "HTML Format" clipboard payload, without
 // its header and surrounding document.
 func HTMLFragment(raw string) string { return extractCFHTMLFragment(raw) }
+
+// extractCFHTMLDocument returns the HTML document of a "HTML Format" clipboard payload,
+// without its header. Beside the fragment, it holds what the fragment needs to show as
+// it did: Word's and Excel's style sheets, whose classes carry their formatting, and the
+// ancestors of the fragment, such as the table round the rows copied from Excel.
+func extractCFHTMLDocument(raw string) string {
+	raw = strings.TrimRight(raw, "\x00")
+	start, end := cfHTMLOffset(raw, "StartHTML:"), cfHTMLOffset(raw, "EndHTML:")
+	if start > 0 && start < len(raw) && raw[start] == '<' {
+		if end > start && end <= len(raw) {
+			return strings.TrimSpace(raw[start:end])
+		}
+		return strings.TrimSpace(raw[start:])
+	}
+	if idx := strings.Index(raw, "<"); idx >= 0 {
+		return strings.TrimSpace(raw[idx:])
+	}
+	return strings.TrimSpace(raw)
+}
+
+// cfHTMLOffset reads a byte offset of a "HTML Format" header, or -1.
+func cfHTMLOffset(raw, key string) int {
+	i := strings.Index(raw, key)
+	if i < 0 || i > strings.Index(raw, "<") && strings.Contains(raw, "<") {
+		return -1
+	}
+	n, j := 0, i+len(key)
+	if j >= len(raw) || raw[j] < '0' || raw[j] > '9' {
+		return -1
+	}
+	for ; j < len(raw) && raw[j] >= '0' && raw[j] <= '9'; j++ {
+		n = n*10 + int(raw[j]-'0')
+		if n > len(raw) {
+			return -1
+		}
+	}
+	return n
+}
 
 func extractCFHTMLFragment(raw string) string {
 	const startTag = "<!--StartFragment-->"
