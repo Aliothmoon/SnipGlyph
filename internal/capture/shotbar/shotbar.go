@@ -125,15 +125,35 @@ func Normalize(in []Item) []Item {
 	return out
 }
 
-// IDs returns, in order, the buttons of items at place p.
+// IDs returns, in order, the buttons of items at place p; nil if there are none.
 func IDs(items []Item, p Place) []string {
-	var out []string
+	n := Count(items, p)
+	if n == 0 {
+		return nil
+	}
+	return AppendIDs(make([]string, 0, n), items, p)
+}
+
+// AppendIDs appends to dst, in order, the buttons of items at place p, and returns the
+// extended slice. A caller with room in dst lists them without allocating.
+func AppendIDs(dst []string, items []Item, p Place) []string {
 	for _, it := range items {
 		if it.Place == p {
-			out = append(out, it.ID)
+			dst = append(dst, it.ID)
 		}
 	}
-	return out
+	return dst
+}
+
+// Count returns how many of items are at place p.
+func Count(items []Item, p Place) int {
+	n := 0
+	for _, it := range items {
+		if it.Place == p {
+			n++
+		}
+	}
+	return n
 }
 
 // Move puts button id at place p, before the button at index before of that place's buttons

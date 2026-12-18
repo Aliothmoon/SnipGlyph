@@ -4,6 +4,7 @@ package capture
 
 import (
 	"fmt"
+	"slices"
 
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/capture/shotbar"
@@ -44,8 +45,47 @@ type tbButton struct {
 	action PostAction
 }
 
+// menuPrefix starts the id of a More menu row that stands for a button: the row does what the
+// button does.
+const menuPrefix = "m:"
+
+// The hit ids of the toolbar's cells and menu rows, built once so a frame builds no strings.
+var (
+	slotIDs, chevIDs [len(toolbarSlotGroups)]string   // a tool group's button "slot:N" and chevron "chev:N"
+	subtoolIDs       = map[annotate.ToolKind]string{} // a drawing tool's menu row: "subtool:N", N the tool
+	menuIDs          = map[string]string{}            // a button's More menu row, by its hit id: menuPrefix and the hit id
+)
+
+func init() {
+	for i, g := range toolbarSlotGroups {
+		slotIDs[i] = fmt.Sprintf("slot:%d", i)
+		chevIDs[i] = fmt.Sprintf("chev:%d", i)
+		for _, t := range g {
+			subtoolIDs[t] = fmt.Sprintf("subtool:%d", int(t))
+		}
+	}
+	for _, it := range append(shotbar.Default(), shotbar.Item{ID: tailCancel}, shotbar.Item{ID: tailCopy}) {
+		if h := toolbarButton(it.ID).hitID; h != "" {
+			menuIDs[h] = menuPrefix + h
+		}
+	}
+}
+
 // menuID is the id of its row in the More menu.
-func (b tbButton) menuID() string { return "m:" + b.hitID }
+func (b tbButton) menuID() string {
+	if id, ok := menuIDs[b.hitID]; ok {
+		return id
+	}
+	return menuPrefix + b.hitID
+}
+
+// subtoolID is the id of drawing tool t's row in a menu.
+func subtoolID(t annotate.ToolKind) string {
+	if id, ok := subtoolIDs[t]; ok {
+		return id
+	}
+	return fmt.Sprintf("subtool:%d", int(t))
+}
 
 func toolbarButton(id string) tbButton {
 	switch id {
@@ -124,6 +164,11 @@ type tbCell struct {
 // the buttons with a divider wherever their kind changes, then cancel and copy. More shows
 // only when showMore. It returns the cells and the bar's size.
 func toolbarCells(bar []string, showMore bool, sc float32) (cells []tbCell, w, h int) {
+	return appendToolbarCells(nil, bar, showMore, sc)
+}
+
+// appendToolbarCells is toolbarCells appending the cells to dst.
+func appendToolbarCells(cells []tbCell, bar []string, showMore bool, sc float32) (_ []tbCell, w, h int) {
 	barH := int(38 * sc)
 	btnSz := int(30 * sc)
 	chevW := int(12 * sc)
@@ -185,12 +230,16 @@ type tbMenuRow struct {
 // moreMenuRows lists the More menu's rows for the buttons in it: a drawing tool group gives
 // a row for each of its tools.
 func moreMenuRows(more []string, geo annotate.GeometryShape) []tbMenuRow {
-	var rows []tbMenuRow
+	return appendMoreMenuRows(nil, more, geo)
+}
+
+// appendMoreMenuRows is moreMenuRows appending the rows to dst.
+func appendMoreMenuRows(rows []tbMenuRow, more []string, geo annotate.GeometryShape) []tbMenuRow {
 	for _, id := range more {
 		if i := slotIndex(id); i >= 0 {
 			for _, t := range toolbarSlotGroups[i] {
 				ic, lbl, hk := toolMeta(t, geo)
-				rows = append(rows, tbMenuRow{item: id, id: fmt.Sprintf("subtool:%d", int(t)), icon: ic, label: lbl, hk: hk, tool: t})
+				rows = append(rows, tbMenuRow{item: id, id: subtoolID(t), icon: ic, label: lbl, hk: hk, tool: t})
 			}
 			continue
 		}
@@ -198,6 +247,25 @@ func moreMenuRows(more []string, geo annotate.GeometryShape) []tbMenuRow {
 		rows = append(rows, tbMenuRow{item: id, id: b.menuID(), icon: b.icon, label: b.label, hk: b.hk, action: b.action})
 	}
 	return rows
+}
+
+// tbScratch is room for laying a whole toolbar and its More menu out: one declared in the
+// function drawing a frame stays on its stack, so the frame's layout allocates nothing. A
+// list that outgrows its room spills to the heap.
+type tbScratch struct {
+	bar, more [32]string    // every button fits
+	cells     [64]tbCell    // every layout fits, even one with a divider between each button
+	rows      [32]tbMenuRow // every tool and button fits
+}
+
+// barCells lays out the toolbar for the buttons of items on it, as toolbarCells does.
+func (tb *tbScratch) barCells(items []shotbar.Item, showMore bool, sc float32) (cells []tbCell, w, h int) {
+	return appendToolbarCells(tb.cells[:0], shotbar.AppendIDs(tb.bar[:0], items, shotbar.OnBar), showMore, sc)
+}
+
+// moreRows lists the More menu's rows for the buttons of items in it, as moreMenuRows does.
+func (tb *tbScratch) moreRows(items []shotbar.Item, geo annotate.GeometryShape) []tbMenuRow {
+	return appendMoreMenuRows(tb.rows[:0], shotbar.AppendIDs(tb.more[:0], items, shotbar.InMore), geo)
 }
 
 // moreMenuSize returns the More menu's width, row height and padding at scale sc.
@@ -345,9 +413,10 @@ type PreviewStyle struct {
 // ToolbarPreviewSize returns the size DrawToolbarPreview gives the toolbar for items at scale
 // sc, and that of its More menu.
 func ToolbarPreviewSize(items []shotbar.Item, sc float32) (barW, barH, menuW, menuH float32) {
-	_, w, h := toolbarCells(shotbar.IDs(items, shotbar.OnBar), true, sc)
+	var tb tbScratch
+	_, w, h := tb.barCells(items, true, sc)
 	mw, rowH, pad := moreMenuSize(sc)
-	n := max(1, len(moreMenuRows(shotbar.IDs(items, shotbar.InMore), annotate.ShapeRect)))
+	n := max(1, len(tb.moreRows(items, annotate.ShapeRect)))
 	return float32(w), float32(h), float32(mw), float32(pad*2 + n*rowH)
 }
 
@@ -370,8 +439,14 @@ func DrawToolbarButton(cv *gfx.Canvas, th *theme.Theme, r gfx.Rect, id string, s
 // buttons), its top-left corner at (x, y) at scale sc.
 func DrawToolbarPreview(cv *gfx.Canvas, th *theme.Theme, items []shotbar.Item, x, y, sc float32, st PreviewStyle) ToolbarPreview {
 	tt := toolbarThemeFor(th, 1)
-	cells, w, h := toolbarCells(shotbar.IDs(items, shotbar.OnBar), true, sc)
-	var pv ToolbarPreview
+	var tb tbScratch
+	cells, w, h := tb.barCells(items, true, sc)
+	rows := tb.moreRows(items, annotate.ShapeRect)
+	pv := ToolbarPreview{
+		Buttons:  slices.Grow([]PreviewButton(nil), shotbar.Count(items, shotbar.OnBar)),
+		Fixed:    make([]gfx.Rect, 0, 3),
+		MenuRows: slices.Grow([]PreviewButton(nil), len(rows)),
+	}
 	pv.Bar = gfx.Rect{X: x, Y: y, W: float32(w), H: float32(h)}
 	paintCard(cv, pv.Bar, 8*sc, tt, 0.42)
 	at := func(r Rect) gfx.Rect {
@@ -421,7 +496,6 @@ func DrawToolbarPreview(cv *gfx.Canvas, th *theme.Theme, items []shotbar.Item, x
 	}
 
 	// The More menu, open as when More is clicked: under the bar, right-aligned to More.
-	rows := moreMenuRows(shotbar.IDs(items, shotbar.InMore), annotate.ShapeRect)
 	mw, rowH, pad := moreMenuSize(sc)
 	mx, my := max(x, more.Right()-float32(mw)), pv.Bar.Bottom()+6*sc
 	if st.MenuAt != nil {

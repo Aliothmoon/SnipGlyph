@@ -154,8 +154,6 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 	tt := s.toolbarTheme(alpha)
 	mon := s.monitorForRect(sel)
 	sc := s.scale
-	margin := int(8 * sc)
-	gap := int(7 * sc)
 
 	// 1. Top-Left ShotInfoBar
 	s.drawInfoBar(cv, sel, mon, ox, oy, tt, alpha)
@@ -169,8 +167,8 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 	}
 
 	// 2. Single-Row Primary Icon Toolbar (Layer 0): the buttons placed on it, then cancel and copy.
-	moreIDs := shotbar.IDs(s.toolbar, shotbar.InMore)
-	cells, totalW, barH := toolbarCells(shotbar.IDs(s.toolbar, shotbar.OnBar), len(moreIDs) > 0, sc)
+	var tb tbScratch
+	cells, totalW, barH := tb.barCells(s.toolbar, shotbar.Count(s.toolbar, shotbar.InMore) > 0, sc)
 
 	hasPropBar := (s.stage == stageAnnotating && s.activeTool != annotate.ToolNone) || s.doc.Selected() != nil
 	propH := 0
@@ -178,54 +176,92 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 	if hasPropBar {
 		propH = int(36 * sc)
 	}
-	stackH := barH
+
+	barR, flippedAbove := s.placeToolbarBar(sel, mon, totalW, barH, hasPropBar, propH, propGap)
+	s.tbPanelR = barR
+	s.drawCard(cv, barR, ox, oy, 8*sc, tt, 0.42*alpha)
+	slotAnchors, moreAnchor := s.drawToolbarCells(cv, cells, barR, ox, oy, tt)
+
+	// 3. Context-Sensitive Secondary Property Sub-bar (Layer 1)
+	if hasPropBar {
+		propY := barR.Bottom + propGap
+		if flippedAbove {
+			propY = barR.Top - propGap - propH
+		}
+		s.drawPropertySubBar(cv, barR, propY, propH, mon, ox, oy, tt, alpha)
+	}
+
+	// 4. Open Split-Button Sub-Tool Menu or More (⋯) Menu
+	if s.openSlotMenu >= 0 && s.openSlotMenu < len(toolbarSlotGroups) && !slotAnchors[s.openSlotMenu].Empty() {
+		s.drawSlotSubMenu(cv, slotAnchors[s.openSlotMenu], toolbarSlotGroups[s.openSlotMenu], flippedAbove, mon, ox, oy, tt, alpha)
+	} else if s.moreMenuOpen && !moreAnchor.Empty() {
+		s.drawMoreActionsMenu(cv, moreAnchor, flippedAbove, mon, ox, oy, tt, alpha)
+	} else if s.tbCtxMenu {
+		s.drawToolbarCtxMenu(cv, mon, ox, oy, tt, alpha)
+	}
+
+	// 5. Instant Hover Tooltip ("功能名称  [快捷键]") on top of everything!
+	if alpha > 0.5 && s.hoverBtnID != "" && !s.tbDragging {
+		if hb, ok := s.findButtonByID(s.hoverBtnID); ok && hb.label != "" {
+			s.drawHoverTooltip(cv, hb, mon, ox, oy, tt)
+		}
+	}
+}
+
+// placeToolbarBar places the w×h toolbar for selection sel on monitor mon: where the user
+// pinned it, else under the selection, else above it, else docked inside its bottom; clear
+// of the info bar. The property bar, propH high and propGap off the bar when hasPropBar,
+// goes with it; flippedAbove reports whether it and the menus open above the bar.
+func (s *interactiveSession) placeToolbarBar(sel, mon Rect, w, h int, hasPropBar bool, propH, propGap int) (bar Rect, flippedAbove bool) {
+	sc := s.scale
+	margin := int(8 * sc)
+	gap := int(7 * sc)
+	stackH := h
 	if hasPropBar {
 		stackH += propGap + propH
 	}
 
-	var tbX, tbY int
-	flippedAbove := false
+	var x, y int
 	if s.tbPinnedPos {
-		tbX = min(max(s.tbPosX, mon.Left+margin), max(mon.Left+margin, mon.Right-totalW-margin))
-		tbY = min(max(s.tbPosY, mon.Top+margin), max(mon.Top+margin, mon.Bottom-stackH-margin))
-	} else {
-		tbX = min(max(sel.Right-totalW, mon.Left+margin), max(mon.Left+margin, mon.Right-totalW-margin))
-		belowY := sel.Bottom + s.border + gap
-		if !s.infoPanelR.Empty() && s.infoPanelR.Top >= sel.Bottom && rectsOverlapX(tbX, totalW, s.infoPanelR.Left, s.infoPanelR.Dx()) {
-			belowY = max(belowY, s.infoPanelR.Bottom+gap)
-		}
-		if belowY+stackH <= mon.Bottom-margin {
-			tbY = belowY
-		} else {
-			// Flip ABOVE selection (avoiding ShotInfoBar if above!)
-			aboveTop := sel.Top - s.border - gap
-			if !s.infoPanelR.Empty() && s.infoPanelR.Bottom <= sel.Top && rectsOverlapX(tbX, totalW, s.infoPanelR.Left, s.infoPanelR.Dx()) {
-				aboveTop = min(aboveTop, s.infoPanelR.Top-gap)
-			}
-			if aboveTop-stackH >= mon.Top+margin {
-				flippedAbove = true
-				tbY = aboveTop - barH
-			} else {
-				// Fullscreen / tall selection: dock inside bottom-right of monitor/selection, away from top-left InfoBar!
-				inBottom := min(sel.Bottom, mon.Bottom) - margin
-				tbY = max(mon.Top+margin, inBottom-barH)
-				flippedAbove = hasPropBar
-				if !s.infoPanelR.Empty() && (Rect{tbX, tbY - propH - propGap, tbX + totalW, tbY + barH}).Intersect(s.infoPanelR).area() > 0 {
-					tbY = min(mon.Bottom-barH-margin, s.infoPanelR.Bottom+gap)
-					flippedAbove = false
-				}
-			}
-		}
+		x = min(max(s.tbPosX, mon.Left+margin), max(mon.Left+margin, mon.Right-w-margin))
+		y = min(max(s.tbPosY, mon.Top+margin), max(mon.Top+margin, mon.Bottom-stackH-margin))
+		return Rect{x, y, x + w, y + h}, false
 	}
+	x = min(max(sel.Right-w, mon.Left+margin), max(mon.Left+margin, mon.Right-w-margin))
+	belowY := sel.Bottom + s.border + gap
+	if !s.infoPanelR.Empty() && s.infoPanelR.Top >= sel.Bottom && rectsOverlapX(x, w, s.infoPanelR.Left, s.infoPanelR.Dx()) {
+		belowY = max(belowY, s.infoPanelR.Bottom+gap)
+	}
+	if belowY+stackH <= mon.Bottom-margin {
+		return Rect{x, belowY, x + w, belowY + h}, false
+	}
+	// Flip ABOVE selection (avoiding ShotInfoBar if above!)
+	aboveTop := sel.Top - s.border - gap
+	if !s.infoPanelR.Empty() && s.infoPanelR.Bottom <= sel.Top && rectsOverlapX(x, w, s.infoPanelR.Left, s.infoPanelR.Dx()) {
+		aboveTop = min(aboveTop, s.infoPanelR.Top-gap)
+	}
+	if aboveTop-stackH >= mon.Top+margin {
+		y = aboveTop - h
+		return Rect{x, y, x + w, y + h}, true
+	}
+	// Fullscreen / tall selection: dock inside bottom-right of monitor/selection, away from top-left InfoBar!
+	inBottom := min(sel.Bottom, mon.Bottom) - margin
+	y = max(mon.Top+margin, inBottom-h)
+	flippedAbove = hasPropBar
+	if !s.infoPanelR.Empty() && (Rect{x, y - propH - propGap, x + w, y + h}).Intersect(s.infoPanelR).area() > 0 {
+		y = min(mon.Bottom-h-margin, s.infoPanelR.Bottom+gap)
+		flippedAbove = false
+	}
+	return Rect{x, y, x + w, y + h}, flippedAbove
+}
 
-	barR := Rect{tbX, tbY, tbX + totalW, tbY + barH}
-	s.tbPanelR = barR
-	s.drawCard(cv, barR, ox, oy, 8*sc, tt, 0.42*alpha)
-
-	var slotAnchors [len(toolbarSlotGroups)]Rect
-	var moreAnchor Rect
+// drawToolbarCells draws the toolbar's cells in bar and adds their hit buttons. It returns
+// where each drawing tool group's button and More are, to open their menus under; an empty
+// Rect for one not on the bar.
+func (s *interactiveSession) drawToolbarCells(cv *gfx.Canvas, cells []tbCell, bar Rect, ox, oy int, tt tbSurfaceTheme) (slotAnchors [len(toolbarSlotGroups)]Rect, moreAnchor Rect) {
+	sc := s.scale
 	for _, c := range cells {
-		r := c.r.Add(tbX, tbY)
+		r := c.r.Add(bar.Left, bar.Top)
 		switch c.kind {
 		case cellGrip:
 			s.toolbarButtons = append(s.toolbarButtons, hitButton{
@@ -233,7 +269,7 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 			})
 			icons.Draw(cv, icons.GripDots, gfx.Rect{X: float32(r.Left + ox), Y: float32(r.Top+oy) + 6*sc, W: float32(r.Dx()), H: float32(r.Dy()) - 12*sc}, tt.fgMuted)
 		case cellDivider:
-			s.drawVertDivider(cv, r.Left+r.Dx()/2, tbY, barH, ox, oy, tt.divider)
+			s.drawVertDivider(cv, r.Left+r.Dx()/2, bar.Top, bar.Dy(), ox, oy, tt.divider)
 		case cellSlot:
 			// Each drawing tool group shows the tool last picked from it.
 			curTool := s.slotTools[c.slot]
@@ -242,14 +278,14 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 			}
 			ic, lbl, hk := toolMeta(curTool, s.geoShape)
 			isActive := s.stage == stageAnnotating && s.activeTool == curTool
-			id := fmt.Sprintf("slot:%d", c.slot)
+			id := slotIDs[c.slot]
 			slotAnchors[c.slot] = r
 			s.toolbarButtons = append(s.toolbarButtons, hitButton{
 				rect: r, id: id, label: lbl, shortcut: hk, icon: ic, active: isActive, tool: curTool,
 			})
 			s.drawIconCell(cv, r, ox, oy, ic, isActive, s.hoverBtnID == id, false, false, gfx.Color{}, tt)
 		case cellChevron:
-			cid := fmt.Sprintf("chev:%d", c.slot)
+			cid := chevIDs[c.slot]
 			s.toolbarButtons = append(s.toolbarButtons, hitButton{
 				rect: r, id: cid, label: i18n.Tr("展开更多此类工具"), icon: icons.ChevronDown, active: s.openSlotMenu == c.slot,
 			})
@@ -278,31 +314,7 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 			s.drawIconCell(cv, r, ox, oy, b.icon, active, s.hoverBtnID == b.hitID, disabled, danger, fg, tt)
 		}
 	}
-
-	// 3. Context-Sensitive Secondary Property Sub-bar (Layer 1)
-	if hasPropBar {
-		propY := barR.Bottom + propGap
-		if flippedAbove {
-			propY = barR.Top - propGap - propH
-		}
-		s.drawPropertySubBar(cv, barR, propY, propH, mon, ox, oy, tt, alpha)
-	}
-
-	// 4. Open Split-Button Sub-Tool Menu or More (⋯) Menu
-	if s.openSlotMenu >= 0 && s.openSlotMenu < len(toolbarSlotGroups) && !slotAnchors[s.openSlotMenu].Empty() {
-		s.drawSlotSubMenu(cv, slotAnchors[s.openSlotMenu], toolbarSlotGroups[s.openSlotMenu], flippedAbove, mon, ox, oy, tt, alpha)
-	} else if s.moreMenuOpen && !moreAnchor.Empty() {
-		s.drawMoreActionsMenu(cv, moreAnchor, moreIDs, flippedAbove, mon, ox, oy, tt, alpha)
-	} else if s.tbCtxMenu {
-		s.drawToolbarCtxMenu(cv, mon, ox, oy, tt, alpha)
-	}
-
-	// 5. Instant Hover Tooltip ("功能名称  [快捷键]") on top of everything!
-	if alpha > 0.5 && s.hoverBtnID != "" && !s.tbDragging {
-		if hb, ok := s.findButtonByID(s.hoverBtnID); ok && hb.label != "" {
-			s.drawHoverTooltip(cv, hb, mon, ox, oy, tt)
-		}
-	}
+	return slotAnchors, moreAnchor
 }
 
 func rectsOverlapX(x1, w1, x2, w2 int) bool {
@@ -782,28 +794,15 @@ func (s *interactiveSession) drawSlotSubMenu(cv *gfx.Canvas, anchor Rect, tools 
 	pad := int(5 * sc)
 	w := int(186 * sc)
 	h := pad*2 + len(tools)*rowH
-	margin := int(8 * sc)
 
-	x := min(max(anchor.Left, mon.Left+margin), max(mon.Left+margin, mon.Right-w-margin))
-	y := s.tbPanelR.Bottom + int(6*sc)
-	if !s.propPanelR.Empty() && s.propPanelR.Top > s.tbPanelR.Top {
-		y = s.propPanelR.Bottom + int(6*sc)
-	}
-	if preferAbove || y+h > mon.Bottom-margin {
-		topRef := s.tbPanelR.Top
-		if !s.propPanelR.Empty() && s.propPanelR.Top < topRef {
-			topRef = s.propPanelR.Top
-		}
-		y = max(mon.Top+margin, topRef-int(6*sc)-h)
-	}
-	popR := Rect{x, y, x + w, y + h}
-	s.popPanelR = popR
+	popR := s.placePopover(anchor.Left, w, h, preferAbove, mon)
 	s.drawCard(cv, popR, ox, oy, 8*sc, tt, 0.48*alpha)
 
-	ry := y + pad
+	x := popR.Left
+	ry := popR.Top + pad
 	for _, t := range tools {
 		ic, lbl, hk := toolMeta(t, s.geoShape)
-		id := fmt.Sprintf("subtool:%d", int(t))
+		id := subtoolID(t)
 		rr := Rect{x + pad, ry, x + w - pad, ry + rowH}
 		active := s.activeTool == t
 		s.popButtons = append(s.popButtons, hitButton{
@@ -828,14 +827,13 @@ func (s *interactiveSession) drawSlotSubMenu(cv *gfx.Canvas, anchor Rect, tools 
 	}
 }
 
-func (s *interactiveSession) drawMoreActionsMenu(cv *gfx.Canvas, anchor Rect, more []string, preferAbove bool, mon Rect, ox, oy int, tt tbSurfaceTheme, alpha float32) {
+// placePopover places a w×h toolbar menu with its left edge at x, kept on monitor mon, under
+// the toolbar and its property bar, or above both when preferAbove or there is no room
+// below. It records the menu as the open popover and returns where it went.
+func (s *interactiveSession) placePopover(x, w, h int, preferAbove bool, mon Rect) Rect {
 	sc := s.scale
-	rows := moreMenuRows(more, s.geoShape)
-	w, rowH, pad := moreMenuSize(sc)
-	h := pad*2 + len(rows)*rowH
 	margin := int(8 * sc)
-
-	x := min(max(anchor.Right-w, mon.Left+margin), max(mon.Left+margin, mon.Right-w-margin))
+	x = min(max(x, mon.Left+margin), max(mon.Left+margin, mon.Right-w-margin))
 	y := s.tbPanelR.Bottom + int(6*sc)
 	if !s.propPanelR.Empty() && s.propPanelR.Top > s.tbPanelR.Top {
 		y = s.propPanelR.Bottom + int(6*sc)
@@ -847,8 +845,18 @@ func (s *interactiveSession) drawMoreActionsMenu(cv *gfx.Canvas, anchor Rect, mo
 		}
 		y = max(mon.Top+margin, topRef-int(6*sc)-h)
 	}
-	popR := Rect{x, y, x + w, y + h}
-	s.popPanelR = popR
+	s.popPanelR = Rect{x, y, x + w, y + h}
+	return s.popPanelR
+}
+
+func (s *interactiveSession) drawMoreActionsMenu(cv *gfx.Canvas, anchor Rect, preferAbove bool, mon Rect, ox, oy int, tt tbSurfaceTheme, alpha float32) {
+	sc := s.scale
+	var tb tbScratch
+	rows := tb.moreRows(s.toolbar, s.geoShape)
+	w, rowH, pad := moreMenuSize(sc)
+	h := pad*2 + len(rows)*rowH
+
+	popR := s.placePopover(anchor.Right-w, w, h, preferAbove, mon)
 	s.drawCard(cv, popR, ox, oy, 8*sc, tt, 0.48*alpha)
 
 	text := func(txt string, mono bool, r gfx.Rect, col gfx.Color) {
@@ -858,7 +866,8 @@ func (s *interactiveSession) drawMoreActionsMenu(cv *gfx.Canvas, anchor Rect, mo
 			s.drawText(txt, s.tfSmallLeft, r, col)
 		}
 	}
-	ry := y + pad
+	x := popR.Left
+	ry := popR.Top + pad
 	for _, it := range rows {
 		rr := Rect{x + pad, ry, x + w - pad, ry + rowH}
 		active := it.tool != annotate.ToolNone && s.activeTool == it.tool
@@ -969,12 +978,12 @@ func (s *interactiveSession) drawToolbarCtxMenu(cv *gfx.Canvas, mon Rect, ox, oy
 	})
 }
 
+// toggleSlotSubMenu opens drawing tool group idx's sub-tool menu, closing any other, or
+// closes it if it is open.
 func (s *interactiveSession) toggleSlotSubMenu(idx int) {
-	s.moreMenuOpen = false
-	s.tbCtxMenu = false
-	if s.openSlotMenu == idx {
-		s.openSlotMenu = -1
-	} else {
+	open := s.openSlotMenu != idx
+	s.closePopovers()
+	if open {
 		s.openSlotMenu = idx
 	}
 	s.invalidateAll()
@@ -1200,9 +1209,8 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 	}
 	// A More menu row of a button without an action of its own (undo, redo) does what the
 	// button does, and closes the menu.
-	id := b.id
-	if strings.HasPrefix(id, "m:") {
-		id = strings.TrimPrefix(id, "m:")
+	id, inMenu := strings.CutPrefix(b.id, menuPrefix)
+	if inMenu {
 		s.closePopovers()
 	}
 	switch id {

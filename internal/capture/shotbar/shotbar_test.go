@@ -29,6 +29,34 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
+func TestIDsCountAppendIDs(t *testing.T) {
+	items := Move(Default(), Pin, Hidden, 0)
+	for _, p := range []Place{OnBar, InMore, Hidden} {
+		var want []string
+		for _, it := range items {
+			if it.Place == p {
+				want = append(want, it.ID)
+			}
+		}
+		if got := IDs(items, p); !slices.Equal(got, want) {
+			t.Errorf("IDs(%d) = %v, want %v", p, got, want)
+		}
+		if n := Count(items, p); n != len(want) {
+			t.Errorf("Count(%d) = %d, want %d", p, n, len(want))
+		}
+		if got := AppendIDs([]string{"x"}, items, p); !slices.Equal(got, append([]string{"x"}, want...)) {
+			t.Errorf("AppendIDs(%d) = %v, want x then %v", p, got, want)
+		}
+	}
+	if got := IDs(Default(), Hidden); got != nil {
+		t.Errorf("IDs of an empty place = %#v, want nil", got)
+	}
+	var room [8]string
+	if n := testing.AllocsPerRun(10, func() { AppendIDs(room[:0], items, InMore) }); n != 0 {
+		t.Errorf("AppendIDs with room allocated %v times", n)
+	}
+}
+
 func TestMove(t *testing.T) {
 	items := Default()
 	// Onto the bar, first.
