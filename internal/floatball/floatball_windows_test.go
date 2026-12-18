@@ -260,7 +260,7 @@ func TestWheelOpensOnHoverAndLetsClicksAroundIt(t *testing.T) {
 		mid := c.layout.Slots[len(c.layout.Slots)/2]
 		r.onButton = windowAt(mid) == r.wheelHandle
 		// Just past the ring, in the window's square but outside the ring.
-		r.gapOwner = windowAt(beyond(c.layout, 2, c.layout.Outer+14))
+		r.gapOwner = windowAt(beyond(c.layout, 2, c.layout.OuterEdge()+14))
 	})
 	want := []string{ToolCapture, ToolPin, ToolLongShot, ToolRecord, moreID}
 	if len(r.ids) != len(want) {
@@ -348,7 +348,7 @@ func TestDraggingFilesOntoTheBallOpensTheDropWheel(t *testing.T) {
 		ids = append(ids, c.wheelIDs...)
 		registered = len(c.dropHwnds)
 		editor = c.layout.Slots[1]
-		gap = beyond(c.layout, 1, c.layout.Outer+30)
+		gap = beyond(c.layout, 1, c.layout.OuterEdge()+30)
 		overEditor = c.dragOver(editor)
 		hot = c.wheelHot
 		overGap = c.dragOver(gap)
@@ -602,5 +602,109 @@ func TestWheelCanOpenOnClick(t *testing.T) {
 	case id := <-ran:
 		t.Errorf("a click ran %q; with the wheel on clicks it should only open the wheel", id)
 	default:
+	}
+}
+
+var procFindWindowW = winapi.User32.NewProc("FindWindowW")
+
+// More opens as a level of the wheel, like the right-click ones: its tools on rings round the
+// ball; their tooltips show in front of the wheel and clear of it; a right-click goes back.
+func TestMoreOpensAsAWheelLevel(t *testing.T) {
+	requireUITests(t)
+	c, ran := startBall(t, DefaultConfig())
+	_, more := DefaultConfig().VisibleButtons()
+	// The tooltip window already exists, made before the wheel window, as after any earlier
+	// hover: newer windows start in front of it.
+	title, _ := windows.UTF16PtrFromString("SnipGlyph Tooltip")
+	widget.ShowPopupTooltip(image.Rect(10, 10, 20, 20), "x", "")
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		var h uintptr
+		host.Do(func() { h, _, _ = procFindWindowW.Call(0, uintptr(unsafe.Pointer(title))) })
+		if h != 0 {
+			break
+		}
+	}
+	widget.HidePopupTooltip()
+	host.Do(func() {
+		if c.wheel != nil {
+			c.wheel.Close() // made again, after the tooltip
+			c.wheel = nil
+		}
+	})
+	var level, rings, back int
+	var ids []string
+	host.Do(func() {
+		host.SetVirtualCursorPos(ballCenter(c))
+		c.openLevel(levelTools)
+		c.activate(slices.Index(c.wheelIDs, moreID))
+		level, ids, rings = c.wheelLevel, slices.Clone(c.wheelIDs), len(c.layout.Rings)
+		host.SetVirtualCursorPos(c.layout.Slots[len(c.wheelIDs)-1]) // on an outer slice: the pointer tracking highlights it
+	})
+	// Wait out the pop-in and the tooltip's show delay.
+	var tip, wheel uintptr
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		visible := uintptr(0)
+		host.Do(func() {
+			tip, _, _ = procFindWindowW.Call(0, uintptr(unsafe.Pointer(title)))
+			visible, _, _ = winapi.IsWindowVisible.Call(tip)
+		})
+		if tip != 0 && visible != 0 {
+			break
+		}
+	}
+	time.Sleep(wheelPopDur + wheelPopSpread) // the pop-in, for the snapshot
+	var tipRect, wheelBox image.Rectangle
+	var onRing bool
+	var tipVisible, inFront bool
+	host.Do(func() {
+		snapComposite(t, "floatball_more_wheel.png", c.wheel, c.win)
+		wheel = c.wheel.HWND()
+		v, _, _ := winapi.IsWindowVisible.Call(tip)
+		tipVisible, inFront = v != 0, above(tip, wheel)
+		var r struct{ L, T, R, B int32 }
+		winapi.GetWindowRect.Call(tip, uintptr(unsafe.Pointer(&r)))
+		tipRect = image.Rect(int(r.L), int(r.T), int(r.R), int(r.B))
+		wheelBox = c.layout.Bounds()
+		for y := tipRect.Min.Y; y < tipRect.Max.Y && !onRing; y += 2 {
+			for x := tipRect.Min.X; x < tipRect.Max.X; x += 2 {
+				if c.layout.SlotAt(image.Pt(x, y)) >= 0 {
+					onRing = true
+					break
+				}
+			}
+		}
+		click(c, host.ButtonRight)
+		back = c.wheelLevel
+		c.activate(slices.Index(c.wheelIDs, moreID))
+		c.activate(0)
+	})
+	if level != levelMore || !slices.Equal(ids, more) {
+		t.Fatalf("More: level %d with %v, want the More tools %v", level, ids, more)
+	}
+	if rings < 2 {
+		t.Errorf("%d More tools on %d ring; want them on rings round the ball", len(ids), rings)
+	}
+	if tip == 0 {
+		t.Fatal("no tooltip window")
+	}
+	if !tipVisible {
+		t.Fatal("hovering a More slice showed no tooltip")
+	}
+	if !inFront {
+		t.Error("the tooltip is behind the wheel")
+	}
+	if onRing {
+		t.Errorf("the tooltip %v covers the wheel %v", tipRect, wheelBox)
+	}
+	if back != levelTools {
+		t.Errorf("right-click in More: level %d, want back to the tools", back)
+	}
+	select {
+	case id := <-ran:
+		if id != more[0] {
+			t.Errorf("a More slice ran %q, want %q", id, more[0])
+		}
+	case <-time.After(time.Second):
+		t.Error("a More slice ran nothing")
 	}
 }

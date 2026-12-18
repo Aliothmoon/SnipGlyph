@@ -38,6 +38,7 @@ const (
 	TooltipBelow TooltipSide = iota // below, or above when there is no room
 	TooltipLeft                     // left, or right when there is no room
 	TooltipRight                    // right, or left when there is no room
+	TooltipAbove                    // above, or below when there is no room
 )
 
 // ShowPopupTooltip schedules or updates the shared top-level hover tooltip anchored
@@ -177,6 +178,11 @@ func (m *popupTooltipMgr) presentOnUI(gen uint64) {
 			x = right
 		}
 		y = max(wa.Min.Y+4, min(y, wa.Max.Y-hPx-4))
+	case TooltipAbove:
+		y = anchor.Min.Y - hPx - gapPx
+		if y < wa.Min.Y+4 {
+			y = anchor.Max.Y + gapPx
+		}
 	default:
 		if y+hPx > wa.Max.Y-4 {
 			y = anchor.Min.Y - hPx - gapPx
@@ -194,6 +200,7 @@ func (m *popupTooltipMgr) presentOnUI(gen uint64) {
 	m.visible = true
 	m.mu.Unlock()
 	w.Show(false)
+	w.SetTopMost(true) // in front of other topmost windows shown since, such as the one it describes
 	w.Invalidate()
 }
 

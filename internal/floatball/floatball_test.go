@@ -113,18 +113,23 @@ func checkWheel(t *testing.T, name string, l WheelLayout, n int, wa image.Rectan
 	if len(l.Slots) != n {
 		t.Fatalf("%s: %d slices, want %d", name, len(l.Slots), n)
 	}
-	if l.Span() > 360.001 {
-		t.Errorf("%s: slices cover %.0f°, more than a whole ring", name, l.Span())
-	}
-	for deg := 0.0; deg <= l.Span(); deg += 2 {
-		x, y := polar(l.Center, l.Outer, l.Start+l.Dir*deg)
-		if x < float64(wa.Min.X) || x > float64(wa.Max.X) || y < float64(wa.Min.Y) || y > float64(wa.Max.Y) {
-			t.Errorf("%s: the ring leaves the work area at %.0f°", name, l.Start+l.Dir*deg)
-			break
+	for k, r := range l.Rings {
+		if r.Span() > 360.001 {
+			t.Errorf("%s: ring %d covers %.0f°, more than a whole ring", name, k, r.Span())
 		}
-	}
-	if arc := l.Slice * math.Pi / 180 * (l.Inner + l.Outer) / 2; arc < wheelMinArcDIP*l.scale-0.5 {
-		t.Errorf("%s: slices %.0f px wide, too narrow for their icons", name, arc)
+		if k > 0 && r.Inner < l.Rings[k-1].Outer {
+			t.Errorf("%s: ring %d overlaps ring %d", name, k, k-1)
+		}
+		for deg := 0.0; deg <= r.Span(); deg += 2 {
+			x, y := polar(l.Center, r.Outer, r.Start+r.Dir*deg)
+			if x < float64(wa.Min.X) || x > float64(wa.Max.X) || y < float64(wa.Min.Y) || y > float64(wa.Max.Y) {
+				t.Errorf("%s: ring %d leaves the work area at %.0f°", name, k, r.Start+r.Dir*deg)
+				break
+			}
+		}
+		if arc := r.Slice * math.Pi / 180 * (r.Inner + r.Outer) / 2; arc < wheelMinArcDIP*l.scale-0.5 {
+			t.Errorf("%s: ring %d's slices are %.0f px wide, too narrow for their icons", name, k, arc)
+		}
 	}
 	for i, s := range l.Slots {
 		if got := l.SlotAt(s); got != i {
@@ -136,32 +141,40 @@ func checkWheel(t *testing.T, name string, l WheelLayout, n int, wa image.Rectan
 		if !s.In(l.Bounds()) {
 			t.Errorf("%s: slice %d outside Bounds %v", name, i, l.Bounds())
 		}
-		if ordered && i > 0 && s.Y < l.Slots[i-1].Y {
+		if r := l.RingOf(i); ordered && i > r.First && s.Y < l.Slots[i-1].Y {
 			t.Errorf("%s: slice %d (y=%d) above slice %d (y=%d), want top to bottom", name, i, s.Y, i-1, l.Slots[i-1].Y)
 		}
+		// Its tooltip stays clear of the wheel.
+		anchor, _ := l.TipAnchor(i)
+		if anchor.Overlaps(l.Bounds().Inset(1)) && l.InKeepZone(anchor.Min) && l.dist(anchor.Min) < l.OuterEdge() {
+			t.Errorf("%s: slice %d's tooltip anchor %v sits on the wheel", name, i, anchor)
+		}
 	}
+}
+
+func dock(wa image.Rectangle, scale float64) int {
+	return wa.Max.X - int((ballWindowDIP/2+12)*scale) // where the ball docks by default: 12 DIP in from the right edge
 }
 
 func TestLayoutWheelIsAPieAroundTheBall(t *testing.T) {
 	wa := image.Rect(0, 0, 1920, 1040)
 	for _, scale := range []float64{1, 1.5} {
 		for n := 1; n <= MaxWheelTools+1; n++ {
-			// Docked where the ball docks by default: 12 DIP in from the right edge.
-			dock := wa.Max.X - int((ballWindowDIP/2+12)*scale)
-			right := LayoutWheel(image.Pt(dock, 300), n, wa, scale)
+			x := dock(wa, scale)
+			right := LayoutWheel(image.Pt(x, 300), n, wa, scale)
 			checkWheel(t, "right edge", right, n, wa, true)
-			if right.Full {
-				t.Errorf("right edge: a whole ring runs off the screen")
+			if len(right.Rings) != 1 || right.Rings[0].Full {
+				t.Errorf("right edge, %d slices: %d rings, full=%v; want one ring, open toward the screen", n, len(right.Rings), right.Rings[0].Full)
 			}
-			if mid := right.Slots[n/2]; n > 1 && mid.X >= dock {
+			if mid := right.Slots[n/2]; n > 1 && mid.X >= x {
 				t.Errorf("right edge: middle slice at x=%d, want it left of the ball", mid.X)
 			}
 			// It hugs the ball, moving out a little only for the fullest wheels.
 			limit := 6.0
 			if n > 5 {
-				limit = 12
+				limit = wheelGrowDIP
 			}
-			if gap := right.Inner - BallDIP/2*scale; gap > limit*scale {
+			if gap := right.Rings[0].Inner - BallDIP/2*scale; gap > limit*scale {
 				t.Errorf("right edge, %d slices at scale %.1f: %.0f px between the ball and the ring, want it close", n, scale, gap)
 			}
 			left := LayoutWheel(image.Pt(30, 500), n, wa, scale)
@@ -175,8 +188,8 @@ func TestLayoutWheelIsAPieAroundTheBall(t *testing.T) {
 			// With room all round, a whole ring, its first slice on top.
 			free := LayoutWheel(image.Pt(1200, 520), n, wa, scale)
 			checkWheel(t, "mid-screen", free, n, wa, false)
-			if !free.Full {
-				t.Errorf("mid-screen: %d slices cover %.0f°, want a whole ring", n, free.Span())
+			if !free.Rings[0].Full {
+				t.Errorf("mid-screen: %d slices cover %.0f°, want a whole ring", n, free.Rings[0].Span())
 			}
 			if top := free.Slots[0]; abs(top.X-1200) > 2 || top.Y >= 520 {
 				t.Errorf("mid-screen: first slice at %v, want it straight above the ball", top)
@@ -185,11 +198,43 @@ func TestLayoutWheelIsAPieAroundTheBall(t *testing.T) {
 	}
 }
 
+// Every tool in More: rings outward from the ball, the first still hugging it.
+func TestLayoutWheelAddsRingsForManySlices(t *testing.T) {
+	wa := image.Rect(0, 0, 1920, 1040)
+	_, more := DefaultConfig().VisibleButtons()
+	for _, scale := range []float64{1, 1.5} {
+		for _, c := range []struct {
+			name    string
+			center  image.Point
+			ordered bool
+		}{
+			{"right edge", image.Pt(dock(wa, scale), 400), true},
+			{"bottom-right corner", image.Pt(1890, 1015), true},
+			{"mid-screen", image.Pt(1200, 520), false},
+		} {
+			l := LayoutWheel(c.center, len(more), wa, scale)
+			checkWheel(t, c.name, l, len(more), wa, c.ordered)
+			if gap := l.Rings[0].Inner - BallDIP/2*scale; gap > 6*scale {
+				t.Errorf("%s at scale %.1f: first ring %.0f px from the ball, want it hugging", c.name, scale, gap)
+			}
+			for k := 1; k < len(l.Rings); k++ {
+				if gap := l.Rings[k].Inner - l.Rings[k-1].Outer; gap > 6*scale {
+					t.Errorf("%s at scale %.1f: %.0f px between rings %d and %d, want them close", c.name, scale, gap, k-1, k)
+				}
+			}
+		}
+	}
+	if l := LayoutWheel(image.Pt(dock(wa, 1), 400), len(more), wa, 1); len(l.Rings) < 2 {
+		t.Errorf("%d slices against the right edge fit one ring of %.0f°; want more rings, not a ring pushed far out", len(more), l.Rings[0].Span())
+	}
+}
+
 func abs(v int) int { return max(v, -v) }
 
 func TestWheelPicksBySliceDirection(t *testing.T) {
 	wa := image.Rect(0, 0, 1920, 1040)
 	l := LayoutWheel(image.Pt(1880, 500), 5, wa, 1)
+	r := l.Rings[0]
 	mid := l.Slots[2]
 	toward := func(d float64) image.Point {
 		dx, dy := float64(mid.X-l.Center.X), float64(mid.Y-l.Center.Y)
@@ -200,12 +245,12 @@ func TestWheelPicksBySliceDirection(t *testing.T) {
 		t.Errorf("on the ball: SlotAt = %d, want none", got)
 	}
 	// Between the ball and the ring, and on the ring's outer edge, the direction decides.
-	for _, d := range []float64{l.Inner - 1, l.Outer - 1} {
+	for _, d := range []float64{r.Inner - 1, r.Outer - 1} {
 		if got := l.SlotAt(toward(d)); got != 2 {
 			t.Errorf("%.0f px out toward slice 2: SlotAt = %d", d, got)
 		}
 	}
-	if far := toward(l.Outer + 40); l.SlotAt(far) != -1 || l.InKeepZone(far) {
+	if far := toward(r.Outer + 40); l.SlotAt(far) != -1 || l.InKeepZone(far) {
 		t.Errorf("%v, well past the ring, picks a slice or keeps the wheel open", far)
 	}
 	if behind := image.Pt(l.Center.X+50, l.Center.Y); l.SlotAt(behind) != -1 || l.InKeepZone(behind) {

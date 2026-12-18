@@ -36,8 +36,9 @@ const (
 	wheelTrackTick  = 30 * time.Millisecond
 	wheelPopDur     = 160 * time.Millisecond
 	wheelPopStagger = 25 * time.Millisecond
+	wheelPopSpread  = 150 * time.Millisecond // the longest the staggering may take in all
 
-	moreID = "more" // the wheel button that opens the More menu
+	moreID = "more" // the wheel slice that opens the More level
 )
 
 var (
@@ -746,6 +747,7 @@ const (
 	levelTools = iota
 	levelSettings
 	levelDropPick
+	levelMore // the tools placed in More
 )
 
 // The settings level's slices.
@@ -778,6 +780,11 @@ func (c *Controller) openLevel(level int) {
 		}
 	case levelDropPick:
 		ids = dropActions
+	case levelMore:
+		c.mu.Lock()
+		cfg := c.cfg
+		c.mu.Unlock()
+		_, ids = cfg.VisibleButtons()
 	default:
 		c.mu.Lock()
 		cfg := c.cfg
@@ -833,6 +840,8 @@ func (c *Controller) rightClick() {
 		return
 	case c.wheelOpen && c.wheelLevel == levelDropPick:
 		c.openLevel(levelSettings)
+	case c.wheelOpen && c.wheelLevel == levelMore:
+		c.openLevel(levelTools)
 	case c.wheelOpen && c.wheelLevel == levelSettings:
 		c.openLevel(levelTools)
 	default:
@@ -893,26 +902,37 @@ func (c *Controller) ensureWheelWindow() *host.Window {
 // around the ring reach the windows below while the space between the ball and the ring is
 // still the wheel's: a file dragged across it is never dropped on whatever lies beneath.
 func setWheelRegion(hwnd uintptr, l WheelLayout, origin image.Point) {
-	const rgnDiff, winding = 4, 2
+	const rgnOr, rgnDiff, winding = 2, 4, 2
+	ellipse := func(r float64) uintptr {
+		c := l.Center.Sub(origin)
+		ri := int(math.Ceil(r))
+		h, _, _ := procCreateEllipticRgn.Call(uintptr(c.X-ri), uintptr(c.Y-ri), uintptr(c.X+ri+1), uintptr(c.Y+ri+1))
+		return h
+	}
 	var rgn uintptr
-	if l.Full {
-		ellipse := func(r float64) uintptr {
-			c := l.Center.Sub(origin)
-			ri := int(math.Ceil(r))
-			h, _, _ := procCreateEllipticRgn.Call(uintptr(c.X-ri), uintptr(c.Y-ri), uintptr(c.X+ri+1), uintptr(c.Y+ri+1))
-			return h
+	for _, part := range l.RingRegions() {
+		var piece uintptr
+		if part.Polygon == nil {
+			piece = ellipse(part.Outer)
+			if hole := ellipse(part.Inner); piece != 0 && hole != 0 {
+				procCombineRgn.Call(piece, piece, hole, rgnDiff)
+				winapi.DeleteObject.Call(hole)
+			}
+		} else if len(part.Polygon) > 2 {
+			pts := make([]struct{ X, Y int32 }, len(part.Polygon))
+			for i, p := range part.Polygon {
+				pts[i].X, pts[i].Y = int32(p.X-origin.X), int32(p.Y-origin.Y)
+			}
+			piece, _, _ = procCreatePolygonRgn.Call(uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)), winding)
 		}
-		rgn = ellipse(l.Outer + 2*l.scale)
-		if hole := ellipse(ballWindowDIP/2*l.scale - 1); rgn != 0 && hole != 0 {
-			procCombineRgn.Call(rgn, rgn, hole, rgnDiff)
-			winapi.DeleteObject.Call(hole)
+		switch {
+		case piece == 0:
+		case rgn == 0:
+			rgn = piece
+		default:
+			procCombineRgn.Call(rgn, rgn, piece, rgnOr)
+			winapi.DeleteObject.Call(piece)
 		}
-	} else if poly := l.Region(); len(poly) > 2 {
-		pts := make([]struct{ X, Y int32 }, len(poly))
-		for i, p := range poly {
-			pts[i].X, pts[i].Y = int32(p.X-origin.X), int32(p.Y-origin.Y)
-		}
-		rgn, _, _ = procCreatePolygonRgn.Call(uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)), winding)
 	}
 	if rgn == 0 {
 		return
@@ -968,14 +988,9 @@ func (c *Controller) setHot(i int) {
 		widget.HidePopupTooltip()
 		return
 	}
-	s := c.layout.Slots[i]
-	r := int(c.layout.ButtonR)
-	side := widget.TooltipRight
-	if s.X < c.layout.Center.X {
-		side = widget.TooltipLeft
-	}
+	anchor, side := c.layout.TipAnchor(i)
 	label, shortcut := c.wheelLabel(c.wheelIDs[i])
-	widget.ShowPopupTooltipSide(image.Rect(s.X-r, s.Y-r, s.X+r, s.Y+r), label, shortcut, side)
+	widget.ShowPopupTooltipSide(anchor, label, shortcut, tipSides[side])
 }
 
 func (c *Controller) handleWheelEvent(ev host.Event) {
@@ -1010,7 +1025,6 @@ func (c *Controller) handleWheelEvent(ev host.Event) {
 // activate runs wheel slice i. UI thread.
 func (c *Controller) activate(i int) {
 	id := c.wheelIDs[i]
-	s := c.layout.Slots[i]
 	switch c.wheelLevel {
 	case levelSettings:
 		c.runSetting(id)
@@ -1020,11 +1034,11 @@ func (c *Controller) activate(i int) {
 		c.setDropAction(id)
 		return
 	}
-	c.closeWheel()
 	if id == moreID {
-		c.showMoreToolsMenu(s)
+		c.openLevel(levelMore)
 		return
 	}
+	c.closeWheel()
 	if c.cb.OnAction != nil {
 		c.cb.OnAction(id)
 	}
@@ -1086,7 +1100,7 @@ func (c *Controller) configChanged(cfg Config) {
 
 func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 	ww := c.wheel
-	if ww == nil || !c.wheelOpen {
+	if ww == nil || !c.wheelOpen || len(c.layout.Rings) == 0 {
 		return false
 	}
 	th := theme.Current()
@@ -1095,32 +1109,34 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 	o := ww.BoundsPx().Min
 	l := c.layout
 	cx, cy := float32(l.Center.X-o.X)/sc, float32(l.Center.Y-o.Y)/sc
-	inner, outer := float32(l.Inner)/sc, float32(l.Outer)/sc
-	gapDeg := float64(wheelSliceGapDIP) / 2 / float64(inner+outer) * 2 * 180 / math.Pi // half the gap, at mid radius
 
-	// The ring opens out from the ball, its slices fading in one after another.
+	// The rings open out from the ball, their slices fading in one after another.
 	grow := float32(1)
 	animating := false
 	if !th.ReducedMotion {
 		grow = motion.EaseOutCubic(float32(now.Sub(c.wheelAt)) / float32(wheelPopDur))
 		animating = grow < 1
 	}
-	in, out := inner*(0.8+0.2*grow), outer*(0.8+0.2*grow)
-	lo, hi := l.SliceSpan(0)
-	for i := 1; i < len(c.wheelIDs); i++ {
-		a, b := l.SliceSpan(i)
-		lo, hi = min(lo, a), max(hi, b)
+	radii := func(r Ring) (float32, float32) {
+		k := (0.8 + 0.2*grow) / sc
+		return float32(r.Inner) * k, float32(r.Outer) * k
 	}
-	if l.Full {
-		lo, hi = 0, 360
+	for _, r := range l.Rings { // the shadows
+		in, out := radii(r)
+		lo, hi := r.Start, r.Start+r.Dir*r.Span()
+		if r.Full {
+			lo, hi = 0, 360
+		}
+		fillRing(cv, cx, cy+1.5, in, out+1, min(lo, hi), max(lo, hi), gfx.RGBA(0, 0, 0, 0.18*grow))
 	}
-	fillRing(cv, cx, cy+1.5, in, out+1, lo, hi, gfx.RGBA(0, 0, 0, 0.18*grow)) // the shadow
 	dropAct := c.dropAction()
+	// Slices pop in one after another, all within a moment however many there are.
+	stagger := min(wheelPopStagger, wheelPopSpread/time.Duration(max(1, len(c.wheelIDs))))
 
 	for i, id := range c.wheelIDs {
 		p := float32(1)
 		if !th.ReducedMotion {
-			t := now.Sub(c.wheelAt) - time.Duration(i)*wheelPopStagger
+			t := now.Sub(c.wheelAt) - time.Duration(i)*stagger
 			p = motion.EaseOutCubic(float32(t) / float32(wheelPopDur))
 			if p < 1 {
 				animating = true
@@ -1142,6 +1158,8 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 		case id == ToolCapture && c.wheelLevel == levelTools && !c.wheelDrop:
 			fg = pal.Accent
 		}
+		in, out := radii(l.RingOf(i))
+		gapDeg := float64(wheelSliceGapDIP) / float64(in+out) * 180 / math.Pi // half the gap, at mid radius
 		a, b := l.SliceSpan(i)
 		fillRing(cv, cx, cy, in, out, a+gapDeg, b-gapDeg, fill.WithAlpha(fill.A*p))
 		mx, my := polar32(cx, cy, (in+out)/2, l.SliceMid(i))
@@ -1201,33 +1219,6 @@ func fillRing(cv *gfx.Canvas, cx, cy, inner, outer float32, a0, a1 float64, col 
 func polar32(cx, cy, r float32, deg float64) (float32, float32) {
 	s, c := math.Sincos(deg * math.Pi / 180)
 	return cx + r*float32(c), cy - r*float32(s)
-}
-
-func (c *Controller) showMoreToolsMenu(anchor image.Point) {
-	c.mu.Lock()
-	cfg := c.cfg
-	c.mu.Unlock()
-	_, more := cfg.VisibleButtons()
-	if len(more) == 0 {
-		return
-	}
-	var items []widget.MenuItem
-	for _, id := range more {
-		it := widget.MenuItem{
-			Text: ToolLabel(id),
-			Icon: ToolIcon(id),
-			OnClick: func() {
-				if c.cb.OnAction != nil {
-					c.cb.OnAction(id)
-				}
-			},
-		}
-		if c.cb.Shortcut != nil {
-			it.Shortcut = c.cb.Shortcut(id)
-		}
-		items = append(items, it)
-	}
-	_ = widget.ShowCaptureExcludedPopupMenu(anchor, items, nil)
 }
 
 func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
@@ -1291,6 +1282,11 @@ func (c *Controller) HandleDroppedFiles(paths []string) {
 	if len(paths) > 0 && c.cb.OnDropFiles != nil {
 		c.cb.OnDropFiles(paths, act)
 	}
+}
+
+// tipSides maps a TipSide to where the tooltip goes.
+var tipSides = map[TipSide]widget.TooltipSide{
+	TipLeft: widget.TooltipLeft, TipRight: widget.TooltipRight, TipAbove: widget.TooltipAbove, TipBelow: widget.TooltipBelow,
 }
 
 // mix blends t of b into a, keeping a's alpha.
