@@ -345,7 +345,7 @@ func TestDraggingFilesOntoTheBallOpensTheDropWheel(t *testing.T) {
 		b := c.win.BoundsPx()
 		center = image.Pt((b.Min.X+b.Max.X)/2, (b.Min.Y+b.Max.Y)/2)
 		enterOK = c.dragEnter(true, center)
-		wheelDrop = c.wheelOpen && c.wheelDrop
+		wheelDrop = c.wheelOpen && c.wheelLevel == levelDrop
 		ids = append(ids, c.wheelIDs...)
 		registered = len(c.dropHwnds)
 		editor = c.layout.Slots[1]
@@ -471,7 +471,7 @@ func TestDropTargetTakesShellFiles(t *testing.T) {
 		const allowed = dropEffectCopy | 2 | dropEffectLink
 		r.enter = allowed
 		comCall(c.dropObj, 3, data, 0, pack(center), uintptr(unsafe.Pointer(&r.enter)))
-		if !c.wheelDrop {
+		if c.wheelLevel != levelDrop {
 			r.err = "DragEnter did not open the drop wheel"
 			return
 		}

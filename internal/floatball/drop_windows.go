@@ -24,7 +24,6 @@ var (
 	procRegisterDragDrop = winapi.Ole32.NewProc("RegisterDragDrop")
 	procRevokeDragDrop   = winapi.Ole32.NewProc("RevokeDragDrop")
 	procReleaseStgMedium = winapi.Ole32.NewProc("ReleaseStgMedium")
-	procDragQueryFileW   = winapi.Shell32.NewProc("DragQueryFileW")
 	procGetProcessHeap   = winapi.Kernel32.NewProc("GetProcessHeap")
 	procHeapAlloc        = winapi.Kernel32.NewProc("HeapAlloc")
 	procHeapFree         = winapi.Kernel32.NewProc("HeapFree")
@@ -233,18 +232,7 @@ func dropPaths(data uintptr) []string {
 	if stg.Tymed != tymedHGlobal || stg.HGlobal == 0 {
 		return nil
 	}
-	n, _, _ := procDragQueryFileW.Call(stg.HGlobal, 0xFFFFFFFF, 0, 0)
-	var paths []string
-	for i := uintptr(0); i < n; i++ {
-		cch, _, _ := procDragQueryFileW.Call(stg.HGlobal, i, 0, 0)
-		if cch == 0 {
-			continue
-		}
-		buf := make([]uint16, cch+1)
-		procDragQueryFileW.Call(stg.HGlobal, i, uintptr(unsafe.Pointer(&buf[0])), cch+1)
-		paths = append(paths, windows.UTF16ToString(buf))
-	}
-	return paths
+	return host.QueryDropFiles(stg.HGlobal)
 }
 
 // registerDrop makes hwnd a drop target for c. UI thread.
@@ -285,10 +273,10 @@ func (c *Controller) dragEnter(files bool, pt image.Point) bool {
 		return false
 	}
 	c.dragGen++ // the drag is back: keep the wheel a DragLeave was about to close
-	if !c.wheelOpen || !c.wheelDrop {
+	if !c.wheelOpen || c.wheelLevel != levelDrop {
 		c.closeWheel()
 		c.wake()
-		c.openWheel(true)
+		c.openLevel(levelDrop)
 	}
 	return c.dragOver(pt)
 }
@@ -305,7 +293,7 @@ func (c *Controller) dragLeave() {
 	gen := c.dragGen
 	time.AfterFunc(wheelLinger, func() {
 		host.Post(func() {
-			if c.dragGen == gen && c.wheelDrop {
+			if c.dragGen == gen && c.wheelLevel == levelDrop {
 				c.dragFiles = false
 				c.closeWheel()
 				c.markLeft()
@@ -337,7 +325,7 @@ func (c *Controller) dropFiles(paths []string, pt image.Point) bool {
 // dropActionAt highlights and returns the drop action for files released at pt: the wheel
 // button there, the default action on the ball, or "" elsewhere. UI thread.
 func (c *Controller) dropActionAt(pt image.Point) string {
-	if c.wheelOpen && c.wheelDrop {
+	if c.wheelOpen && c.wheelLevel == levelDrop {
 		i := c.layout.SlotAt(pt)
 		c.setHot(i)
 		if i >= 0 {
@@ -345,9 +333,7 @@ func (c *Controller) dropActionAt(pt image.Point) string {
 		}
 	}
 	if w := c.win; w != nil && !w.Closed() && pt.In(w.BoundsPx()) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.cfg.EffectiveDropAction()
+		return c.dropAction()
 	}
 	return ""
 }

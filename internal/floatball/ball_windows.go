@@ -28,8 +28,7 @@ const (
 	qunsBusy     = 2
 	qunsD3DFull  = 3
 
-	ballDIP = 44 // the ball window
-	tabDIP  = 12 // the ball tucked into the screen edge
+	tabDIP = 12 // the ball tucked into the screen edge
 
 	wheelDwell      = 150 * time.Millisecond // the pointer rests on the ball this long before the wheel opens
 	wheelLinger     = 300 * time.Millisecond // the pointer may stray off the wheel this long before it closes
@@ -157,8 +156,7 @@ type Controller struct {
 	// The wheel. UI thread only.
 	wheel      *host.Window
 	wheelOpen  bool
-	wheelDrop  bool // showing drop actions for files dragged over the ball
-	wheelLevel int  // levelTools, levelSettings or levelDropPick
+	wheelLevel int // the level showing, or last shown while it fades out
 	wheelIDs   []string
 	layout     WheelLayout
 	wheelHot   int
@@ -235,7 +233,7 @@ func (c *Controller) showOnUI() error {
 
 	if existing != nil && !existing.Closed() {
 		dpi := existing.DPI()
-		sz := scalePx(ballDIP, dpi)
+		sz := scalePx(ballWindowDIP, dpi)
 		b := existing.BoundsPx()
 		nx := b.Min.X
 		if tuckEdge == 1 {
@@ -264,8 +262,8 @@ func (c *Controller) showOnUI() error {
 
 	win, err := host.NewWindow(host.WindowConfig{
 		Title:       "SnipGlyph Floating Ball",
-		WidthDIP:    ballDIP,
-		HeightDIP:   ballDIP,
+		WidthDIP:    ballWindowDIP,
+		HeightDIP:   ballWindowDIP,
 		Frameless:   true,
 		PopupStyle:  true,
 		ToolWindow:  true,
@@ -292,7 +290,7 @@ func (c *Controller) showOnUI() error {
 			}
 		}
 	}
-	sz := scalePx(ballDIP, dpi)
+	sz := scalePx(ballWindowDIP, dpi)
 	if x < 0 {
 		x = wa.Max.X - sz - 12
 	}
@@ -481,7 +479,7 @@ func (c *Controller) idleMonitorLoop() {
 						if edge == 1 {
 							nx = wa.Max.X - tabW
 						}
-						curW.SetBoundsPx(nx, b.Min.Y, tabW, scalePx(ballDIP, dpi))
+						curW.SetBoundsPx(nx, b.Min.Y, tabW, scalePx(ballWindowDIP, dpi))
 						shapeBall(curW)
 					}
 					curW.Invalidate()
@@ -501,35 +499,7 @@ func (c *Controller) handleEvent(ev host.Event) {
 		shapeBall(w)
 
 	case host.EventMouseMove:
-		c.mu.Lock()
-		w := c.win
-		if c.dragging && w != nil {
-			cur := host.CursorPos()
-			dx, dy := cur.X-c.dragStartX, cur.Y-c.dragStartY
-			moved := dx > 4 || dx < -4 || dy > 4 || dy < -4
-			startMove := moved && !c.dragMoved
-			if moved {
-				c.dragMoved = true
-			}
-			nx, ny := c.winStartX+dx, c.winStartY+dy
-			c.mu.Unlock()
-			if startMove {
-				c.closeWheel()
-			}
-			if moved {
-				b := w.BoundsPx()
-				w.SetBoundsPx(nx, ny, b.Dx(), b.Dy())
-				w.SetCursor(host.CursorSizeAll)
-			}
-			return
-		}
-		c.mu.Unlock()
-		if w == nil {
-			return
-		}
-		w.SetCursor(host.CursorHand)
-		c.wake()
-		c.startTracking()
+		c.handleBallMove()
 
 	case host.EventMouseLeave:
 		if !c.tracking {
@@ -564,52 +534,89 @@ func (c *Controller) handleEvent(ev host.Event) {
 			c.rightClick()
 			return
 		}
-		if ev.Button != host.ButtonLeft {
-			return
+		if ev.Button == host.ButtonLeft {
+			c.handleBallLeftUp()
 		}
-		c.mu.Lock()
-		wasDrag := c.dragging
-		quick := c.cfg.QuickAction()
-		moved := c.dragMoved
-		c.dragging = false
-		c.dragMoved = false
-		w := c.win
+	}
+}
+
+// handleBallMove moves the ball with the pointer while a press on it drags it, and otherwise
+// wakes it and follows the pointer, to open the wheel once the pointer rests on it. UI thread.
+func (c *Controller) handleBallMove() {
+	c.mu.Lock()
+	w := c.win
+	if c.dragging && w != nil {
+		cur := host.CursorPos()
+		dx, dy := cur.X-c.dragStartX, cur.Y-c.dragStartY
+		moved := dx > 4 || dx < -4 || dy > 4 || dy < -4
+		startMove := moved && !c.dragMoved
+		if moved {
+			c.dragMoved = true
+		}
+		nx, ny := c.winStartX+dx, c.winStartY+dy
 		c.mu.Unlock()
-		if w != nil {
-			w.ReleaseCapture()
+		if startMove {
+			c.closeWheel()
 		}
-		if !wasDrag {
-			return
-		}
-		if moved && w != nil {
+		if moved {
 			b := w.BoundsPx()
-			wa, _ := host.WorkAreaForWindow(w.HWND())
-			x, y, edge := ClampPositionToScreen(b.Min.X, b.Min.Y, b.Dx(), b.Dy(), wa)
-			w.SetBoundsPx(x, y, b.Dx(), b.Dy())
-			c.mu.Lock()
-			c.tuckEdge = edge
-			c.cfg.X = x
-			c.cfg.Y = y
-			nc := c.cfg
-			c.mu.Unlock()
-			if c.cb.OnConfigChange != nil {
-				c.cb.OnConfigChange(nc)
-			}
-			return
+			w.SetBoundsPx(nx, ny, b.Dx(), b.Dy())
+			w.SetCursor(host.CursorSizeAll)
 		}
-		// A clean click runs the ball's quick action; a ball without one opens the wheel, as
-		// resting on it does (and leaves an open one be, which the rest may just have opened).
-		if quick == "" {
-			if !c.wheelOpen || c.wheelDrop || c.wheelLevel != levelTools {
-				c.openLevel(levelTools)
-			}
-			return
+		return
+	}
+	c.mu.Unlock()
+	if w == nil {
+		return
+	}
+	w.SetCursor(host.CursorHand)
+	c.wake()
+	c.startTracking()
+}
+
+// handleBallLeftUp ends a left press on the ball: a drag leaves the ball on screen where it
+// was let go, a click runs its quick action or opens the wheel. UI thread.
+func (c *Controller) handleBallLeftUp() {
+	c.mu.Lock()
+	wasDrag := c.dragging
+	quick := c.cfg.QuickAction()
+	moved := c.dragMoved
+	c.dragging = false
+	c.dragMoved = false
+	w := c.win
+	c.mu.Unlock()
+	if w != nil {
+		w.ReleaseCapture()
+	}
+	if !wasDrag {
+		return
+	}
+	if moved && w != nil {
+		b := w.BoundsPx()
+		wa, _ := host.WorkAreaForWindow(w.HWND())
+		x, y, edge := ClampPositionToScreen(b.Min.X, b.Min.Y, b.Dx(), b.Dy(), wa)
+		w.SetBoundsPx(x, y, b.Dx(), b.Dy())
+		c.mu.Lock()
+		c.tuckEdge = edge
+		c.cfg.X = x
+		c.cfg.Y = y
+		nc := c.cfg
+		c.mu.Unlock()
+		c.configChanged(nc)
+		return
+	}
+	// A clean click runs the ball's quick action; a ball without one opens the wheel, as
+	// resting on it does (and leaves an open one be, which the rest may just have opened).
+	if quick == "" {
+		if !c.wheelOpen || c.wheelLevel != levelTools {
+			c.openLevel(levelTools)
 		}
-		c.closeWheel()
-		c.noDwell = true
-		if c.cb.OnAction != nil {
-			c.cb.OnAction(quick)
-		}
+		return
+	}
+	c.closeWheel()
+	c.noDwell = true
+	if c.cb.OnAction != nil {
+		c.cb.OnAction(quick)
 	}
 }
 
@@ -630,7 +637,7 @@ func (c *Controller) wake() {
 	winapi.SetLayeredWindowAttributes.
 		Call(w.HWND(), 0, 255, lwaAlpha)
 	if wasTucked {
-		sz := scalePx(ballDIP, w.DPI())
+		sz := scalePx(ballWindowDIP, w.DPI())
 		b := w.BoundsPx()
 		wa, _ := host.WorkAreaForWindow(w.HWND())
 		nx := b.Min.X
@@ -672,13 +679,15 @@ func (c *Controller) startTracking() {
 	go func() {
 		t := time.NewTicker(wheelTrackTick)
 		defer t.Stop()
+		// One step is posted at a time, so its answer always finds the buffer empty; one left
+		// unread when stopCh closes never blocks the UI thread.
+		keep := make(chan bool, 1)
 		for {
 			select {
 			case <-c.stopCh:
 				return
 			case <-t.C:
 			}
-			keep := make(chan bool, 1)
 			host.Post(func() { keep <- c.track() })
 			select {
 			case k := <-keep:
@@ -708,7 +717,7 @@ func (c *Controller) track() bool {
 	onBall := cur.In(w.BoundsPx())
 	now := time.Now()
 	if c.wheelOpen {
-		if c.wheelDrop {
+		if c.wheelLevel == levelDrop {
 			return true // the drag's own enter, leave and drop notifications drive the drop wheel
 		}
 		c.setHot(c.layout.SlotAt(cur))
@@ -739,18 +748,20 @@ func (c *Controller) track() bool {
 		c.dwellSince = now
 	} else if now.Sub(c.dwellSince) >= wheelDwell {
 		c.dwellSince = time.Time{}
-		c.openWheel(false)
+		c.openLevel(levelTools)
 	}
 	return true
 }
 
-// The wheel's levels: the tools, and on a right-click the floating ball's own settings and the
-// drop actions to pick the default from.
+// The wheel's levels: the tools; on a right-click the floating ball's own settings and the
+// drop actions to pick the default from; and for files dragged over the ball, the drop actions
+// to send them to.
 const (
 	levelTools = iota
 	levelSettings
 	levelDropPick
 	levelMore // the tools placed in More
+	levelDrop // the drop actions, for files dragged over the ball
 )
 
 // The settings level's slices.
@@ -763,16 +774,7 @@ const (
 
 var settingsSlices = []string{setCustomize, setDropPick, setHideToday, setClose}
 
-// openWheel shows the wheel around the ball: its tools, or for a file drag the drop actions. UI thread.
-func (c *Controller) openWheel(drop bool) {
-	if drop {
-		c.showWheel(dropActions, true, levelTools)
-		return
-	}
-	c.openLevel(levelTools)
-}
-
-// openLevel shows one of the wheel's levels. UI thread.
+// openLevel shows one of the wheel's levels around the ball. UI thread.
 func (c *Controller) openLevel(level int) {
 	var ids []string
 	switch level {
@@ -781,28 +783,22 @@ func (c *Controller) openLevel(level int) {
 		if c.cb.OnCustomize == nil {
 			ids = ids[1:]
 		}
-	case levelDropPick:
+	case levelDropPick, levelDrop:
 		ids = dropActions
 	case levelMore:
-		c.mu.Lock()
-		cfg := c.cfg
-		c.mu.Unlock()
-		_, ids = cfg.VisibleButtons()
+		_, ids = c.config().VisibleButtons()
 	default:
-		c.mu.Lock()
-		cfg := c.cfg
-		c.mu.Unlock()
-		wheel, more := cfg.VisibleButtons()
+		wheel, more := c.config().VisibleButtons()
 		ids = append(ids, wheel...)
 		if len(more) > 0 {
 			ids = append(ids, moreID)
 		}
 	}
-	c.showWheel(ids, false, level)
+	c.showWheel(ids, level)
 }
 
-// showWheel lays the slices ids out round the ball and shows them, popping in. UI thread.
-func (c *Controller) showWheel(ids []string, drop bool, level int) {
+// showWheel lays the slices ids of level out round the ball and shows them, popping in. UI thread.
+func (c *Controller) showWheel(ids []string, level int) {
 	w := c.win
 	if w == nil || w.Closed() || len(ids) == 0 {
 		return
@@ -817,7 +813,6 @@ func (c *Controller) showWheel(ids []string, drop bool, level int) {
 	wa, _ := host.WorkAreaForWindow(w.HWND())
 	c.layout = LayoutWheel(center, len(ids), wa, float64(w.DPI())/96)
 	c.wheelIDs = ids
-	c.wheelDrop = drop
 	c.wheelLevel = level
 	c.wheelHot = -1
 	c.wheelOpen = true
@@ -839,7 +834,7 @@ func (c *Controller) showWheel(ids []string, drop bool, level int) {
 // actions it goes back to the settings. UI thread.
 func (c *Controller) rightClick() {
 	switch {
-	case c.wheelOpen && c.wheelDrop:
+	case c.wheelOpen && c.wheelLevel == levelDrop:
 		return
 	case c.wheelOpen && c.wheelLevel == levelDropPick:
 		c.openLevel(levelSettings)
@@ -946,7 +941,7 @@ func setWheelRegion(hwnd uintptr, l WheelLayout, origin image.Point) {
 
 func (c *Controller) wheelLabel(id string) (label, shortcut string) {
 	switch {
-	case c.wheelDrop:
+	case c.wheelLevel == levelDrop:
 		return DropActionLabel(id), ""
 	case c.wheelLevel == levelDropPick:
 		if id == c.dropAction() {
@@ -1014,7 +1009,7 @@ func (c *Controller) handleWheelEvent(ev host.Event) {
 			c.rightClick()
 			return
 		}
-		if ev.Button != host.ButtonLeft || c.wheelDrop {
+		if ev.Button != host.ButtonLeft || c.wheelLevel == levelDrop {
 			return
 		}
 		if i := c.layout.SlotAt(pt); i >= 0 {
@@ -1045,11 +1040,15 @@ func (c *Controller) activate(i int) {
 	}
 }
 
-func (c *Controller) dropAction() string {
+// config returns a copy of the ball's settings.
+func (c *Controller) config() Config {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.cfg.EffectiveDropAction()
+	return c.cfg
 }
+
+// dropAction is where files dropped on the ball itself go.
+func (c *Controller) dropAction() string { return c.config().EffectiveDropAction() }
 
 // runSetting runs a slice of the settings level. UI thread.
 func (c *Controller) runSetting(id string) {
@@ -1124,10 +1123,8 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 		return float32(r.Inner) * k, float32(r.Outer) * k
 	}
 	paintRingShadows(cv, l, cx, cy, radii, grow)
-	dropAct := c.dropAction()
-	c.mu.Lock()
-	quick := c.cfg.QuickAction()
-	c.mu.Unlock()
+	cfg := c.config()
+	dropAct, quick := cfg.EffectiveDropAction(), cfg.QuickAction()
 	// Slices pop in one after another, all within a moment however many there are.
 	stagger := min(wheelPopStagger, wheelPopSpread/time.Duration(max(1, len(c.wheelIDs))))
 
@@ -1153,7 +1150,7 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 			fill, fg = pal.Accent, pal.OnAccent
 		case current:
 			fill, fg = mix(fill, pal.Accent, 0.22), pal.Accent
-		case id == quick && c.wheelLevel == levelTools && !c.wheelDrop:
+		case id == quick && c.wheelLevel == levelTools:
 			fg = pal.Accent
 		}
 		in, out := radii(l.RingOf(i))
@@ -1318,9 +1315,7 @@ func shapeBall(w *host.Window) {
 
 // HandleDroppedFiles routes files dropped on the ball to the default drop action.
 func (c *Controller) HandleDroppedFiles(paths []string) {
-	c.mu.Lock()
-	act := c.cfg.EffectiveDropAction()
-	c.mu.Unlock()
+	act := c.dropAction()
 	if len(paths) > 0 && c.cb.OnDropFiles != nil {
 		c.cb.OnDropFiles(paths, act)
 	}

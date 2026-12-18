@@ -55,6 +55,13 @@ type WheelLayout struct {
 // DPI/96. One ring hugs the ball, moving out a little if its slices need it; when they still
 // do not fit, further rings take the rest.
 func LayoutWheel(center image.Point, n int, workArea image.Rectangle, scale float64) WheelLayout {
+	return layoutWheel(center, n, workArea, scale, true)
+}
+
+// layoutWheel is LayoutWheel. With shortcut, a circle whose bounding square lies inside the
+// work area is taken as on screen all the way round without sampling it degree by degree:
+// the layout comes out the same, only faster.
+func layoutWheel(center image.Point, n int, workArea image.Rectangle, scale float64, shortcut bool) WheelLayout {
 	if scale <= 0 {
 		scale = 1
 	}
@@ -64,13 +71,19 @@ func LayoutWheel(center image.Point, n int, workArea image.Rectangle, scale floa
 	thick, step := WheelRingDIP*scale, (WheelRingDIP+wheelRingGapDIP)*scale
 	hug := wheelInnerDIP * scale
 	leftHalf := center.X < (workArea.Min.X+workArea.Max.X)/2
+	minX, maxX := float64(workArea.Min.X)+pad, float64(workArea.Max.X)-pad
+	minY, maxY := float64(workArea.Min.Y)+pad, float64(workArea.Max.Y)-pad
+	cx, cy := float64(center.X), float64(center.Y)
 
 	// arc returns the part of the circle of radius r that is on screen.
 	arc := func(r float64) (lo, hi float64, full, ok bool) {
+		// Clear of the edges by a pixel more, against rounding, every sample would be inside.
+		if shortcut && cx-r-1 >= minX && cx+r+1 <= maxX && cy-r-1 >= minY && cy+r+1 <= maxY {
+			return 0, 360, true, true
+		}
 		return circularRun(func(deg float64) bool {
 			x, y := polar(center, r, deg)
-			return x >= float64(workArea.Min.X)+pad && x <= float64(workArea.Max.X)-pad &&
-				y >= float64(workArea.Min.Y)+pad && y <= float64(workArea.Max.Y)-pad
+			return x >= minX && x <= maxX && y >= minY && y <= maxY
 		})
 	}
 	// capacity is how many slices fit on the ring from inner out.
@@ -196,15 +209,15 @@ func (l WheelLayout) SliceSpan(i int) (float64, float64) {
 }
 
 // along returns how far round ring r, in degrees from its start in its slices' direction, the
-// direction of pt lies, and pt's distance from the center.
-func (l WheelLayout) along(r Ring, pt image.Point) (deg, dist float64) {
+// direction of pt lies.
+func (l WheelLayout) along(r Ring, pt image.Point) float64 {
 	dx, dy := float64(pt.X-l.Center.X), float64(pt.Y-l.Center.Y)
 	a := math.Atan2(-dy, dx) * 180 / math.Pi
-	deg = math.Mod(r.Dir*(a-r.Start), 360)
+	deg := math.Mod(r.Dir*(a-r.Start), 360)
 	if deg < 0 {
 		deg += 360
 	}
-	return deg, math.Hypot(dx, dy)
+	return deg
 }
 
 func (l WheelLayout) dist(pt image.Point) float64 {
@@ -224,8 +237,7 @@ func (l WheelLayout) SlotAt(pt image.Point) int {
 			r = next
 		}
 	}
-	deg, _ := l.along(r, pt)
-	if i := int(deg / r.Slice); i < r.Count {
+	if i := int(l.along(r, pt) / r.Slice); i < r.Count {
 		return r.First + i
 	}
 	return -1
@@ -242,7 +254,7 @@ func (l WheelLayout) InKeepZone(pt image.Point) bool {
 		return false
 	}
 	for _, r := range l.Rings {
-		if deg, _ := l.along(r, pt); r.Full || deg <= r.Span()+wheelSlackDeg || deg >= 360-wheelSlackDeg {
+		if deg := l.along(r, pt); r.Full || deg <= r.Span()+wheelSlackDeg || deg >= 360-wheelSlackDeg {
 			return true
 		}
 	}
@@ -276,7 +288,7 @@ type RingRegion struct {
 func (l WheelLayout) arcPolygon(r Ring, inner, outer float64) []image.Point {
 	span := r.Span()
 	steps := max(8, int(span/3))
-	var pts []image.Point
+	pts := make([]image.Point, 0, 2*(steps+1))
 	add := func(rad, deg float64) {
 		x, y := polar(l.Center, rad, deg)
 		pts = append(pts, image.Pt(int(math.Round(x)), int(math.Round(y))))
@@ -300,15 +312,29 @@ func (l WheelLayout) Bounds() image.Rectangle {
 		b.Min.X, b.Min.Y = min(b.Min.X, p.X), min(b.Min.Y, p.Y)
 		b.Max.X, b.Max.Y = max(b.Max.X, p.X+1), max(b.Max.Y, p.Y+1)
 	}
+	at := func(rad, deg float64) {
+		x, y := polar(l.Center, rad, deg)
+		grow(image.Pt(int(math.Round(x)), int(math.Round(y))))
+	}
 	for _, r := range l.Rings {
+		outer := r.Outer + m
 		if r.Full {
-			o := int(math.Ceil(r.Outer + m))
+			o := int(math.Ceil(outer))
 			grow(l.Center.Sub(image.Pt(o, o)))
 			grow(l.Center.Add(image.Pt(o, o)))
 			continue
 		}
-		for _, p := range l.arcPolygon(r, ballWindowDIP/2*l.scale-1, r.Outer+m) {
-			grow(p)
+		// The ring's piece of the window, from just inside the ball's edge out: its corners,
+		// and its outer edge where that crosses an axis, reaching farthest out there.
+		lo, hi := r.Start, r.Start+r.Dir*r.Span()
+		lo, hi = min(lo, hi), max(lo, hi)
+		inner := ballWindowDIP/2*l.scale - 1
+		at(inner, lo)
+		at(inner, hi)
+		at(outer, lo)
+		at(outer, hi)
+		for deg := math.Ceil(lo/90) * 90; deg <= hi; deg += 90 {
+			at(outer, deg)
 		}
 	}
 	return b
@@ -400,8 +426,7 @@ func (l WheelLayout) InsertAt(pt image.Point) (int, bool) {
 		return 0, false
 	}
 	r := l.RingOf(i)
-	deg, _ := l.along(r, pt)
-	if math.Mod(deg, r.Slice) > r.Slice/2 {
+	if math.Mod(l.along(r, pt), r.Slice) > r.Slice/2 {
 		i++
 	}
 	return i, true
