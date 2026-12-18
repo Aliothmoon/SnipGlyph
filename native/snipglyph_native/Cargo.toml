@@ -100,3 +100,10 @@ opt-level = 3
 
 [profile.release.package.fast_image_resize]
 opt-level = 3
+
+# Local builds: thin LTO over 16 codegen units, so the whole machine works on a rebuild instead
+# of one core on a single fat-LTO module. Release builds (CI, --package-release) keep `release`.
+[profile.release-dev]
+inherits = "release"
+lto = "thin"
+codegen-units = 16

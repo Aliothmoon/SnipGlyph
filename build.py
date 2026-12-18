@@ -26,7 +26,17 @@ import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
-STATIC_LIB_REL = Path("native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a")
+NATIVE_ROOT_REL = Path("native/snipglyph_native")
+NATIVE_TARGET = "x86_64-pc-windows-gnu"
+# The stripped copy of the Rust engine that cgo links (see internal/native/native_cgo_windows.go),
+# and beside it the Cargo profile it was built with. Release builds use the `release` profile
+# (fat LTO, one codegen unit: smallest code, but LLVM works on it with a single core); local
+# builds use `release-dev` (thin LTO, 16 codegen units), which keeps every core busy and
+# rebuilds in a fraction of the time. Each profile keeps its own Cargo cache.
+STATIC_LIB_REL = NATIVE_ROOT_REL / "target" / "link" / "libsnipglyph_native.a"
+NATIVE_PROFILE_MARK_REL = STATIC_LIB_REL.with_suffix(".profile")
+NATIVE_RELEASE_PROFILE = "release"
+NATIVE_DEV_PROFILE = "release-dev"
 IDX_TARGET = "x86_64-pc-windows-msvc" if os.name == "nt" else "x86_64-pc-windows-gnu"
 IDX_BIN_REL = Path(f"native/snipglyph_idx/target/{IDX_TARGET}/release/snipglyph-idx.exe")
 EMBEDDED_IDX_GZ_REL = Path("internal/filesearch/embedded/snipglyph-idx.exe.gz")
@@ -484,13 +494,24 @@ def ensure_zig_shims(
     }
 
 
-def is_native_archive_stale(static_lib: Path) -> bool:
+def native_profile(release: bool) -> str:
+    """The Cargo profile the Rust engine is built with: fat LTO for releases and CI, the
+    parallel thin-LTO profile for local builds."""
+    if release or os.environ.get("GITHUB_ACTIONS") == "true":
+        return NATIVE_RELEASE_PROFILE
+    return NATIVE_DEV_PROFILE
+
+
+def is_native_archive_stale(static_lib: Path, profile: str) -> bool:
     if not static_lib.is_file():
         return True
     # On GitHub Actions, actions/cache restores libsnipglyph_native.a strictly keyed on
     # hashFiles('native/snipglyph_native/**'), so skip local filesystem mtime comparison.
     if os.environ.get("GITHUB_ACTIONS") == "true":
         return False
+    mark = REPO_ROOT / NATIVE_PROFILE_MARK_REL
+    if not mark.is_file() or mark.read_text(encoding="utf-8").strip() != profile:
+        return True
     lib_mtime = static_lib.stat().st_mtime
     native_root = REPO_ROOT / "native" / "snipglyph_native"
     watch_files = [
@@ -518,61 +539,27 @@ def find_llvm_objcopy() -> Path | None:
     return Path(which_obj) if which_obj else None
 
 
-def build_native_archive(toolchain: dict[str, str], fast_native: bool = False) -> Path:
+def build_native_archive(toolchain: dict[str, str], profile: str) -> Path:
     static_lib = REPO_ROOT / STATIC_LIB_REL
-    cargo_cmd = ["cargo", "build", "--release", "--target", "x86_64-pc-windows-gnu"]
-    if fast_native:
-        log("Building Rust static archive libsnipglyph_native.a (x86_64-pc-windows-gnu, Thin-LTO 16-CGU fast dev)...")
-        cargo_cmd.extend(
-            [
-                "--config",
-                'profile.release.lto="thin"',
-                "--config",
-                "profile.release.codegen-units=16",
-            ]
-        )
-    else:
-        log("Building Rust static archive libsnipglyph_native.a (x86_64-pc-windows-gnu, Fat-LTO)...")
+    kind = "Fat-LTO" if profile == NATIVE_RELEASE_PROFILE else "Thin-LTO 16-CGU, all cores"
+    log(f"Building Rust static archive libsnipglyph_native.a ({NATIVE_TARGET}, {kind}, profile {profile})...")
+    native_root = REPO_ROOT / NATIVE_ROOT_REL
+    run_cmd(["cargo", "build", "--profile", profile, "--target", NATIVE_TARGET], cwd=native_root)
+    cargo_lib = native_root / "target" / NATIVE_TARGET / profile / "libsnipglyph_native.a"
+    if not cargo_lib.is_file():
+        raise FileNotFoundError(f"Expected Rust static library not produced: {cargo_lib}")
 
-    run_cmd(cargo_cmd, cwd=REPO_ROOT / "native" / "snipglyph_native")
-    if not static_lib.is_file():
-        raise FileNotFoundError(f"Expected Rust static library not produced: {static_lib}")
+    # Strip a copy and link that, leaving Cargo's own output as Cargo wrote it: Cargo keeps
+    # each profile's archive up to date by itself, and switching profiles costs nothing.
+    static_lib.parent.mkdir(parents=True, exist_ok=True)
+    mark = REPO_ROOT / NATIVE_PROFILE_MARK_REL
+    mark.unlink(missing_ok=True)
+    staging = static_lib.with_name(static_lib.name + ".tmp")
+    shutil.copyfile(cargo_lib, staging)
 
     objcopy = find_llvm_objcopy()
     if objcopy:
-        ar_bin = toolchain["AR"]
-        ranlib_bin = toolchain["RANLIB"]
-        members_raw = subprocess.check_output([ar_bin, "t", str(static_lib)], text=True)
-        rcgu_objs = [line.strip() for line in members_raw.splitlines() if line.strip().endswith(".rcgu.o")]
-        if rcgu_objs:
-            workers = min(32, max(4, os.cpu_count() or 8))
-            with tempfile.TemporaryDirectory(dir=str(resolve_temp_base()), prefix="sg_ar_strip_") as strip_tmp:
-                tmp_dir = Path(strip_tmp)
-                for i in range(0, len(rcgu_objs), 80):
-                    batch = rcgu_objs[i : i + 80]
-                    run_cmd([ar_bin, "x", str(static_lib), *batch], cwd=tmp_dir)
-
-                all_obj_paths = [str(tmp_dir / name) for name in rcgu_objs]
-
-                def strip_one(obj_path: str) -> None:
-                    run_cmd(
-                        [
-                            str(objcopy),
-                            "--strip-debug",
-                            "--remove-section=.llvmbc",
-                            "--remove-section=.llvmcmd",
-                            "--remove-section=.drectve",
-                            obj_path,
-                        ]
-                    )
-
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    for _ in pool.map(strip_one, all_obj_paths):
-                        pass
-
-                for i in range(0, len(all_obj_paths), 80):
-                    run_cmd([ar_bin, "r", str(static_lib), *all_obj_paths[i : i + 80]])
-                run_cmd([ranlib_bin, str(static_lib)])
+        strip_rust_objects(staging, toolchain, objcopy)
     else:
         print(
             "WARNING: llvm-objcopy not found (install via `rustup component add llvm-tools-preview`); "
@@ -580,9 +567,61 @@ def build_native_archive(toolchain: dict[str, str], fast_native: bool = False) -
             file=sys.stderr,
         )
 
+    os.replace(staging, static_lib)
+    mark.write_text(profile, encoding="utf-8")
     size_mb = static_lib.stat().st_size / (1024 * 1024)
-    log(f"Native static archive ready: {static_lib} ({size_mb:.2f} MB)")
+    log(f"Native static archive ready: {static_lib} ({size_mb:.2f} MB, profile {profile})")
     return static_lib
+
+
+def write_response_file(path: Path, items: list[str]) -> str:
+    """Writes items one per line, quoted with forward slashes, for an LLVM tool's @file."""
+    path.write_text("\n".join('"' + s.replace("\\", "/") + '"' for s in items), encoding="utf-8")
+    return "@" + str(path)
+
+
+def strip_rust_objects(archive: Path, toolchain: dict[str, str], objcopy: Path) -> None:
+    """Strips debug info, embedded bitcode (.llvmbc/.llvmcmd) and linker directives (.drectve)
+    from the archive's Rust objects in place. The archive's other members (C objects, import
+    entries) are left alone; objcopy can't read some of them.
+
+    A thin-LTO archive holds thousands of Rust objects, so this works in bulk: one extraction,
+    the objects split over every core for llvm-strip (which takes many files per run), and one
+    replacement, rather than a process per object and a rewrite of the archive per batch."""
+    ar_bin = toolchain["AR"]
+    members_raw = subprocess.check_output([ar_bin, "t", str(archive)], text=True)
+    rcgu_objs = [line.strip() for line in members_raw.splitlines() if line.strip().endswith(".rcgu.o")]
+    if not rcgu_objs:
+        return
+    flags = ["--strip-debug", "--remove-section=.llvmbc", "--remove-section=.llvmcmd", "--remove-section=.drectve"]
+    workers = max(1, os.cpu_count() or 8)
+    with tempfile.TemporaryDirectory(dir=str(resolve_temp_base()), prefix="sg_ar_strip_") as strip_tmp:
+        tmp_dir = Path(strip_tmp)
+        obj_dir = tmp_dir / "obj"
+        obj_dir.mkdir()
+        run_cmd([ar_bin, "x", str(archive), write_response_file(tmp_dir / "extract.rsp", rcgu_objs)], cwd=obj_dir)
+        obj_paths = [str(obj_dir / name) for name in rcgu_objs]
+
+        llvm_strip = objcopy.with_name("llvm-strip" + objcopy.suffix)
+        if llvm_strip.is_file():
+            chunks = [obj_paths[i::workers] for i in range(workers) if obj_paths[i::workers]]
+
+            def strip_chunk(i: int) -> None:
+                run_cmd([str(llvm_strip), *flags, write_response_file(tmp_dir / f"strip{i}.rsp", chunks[i])])
+
+            jobs = range(len(chunks))
+        else:
+
+            def strip_chunk(i: int) -> None:
+                run_cmd([str(objcopy), *flags, obj_paths[i]])
+
+            jobs = range(len(obj_paths))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for _ in pool.map(strip_chunk, jobs):
+                pass
+
+        run_cmd([ar_bin, "r", str(archive), write_response_file(tmp_dir / "replace.rsp", obj_paths)])
+        run_cmd([toolchain["RANLIB"], str(archive)])
 
 
 def is_idx_binary_stale(out_idx: Path) -> bool:
@@ -923,7 +962,16 @@ def main() -> int:
     parser.add_argument("--parse-tag", default="", help="Validate SemVer tag and emit metadata to GITHUB_OUTPUT / stdout")
     parser.add_argument("--stamp-winres", default="", help="Stamp tag version into winres.json and regenerate .syso")
     parser.add_argument("--rebuild-native", action="store_true", help="Force rebuild of Rust libsnipglyph_native.a")
-    parser.add_argument("--fast-native", action="store_true", help="Use Thin-LTO + 16 codegen-units for rapid local Rust rebuilds")
+    parser.add_argument(
+        "--fast-native",
+        action="store_true",
+        help="Build the Rust engine with the parallel Thin-LTO profile (already the default for local builds)",
+    )
+    parser.add_argument(
+        "--release-native",
+        action="store_true",
+        help="Build the Rust engine with the Fat-LTO release profile (default for CI and --package-release)",
+    )
     parser.add_argument("--native-only", action="store_true", help="Stop after ensuring libsnipglyph_native.a is built")
     parser.add_argument("--idx-only", action="store_true", help="Build only bin/snipglyph-idx.exe and exit")
     parser.add_argument("--no-pgo", action="store_true", help="Disable Profile-Guided Optimization (-pgo=off)")
@@ -960,8 +1008,9 @@ def main() -> int:
     purge_stale_binaries(REPO_ROOT / "bin")
 
     static_lib = REPO_ROOT / STATIC_LIB_REL
-    if args.rebuild_native or is_native_archive_stale(static_lib):
-        build_native_archive(toolchain, fast_native=args.fast_native)
+    profile = native_profile(release=(args.release_native or bool(args.package_release)) and not args.fast_native)
+    if args.rebuild_native or is_native_archive_stale(static_lib, profile):
+        build_native_archive(toolchain, profile)
 
     out_idx = REPO_ROOT / "bin" / "snipglyph-idx.exe"
     if args.idx_only:

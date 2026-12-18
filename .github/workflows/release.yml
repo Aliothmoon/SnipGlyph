@@ -113,7 +113,7 @@ jobs:
         id: native-lib-cache
         uses: actions/cache@v4
         with:
-          path: native/snipglyph_native/target/x86_64-pc-windows-gnu/release/libsnipglyph_native.a
+          path: native/snipglyph_native/target/link/libsnipglyph_native.a
           key: native-staticlib-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**') }}
 
       - name: Restore prebuilt snipglyph-idx.exe
