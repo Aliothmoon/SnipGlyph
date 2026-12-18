@@ -76,12 +76,23 @@ func TestHTMLBlitzFFI(t *testing.T) {
 	}
 	defer sess.Close()
 
+	// The content is narrower than 520 px, so it measures narrower.
 	w, h, err := sess.Measure(520, 1.0)
 	if err != nil {
 		t.Fatalf("Measure: %v", err)
 	}
-	if w != 520 || h < 60 {
-		t.Fatalf("unexpected measured size %dx%d", w, h)
+	if w < 120 || w >= 520 || h < 60 {
+		t.Fatalf("unexpected measured size %dx%d, want the content's width under 520 and some height", w, h)
+	}
+	// A paragraph longer than a line takes about the whole width (lines end before a word
+	// that does not fit).
+	long, err := NewHTMLSession("<p>"+strings.Repeat("SnipGlyph 富文本测量 ", 60)+"</p>", false, 520, 1.0, false)
+	if err != nil {
+		t.Fatalf("NewHTMLSession: %v", err)
+	}
+	defer long.Close()
+	if lw, lh, err := long.Measure(520, 1.0); err != nil || lw < 400 || lw > 520 || lh < 100 {
+		t.Fatalf("long paragraph measured %dx%d (err %v), want 400–520 wide and several lines tall", lw, lh, err)
 	}
 
 	img, err := sess.RenderBGRA(uint32(w), uint32(h), 0)

@@ -434,7 +434,8 @@ func (s *HTMLSession) Close() error {
 	})
 }
 
-// Measure computes the document's laid-out physical pixel dimensions for maxWidthPx.
+// Measure lays the document out to fit its content, at most maxWidthPx wide, and returns the
+// size it takes in physical pixels: as wide as its widest line or image, and as tall as it is.
 func (s *HTMLSession) Measure(maxWidthPx uint32, dpiScale float32) (widthPx, heightPx int, err error) {
 	if s == nil || s.handle == 0 {
 		return 0, 0, errors.New("closed html session")
