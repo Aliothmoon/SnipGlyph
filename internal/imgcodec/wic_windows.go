@@ -69,7 +69,8 @@ var (
 func ensureWICPool() {
 	wicOnce.Do(func() {
 		wicQueue = make(chan wicJob, 16)
-		workers := 2
+		// Enough for the viewer's thumbnail workers to decode side by side.
+		workers := min(8, max(2, runtime.NumCPU()/2))
 		for i := 0; i < workers; i++ {
 			go runWICWorker(wicQueue)
 		}

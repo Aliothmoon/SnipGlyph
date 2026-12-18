@@ -98,6 +98,7 @@ func (v *Window) drawGridView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme, now t
 	lastIdx := min(totalLen, (lastRow+1)*cols)
 	vis, activeIdx, _ := v.col.SliceRange(firstIdx, lastIdx, v.gridVisBuf)
 	v.gridVisBuf = vis
+	focus := thumbFocus(firstIdx, lastIdx-1, activeIdx)
 
 	for row := firstRow; row <= lastRow; row++ {
 		for col := 0; col < cols; col++ {
@@ -124,7 +125,7 @@ func (v *Window) drawGridView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme, now t
 			c.FillRoundedRect(card, 8, bg)
 
 			thumbBox := gfx.Rect{X: card.X + 6, Y: card.Y + 6, W: card.W - 12, H: card.H - 32}
-			bmp := v.thumbs.GetOrRequest(v.win.Surface(), ent, v.thumbReadyCb)
+			bmp := v.thumbs.GetOrRequest(v.win.Surface(), ent, abs(idx-focus), v.thumbReadyCb)
 			if bmp != nil {
 				sz := bmp.GetPixelSize()
 				bw, bh := float32(max(1, int(sz.Width))), float32(max(1, int(sz.Height)))
@@ -158,6 +159,8 @@ func (v *Window) drawGridView(c *gfx.Canvas, st gfx.Rect, th *theme.Theme, now t
 			c.StrokeRoundedRect(card, 8, borderCol, borderW)
 		}
 	}
+
+	v.prefetchThumbs(firstIdx, lastIdx-1)
 
 	if thumb, ok := v.gridScroll.ThumbRect(st); ok {
 		op, _ := v.gridScroll.BarState()

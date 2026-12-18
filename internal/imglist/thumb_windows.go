@@ -3,6 +3,7 @@
 package imglist
 
 import (
+	"container/heap"
 	"context"
 	"runtime"
 	"sync"
@@ -23,11 +24,9 @@ var iidIShellItemImageFactory = com.GUID{
 	Data4: [8]byte{0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b},
 }
 
-const (
-	siigbfBiggerSizeOK  = 0x00000001
-	siigbfThumbnailOnly = 0x00000008
-	siigbfInCacheOnly   = 0x00000040
-)
+// SIIGBF_THUMBNAILONLY, verified against ShObjIdl_core.h: a thumbnail or nothing,
+// never the file type's icon.
+const siigbfThumbnailOnly = 0x00000008
 
 var (
 	procGetObjectW   = winapi.Gdi32.NewProc("GetObjectW")
@@ -83,14 +82,25 @@ func ensureShellThumbWorker() {
 				defer winapi.CoUninitialize.Call()
 			}
 			for req := range shellThumbCh {
-				req.reply <- fetchShellCachedThumb(req.path, req.dim)
+				req.reply <- fetchShellThumb(req.path, req.dim)
 			}
 		}()
 	})
 }
 
-// fetchShellCachedThumb reads Windows Explorer's pre-built thumbcache_*.db without triggering slow disk decodes.
-func fetchShellCachedThumb(path string, dim int) *imgcodec.DecodedImage {
+// shellThumb asks Windows for path's thumbnail, on the one STA thread that talks
+// to the shell. Windows makes thumbnails one at a time (tens of milliseconds each
+// when not cached), so this is only for files our own decoders can't read.
+func shellThumb(path string, dim int) *imgcodec.DecodedImage {
+	ensureShellThumbWorker()
+	rep := make(chan *imgcodec.DecodedImage, 1)
+	shellThumbCh <- shellThumbReq{path: path, dim: dim, reply: rep}
+	return <-rep
+}
+
+// fetchShellThumb gets path's thumbnail from IShellItemImageFactory, from
+// Explorer's thumbnail cache or made by the file type's thumbnail provider.
+func fetchShellThumb(path string, dim int) *imgcodec.DecodedImage {
 	wp, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil
@@ -114,8 +124,8 @@ func fetchShellCachedThumb(path string, dim int) *imgcodec.DecodedImage {
 	// Pack SIZE{cx, cy} into one 64-bit register on Win64
 	szPacked := uintptr(uint32(dim)) | (uintptr(uint32(dim)) << 32)
 	var hbmp uintptr
-	// IShellItemImageFactory::GetImage (slot 3): try cache-only first (instant, zero disk decode!)
-	r := com.CallHR(unsafe.Add(unsafe.Pointer(nil), factory), 3, szPacked, siigbfThumbnailOnly|siigbfInCacheOnly, uintptr(unsafe.Pointer(&hbmp)))
+	// IShellItemImageFactory::GetImage (slot 3)
+	r := com.CallHR(unsafe.Add(unsafe.Pointer(nil), factory), 3, szPacked, siigbfThumbnailOnly, uintptr(unsafe.Pointer(&hbmp)))
 	if r.Failed() || hbmp == 0 {
 		return nil
 	}
@@ -191,17 +201,74 @@ type thumbItem struct {
 	lastUse uint64
 }
 
-// ThumbCache provides a 3-tier virtualized thumbnail pipeline for the filmstrip bar:
-// 1) In-memory LRU GPU bitmap cache -> 2) Windows IShellItemImageFactory cache -> 3) capped imgcodec decode.
+// thumbJob is a queued (or in-progress) thumbnail decode. Jobs asked for in the
+// latest round go first, and within a round the lowest rank does.
+type thumbJob struct {
+	ent     Entry
+	round   uint64
+	rank    int
+	onReady func()
+	heapIdx int // -1 once a worker has taken it
+}
+
+type thumbQueue []*thumbJob
+
+func (q thumbQueue) Len() int { return len(q) }
+func (q thumbQueue) Less(i, j int) bool {
+	if q[i].round != q[j].round {
+		return q[i].round > q[j].round
+	}
+	return q[i].rank < q[j].rank
+}
+func (q thumbQueue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].heapIdx = i
+	q[j].heapIdx = j
+}
+func (q *thumbQueue) Push(x any) {
+	j := x.(*thumbJob)
+	j.heapIdx = len(*q)
+	*q = append(*q, j)
+}
+func (q *thumbQueue) Pop() any {
+	old := *q
+	j := old[len(old)-1]
+	old[len(old)-1] = nil
+	*q = old[:len(old)-1]
+	j.heapIdx = -1
+	return j
+}
+
+// prefetchRank puts every prefetch behind every thumbnail on screen.
+const prefetchRank = 1 << 30
+
+// thumbWorkerCount is how many thumbnails decode at once: half the cores, at
+// least two and at most eight (each holds a full-size file in memory meanwhile).
+func thumbWorkerCount() int {
+	return min(8, max(2, runtime.NumCPU()/2))
+}
+
+// ThumbCache provides a virtualized thumbnail pipeline for the filmstrip and grid:
+// an in-memory LRU of decoded thumbnails and their GPU bitmaps, fed by a pool of
+// workers that decode capped thumbnails (imgcodec), falling back to the Windows
+// thumbnail for files the decoders can't read.
+//
+// Requests are prioritized per round: the caller starts a round each frame
+// (BeginRound) and asks again for everything it still wants, so jobs that were not
+// asked for again (scrolled out of view) are dropped instead of decoded.
 type ThumbCache struct {
 	mu         sync.Mutex
+	work       *sync.Cond // signalled when a job is queued or the cache closes
 	maxEntries int
 	thumbDim   int
 	clock      uint64
 	items      map[string]*thumbItem
-	pending    map[string]bool
+	pending    map[string]*thumbJob // queued or being decoded
+	queue      thumbQueue
+	round      uint64
+	roundKeys  int // thumbnails asked for in this round
+	workers    int
 	staleBmps  []*com.ID2D1Bitmap1 // Evicted GPU bitmaps queued for UI-thread-only D2D1 release
-	sem        chan struct{}
 	closed     bool
 }
 
@@ -212,103 +279,200 @@ func NewThumbCache(thumbDim, maxEntries int) *ThumbCache {
 	if maxEntries < 32 {
 		maxEntries = 192
 	}
-	return &ThumbCache{
+	tc := &ThumbCache{
 		maxEntries: maxEntries,
 		thumbDim:   thumbDim,
 		items:      make(map[string]*thumbItem, maxEntries),
-		pending:    make(map[string]bool, 16),
-		sem:        make(chan struct{}, 3),
+		pending:    make(map[string]*thumbJob, 32),
 	}
+	tc.work = sync.NewCond(&tc.mu)
+	return tc
 }
 
-// GetOrRequest returns the GPU bitmap for entry if already cached, or schedules an async 3-tier fetch.
-// Must be called on the UI thread when surf is non-nil.
-func (tc *ThumbCache) GetOrRequest(surf *gfx.Surface, ent Entry, onReady func()) *com.ID2D1Bitmap1 {
+// BeginRound starts a new round of requests (call once per frame, before the
+// frame's GetOrRequest and Prefetch calls). Queued jobs that the frame doesn't
+// ask for again are dropped.
+func (tc *ThumbCache) BeginRound() {
+	if tc == nil {
+		return
+	}
+	tc.mu.Lock()
+	tc.round++
+	tc.roundKeys = 0
+	tc.mu.Unlock()
+}
+
+// GetOrRequest returns the GPU bitmap for entry if already cached, or queues an
+// async decode, the lower rank the sooner (rank by distance from what the user is
+// looking at). Must be called on the UI thread when surf is non-nil.
+func (tc *ThumbCache) GetOrRequest(surf *gfx.Surface, ent Entry, rank int, onReady func()) *com.ID2D1Bitmap1 {
 	if tc == nil || ent.Key == "" {
 		return nil
 	}
 	tc.mu.Lock()
+	defer tc.mu.Unlock()
 	if tc.closed {
-		tc.mu.Unlock()
 		return nil
 	}
 	if surf != nil && len(tc.staleBmps) > 0 {
 		tc.drainStaleBmpsLocked()
 	}
+	tc.roundKeys++
+	it, ok := tc.items[ent.Key]
+	if !ok {
+		tc.requestLocked(ent, max(0, min(rank, prefetchRank-1)), onReady)
+		return nil
+	}
+	tc.clock++
+	it.lastUse = tc.clock
+	if surf == nil {
+		return it.bmp
+	}
+	ep := surf.Device().Epoch()
+	if it.bmp != nil && it.epoch != ep {
+		com.Release(&it.bmp)
+	}
+	if it.bmp == nil && it.img != nil && len(it.img.PremulBGRA) > 0 {
+		if bmp, err := surf.NewBitmapFromPremulBGRA(it.img.Width, it.img.Height, it.img.PremulBGRA); err == nil {
+			it.bmp = bmp
+			it.epoch = ep
+		}
+	}
+	return it.bmp
+}
+
+// Ready reports whether key's thumbnail has been decoded.
+func (tc *ThumbCache) Ready(key string) bool {
+	if tc == nil {
+		return false
+	}
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	_, ok := tc.items[key]
+	return ok
+}
+
+// Prefetch queues entry's thumbnail behind everything on screen, d being its
+// distance past the visible ones. Being off screen, it brings no onReady call
+// (unless it shows up on screen while queued). It returns false once the round
+// has asked for as many thumbnails as the cache can keep without evicting ones
+// still wanted, and the caller should stop.
+func (tc *ThumbCache) Prefetch(ent Entry, d int) bool {
+	if tc == nil || ent.Key == "" {
+		return false
+	}
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	if tc.closed || tc.roundKeys >= tc.maxEntries*3/4 {
+		return false
+	}
+	tc.roundKeys++
 	if it, ok := tc.items[ent.Key]; ok {
 		tc.clock++
 		it.lastUse = tc.clock
-		ep := uint64(0)
-		if surf != nil {
-			ep = surf.Device().Epoch()
-		}
-		if it.bmp != nil && it.epoch != ep {
-			com.Release(&it.bmp)
-		}
-		if it.bmp == nil && surf != nil && it.img != nil && len(it.img.PremulBGRA) > 0 {
-			if bmp, err := surf.NewBitmapFromPremulBGRA(it.img.Width, it.img.Height, it.img.PremulBGRA); err == nil {
-				it.bmp = bmp
-				it.epoch = ep
-			}
-		}
-		bmp := it.bmp
-		tc.mu.Unlock()
-		return bmp
+		return true
 	}
-	if tc.pending[ent.Key] {
-		tc.mu.Unlock()
-		return nil
-	}
-	tc.pending[ent.Key] = true
-	dim := tc.thumbDim
-	tc.mu.Unlock()
+	tc.requestLocked(ent, prefetchRank+max(0, d), nil)
+	return true
+}
 
-	go func() {
-		tc.sem <- struct{}{}
-		defer func() { <-tc.sem }()
-
-		var decoded *imgcodec.DecodedImage
-		if ent.Path != "" {
-			// Tier 2: instant Windows Explorer thumbcache hit (skip for SVG/JXL/QOI/PSD where Explorer often lacks preview)
-			ensureShellThumbWorker()
-			rep := make(chan *imgcodec.DecodedImage, 1)
-			select {
-			case shellThumbCh <- shellThumbReq{path: ent.Path, dim: dim, reply: rep}:
-				decoded = <-rep
-			default:
-			}
-			// Tier 3: capped fast decode (WIC GetThumbnail -> Rust downscaled decode <= dim)
-			if decoded == nil {
-				if d, err := imgcodec.DecodeThumbFile(context.Background(), ent.Path, dim); err == nil {
-					decoded = d
-				}
-			}
-		} else if ent.Load != nil {
-			if d, err := ent.Load(); err == nil && d != nil {
-				decoded = capThumbBGRA(d, dim)
-			}
+func (tc *ThumbCache) requestLocked(ent Entry, rank int, onReady func()) {
+	if j, ok := tc.pending[ent.Key]; ok {
+		if j.heapIdx >= 0 && (j.round != tc.round || rank < j.rank) {
+			j.round, j.rank = tc.round, rank
+			heap.Fix(&tc.queue, j.heapIdx)
 		}
+		if onReady != nil {
+			j.onReady = onReady
+		}
+		return
+	}
+	j := &thumbJob{ent: ent, round: tc.round, rank: rank, onReady: onReady}
+	tc.pending[ent.Key] = j
+	heap.Push(&tc.queue, j)
+	if tc.workers < thumbWorkerCount() {
+		tc.workers++
+		go tc.worker()
+	}
+	tc.work.Signal()
+}
 
-		tc.mu.Lock()
-		delete(tc.pending, ent.Key)
-		if tc.closed || decoded == nil {
-			tc.mu.Unlock()
+func (tc *ThumbCache) worker() {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	for {
+		for !tc.closed && len(tc.queue) == 0 {
+			tc.work.Wait()
+		}
+		if tc.closed {
 			return
 		}
-		tc.clock++
-		tc.items[ent.Key] = &thumbItem{
-			key:     ent.Key,
-			img:     decoded,
-			lastUse: tc.clock,
+		j := heap.Pop(&tc.queue).(*thumbJob)
+		if j.round < tc.round {
+			// Not asked for again since: scrolled away, or no longer shown.
+			delete(tc.pending, j.ent.Key)
+			continue
 		}
-		tc.evictLocked()
+		dim := tc.thumbDim
 		tc.mu.Unlock()
-
-		if onReady != nil {
-			onReady()
+		decoded := loadThumb(j.ent, dim)
+		tc.mu.Lock()
+		if tc.pending[j.ent.Key] != j {
+			continue // invalidated while decoding
 		}
-	}()
-	return nil
+		delete(tc.pending, j.ent.Key)
+		if tc.closed {
+			return
+		}
+		if decoded == nil {
+			continue
+		}
+		tc.clock++
+		tc.items[j.ent.Key] = &thumbItem{key: j.ent.Key, img: decoded, lastUse: tc.clock}
+		tc.evictLocked()
+		if onReady := j.onReady; onReady != nil {
+			tc.mu.Unlock()
+			onReady()
+			tc.mu.Lock()
+		}
+	}
+}
+
+// loadThumb decodes ent's thumbnail, upright and no larger than dim.
+func loadThumb(ent Entry, dim int) *imgcodec.DecodedImage {
+	var decoded *imgcodec.DecodedImage
+	if ent.Path != "" {
+		if d, err := imgcodec.DecodeThumbFile(context.Background(), ent.Path, dim); err == nil {
+			decoded = d
+		} else {
+			// Our decoders can't read it: let Windows (a codec pack, say) try.
+			decoded = shellThumb(ent.Path, dim)
+		}
+	} else if ent.Load != nil {
+		if d, err := ent.Load(); err == nil && d != nil {
+			decoded = capThumbBGRA(d, dim)
+		}
+	}
+	return uprightThumb(decoded)
+}
+
+// uprightThumb applies the image's EXIF orientation to its pixels, which the
+// filmstrip and grid draw as they are.
+func uprightThumb(d *imgcodec.DecodedImage) *imgcodec.DecodedImage {
+	if d == nil {
+		return nil
+	}
+	o := d.Meta.Orientation
+	if o < 2 || o > 8 {
+		return d
+	}
+	up := imgcodec.FromNRGBA(imgcodec.BakeTransformNRGBA(d.ToNRGBA(), o, 0, false, false))
+	if up == nil {
+		return d
+	}
+	up.Meta = d.Meta
+	up.Meta.Orientation = 1
+	return up
 }
 
 func (tc *ThumbCache) drainStaleBmpsLocked() {
@@ -318,10 +482,17 @@ func (tc *ThumbCache) drainStaleBmpsLocked() {
 	tc.staleBmps = tc.staleBmps[:0]
 }
 
-// Invalidate drops a cached thumbnail. Any associated D2D1 bitmap is queued for UI-thread release.
+// Invalidate drops a cached thumbnail, and any decode of it under way. Any
+// associated D2D1 bitmap is queued for UI-thread release.
 func (tc *ThumbCache) Invalidate(key string) {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
+	if j, ok := tc.pending[key]; ok {
+		if j.heapIdx >= 0 {
+			heap.Remove(&tc.queue, j.heapIdx)
+		}
+		delete(tc.pending, key)
+	}
 	if it, ok := tc.items[key]; ok {
 		if it.bmp != nil {
 			tc.staleBmps = append(tc.staleBmps, it.bmp)
@@ -378,6 +549,12 @@ func (tc *ThumbCache) Close() {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
 	tc.closed = true
+	tc.work.Broadcast()
+	for _, j := range tc.queue {
+		j.heapIdx = -1
+	}
+	tc.queue = nil
+	clear(tc.pending)
 	tc.drainStaleBmpsLocked()
 	for k, it := range tc.items {
 		com.Release(&it.bmp)
@@ -388,11 +565,6 @@ func (tc *ThumbCache) Close() {
 func capThumbBGRA(src *imgcodec.DecodedImage, maxDim int) *imgcodec.DecodedImage {
 	if src == nil || (src.Width <= maxDim && src.Height <= maxDim) {
 		return src
-	}
-	// Apply EXIF orientation if needed before capping thumbnail
-	if src.Meta.Orientation >= 2 && src.Meta.Orientation <= 8 {
-		n := imgcodec.BakeTransformNRGBA(src.ToNRGBA(), src.Meta.Orientation, 0, false, false)
-		src = imgcodec.FromNRGBA(n)
 	}
 	scale := float64(maxDim) / float64(max(src.Width, src.Height))
 	dw := max(1, int(float64(src.Width)*scale+0.5))

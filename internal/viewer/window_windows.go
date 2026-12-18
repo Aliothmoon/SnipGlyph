@@ -241,6 +241,7 @@ type Window struct {
 	clickThroughBar *host.Window
 	filmVisBuf      []imglist.Entry
 	gridVisBuf      []imglist.Entry
+	prefetchBuf     []imglist.Entry
 	thumbReadyCb    func()
 	infoCache       infoDrawerCache
 
@@ -1289,6 +1290,8 @@ func (v *Window) onRender(c *gfx.Canvas, now time.Time) bool {
 	th := theme.Current()
 	w, h := c.Width(), c.Height()
 	keepAnim := false
+	// Thumbnails asked for in an earlier frame and not in this one are dropped.
+	v.thumbs.BeginRound()
 
 	// Slideshow advance
 	if v.slideshow && v.col.Len() > 1 {
@@ -1641,6 +1644,7 @@ func (v *Window) drawFilmstrip(c *gfx.Canvas, th *theme.Theme) {
 	lastVis := min(totalLen-1, int((v.filmScrollX+fr.W)/step)+1)
 	vis, activeIdx, _ := v.col.SliceRange(firstVis, lastVis+1, v.filmVisBuf)
 	v.filmVisBuf = vis
+	focus := thumbFocus(firstVis, lastVis, activeIdx)
 	ty := fr.Y + (fr.H-filmThumbH)*0.5
 
 	for i := firstVis; i <= lastVis; i++ {
@@ -1656,7 +1660,7 @@ func (v *Window) drawFilmstrip(c *gfx.Canvas, th *theme.Theme) {
 		}
 		c.FillRoundedRect(tile, 6, bg)
 
-		bmp := v.thumbs.GetOrRequest(v.win.Surface(), vis[rel], v.thumbReadyCb)
+		bmp := v.thumbs.GetOrRequest(v.win.Surface(), vis[rel], abs(i-focus), v.thumbReadyCb)
 		if bmp != nil {
 			sz := bmp.GetPixelSize()
 			bw, bh := float32(max(1, int(sz.Width))), float32(max(1, int(sz.Height)))
@@ -1673,6 +1677,48 @@ func (v *Window) drawFilmstrip(c *gfx.Canvas, th *theme.Theme) {
 			c.StrokeRoundedRect(tile, 6, th.Palette.Accent, 2.0)
 		} else {
 			c.StrokeRoundedRect(tile, 6, th.Palette.Stroke, 1.0)
+		}
+	}
+	v.prefetchThumbs(firstVis, lastVis)
+}
+
+// thumbPrefetch is how many thumbnails past each end of the visible ones get
+// decoded ahead once those on screen are done.
+const thumbPrefetch = 32
+
+// thumbFocus is the index thumbnails load outward from: the open image when it
+// is among first..last, otherwise the middle of them.
+func thumbFocus(first, last, active int) int {
+	if active >= first && active <= last {
+		return active
+	}
+	return (first + last) / 2
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+// prefetchThumbs queues the thumbnails just past first..last, nearest first, so
+// scrolling a little shows them at once.
+func (v *Window) prefetchThumbs(first, last int) {
+	lo, hi := max(0, first-thumbPrefetch), min(v.col.Len(), last+1+thumbPrefetch)
+	if lo >= hi {
+		return
+	}
+	ents, _, _ := v.col.SliceRange(lo, hi, v.prefetchBuf)
+	v.prefetchBuf = ents
+	for d := 1; d <= thumbPrefetch; d++ {
+		for _, i := range [2]int{last + d, first - d} {
+			if i < lo || i-lo >= len(ents) {
+				continue
+			}
+			if !v.thumbs.Prefetch(ents[i-lo], d) {
+				return
+			}
 		}
 	}
 }
