@@ -139,8 +139,9 @@ type WindowConfig struct {
 	Maximizable        bool
 	Frameless          bool
 	ToolWindow         bool
-	OwnedHidden        bool // owned by hidden host window: off taskbar while keeping Win11 DWM transitions
-	DisableTransitions bool // set DWMWA_TRANSITIONS_FORCEDISABLED (for snappy popup menus)
+	OwnedHidden        bool    // owned by hidden host window: off taskbar while keeping Win11 DWM transitions
+	Owner              *Window // owner window instead (takes precedence over OwnedHidden): always stays in front of it
+	DisableTransitions bool    // set DWMWA_TRANSITIONS_FORCEDISABLED (for snappy popup menus)
 	TopMost            bool
 	NoActivate         bool
 	NoMouseActivate    bool // clicks neither activate nor raise the window (WM_MOUSEACTIVATE → MA_NOACTIVATE)
@@ -345,7 +346,9 @@ func NewWindow(cfg WindowConfig) (*Window, error) {
 	}
 
 	var owner uintptr
-	if cfg.OwnedHidden && rt.msgHwnd != 0 {
+	if cfg.Owner != nil && !cfg.Owner.closed {
+		owner = cfg.Owner.hwnd
+	} else if cfg.OwnedHidden && rt.msgHwnd != 0 {
 		owner = rt.msgHwnd
 	}
 	hwnd, _, err := winapi.CreateWindowExW.Call(

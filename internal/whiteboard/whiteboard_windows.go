@@ -132,21 +132,23 @@ func Start(cb Callbacks) (*Overlay, error) {
 
 	const barW, barH = 448, 42
 	o.barWin, err = host.NewWindow(host.WindowConfig{
-		Title:       "SnipGlyph Whiteboard Toolbar",
-		WidthDIP:    barW,
-		HeightDIP:   barH,
-		Frameless:   true,
-		PopupStyle:  true,
-		ToolWindow:  true,
-		OwnedHidden: true,
-		TopMost:     true,
-		NoActivate:  true,
-		Backdrop:    host.BackdropAcrylic,
-		Dark:        th.Dark,
-		Round:       host.RoundDefault,
-		OnRender:    o.renderBar,
-		OnEvent:     o.handleBarEvent,
-		OnDestroy:   func() { widget.HidePopupTooltip() },
+		Title:      "SnipGlyph Whiteboard Toolbar",
+		WidthDIP:   barW,
+		HeightDIP:  barH,
+		Frameless:  true,
+		PopupStyle: true,
+		ToolWindow: true,
+		// Owned by the board so it stays in front of it: the board takes the top of the
+		// z-order whenever it activates, and clicks on a toolbar behind it would draw.
+		Owner:      o.canvasWin,
+		TopMost:    true,
+		NoActivate: true,
+		Backdrop:   host.BackdropAcrylic,
+		Dark:       th.Dark,
+		Round:      host.RoundDefault,
+		OnRender:   o.renderBar,
+		OnEvent:    o.handleBarEvent,
+		OnDestroy:  func() { widget.HidePopupTooltip() },
 	})
 	if err != nil {
 		o.canvasWin.Close()
