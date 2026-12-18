@@ -52,9 +52,10 @@ func (p *settingsPage) hotkeyBoxFor(id string) *widget.HotkeyBox {
 // toolboxPage lists every tool as a card: click one to run it; its hotkey can be recorded
 // right on the card.
 type toolboxPage struct {
-	ws       *Workspace
-	bounds   gfx.Rect
-	scroller motion.SmoothScroller
+	ws         *Workspace
+	bounds     gfx.Rect
+	scroller   motion.SmoothScroller
+	laidOffset float32 // the scroll offset the cards were laid out at
 
 	cards   []toolCard // placed by layout
 	heads   []toolHead
@@ -85,6 +86,7 @@ func newToolboxPage(ws *Workspace) *toolboxPage {
 
 func (p *toolboxPage) layout(r gfx.Rect) {
 	p.bounds = r
+	p.laidOffset = p.scroller.Offset()
 	w := max(220, motion.ContentRect(r).W)
 	cols := max(1, int((w+tbGap)/(tbCardMinW+tbGap)))
 	cw := (w - float32(cols-1)*tbGap) / float32(cols)
@@ -220,12 +222,12 @@ func (p *toolboxPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 	if _, a := p.scroller.Update(now); a {
 		keep = true
 	}
-	p.layout(p.bounds)
-	// The boxes are the settings page's; mark conflicts here as there.
-	warns, _ := p.ws.setP.computeHotkeyWarnings()
-	for i := range p.ws.setP.hotkeys {
-		p.ws.setP.hotkeys[i].box.Warning = warns[i]
+	// The frame laid the cards out already; a scroll moving on since only moves them.
+	if p.scroller.Offset() != p.laidOffset {
+		p.layout(p.bounds)
 	}
+	// The boxes are the settings page's; mark conflicts here as there.
+	p.ws.setP.hotkeyWarnings()
 	c.PushClip(gfx.Rect{X: p.bounds.X - 1, Y: p.bounds.Y, W: p.bounds.W + 1, H: p.bounds.H})
 	for _, h := range p.heads {
 		c.DrawText(h.title, h.rect, gfx.TextStyle{Family: th.FontSans, Size: 13.5, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter}, pal.Ink)

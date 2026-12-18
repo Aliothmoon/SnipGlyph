@@ -55,6 +55,14 @@ type hotkeyRow struct {
 // settingsPage is the Settings view inside Workspace: a horizontal TabStrip over a list of
 // grouped setting cards (see settingRow). Every change is saved automatically.
 type settingsPage struct {
+	placedTop     float32      // where the rows were placed from
+	searchScratch []settingRow // a category's rows, while searching them
+
+	// The hotkeys' warnings, as hotkeyWarnings last worked them out.
+	hkWarns     []string
+	hkWarnN     int
+	hkWarnFresh bool
+
 	ws       *Workspace
 	nav      *widget.NavRail // the categories
 	cat      int             // the category shown
@@ -594,6 +602,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 			}
 		}
 		hb.OnChange = func(val string) {
+			p.staleHotkeyWarnings()
 			if val != "" && ws.opts.ProbeHotkey != nil {
 				p.liveOSWarn[rowIdx] = ws.opts.ProbeHotkey(val)
 			} else {
@@ -1057,6 +1066,7 @@ func (p *settingsPage) syncIndexServiceButton() {
 
 // reloadFromConfig shows the saved configuration, first saving any change still waiting.
 func (p *settingsPage) reloadFromConfig() {
+	p.staleHotkeyWarnings()
 	p.flush()
 	cfg := p.currentConfig()
 	autoOn := false
@@ -1229,6 +1239,7 @@ func (p *settingsPage) reloadFromConfig() {
 }
 
 func (p *settingsPage) reloadLabels() {
+	p.staleHotkeyWarnings()
 	tr := i18n.Current()
 	p.nav.Items = settingsNavItems()
 	p.searchEd.SetPlaceholder(i18n.Tr("搜索设置"))
@@ -1530,6 +1541,7 @@ func (p *settingsPage) save() {
 		for i := range p.liveOSWarn {
 			p.liveOSWarn[i] = ""
 		}
+		p.staleHotkeyWarnings() // the keys are registered anew
 		p.ws.SyncRecording(cfg.Clipboard.Enabled, cfg.History.Enabled)
 		if p.ws.clipP != nil {
 			p.ws.clipP.reload(p.ws.clipP.detailID)
@@ -1881,16 +1893,29 @@ func (p *settingsPage) layout(r gfx.Rect) {
 // layoutControls rebuilds the rows of the active tab and places them at the current
 // scroll offset. Only these rows receive events, so controls of other tabs stay inert.
 func (p *settingsPage) layoutControls() {
+	if host.Device() == nil {
+		return
+	}
+	p.rows = p.buildRows(p.rows[:0])
+	p.placeControls()
+}
+
+// rowsTop is where the first row goes: the scroll offset and the category's slide move it.
+func (p *settingsPage) rowsTop() float32 {
+	return p.contentRect.Y + 6 - p.scroller.Offset() + p.tabSlide.Value()
+}
+
+// placeControls places the rows built last at the current scroll offset.
+func (p *settingsPage) placeControls() {
 	dev := host.Device()
 	if dev == nil {
 		return
 	}
-	p.rows = p.buildRows(p.rows[:0])
 	r := p.contentRect
 	x := r.X                               // flush with the page edge, like the other pages
 	w := max(220, motion.ContentRect(r).W) // cards stop at the scrollbar gutter
-	y := r.Y + 6 - p.scroller.Offset() + p.tabSlide.Value()
-	h := placeSettingRows(p.rows, x, y, w, dev, theme.Current())
+	p.placedTop = p.rowsTop()
+	h := placeSettingRows(p.rows, x, p.placedTop, w, dev, theme.Current())
 	p.scroller.SetBounds(h+20, r.H)
 }
 
@@ -2000,7 +2025,7 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 		add(settingRow{icon: icons.Sparkles, title: tr.SettingsAnimations, desc: i18n.Tr("跟随系统时，遵从 Windows 的「动画效果」开关"), seg: p.animSeg})
 
 	case catHotkeys:
-		warns, n := p.computeHotkeyWarnings()
+		warns, n := p.hotkeyWarnings()
 		add(settingRow{plain: tr.SettingsKeyHint})
 		if n > 0 {
 			add(settingRow{icon: icons.Warning, warn: true,
@@ -2021,7 +2046,6 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 			for _, id := range g.actions {
 				i := p.hotkeyIndex(id)
 				hk := &p.hotkeys[i]
-				hk.box.Warning = warns[i]
 				add(settingRow{icon: hk.icon, title: hk.label, desc: warns[i], warn: warns[i] != "", hk: hk.box, btns: btns(&hk.testBt)})
 			}
 		}
@@ -2475,7 +2499,10 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 	if _, a := p.tabSlide.Sample(now); a {
 		keep = true
 	}
-	p.layoutControls()
+	// The frame laid the rows out already; a scroll or slide moving on since only moves them.
+	if p.rowsTop() != p.placedTop {
+		p.placeControls()
+	}
 
 	if p.nav.Draw(c, th, now) {
 		keep = true
@@ -2514,6 +2541,25 @@ func (p *settingsPage) hotkeyBox(id string) *widget.HotkeyBox {
 	}
 	return nil
 }
+
+// hotkeyWarnings returns why each hotkey is marked (a conflict, or a key another program
+// holds) and how many are, and marks their boxes, which the toolbox shares. It works them
+// out again only once something they depend on changed (see staleHotkeyWarnings).
+func (p *settingsPage) hotkeyWarnings() ([]string, int) {
+	if !p.hkWarnFresh {
+		p.hkWarns, p.hkWarnN = p.computeHotkeyWarnings()
+		p.hkWarnFresh = true
+		for i := range p.hotkeys {
+			p.hotkeys[i].box.Warning = p.hkWarns[i]
+		}
+	}
+	return p.hkWarns, p.hkWarnN
+}
+
+// staleHotkeyWarnings has the hotkey warnings worked out again when next asked for: a key
+// was recorded, the configuration reloaded or saved, the language changed, or the app took
+// a key back from another program.
+func (p *settingsPage) staleHotkeyWarnings() { p.hkWarnFresh = false }
 
 func (p *settingsPage) computeHotkeyWarnings() ([]string, int) {
 	warns := make([]string, len(p.hotkeys))

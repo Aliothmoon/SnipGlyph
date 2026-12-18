@@ -187,7 +187,10 @@ func TestToolboxPageGPU(t *testing.T) {
 				ocr = c.hk
 			}
 		}
+		// Recorded as a user would: the boxes report the new keys.
 		capture.Value, ocr.Value = "Ctrl+Alt+F9", "Ctrl+Alt+F9"
+		capture.OnChange(capture.Value)
+		ocr.OnChange(ocr.Value)
 		ws.invalidate()
 		ws.win.RenderNow()
 		warn = capture.Warning

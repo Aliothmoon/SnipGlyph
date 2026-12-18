@@ -163,7 +163,8 @@ func (p *settingsPage) searchRows(rows []settingRow) []settingRow {
 	labels := settingsNavItems()
 	found := false
 	for cat := range catCount {
-		all := p.catRows(nil, cat)
+		p.searchScratch = p.catRows(p.searchScratch[:0], cat)
+		all := p.searchScratch
 		catHit := p.matches(labels[cat].Label)
 		// Sections: a header and the rows after it, up to the next header.
 		for i := 0; i < len(all); {
@@ -184,16 +185,18 @@ func (p *settingsPage) searchRows(rows []settingRow) []settingRow {
 				body = all[i+1 : j]
 			}
 			whole := catHit || (all[i].header != "" && p.matches(all[i].header))
-			var keep []settingRow
+			// The section's header, then its matching rows; taken back if none match.
+			start := len(rows)
+			rows = append(rows, head)
 			for _, r := range body {
 				if whole || (r.plain == "" && r.block == nil && (p.matches(r.title) || p.matches(r.desc))) {
-					keep = append(keep, r)
+					rows = append(rows, r)
 				}
 			}
-			if len(keep) > 0 || (whole && all[i].header != "") {
-				rows = append(rows, head)
-				rows = append(rows, keep...)
+			if len(rows) > start+1 || (whole && all[i].header != "") {
 				found = true
+			} else {
+				rows = rows[:start]
 			}
 			i = j
 		}

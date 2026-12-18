@@ -202,10 +202,13 @@ type Workspace struct {
 	page           Page
 
 	// Layout rects (DIP)
-	titleR  gfx.Rect
-	navR    gfx.Rect
-	pageR   gfx.Rect
-	statusR gfx.Rect
+	titleR gfx.Rect
+	navR   gfx.Rect
+	// The size the window was last laid out at, and how many times it was.
+	laidW, laidH float32
+	layouts      int
+	pageR        gfx.Rect
+	statusR      gfx.Rect
 
 	recChipR   gfx.Rect // recording chip in the status bar; empty on pages without one
 	recChipHot bool
@@ -385,7 +388,14 @@ func (ws *Workspace) RecentlyAutoHidden(d time.Duration) bool {
 }
 
 // Invalidate requests a repaint of the workspace if currently visible.
-func (ws *Workspace) Invalidate() { ws.invalidate() }
+// Invalidate redraws the window after something outside it changed what it shows (a hotkey
+// taken back from another program, say).
+func (ws *Workspace) Invalidate() {
+	if ws.setP != nil {
+		ws.setP.staleHotkeyWarnings()
+	}
+	ws.invalidate()
+}
 
 func (ws *Workspace) invalidate() {
 	if !ws.disposed && ws.win != nil {
@@ -1012,6 +1022,8 @@ func (ws *Workspace) Dispose() {
 }
 
 func (ws *Workspace) layout(w, h float32) {
+	ws.laidW, ws.laidH = w, h
+	ws.layouts++
 	ws.titleR = gfx.Rect{X: 0, Y: 0, W: w, H: workspaceTitleH}
 
 	// Titlebar buttons
@@ -1122,7 +1134,12 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 	}
 	th := theme.Current()
 	now := time.Now()
-	ws.layout(ws.win.WidthDIP(), ws.win.HeightDIP())
+	// Each frame lays out what it draws, so the controls are where the screen shows them
+	// until something changes: only then, or when the window's size changed, lay out again.
+	// A stream of pointer moves over a window that stays as it is costs no layout.
+	if w, h := ws.win.WidthDIP(), ws.win.HeightDIP(); ws.win.Dirty() || abs32(w-ws.laidW) > 0.01 || abs32(h-ws.laidH) > 0.01 {
+		ws.layout(w, h)
+	}
 
 	if ev.Kind == host.EventDeactivate {
 		ws.onExternalBlur()

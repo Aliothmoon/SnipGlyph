@@ -194,3 +194,49 @@ func TestSettingsNavClicksGPU(t *testing.T) {
 		}
 	}
 }
+
+// TestPointerMovesDoNotRelayoutGPU: once a frame has laid the window out, pointer moves that
+// change nothing lay it out no more; one that changes something does, before the next event.
+func TestPointerMovesDoNotRelayoutGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{ClipStore: clipStore, CurrentConfig: func() config.Config { return cfg }})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageSettings)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(300 * time.Millisecond)
+
+	var quiet, after int
+	Do(func() {
+		ws.win.RenderNow()
+		// Over the status bar, where nothing hovers.
+		x, y := ws.statusR.X+ws.statusR.W/2, ws.statusR.Y+ws.statusR.H/2
+		ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: x, Y: y})
+		ws.win.RenderNow()
+		n := ws.layouts
+		for i := range 100 {
+			ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: x + float32(i%3), Y: y})
+		}
+		quiet = ws.layouts - n
+		ws.setP.statusText = "changed"
+		ws.invalidate()
+		ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: x, Y: y})
+		after = ws.layouts - n - quiet
+	})
+	if quiet > 2 {
+		t.Errorf("100 pointer moves over an unchanged window laid it out %d times", quiet)
+	}
+	if after != 1 {
+		t.Errorf("a move after a change laid the window out %d times, want 1", after)
+	}
+}

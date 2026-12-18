@@ -508,6 +508,10 @@ func (w *Window) RenderNow() {
 	}
 }
 
+// Dirty reports whether the window was invalidated since its last frame was drawn: what it
+// shows may then not be what its state now is. UI thread.
+func (w *Window) Dirty() bool { return w.dirty }
+
 // Animating reports whether the last frame asked the frame clock for another one. UI thread.
 func (w *Window) Animating() bool { return w.animating }
 
