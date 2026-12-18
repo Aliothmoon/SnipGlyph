@@ -38,11 +38,7 @@ func TestSettingsMCPPermissionsGPU(t *testing.T) {
 	}
 	defer Do(func() { ws.Dispose() })
 
-	const aiTab = 5
-	Do(func() {
-		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, aiTab, theme.Current())
-		ws.setP.subTabs.OnSelect(aiTab)
-	})
+	Do(func() { ws.setP.selectCat(catTranslate) })
 	time.Sleep(350 * time.Millisecond)
 
 	// permissionRows counts the switch rows and returns the scroll offset of the MCP header.

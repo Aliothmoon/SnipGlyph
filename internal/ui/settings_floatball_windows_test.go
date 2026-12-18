@@ -53,12 +53,12 @@ func TestSettingsFloatBallToolsGPU(t *testing.T) {
 	time.Sleep(400 * time.Millisecond)
 
 	var tab int
-	var headerTop, contentTop float32
+	var headerTop, contentTop, contentBottom float32
 	Do(func() {
 		p := ws.setP
-		tab = p.subTabs.Active
+		tab = p.cat
 		p.layoutControls()
-		contentTop = p.contentRect.Y
+		contentTop, contentBottom = p.contentRect.Y, p.contentRect.Bottom()
 		for _, r := range p.rows {
 			if r.header == fbToolsHeader() {
 				headerTop = r.rect.Y
@@ -66,11 +66,11 @@ func TestSettingsFloatBallToolsGPU(t *testing.T) {
 		}
 		snapWindowIfRequested(t, ws.win, "settings_floatball_tools.png")
 	})
-	if tab != settingsTabCapture {
-		t.Fatalf("opened settings tab %d, want %d", tab, settingsTabCapture)
+	if tab != catFloatBall {
+		t.Fatalf("opened settings category %d, want %d", tab, catFloatBall)
 	}
-	if headerTop < contentTop || headerTop > contentTop+40 {
-		t.Errorf("tool section header at y=%.0f, want it scrolled to the top of the page (y≈%.0f)", headerTop, contentTop)
+	if headerTop < contentTop || headerTop > contentBottom-200 {
+		t.Errorf("tool section header at y=%.0f, want it in view near the top (page %.0f..%.0f)", headerTop, contentTop, contentBottom)
 	}
 
 	var startsNone bool

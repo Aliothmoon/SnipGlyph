@@ -228,42 +228,37 @@ func TestWorkspaceUnifiedAllPagesGPU(t *testing.T) {
 		t.Fatal("expected non-empty translation workbench result")
 	}
 
-	// 4. PageSettings (horizontal sub-tabs: General, Appearance, Hotkeys, Translate + Light Mica!)
+	// 4. PageSettings (category navigation: General, Appearance, Hotkeys, Translate + Light Mica!)
 	Do(func() { ws.OpenPage(PageSettings) })
 	time.Sleep(350 * time.Millisecond)
 	Do(func() {
 		snapWindowIfRequested(t, ws.win, "workspace_settings_general.png")
-		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 1, theme.Current())
-		ws.setP.subTabs.OnSelect(1)
+		ws.setP.selectCat(catAppearance)
 	})
 	time.Sleep(350 * time.Millisecond)
 	Do(func() {
 		snapWindowIfRequested(t, ws.win, "workspace_settings_appearance.png")
-		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 2, theme.Current())
-		ws.setP.subTabs.OnSelect(2)
+		ws.setP.selectCat(catHotkeys)
 	})
 	time.Sleep(350 * time.Millisecond)
 	Do(func() {
 		snapWindowIfRequested(t, ws.win, "workspace_settings_hotkeys.png")
-		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 3, theme.Current())
-		ws.setP.subTabs.OnSelect(3)
+		ws.setP.selectCat(catTranslate)
 	})
 	time.Sleep(350 * time.Millisecond)
 	Do(func() {
 		snapWindowIfRequested(t, ws.win, "workspace_settings_translate.png")
 	})
-	for tab, name := range map[int]string{4: "capture", 5: "ai", 6: "viewer"} {
+	for tab, name := range map[int]string{catCapture: "capture", catPin: "pin", catFloatBall: "floatball", catClipboard: "clipboard", catSearch: "search", catViewer: "viewer", catCloud: "cloud"} {
 		Do(func() {
-			ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, tab, theme.Current())
-			ws.setP.subTabs.OnSelect(tab)
+			ws.setP.selectCat(tab)
 		})
 		time.Sleep(350 * time.Millisecond)
 		Do(func() { snapWindowIfRequested(t, ws.win, "workspace_settings_"+name+".png") })
 	}
 	// A narrow window stacks controls that no longer fit beside their text.
 	Do(func() {
-		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 0, theme.Current())
-		ws.setP.subTabs.OnSelect(0)
+		ws.setP.selectCat(catGeneral)
 		ws.win.ResizeDIP(660, 720)
 	})
 	time.Sleep(350 * time.Millisecond)
@@ -275,8 +270,7 @@ func TestWorkspaceUnifiedAllPagesGPU(t *testing.T) {
 	Do(func() {
 		snapWindowIfRequested(t, ws.win, "workspace_settings_narrow.png")
 		ws.win.ResizeDIP(workspaceDefaultW, workspaceDefaultH)
-		ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 3, theme.Current())
-		ws.setP.subTabs.OnSelect(3)
+		ws.setP.selectCat(catTranslate)
 	})
 	time.Sleep(350 * time.Millisecond)
 	Do(func() {
@@ -499,8 +493,7 @@ func TestSettingsIndexTranslateGPU(t *testing.T) {
 		if wsErr == nil {
 			ws.holdOpen = true
 			ws.OpenPage(PageSettings)
-			ws.setP.subTabs.SetTabs(ws.setP.subTabs.Labels, 3, theme.Current())
-			ws.setP.subTabs.OnSelect(3)
+			ws.setP.selectCat(catTranslate)
 		}
 	})
 	if wsErr != nil {
@@ -1312,14 +1305,14 @@ func TestSettingsTranslationEngineSwitchingCustomLangAndStartMinimized(t *testin
 	}
 
 	// General tab includes Start minimized toggle and persists it.
-	p.subTabs.Active = 0
+	p.cat = catGeneral
 	if !hasTog(p.startMinTog) {
 		t.Fatal("General tab missing Start minimized toggle")
 	}
 	p.startMinTog.SetChecked(true, theme.Current())
 
 	// Translation tab: default is Index-Translate; Baidu & Google rows are hidden.
-	p.subTabs.Active = 3
+	p.cat = catTranslate
 	if !hasTog(p.indexTog) || hasTog(p.googleTog) || hasEd(p.baiduID) {
 		t.Fatal("Translation tab should show only Index-Translate rows when engine=index")
 	}

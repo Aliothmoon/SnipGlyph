@@ -60,7 +60,10 @@ type hotkeyRow struct {
 // grouped setting cards (see settingRow). Every change is saved automatically.
 type settingsPage struct {
 	ws       *Workspace
-	subTabs  *widget.TabStrip
+	nav      *widget.NavRail // the categories
+	cat      int             // the category shown
+	searchEd *text.Editor
+	query    string // what searchEd holds, lower-cased; non-empty shows matches from every category
 	tabSlide motion.FloatTween
 	scroller motion.SmoothScroller
 	rows     []settingRow // rows of the active tab as last laid out
@@ -157,7 +160,6 @@ type settingsPage struct {
 	indexTestStatus  string
 	indexTestErr     bool
 	indexTesting     bool
-	openAISettingsBt widget.Button
 
 	// Capture, pin, long shot, desktop and recorder
 	incCurTog     *widget.Toggle
@@ -276,7 +278,6 @@ type settingsPage struct {
 
 	// Layout rects (DIP)
 	bounds      gfx.Rect
-	tabBarR     gfx.Rect
 	contentRect gfx.Rect
 }
 
@@ -286,27 +287,12 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 
 	p := &settingsPage{
 		ws:       ws,
-		subTabs:  widget.NewTabStrip(),
+		nav:      widget.NewNavRail(settingsNavItems()),
 		tabSlide: motion.NewFloatTween(0),
 	}
-	p.subTabs.SetTabs(settingsTabLabels(), 0, th)
-	p.subTabs.OnSelect = func(idx int) {
-		if idx == 0 {
-			p.refreshIndexStatusAsync()
-		}
-		if idx == 6 {
-			p.refreshViewerAssoc()
-		}
-		p.closeAllDropdowns()
-		p.stopAllHotkeyRec()
-		p.blurEditors()
-		p.focus.Clear()
-		p.flush()
-		p.scroller.SetImmediate(0)
-		p.tabSlide.SetImmediate(14)
-		p.tabSlide.To(0, motion.DurPageSlide, motion.EaseEnter, theme.Current().ReducedMotion)
-		ws.invalidate()
-	}
+	p.nav.Select(catGeneral, th)
+	p.nav.OnSelect = p.selectCat
+	p.searchEd = p.newSearchEditor()
 
 	soon := func() { p.scheduleSave(settingsSaveSoon) }
 	newTog := func(on bool) *widget.Toggle {
@@ -705,10 +691,6 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.indexURL = newEd(text.Config{Placeholder: translate.IndexDefaultBaseURL})
 	p.indexModel = newEd(text.Config{Placeholder: translate.IndexDefaultModel})
 	p.indexTestBt = widget.Button{Kind: widget.ButtonStandard, OnClick: p.runTestIndex}
-	p.openAISettingsBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
-		p.subTabs.SetTabs(settingsTabLabels(), 5, theme.Current())
-		p.subTabs.OnSelect(5)
-	}}
 
 	// Capture, pin, long shot, desktop and recorder
 	p.incCurTog = newTog(false)
@@ -1049,14 +1031,6 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	return p
 }
 
-func settingsTabLabels() []string {
-	tr := i18n.Current()
-	return []string{
-		tr.SettingsGeneral, tr.SettingsAppearance, tr.SettingsHotkeys, tr.SettingsTranslate,
-		i18n.Tr("截图与贴图"), i18n.Tr("AI 与迁移"), i18n.Tr("看图器"),
-	}
-}
-
 func (p *settingsPage) currentConfig() config.Config {
 	if p.ws.opts.CurrentConfig != nil {
 		return p.ws.opts.CurrentConfig()
@@ -1284,8 +1258,8 @@ func (p *settingsPage) reloadFromConfig() {
 
 func (p *settingsPage) reloadLabels() {
 	tr := i18n.Current()
-	th := theme.Current()
-	p.subTabs.SetTabs(settingsTabLabels(), p.subTabs.Active, th)
+	p.nav.Items = settingsNavItems()
+	p.searchEd.SetPlaceholder(i18n.Tr("搜索设置"))
 
 	p.langDD.Items = []string{tr.LangAuto, tr.LangZhCN, tr.LangEn}
 	p.themeSeg.Items = []string{tr.ThemeAuto, tr.ThemeLight, tr.ThemeDark}
@@ -1317,7 +1291,6 @@ func (p *settingsPage) reloadLabels() {
 	p.testBt.Text = tr.SettingsTest
 	p.googleTestBt.Text = tr.SettingsTest
 	p.indexTestBt.Text = tr.SettingsTest
-	p.openAISettingsBt.Text = i18n.Tr("前往 AI 设置")
 	p.saveFmtDD.Items = []string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}
 	p.fbDropDD.Items = []string{i18n.Tr("贴到屏幕"), i18n.Tr("标注编辑"), i18n.Tr("图片工作台"), i18n.Tr("图片压缩")}
 	p.fbCenterDD.Items = fbCenterLabels(p.fbCenterModes)
@@ -1821,6 +1794,7 @@ func (p *settingsPage) allEditors() []*text.Editor {
 		p.clipLimitEd, p.fsExcludeEd, p.customTargetEd, p.baiduID, p.baiduKey, p.proxyURL, p.googleURL, p.indexURL, p.indexModel, p.ignoreProcEd,
 		p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret,
 		p.s3NameEd, p.s3EndpointEd, p.s3RegionEd, p.s3BucketEd, p.s3AKEd, p.s3SKEd, p.s3PrefixEd, p.s3CDNEd,
+		p.searchEd,
 	}
 }
 
@@ -1921,10 +1895,8 @@ func (p *settingsPage) statusSummary() (hint, count string, isErr bool) {
 
 func (p *settingsPage) layout(r gfx.Rect) {
 	p.bounds = r
-	const tabH float32 = 36
-	p.tabBarR = gfx.Rect{X: r.X, Y: r.Y, W: r.W, H: tabH}
-	p.subTabs.Bounds = p.tabBarR
-	p.contentRect = gfx.Rect{X: r.X, Y: p.tabBarR.Bottom() + 8, W: r.W, H: max(120, r.H-tabH-8)}
+	p.contentRect = p.layoutNav(r)
+	p.nav.SyncIndicatorBounds()
 	p.layoutControls()
 }
 
@@ -1944,64 +1916,30 @@ func (p *settingsPage) layoutControls() {
 	p.scroller.SetBounds(h+20, r.H)
 }
 
-// buildRows lists the rows of the active tab.
+// buildRows lists the rows of the active category.
 func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
+	if p.query != "" {
+		return p.searchRows(rows)
+	}
+	return p.catRows(rows, p.cat)
+}
+
+// catRows appends the rows of settings category cat to rows.
+func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 	tr := i18n.Current()
 	pal := theme.Current().Palette
 	add := func(r settingRow) { rows = append(rows, r) }
 	header := func(s string, btns ...*widget.Button) { rows = append(rows, settingRow{header: s, btns: btns}) }
 	btns := func(b ...*widget.Button) []*widget.Button { return b }
 
-	switch p.subTabs.Active {
-	case 0: // General
+	switch cat {
+	case catGeneral:
 		header(i18n.Tr("通用"))
 		add(settingRow{icon: icons.Globe, title: tr.SettingsLanguage, desc: i18n.Tr("跟随系统，或指定界面显示的语言"), dd: p.langDD})
 		add(settingRow{icon: icons.Minimize, title: i18n.Tr("启动时最小化到托盘"), desc: i18n.Tr("手动启动软件时不自动弹出主窗口，直接在托盘中静默运行"), tog: p.startMinTog})
 		add(settingRow{icon: icons.Power, title: tr.SettingsAutostart, desc: i18n.Tr("登录 Windows 后在托盘中静默运行"), tog: p.autoTog})
 		add(settingRow{icon: icons.Eye, title: tr.SettingsTrayLivePreview, desc: tr.SettingsTrayLivePreviewDesc, tog: p.trayLiveTog})
 		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("省电模式 (EcoQoS)"), desc: i18n.Tr("启用 Windows 11 效率模式并在后台适度回收工作集内存"), tog: p.ecoQoSTog})
-
-		header(i18n.Tr("历史与剪贴板"))
-		clipLimit := p.savedClipLimit
-		if v, err := strconv.Atoi(strings.TrimSpace(p.clipLimitEd.Text())); err == nil && v >= 10 && v <= 1000000 {
-			clipLimit = v
-		}
-		add(settingRow{icon: icons.History, title: fmt.Sprintf(tr.SettingsSaveHistory, history.DefaultLimit), desc: i18n.Tr("保留截图识字与翻译的结果，可在「历史」页查找"), tog: p.histTog})
-		add(settingRow{icon: icons.Broom, title: i18n.Tr("自动清空识别与翻译历史"), desc: i18n.Tr("定时或重启后自动清理历史记录中的过期条目"), dd: p.histAutoClearDD, ctrlW: 124, tog: p.histAutoClearTog})
-		add(settingRow{icon: icons.Clipboard, title: fmt.Sprintf(tr.SettingsSaveClipboard, clipLimit), desc: i18n.Tr("记录复制过的文本、图片与文件"), tog: p.clipTog})
-		add(settingRow{icon: icons.Broom, title: i18n.Tr("自动清空剪贴板"), desc: i18n.Tr("定时或重启后清理默认列表中的未置顶条目，已置顶内容与自定义分组不受影响"), dd: p.clipAutoClearDD, ctrlW: 124, tog: p.clipAutoClearTog})
-		add(settingRow{icon: icons.Serial, title: tr.SettingsClipboardLimit, desc: tr.SettingsClipboardLimitDesc, ed: p.clipLimitEd, ctrlW: 120})
-
-		header(i18n.Tr("快捷启动器"))
-		launchDesc := i18n.Tr("尚未设置呼出快捷键")
-		if v := p.hotkeys[hkQuickLauncher].box.Value; v != "" {
-			launchDesc = i18n.Trf("按 %s 搜索应用、文件与命令", v)
-		}
-		add(settingRow{icon: icons.Search, title: i18n.Tr("启用快捷启动器"), desc: launchDesc, btns: btns(&p.launcherOpenBt), tog: p.launcherTog})
-		add(settingRow{icon: icons.Plus, title: i18n.Tr("快捷启动项"), desc: i18n.Trf("已注册 %d 项", p.shortcutCount), btns: btns(&p.shortcutRegBt)})
-
-		header(i18n.Tr("文件搜索"))
-		add(settingRow{icon: icons.File, title: i18n.Tr("启用全盘文件搜索"), desc: i18n.Tr("未开启服务时，仅搜索桌面、文档、下载等常用目录"), tog: p.launcherIdxTog})
-		idxDesc := i18n.Tr("常用目录模式 · 正在扫描…")
-		dot := pal.Ink3
-		if p.idxSummaryLoaded {
-			if p.idxSummary.ServiceOnline {
-				dot = pal.Success
-				idxDesc = i18n.Trf("全盘搜索已就绪 · 已收录 %s 个文件", formatIntWithCommas(p.idxSummary.TotalEntries))
-			} else if !p.idxSummary.Scanning {
-				idxDesc = i18n.Trf("常用目录模式 · 已收录 %s 个文件（安装服务后可秒搜全盘）", formatIntWithCommas(p.idxSummary.TotalEntries))
-			}
-		}
-		idxBtns := btns(&p.idxRefreshBt)
-		if p.idxSummaryLoaded && p.idxSummary.ServiceOnline {
-			idxBtns = append(idxBtns, &p.idxUninstallBt)
-		}
-		idxBtns = append(idxBtns, &p.idxInstallBt)
-		add(settingRow{icon: icons.Database, title: i18n.Tr("索引服务"), desc: idxDesc, dot: dot, btns: idxBtns})
-		add(settingRow{icon: icons.EyeOff, title: i18n.Tr("不显示隐藏文件"), desc: i18n.Tr("同时略过隐藏文件夹中的全部内容"), tog: p.fsHiddenTog})
-		add(settingRow{icon: icons.Lock, title: i18n.Tr("不显示系统文件"), desc: i18n.Tr("同时略过系统文件夹中的全部内容"), tog: p.fsSystemTog})
-		add(settingRow{icon: icons.Text, title: i18n.Tr("拼音匹配文件名"), desc: i18n.Tr("输入全拼或首字母即可找到中文文件名，如 wjj 找到「文件夹」"), tog: p.fsPinyinTog})
-		add(settingRow{icon: icons.Folder, title: i18n.Tr("排除的文件夹"), desc: i18n.Tr("这些文件夹及其内容不出现在搜索结果中，用分号分隔"), ed: p.fsExcludeEd, ctrlW: 280})
 
 		header(i18n.Tr("存储与诊断"))
 		storText := p.storDesc
@@ -2014,6 +1952,9 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			diagDesc = p.diagMsg
 		}
 		add(settingRow{icon: icons.Copy, title: i18n.Tr("脱敏诊断包"), desc: diagDesc, btns: btns(&p.diagCopyBt)})
+
+		header(i18n.Tr("配置迁移"))
+		add(settingRow{icon: icons.File, title: i18n.Tr("导入与导出配置"), desc: i18n.Trf("已修改 %d 项设置（导出不包含密钥）", p.nonDefaultCount), btns: btns(&p.impConfBt, &p.expConfBt)})
 
 		header(i18n.Tr("软件更新"))
 		ver := "dev"
@@ -2072,7 +2013,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(updRow)
 		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("静默定期检查更新"), desc: i18n.Tr("启动后按需静默检查 GitHub Releases，仅在设置页提示，不弹打扰横幅"), tog: p.autoUpdTog})
 
-	case 1: // Appearance & motion
+	case catAppearance:
 		header(i18n.Tr("外观"))
 		add(settingRow{icon: icons.Palette, title: tr.SettingsTheme, desc: i18n.Tr("浅色、深色，或跟随 Windows 设置"), seg: p.themeSeg})
 		add(settingRow{icon: icons.Monitor, title: tr.SettingsBackdrop, desc: i18n.Tr("主窗口与弹出面板的背景效果"), seg: p.backdropSeg})
@@ -2080,7 +2021,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		header(i18n.Tr("动效"))
 		add(settingRow{icon: icons.Sparkles, title: tr.SettingsAnimations, desc: i18n.Tr("跟随系统时，遵从 Windows 的「动画效果」开关"), seg: p.animSeg})
 
-	case 2: // Hotkeys
+	case catHotkeys:
 		warns, n := p.computeHotkeyWarnings()
 		add(settingRow{plain: tr.SettingsKeyHint})
 		if n > 0 {
@@ -2106,7 +2047,94 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			}
 		}
 
-	case 3: // Translate
+		header(i18n.Tr("按键与手势"))
+		add(settingRow{icon: icons.Keyboard, title: i18n.Tr("使用 PrintScreen 键截图"), desc: i18n.Tr("接管系统默认截图键"), tog: p.prtscTog})
+		add(settingRow{icon: icons.Arrow, title: i18n.Tr("启用全局鼠标手势"), desc: i18n.Tr("按住 Win 键拖拽鼠标即可快捷贴图、复制或识字"), tog: p.gmTog})
+		add(settingRow{icon: icons.Serial, title: i18n.Tr("小键盘按键与主键盘通用"), desc: i18n.Tr("数字小键盘 0-9 和 +/- 等效主键盘快捷键"), tog: p.mixNumTog})
+		add(settingRow{icon: icons.Pause, title: i18n.Tr("全屏应用或游戏中暂停快捷键与手势"), desc: i18n.Tr("防止全屏运行游戏或演示时误触"), tog: p.gamePauseTog})
+		add(settingRow{icon: icons.EyeOff, title: i18n.Tr("进程忽略名单"), desc: i18n.Tr("逗号分隔进程名（不记录这些程序的剪贴板并忽略全局手势）"), ed: p.ignoreProcEd})
+
+	case catCapture:
+		if n := len(p.shortcutConflicts); n > 0 {
+			// "Esc (Exit capture / Close pin); K (…)": each key with the actions sharing it.
+			parts := make([]string, 0, n)
+			for _, c := range p.shortcutConflicts {
+				labels := make([]string, 0, len(c.Items))
+				for _, it := range c.Items {
+					labels = append(labels, i18n.Tr(it.Label))
+				}
+				parts = append(parts, fmt.Sprintf("%s (%s)", c.Binding, strings.Join(labels, " / ")))
+			}
+			add(settingRow{icon: icons.Warning, warn: true, title: i18n.Trf("检测到 %d 项快捷键冲突", n), desc: strings.Join(parts, "; ")})
+		}
+		header(i18n.Tr("截图"))
+		add(settingRow{icon: icons.Cursor, title: i18n.Tr("截图默认包含鼠标光标"), desc: i18n.Tr("开启后在截图结果中保留鼠标指针"), tog: p.incCurTog})
+		add(settingRow{icon: icons.Crop, title: i18n.Tr("标注限制在选区内"), desc: i18n.Tr("关闭后点击选区外可自动扩展截图范围"), tog: p.clampAnnTog})
+		add(settingRow{icon: icons.Pencil, title: i18n.Tr("记住上次使用的标注工具"), desc: i18n.Tr("下次截图时默认选中上次使用的标注工具"), tog: p.remToolTog})
+		add(settingRow{icon: icons.Mouse, title: i18n.Tr("禁用滚轮调整画笔粗细"), desc: i18n.Tr("防止标注时误滚滑轮改变线宽或字号"), tog: p.noWheelSzTog})
+		add(settingRow{icon: icons.Save, title: i18n.Tr("默认保存图像格式"), desc: i18n.Tr("用于快速保存与另存为默认格式"), dd: p.saveFmtDD})
+
+		add(settingRow{header: shotbarHeader(), btns: []*widget.Button{&p.shotbarReset}})
+		add(settingRow{plain: i18n.Tr("拖动按钮调整顺序，拖进“更多”菜单或下方隐藏区即移出工具栏；右键按钮可直接选位置。取消与完成固定在末尾。")})
+		add(settingRow{block: p.shotbarEd})
+
+		header(i18n.Tr("长截图"))
+		add(settingRow{icon: icons.LongShot, title: i18n.Tr("长截图入口方向"), desc: i18n.Tr("进入长截图时的默认滚动拼接模式"), seg: p.lsEntrySeg})
+		add(settingRow{icon: icons.TrimBottom, title: i18n.Tr("长截图往回滚动时自动裁剪"), desc: i18n.Tr("向上回滚时自动去除多余拼接部分"), tog: p.lsTrimTog})
+
+		header(i18n.Tr("录屏"))
+		hwRow := settingRow{icon: icons.RecordVideo, title: i18n.Tr("GPU 硬件加速"), desc: i18n.Tr("检测显卡能否为录屏编码；不可用时自动改用软件编码"), btns: btns(&p.hwTestBt)}
+		if p.hwTestMsg != "" {
+			hwRow.desc = p.hwTestMsg
+			switch {
+			case p.hwTestBt.Disabled:
+				hwRow.dot = pal.Ink3
+			case p.hwTestOK:
+				hwRow.dot = pal.Success
+			default:
+				hwRow.dot = theme.Current().Hue(3) // amber: works, but slower
+			}
+		}
+		add(hwRow)
+
+	case catPin:
+		header(i18n.Tr("贴图"))
+		orderDesc := i18n.Tr("恢复已关闭贴图时的弹出顺序")
+		if v := p.hotkeys[hkRestoreClosedPin].box.Value; v != "" {
+			orderDesc = i18n.Trf("按 %s 恢复已关闭贴图时的弹出顺序", v)
+		}
+		add(settingRow{icon: icons.Pin, title: i18n.Tr("启动时恢复未关闭的贴图"), desc: i18n.Tr("自动重新打开上次退出时保留在屏幕上的贴图"), tog: p.pinRestTog})
+		add(settingRow{icon: icons.Topmost, title: i18n.Tr("取消置顶的贴图显示在任务栏"), desc: i18n.Tr("便于通过任务栏或 Alt+Tab 切换贴图窗口"), tog: p.pinTaskTog})
+		add(settingRow{icon: icons.ZoomOut, title: i18n.Tr("超大贴图自动缩放适配屏幕"), desc: i18n.Tr("图片超出当前屏幕 85% 时自动按比例缩小展示"), tog: p.autoShrinkTog})
+		add(settingRow{icon: icons.OCR, title: i18n.Tr("贴图原图直接划选文字"), desc: i18n.Tr("后台静默识别贴图文字，直接拖选复制或划词快标；按住 Alt 拖动平移贴图"), tog: p.pinOCRSelTog})
+		add(settingRow{icon: icons.History, title: i18n.Tr("贴图恢复顺序"), desc: orderDesc, seg: p.pinOrderSeg})
+		add(settingRow{icon: icons.ZoomOut, title: i18n.Tr("贴图滚轮缩放锚点"), desc: i18n.Tr("滚动滚轮缩放贴图时保持固定的参考基准点"), seg: p.pinZoomSeg})
+		add(settingRow{icon: icons.Menu, title: i18n.Tr("添加到文件资源管理器右键菜单"), desc: i18n.Tr("右键图片或文件即可安全贴到屏幕"), tog: p.expMenuTog})
+
+	case catFloatBall:
+		header(i18n.Tr("悬浮球"))
+		add(settingRow{icon: icons.RecordDot, title: i18n.Tr("显示桌面悬浮球"), desc: i18n.Tr("停靠在屏幕边缘，可快速截图或拖入文件处理"), tog: p.fbTog})
+		if p.fbTog.Checked {
+			add(settingRow{icon: icons.File, title: i18n.Tr("悬浮球拖放动作"), desc: i18n.Tr("拖入图片或文件到悬浮球时执行的默认动作"), dd: p.fbDropDD})
+			add(settingRow{icon: icons.Cursor, title: i18n.Tr("悬浮球中心快捷操作"), desc: i18n.Tr("单击悬浮球直接执行；选“无”时单击和悬停都会展开轮盘"), dd: p.fbCenterDD})
+		}
+		if p.fbTog.Checked {
+			p.fbToolRows(add)
+		}
+
+	case catClipboard:
+		header(i18n.Tr("历史与剪贴板"))
+		clipLimit := p.savedClipLimit
+		if v, err := strconv.Atoi(strings.TrimSpace(p.clipLimitEd.Text())); err == nil && v >= 10 && v <= 1000000 {
+			clipLimit = v
+		}
+		add(settingRow{icon: icons.History, title: fmt.Sprintf(tr.SettingsSaveHistory, history.DefaultLimit), desc: i18n.Tr("保留截图识字与翻译的结果，可在「历史」页查找"), tog: p.histTog})
+		add(settingRow{icon: icons.Broom, title: i18n.Tr("自动清空识别与翻译历史"), desc: i18n.Tr("定时或重启后自动清理历史记录中的过期条目"), dd: p.histAutoClearDD, ctrlW: 124, tog: p.histAutoClearTog})
+		add(settingRow{icon: icons.Clipboard, title: fmt.Sprintf(tr.SettingsSaveClipboard, clipLimit), desc: i18n.Tr("记录复制过的文本、图片与文件"), tog: p.clipTog})
+		add(settingRow{icon: icons.Broom, title: i18n.Tr("自动清空剪贴板"), desc: i18n.Tr("定时或重启后清理默认列表中的未置顶条目，已置顶内容与自定义分组不受影响"), dd: p.clipAutoClearDD, ctrlW: 124, tog: p.clipAutoClearTog})
+		add(settingRow{icon: icons.Serial, title: tr.SettingsClipboardLimit, desc: tr.SettingsClipboardLimitDesc, ed: p.clipLimitEd, ctrlW: 120})
+
+	case catTranslate:
 		header(i18n.Tr("翻译"))
 		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("默认翻译引擎"), desc: i18n.Tr("选择默认引擎并在下方配置参数；已启用的其他引擎仍可在翻译窗口中随时切换"), dd: p.engineDD})
 		add(settingRow{icon: icons.Translate, title: tr.SettingsTargetLang, desc: tr.SettingsTargetNote, dd: p.targetDD})
@@ -2175,107 +2203,8 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 				}
 			}
 			add(testRow)
-		case "ai":
-			header(i18n.Tr("AI 服务"))
-			aiCfg := p.currentConfig().Suite.AI
-			prov := ai.ProviderKind(aiCfg.Provider)
-			if prov == "" {
-				prov = ai.ProviderOpenAI
-			}
-			aiDot := pal.Ink3
-			aiDesc := i18n.Tr("尚未配置 AI 服务，请前往「AI 与迁移」页填写接口与密钥")
-			switch prov {
-			case ai.ProviderOpenAI:
-				if strings.TrimSpace(string(aiCfg.APIKey)) != "" || ai.IsLocalEndpoint(aiCfg.BaseURL) {
-					model := strings.TrimSpace(aiCfg.Model)
-					if model == "" {
-						model = ai.DefaultModel
-					}
-					aiDot = pal.Success
-					aiDesc = i18n.Trf("已启用 OpenAI 兼容接口（模型：%s）", model)
-				}
-			case ai.ProviderYoudao:
-				if strings.TrimSpace(aiCfg.AppID) != "" && strings.TrimSpace(string(aiCfg.AppSecret)) != "" {
-					aiDot = pal.Success
-					aiDesc = i18n.Tr("已启用有道智云翻译服务")
-				}
-			}
-			add(settingRow{icon: icons.Sparkles, title: i18n.Tr("AI 翻译配置"), desc: aiDesc, dot: aiDot, btns: btns(&p.openAISettingsBt)})
 		}
 
-	case 4: // Capture & pin
-		if n := len(p.shortcutConflicts); n > 0 {
-			// "Esc (Exit capture / Close pin); K (…)": each key with the actions sharing it.
-			parts := make([]string, 0, n)
-			for _, c := range p.shortcutConflicts {
-				labels := make([]string, 0, len(c.Items))
-				for _, it := range c.Items {
-					labels = append(labels, i18n.Tr(it.Label))
-				}
-				parts = append(parts, fmt.Sprintf("%s (%s)", c.Binding, strings.Join(labels, " / ")))
-			}
-			add(settingRow{icon: icons.Warning, warn: true, title: i18n.Trf("检测到 %d 项快捷键冲突", n), desc: strings.Join(parts, "; ")})
-		}
-		header(i18n.Tr("截图"))
-		add(settingRow{icon: icons.Cursor, title: i18n.Tr("截图默认包含鼠标光标"), desc: i18n.Tr("开启后在截图结果中保留鼠标指针"), tog: p.incCurTog})
-		add(settingRow{icon: icons.Crop, title: i18n.Tr("标注限制在选区内"), desc: i18n.Tr("关闭后点击选区外可自动扩展截图范围"), tog: p.clampAnnTog})
-		add(settingRow{icon: icons.Pencil, title: i18n.Tr("记住上次使用的标注工具"), desc: i18n.Tr("下次截图时默认选中上次使用的标注工具"), tog: p.remToolTog})
-		add(settingRow{icon: icons.Mouse, title: i18n.Tr("禁用滚轮调整画笔粗细"), desc: i18n.Tr("防止标注时误滚滑轮改变线宽或字号"), tog: p.noWheelSzTog})
-		add(settingRow{icon: icons.Save, title: i18n.Tr("默认保存图像格式"), desc: i18n.Tr("用于快速保存与另存为默认格式"), dd: p.saveFmtDD})
-		add(settingRow{icon: icons.Keyboard, title: i18n.Tr("使用 PrintScreen 键截图"), desc: i18n.Tr("接管系统默认截图键"), tog: p.prtscTog})
-
-		add(settingRow{header: shotbarHeader(), btns: []*widget.Button{&p.shotbarReset}})
-		add(settingRow{plain: i18n.Tr("拖动按钮调整顺序，拖进“更多”菜单或下方隐藏区即移出工具栏；右键按钮可直接选位置。取消与完成固定在末尾。")})
-		add(settingRow{block: p.shotbarEd})
-
-		header(i18n.Tr("长截图"))
-		add(settingRow{icon: icons.LongShot, title: i18n.Tr("长截图入口方向"), desc: i18n.Tr("进入长截图时的默认滚动拼接模式"), seg: p.lsEntrySeg})
-		add(settingRow{icon: icons.TrimBottom, title: i18n.Tr("长截图往回滚动时自动裁剪"), desc: i18n.Tr("向上回滚时自动去除多余拼接部分"), tog: p.lsTrimTog})
-
-		header(i18n.Tr("贴图"))
-		orderDesc := i18n.Tr("恢复已关闭贴图时的弹出顺序")
-		if v := p.hotkeys[hkRestoreClosedPin].box.Value; v != "" {
-			orderDesc = i18n.Trf("按 %s 恢复已关闭贴图时的弹出顺序", v)
-		}
-		add(settingRow{icon: icons.Pin, title: i18n.Tr("启动时恢复未关闭的贴图"), desc: i18n.Tr("自动重新打开上次退出时保留在屏幕上的贴图"), tog: p.pinRestTog})
-		add(settingRow{icon: icons.Topmost, title: i18n.Tr("取消置顶的贴图显示在任务栏"), desc: i18n.Tr("便于通过任务栏或 Alt+Tab 切换贴图窗口"), tog: p.pinTaskTog})
-		add(settingRow{icon: icons.ZoomOut, title: i18n.Tr("超大贴图自动缩放适配屏幕"), desc: i18n.Tr("图片超出当前屏幕 85% 时自动按比例缩小展示"), tog: p.autoShrinkTog})
-		add(settingRow{icon: icons.OCR, title: i18n.Tr("贴图原图直接划选文字"), desc: i18n.Tr("后台静默识别贴图文字，直接拖选复制或划词快标；按住 Alt 拖动平移贴图"), tog: p.pinOCRSelTog})
-		add(settingRow{icon: icons.History, title: i18n.Tr("贴图恢复顺序"), desc: orderDesc, seg: p.pinOrderSeg})
-		add(settingRow{icon: icons.ZoomOut, title: i18n.Tr("贴图滚轮缩放锚点"), desc: i18n.Tr("滚动滚轮缩放贴图时保持固定的参考基准点"), seg: p.pinZoomSeg})
-		add(settingRow{icon: icons.Menu, title: i18n.Tr("添加到文件资源管理器右键菜单"), desc: i18n.Tr("右键图片或文件即可安全贴到屏幕"), tog: p.expMenuTog})
-
-		header(i18n.Tr("桌面与手势"))
-		add(settingRow{icon: icons.RecordDot, title: i18n.Tr("显示桌面悬浮球"), desc: i18n.Tr("停靠在屏幕边缘，可快速截图或拖入文件处理"), tog: p.fbTog})
-		if p.fbTog.Checked {
-			add(settingRow{icon: icons.File, title: i18n.Tr("悬浮球拖放动作"), desc: i18n.Tr("拖入图片或文件到悬浮球时执行的默认动作"), dd: p.fbDropDD})
-			add(settingRow{icon: icons.Cursor, title: i18n.Tr("悬浮球中心快捷操作"), desc: i18n.Tr("单击悬浮球直接执行；选“无”时单击和悬停都会展开轮盘"), dd: p.fbCenterDD})
-		}
-		add(settingRow{icon: icons.Arrow, title: i18n.Tr("启用全局鼠标手势"), desc: i18n.Tr("按住 Win 键拖拽鼠标即可快捷贴图、复制或识字"), tog: p.gmTog})
-		add(settingRow{icon: icons.Serial, title: i18n.Tr("小键盘按键与主键盘通用"), desc: i18n.Tr("数字小键盘 0-9 和 +/- 等效主键盘快捷键"), tog: p.mixNumTog})
-		add(settingRow{icon: icons.Pause, title: i18n.Tr("全屏应用或游戏中暂停快捷键与手势"), desc: i18n.Tr("防止全屏运行游戏或演示时误触"), tog: p.gamePauseTog})
-		add(settingRow{icon: icons.EyeOff, title: i18n.Tr("进程忽略名单"), desc: i18n.Tr("逗号分隔进程名（不记录这些程序的剪贴板并忽略全局手势）"), ed: p.ignoreProcEd})
-
-		if p.fbTog.Checked {
-			p.fbToolRows(add)
-		}
-
-		header(i18n.Tr("录屏"))
-		hwRow := settingRow{icon: icons.RecordVideo, title: i18n.Tr("GPU 硬件加速"), desc: i18n.Tr("检测显卡能否为录屏编码；不可用时自动改用软件编码"), btns: btns(&p.hwTestBt)}
-		if p.hwTestMsg != "" {
-			hwRow.desc = p.hwTestMsg
-			switch {
-			case p.hwTestBt.Disabled:
-				hwRow.dot = pal.Ink3
-			case p.hwTestOK:
-				hwRow.dot = pal.Success
-			default:
-				hwRow.dot = theme.Current().Hue(3) // amber: works, but slower
-			}
-		}
-		add(hwRow)
-
-	case 5: // AI & migration
 		header(i18n.Tr("AI 服务"))
 		add(settingRow{icon: icons.Sparkles, title: i18n.Tr("AI 识别与翻译服务"), desc: i18n.Tr("用于表格、公式、文档识别、图片翻译及流式翻译"), dd: p.aiProvDD})
 		if p.aiProvDD.Selected == 0 {
@@ -2326,6 +2255,60 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			add(settingRow{icon: icons.Pin, title: i18n.Tr("允许钉图到桌面"), desc: i18n.Tr("把文本、公式、图片或文件钉成桌面置顶窗口"), tog: p.mcpPinTog})
 		}
 
+	case catSearch:
+		header(i18n.Tr("快捷启动器"))
+		launchDesc := i18n.Tr("尚未设置呼出快捷键")
+		if v := p.hotkeys[hkQuickLauncher].box.Value; v != "" {
+			launchDesc = i18n.Trf("按 %s 搜索应用、文件与命令", v)
+		}
+		add(settingRow{icon: icons.Search, title: i18n.Tr("启用快捷启动器"), desc: launchDesc, btns: btns(&p.launcherOpenBt), tog: p.launcherTog})
+		add(settingRow{icon: icons.Plus, title: i18n.Tr("快捷启动项"), desc: i18n.Trf("已注册 %d 项", p.shortcutCount), btns: btns(&p.shortcutRegBt)})
+
+		header(i18n.Tr("文件搜索"))
+		add(settingRow{icon: icons.File, title: i18n.Tr("启用全盘文件搜索"), desc: i18n.Tr("未开启服务时，仅搜索桌面、文档、下载等常用目录"), tog: p.launcherIdxTog})
+		idxDesc := i18n.Tr("常用目录模式 · 正在扫描…")
+		dot := pal.Ink3
+		if p.idxSummaryLoaded {
+			if p.idxSummary.ServiceOnline {
+				dot = pal.Success
+				idxDesc = i18n.Trf("全盘搜索已就绪 · 已收录 %s 个文件", formatIntWithCommas(p.idxSummary.TotalEntries))
+			} else if !p.idxSummary.Scanning {
+				idxDesc = i18n.Trf("常用目录模式 · 已收录 %s 个文件（安装服务后可秒搜全盘）", formatIntWithCommas(p.idxSummary.TotalEntries))
+			}
+		}
+		idxBtns := btns(&p.idxRefreshBt)
+		if p.idxSummaryLoaded && p.idxSummary.ServiceOnline {
+			idxBtns = append(idxBtns, &p.idxUninstallBt)
+		}
+		idxBtns = append(idxBtns, &p.idxInstallBt)
+		add(settingRow{icon: icons.Database, title: i18n.Tr("索引服务"), desc: idxDesc, dot: dot, btns: idxBtns})
+		add(settingRow{icon: icons.EyeOff, title: i18n.Tr("不显示隐藏文件"), desc: i18n.Tr("同时略过隐藏文件夹中的全部内容"), tog: p.fsHiddenTog})
+		add(settingRow{icon: icons.Lock, title: i18n.Tr("不显示系统文件"), desc: i18n.Tr("同时略过系统文件夹中的全部内容"), tog: p.fsSystemTog})
+		add(settingRow{icon: icons.Text, title: i18n.Tr("拼音匹配文件名"), desc: i18n.Tr("输入全拼或首字母即可找到中文文件名，如 wjj 找到「文件夹」"), tog: p.fsPinyinTog})
+		add(settingRow{icon: icons.Folder, title: i18n.Tr("排除的文件夹"), desc: i18n.Tr("这些文件夹及其内容不出现在搜索结果中，用分号分隔"), ed: p.fsExcludeEd, ctrlW: 280})
+
+	case catViewer:
+		header(i18n.Tr("文件关联"))
+		p.viewerAssocBt.Kind = widget.ButtonPrimary
+		assocRow := settingRow{icon: icons.Image, title: i18n.Tr("Windows 默认看图器"), desc: i18n.Tr("尚未关联；可按格式逐项设置，无需管理员权限"), dot: pal.Ink3, btns: btns(&p.viewerOpenBt, &p.viewerAssocBt)}
+		if p.viewerAssocCount > 0 {
+			p.viewerAssocBt.Kind = widget.ButtonStandard
+			assocRow.desc = i18n.Trf("已关联 %d 种格式 · %d 种默认用 SnipGlyph 打开", p.viewerAssocCount, p.viewerAssocDefault)
+			assocRow.dot = pal.Success
+		}
+		add(assocRow)
+		header(i18n.Tr("浏览"))
+		add(settingRow{icon: icons.Restore, title: i18n.Tr("多窗口模式"), desc: i18n.Tr("关闭时复用单个看图窗口"), tog: p.viewerMultiTog})
+		add(settingRow{icon: icons.GripDots, title: i18n.Tr("自由拖动画布"), desc: i18n.Tr("允许在任意缩放比例下平移图片"), tog: p.viewerFreePanTog})
+		add(settingRow{icon: icons.Filmstrip, title: i18n.Tr("显示底部缩略图条"), desc: i18n.Tr("浏览目录时显示快速导航胶片条"), tog: p.viewerFilmstripTog})
+		add(settingRow{icon: icons.Refresh, title: i18n.Tr("监视目录文件变更"), desc: i18n.Tr("图片增删改时自动同步当前列表"), tog: p.viewerWatchTog})
+		add(settingRow{icon: icons.Palette, title: i18n.Tr("ICC 色彩管理"), desc: i18n.Tr("按图片内嵌色彩配置文件还原显示"), tog: p.viewerICCTog})
+		header(i18n.Tr("缩放与性能"))
+		add(settingRow{icon: icons.ZoomIn, title: i18n.Tr("默认缩放模式"), desc: i18n.Tr("打开图片时的初始缩放方式"), dd: p.viewerZoomDD})
+		add(settingRow{icon: icons.Mouse, title: i18n.Tr("鼠标滚轮行为"), seg: p.viewerWheelSeg})
+		add(settingRow{icon: icons.Database, title: i18n.Tr("预加载内存上限"), desc: i18n.Tr("预读相邻图片可占用的内存"), dd: p.viewerCacheDD})
+
+	case catCloud:
 		header(i18n.Tr("S3 兼容云图床"))
 		if len(p.s3Profiles) == 0 {
 			add(settingRow{icon: icons.Globe, title: i18n.Tr("添加 S3 图床配置"), desc: i18n.Tr("支持 Cloudflare R2、阿里云 OSS、腾讯云 COS 与 MinIO，密钥由 Windows DPAPI 加密"), btns: btns(&p.s3AddBt)})
@@ -2355,30 +2338,6 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			}
 			add(s3TestRow)
 		}
-
-		header(i18n.Tr("配置迁移"))
-		add(settingRow{icon: icons.File, title: i18n.Tr("导入与导出配置"), desc: i18n.Trf("已修改 %d 项设置（导出不包含密钥）", p.nonDefaultCount), btns: btns(&p.impConfBt, &p.expConfBt)})
-
-	case 6: // Image viewer
-		header(i18n.Tr("文件关联"))
-		p.viewerAssocBt.Kind = widget.ButtonPrimary
-		assocRow := settingRow{icon: icons.Image, title: i18n.Tr("Windows 默认看图器"), desc: i18n.Tr("尚未关联；可按格式逐项设置，无需管理员权限"), dot: pal.Ink3, btns: btns(&p.viewerOpenBt, &p.viewerAssocBt)}
-		if p.viewerAssocCount > 0 {
-			p.viewerAssocBt.Kind = widget.ButtonStandard
-			assocRow.desc = i18n.Trf("已关联 %d 种格式 · %d 种默认用 SnipGlyph 打开", p.viewerAssocCount, p.viewerAssocDefault)
-			assocRow.dot = pal.Success
-		}
-		add(assocRow)
-		header(i18n.Tr("浏览"))
-		add(settingRow{icon: icons.Restore, title: i18n.Tr("多窗口模式"), desc: i18n.Tr("关闭时复用单个看图窗口"), tog: p.viewerMultiTog})
-		add(settingRow{icon: icons.GripDots, title: i18n.Tr("自由拖动画布"), desc: i18n.Tr("允许在任意缩放比例下平移图片"), tog: p.viewerFreePanTog})
-		add(settingRow{icon: icons.Filmstrip, title: i18n.Tr("显示底部缩略图条"), desc: i18n.Tr("浏览目录时显示快速导航胶片条"), tog: p.viewerFilmstripTog})
-		add(settingRow{icon: icons.Refresh, title: i18n.Tr("监视目录文件变更"), desc: i18n.Tr("图片增删改时自动同步当前列表"), tog: p.viewerWatchTog})
-		add(settingRow{icon: icons.Palette, title: i18n.Tr("ICC 色彩管理"), desc: i18n.Tr("按图片内嵌色彩配置文件还原显示"), tog: p.viewerICCTog})
-		header(i18n.Tr("缩放与性能"))
-		add(settingRow{icon: icons.ZoomIn, title: i18n.Tr("默认缩放模式"), desc: i18n.Tr("打开图片时的初始缩放方式"), dd: p.viewerZoomDD})
-		add(settingRow{icon: icons.Mouse, title: i18n.Tr("鼠标滚轮行为"), seg: p.viewerWheelSeg})
-		add(settingRow{icon: icons.Database, title: i18n.Tr("预加载内存上限"), desc: i18n.Tr("预读相邻图片可占用的内存"), dd: p.viewerCacheDD})
 	}
 	return rows
 }
@@ -2437,9 +2396,23 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		return true, true
 	}
 
-	if c, d := p.subTabs.HandleEvent(p.ws.win, ev, th); c {
+	if ev.Kind == host.EventKeyDown && ev.Mods.Ctrl && ev.VK == 'F' {
+		p.searchEd.Focus(p.ws.win, true, th.ReducedMotion)
+		p.searchEd.SelectAll()
+		return true, true
+	}
+	if c, d := p.searchEd.HandleEvent(p.ws.win, ev, th); c {
 		return true, true
 	} else if d {
+		dirty = true
+	}
+	navC, navD := p.nav.HandleEvent(p.ws.win, ev, th)
+	if ev.Kind == host.EventMouseMove {
+		p.navTip(now)
+	}
+	if navC {
+		return true, true
+	} else if navD {
 		dirty = true
 	}
 
@@ -2506,7 +2479,10 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 	}
 	p.layoutControls()
 
-	if p.subTabs.Draw(c, th, now) {
+	if p.nav.Draw(c, th, now) {
+		keep = true
+	}
+	if p.searchEd.Draw(c, th, now) {
 		keep = true
 	}
 	// The clip reaches 1 DIP past the left edge so the cards' outer hairline survives.

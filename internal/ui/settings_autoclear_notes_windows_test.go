@@ -68,6 +68,7 @@ func TestSettingsAutoClearAndReleaseNotesGPU(t *testing.T) {
 		if wsErr == nil {
 			ws.holdOpen = true
 			ws.OpenPage(PageSettings)
+			ws.setP.selectCat(catClipboard)
 		}
 	})
 	if wsErr != nil {

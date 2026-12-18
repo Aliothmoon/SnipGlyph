@@ -371,5 +371,5 @@ func (ws *Workspace) OpenCaptureToolbarSettings() {
 		return
 	}
 	ws.OpenPage(PageSettings)
-	ws.setP.showSection(settingsTabCapture, shotbarHeader())
+	ws.setP.showSection(catCapture, shotbarHeader())
 }

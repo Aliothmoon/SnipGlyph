@@ -467,7 +467,9 @@ func (n *NavRail) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		}
 	}
 
-	// Sliding 3px left Accent indicator pill
-	c.FillRoundedRect(gfx.Rect{X: n.Bounds.X + 8, Y: iy, W: theme.IndicatorThick, H: 18}, 1.5, pal.Accent)
+	// Sliding 3px left Accent indicator pill; none while no item is active.
+	if n.Active >= 0 && n.Active < len(n.Items) {
+		c.FillRoundedRect(gfx.Rect{X: n.Bounds.X + 8, Y: iy, W: theme.IndicatorThick, H: 18}, 1.5, pal.Accent)
+	}
 	return anim
 }
