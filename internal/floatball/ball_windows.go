@@ -155,6 +155,12 @@ type Controller struct {
 	outSince   time.Time // when the pointer strayed off the wheel
 	noDwell    bool      // the ball was just clicked: wait for the pointer to leave before reopening
 	tracking   bool
+
+	// File drags. UI thread only.
+	dropObj   uintptr   // our IDropTarget
+	dropHwnds []uintptr // windows registered with it
+	dragFiles bool      // the drag over us carries files
+	dragGen   int       // bumped on each drag notification, so a late close can tell it is stale
 }
 
 // NewController constructs a Floating Ball controller (call Show/ApplyConfig to start).
@@ -280,6 +286,7 @@ func (c *Controller) showOnUI() error {
 
 	hwnd := win.HWND()
 	host.SetExcludedFromCapture(hwnd, true)
+	c.registerDrop(hwnd)
 	idx := gwlExStyleFB
 	ex, _, _ := winapi.GetWindowLongPtrW.Call(hwnd, uintptr(idx))
 	winapi.SetWindowLongPtrW.
@@ -334,6 +341,7 @@ func (c *Controller) Close() {
 	}
 	host.Do(func() {
 		c.closeWheel()
+		c.revokeDrops()
 		if c.wheel != nil && !c.wheel.Closed() {
 			c.wheel.Close()
 		}
@@ -492,33 +500,12 @@ func (c *Controller) handleEvent(ev host.Event) {
 			}
 			return
 		}
-		wasHov, wasTucked := c.hovered, c.tucked
-		c.hovered = true
-		c.idleFaded = false
-		c.tucked = false
-		tuckEdge := c.tuckEdge
 		c.mu.Unlock()
 		if w == nil {
 			return
 		}
 		w.SetCursor(host.CursorHand)
-		if !wasHov || wasTucked {
-			winapi.SetLayeredWindowAttributes.
-				Call(w.HWND(), 0, 255, lwaAlpha)
-			if wasTucked {
-				sz := scalePx(ballDIP, w.DPI())
-				b := w.BoundsPx()
-				wa, _ := host.WorkAreaForWindow(w.HWND())
-				nx := b.Min.X
-				if tuckEdge == 1 {
-					nx = wa.Max.X - sz
-				} else if tuckEdge == -1 {
-					nx = wa.Min.X
-				}
-				w.SetBoundsPx(nx, b.Min.Y, sz, sz)
-			}
-			w.Invalidate()
-		}
+		c.wake()
 		c.startTracking()
 
 	case host.EventMouseLeave:
@@ -589,6 +576,37 @@ func (c *Controller) handleEvent(ev host.Event) {
 			c.cb.OnAction(ToolCapture)
 		}
 	}
+}
+
+// wake brings the ball back from its idle look, at full opacity and out of the screen edge,
+// as the pointer or a file drag reaches it. UI thread.
+func (c *Controller) wake() {
+	c.mu.Lock()
+	w := c.win
+	wasHov, wasTucked := c.hovered, c.tucked
+	c.hovered = true
+	c.idleFaded = false
+	c.tucked = false
+	tuckEdge := c.tuckEdge
+	c.mu.Unlock()
+	if w == nil || w.Closed() || (wasHov && !wasTucked) {
+		return
+	}
+	winapi.SetLayeredWindowAttributes.
+		Call(w.HWND(), 0, 255, lwaAlpha)
+	if wasTucked {
+		sz := scalePx(ballDIP, w.DPI())
+		b := w.BoundsPx()
+		wa, _ := host.WorkAreaForWindow(w.HWND())
+		nx := b.Min.X
+		if tuckEdge == 1 {
+			nx = wa.Max.X - sz
+		} else if tuckEdge == -1 {
+			nx = wa.Min.X
+		}
+		w.SetBoundsPx(nx, b.Min.Y, sz, sz)
+	}
+	w.Invalidate()
 }
 
 // markLeft records that the pointer has left the ball and its wheel.
@@ -780,6 +798,7 @@ func (c *Controller) ensureWheelWindow() *host.Window {
 		return nil
 	}
 	host.SetExcludedFromCapture(ww.HWND(), true)
+	c.registerDrop(ww.HWND())
 	c.wheel = ww
 	return ww
 }

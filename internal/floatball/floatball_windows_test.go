@@ -7,8 +7,12 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx/host"
@@ -127,13 +131,25 @@ func snap(t *testing.T, w *host.Window, name string) {
 
 // startBall shows an enabled ball docked at the right edge and returns it with the tools it ran.
 func startBall(t *testing.T, cfg Config) (*Controller, chan string) {
+	c, ran, _ := startBallDrops(t, cfg)
+	return c, ran
+}
+
+type dropped struct {
+	paths  []string
+	action string
+}
+
+func startBallDrops(t *testing.T, cfg Config) (*Controller, chan string, chan dropped) {
 	t.Helper()
 	ran := make(chan string, 8)
+	drops := make(chan dropped, 8)
 	cfg.Enabled = true
 	cfg.X, cfg.Y = -1, 300
 	cfg.IdleDelaySec = 60
 	c := NewController(cfg, Callbacks{
-		OnAction: func(id string) { ran <- id },
+		OnAction:    func(id string) { ran <- id },
+		OnDropFiles: func(paths []string, act string) { drops <- dropped{paths, act} },
 		Shortcut: func(id string) string {
 			if id == ToolCapture {
 				return "Ctrl+F1"
@@ -149,7 +165,7 @@ func startBall(t *testing.T, cfg Config) (*Controller, chan string) {
 		widget.HidePopupTooltip()
 	})
 	time.Sleep(300 * time.Millisecond)
-	return c, ran
+	return c, ran, drops
 }
 
 // hoverBall rests the pointer on the ball until the wheel opens.
@@ -253,5 +269,176 @@ func TestClickingAWheelButtonRunsItsTool(t *testing.T) {
 	host.Do(func() { open = c.wheelOpen })
 	if open {
 		t.Error("the wheel stayed open after running a tool")
+	}
+}
+
+// Files dragged onto the ball open the drop wheel; released on one of its buttons they go to
+// that action, on the ball to the default one, and between the buttons nowhere.
+func TestDraggingFilesOntoTheBallOpensTheDropWheel(t *testing.T) {
+	requireUITests(t)
+	c, _, drops := startBallDrops(t, DefaultConfig())
+	host.SetVirtualCursorPos(image.Pt(-10000, -10000)) // off the ball: no hover wheel
+	var center, editor, gap image.Point
+	var registered int
+	var enterOK, wheelDrop, overEditor, overGap, dropped bool
+	var ids []string
+	var hot int
+	host.Do(func() {
+		b := c.win.BoundsPx()
+		center = image.Pt((b.Min.X+b.Max.X)/2, (b.Min.Y+b.Max.Y)/2)
+		enterOK = c.dragEnter(true, center)
+		wheelDrop = c.wheelOpen && c.wheelDrop
+		ids = append(ids, c.wheelIDs...)
+		registered = len(c.dropHwnds)
+		editor = c.layout.Slots[1]
+		gap = image.Pt((editor.X+center.X)/2, (editor.Y+center.Y)/2)
+		overEditor = c.dragOver(editor)
+		hot = c.wheelHot
+		overGap = c.dragOver(gap)
+		dropped = c.dropFiles([]string{`C:\a.png`}, editor)
+	})
+	if registered != 2 {
+		t.Errorf("%d windows take file drops, want the ball and its wheel", registered)
+	}
+	if !enterOK || !wheelDrop {
+		t.Fatalf("dragging files onto the ball: accepted=%v drop wheel=%v, want both", enterOK, wheelDrop)
+	}
+	if len(ids) != len(dropActions) || ids[1] != DropActionEditor {
+		t.Errorf("drop wheel %v, want %v", ids, dropActions)
+	}
+	if !overEditor || hot != 1 {
+		t.Errorf("over the editor button: accepted=%v hot=%d, want it accepted and highlighted", overEditor, hot)
+	}
+	if overGap {
+		t.Error("files are accepted between the ball and the buttons")
+	}
+	if !dropped {
+		t.Error("dropping on the editor button was refused")
+	}
+	select {
+	case d := <-drops:
+		if d.action != DropActionEditor || len(d.paths) != 1 {
+			t.Errorf("dropped %v to %q, want one file to %q", d.paths, d.action, DropActionEditor)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("dropping on the editor button ran nothing")
+	}
+
+	// On the ball itself, the default action; a drag without files is refused.
+	var onBall, noFiles, openWithoutFiles bool
+	host.Do(func() {
+		c.dragEnter(true, center)
+		onBall = c.dropFiles([]string{`C:\b.png`}, center)
+		noFiles = c.dragEnter(false, center)
+		openWithoutFiles = c.wheelOpen
+	})
+	if !onBall {
+		t.Error("dropping on the ball was refused")
+	} else if d := <-drops; d.action != DefaultConfig().EffectiveDropAction() {
+		t.Errorf("dropping on the ball ran %q, want the default %q", d.action, DefaultConfig().EffectiveDropAction())
+	}
+	if noFiles || openWithoutFiles {
+		t.Error("a drag without files opened the drop wheel")
+	}
+
+	// Moving from the ball to the wheel leaves one and enters the other: the wheel stays.
+	host.Do(func() {
+		c.dragEnter(true, center)
+		c.dragLeave()
+		c.dragEnter(true, editor)
+	})
+	time.Sleep(wheelLinger + 200*time.Millisecond)
+	var stayed bool
+	host.Do(func() { stayed = c.wheelOpen; c.dragLeave() })
+	if !stayed {
+		t.Error("the drop wheel closed while the drag moved from the ball onto it")
+	}
+	time.Sleep(wheelLinger + 200*time.Millisecond)
+	var open bool
+	host.Do(func() { open = c.wheelOpen })
+	if open {
+		t.Error("the drop wheel stayed open after the drag left")
+	}
+}
+
+// The COM side of the drop target: a real shell data object for a real file goes through the
+// IDropTarget methods OLE calls, and the file reaches the action it is released on.
+func TestDropTargetTakesShellFiles(t *testing.T) {
+	requireUITests(t)
+	c, _, drops := startBallDrops(t, DefaultConfig())
+	host.SetVirtualCursorPos(image.Pt(-10000, -10000))
+	path := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		shParse  = winapi.Shell32.NewProc("SHParseDisplayName")
+		shBind   = winapi.Shell32.NewProc("SHBindToParent")
+		taskFree = winapi.Ole32.NewProc("CoTaskMemFree")
+	)
+	iidDataObject := windows.GUID{Data1: 0x0000010E, Data4: [8]byte{0xC0, 0, 0, 0, 0, 0, 0, 0x46}}
+	iidShellFolder := windows.GUID{Data1: 0x000214E6, Data4: [8]byte{0xC0, 0, 0, 0, 0, 0, 0, 0x46}}
+	type result struct {
+		enter, over, drop uint32
+		hot               int
+		err               string
+	}
+	var r result
+	host.Do(func() {
+		p16, _ := windows.UTF16PtrFromString(path)
+		var pidl uintptr
+		if hr, _, _ := shParse.Call(uintptr(unsafe.Pointer(p16)), 0, uintptr(unsafe.Pointer(&pidl)), 0, 0); int32(hr) < 0 {
+			r.err = "SHParseDisplayName failed"
+			return
+		}
+		defer taskFree.Call(pidl)
+		// The data object Explorer hands a drag: the parent folder's, for the file's child ID.
+		var folder, child uintptr
+		if hr, _, _ := shBind.Call(pidl, uintptr(unsafe.Pointer(&iidShellFolder)), uintptr(unsafe.Pointer(&folder)), uintptr(unsafe.Pointer(&child))); int32(hr) < 0 || folder == 0 {
+			r.err = "SHBindToParent failed"
+			return
+		}
+		defer comCall(folder, 2) // Release
+		var data uintptr
+		const getUIObjectOf = 10
+		if hr := comCall(folder, getUIObjectOf, 0, 1, uintptr(unsafe.Pointer(&child)), uintptr(unsafe.Pointer(&iidDataObject)), 0, uintptr(unsafe.Pointer(&data))); int32(hr) < 0 || data == 0 {
+			r.err = "IShellFolder::GetUIObjectOf failed"
+			return
+		}
+		defer comCall(data, 2) // Release
+		pack := func(p image.Point) uintptr { return uintptr(uint32(int32(p.X))) | uintptr(uint32(int32(p.Y)))<<32 }
+		b := c.win.BoundsPx()
+		center := image.Pt((b.Min.X+b.Max.X)/2, (b.Min.Y+b.Max.Y)/2)
+		const allowed = dropEffectCopy | 2 | dropEffectLink
+		r.enter = allowed
+		comCall(c.dropObj, 3, data, 0, pack(center), uintptr(unsafe.Pointer(&r.enter)))
+		if !c.wheelDrop {
+			r.err = "DragEnter did not open the drop wheel"
+			return
+		}
+		editor := c.layout.Slots[1]
+		r.over = allowed
+		comCall(c.dropObj, 4, 0, pack(editor), uintptr(unsafe.Pointer(&r.over)))
+		r.hot = c.wheelHot
+		r.drop = allowed
+		comCall(c.dropObj, 6, data, 0, pack(editor), uintptr(unsafe.Pointer(&r.drop)))
+	})
+	if r.err != "" {
+		t.Fatal(r.err)
+	}
+	if r.enter != dropEffectCopy || r.over != dropEffectCopy || r.drop != dropEffectCopy {
+		t.Errorf("effects enter=%d over=%d drop=%d, want copy (%d) throughout", r.enter, r.over, r.drop, dropEffectCopy)
+	}
+	if r.hot != 1 {
+		t.Errorf("DragOver the editor button highlighted %d, want 1", r.hot)
+	}
+	select {
+	case d := <-drops:
+		if d.action != DropActionEditor || len(d.paths) != 1 || !strings.EqualFold(d.paths[0], path) {
+			t.Errorf("dropped %v to %q, want [%s] to %q", d.paths, d.action, path, DropActionEditor)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the drop ran nothing")
 	}
 }
