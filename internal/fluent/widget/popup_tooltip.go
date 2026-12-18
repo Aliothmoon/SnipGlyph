@@ -23,6 +23,7 @@ type popupTooltipMgr struct {
 	label    string
 	shortcut string
 	anchor   image.Rectangle
+	side     TooltipSide
 	gen      uint64
 	lastHide time.Time
 	visible  bool
@@ -30,16 +31,30 @@ type popupTooltipMgr struct {
 
 var sharedPopupTip popupTooltipMgr
 
+// TooltipSide picks where the tooltip sits around its anchor.
+type TooltipSide int
+
+const (
+	TooltipBelow TooltipSide = iota // below, or above when there is no room
+	TooltipLeft                     // left, or right when there is no room
+	TooltipRight                    // right, or left when there is no room
+)
+
 // ShowPopupTooltip schedules or updates the shared top-level hover tooltip anchored
 // outside screenAnchor (physical screen pixels). Must be called on or posted to UI thread.
 func ShowPopupTooltip(screenAnchor image.Rectangle, label, shortcut string) {
+	ShowPopupTooltipSide(screenAnchor, label, shortcut, TooltipBelow)
+}
+
+// ShowPopupTooltipSide is ShowPopupTooltip placed on the given side of screenAnchor.
+func ShowPopupTooltipSide(screenAnchor image.Rectangle, label, shortcut string, side TooltipSide) {
 	if label == "" {
 		HidePopupTooltip()
 		return
 	}
 	host.Post(func() {
 		sharedPopupTip.mu.Lock()
-		if sharedPopupTip.visible && sharedPopupTip.label == label && sharedPopupTip.shortcut == shortcut && sharedPopupTip.anchor == screenAnchor {
+		if sharedPopupTip.visible && sharedPopupTip.label == label && sharedPopupTip.shortcut == shortcut && sharedPopupTip.anchor == screenAnchor && sharedPopupTip.side == side {
 			sharedPopupTip.mu.Unlock()
 			return
 		}
@@ -48,6 +63,7 @@ func ShowPopupTooltip(screenAnchor image.Rectangle, label, shortcut string) {
 		sharedPopupTip.label = label
 		sharedPopupTip.shortcut = shortcut
 		sharedPopupTip.anchor = screenAnchor
+		sharedPopupTip.side = side
 		warm := sharedPopupTip.visible || time.Since(sharedPopupTip.lastHide) < 350*time.Millisecond
 		sharedPopupTip.mu.Unlock()
 
@@ -119,7 +135,7 @@ func (m *popupTooltipMgr) presentOnUI(gen uint64) {
 		m.mu.Unlock()
 		return
 	}
-	lbl, sc, anchor := m.label, m.shortcut, m.anchor
+	lbl, sc, anchor, side := m.label, m.shortcut, m.anchor, m.side
 	m.mu.Unlock()
 
 	w := m.ensureWindowOnUI()
@@ -152,8 +168,19 @@ func (m *popupTooltipMgr) presentOnUI(gen uint64) {
 
 	x := anchor.Min.X + (anchor.Dx()-wPx)/2
 	y := anchor.Max.Y + gapPx
-	if y+hPx > wa.Max.Y-4 {
-		y = anchor.Min.Y - hPx - gapPx
+	switch side {
+	case TooltipLeft, TooltipRight:
+		y = anchor.Min.Y + (anchor.Dy()-hPx)/2
+		left, right := anchor.Min.X-wPx-gapPx, anchor.Max.X+gapPx
+		x = left
+		if (side == TooltipRight && right+wPx <= wa.Max.X-6) || (side == TooltipLeft && left < wa.Min.X+6) {
+			x = right
+		}
+		y = max(wa.Min.Y+4, min(y, wa.Max.Y-hPx-4))
+	default:
+		if y+hPx > wa.Max.Y-4 {
+			y = anchor.Min.Y - hPx - gapPx
+		}
 	}
 	if x < wa.Min.X+6 {
 		x = wa.Min.X + 6
