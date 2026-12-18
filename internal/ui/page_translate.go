@@ -535,7 +535,7 @@ func (p *translatePage) pasteSource() {
 			return
 		}
 		if strings.TrimSpace(s) == "" {
-			flashButton(&p.pasteSrc, &p.pasteSrcTm, i18n.Tr("剪贴板没有文字"), func() string { return i18n.Tr("粘贴") },
+			flashButton(&p.pasteSrc, &p.pasteSrcTm, i18n.Tr("无文字"), func() string { return i18n.Tr("粘贴") },
 				func() bool { return !p.ws.disposed }, p.ws.invalidate)
 			p.ws.invalidate()
 			return

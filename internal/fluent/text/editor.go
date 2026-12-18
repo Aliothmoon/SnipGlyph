@@ -70,6 +70,8 @@ type Config struct {
 	OnSubmit    func(text string)
 	OnEscape    func()
 	OnCopy      func(text string)
+	// OnMenuClose runs once the right-click edit menu has closed, however it closed.
+	OnMenuClose func()
 
 	// ShortcutHint is a keycap (e.g. "Ctrl+F") shown at the trailing edge while the
 	// field is empty and unfocused, the way Argus labels its search box.
@@ -253,10 +255,11 @@ func (e *Editor) ScrollToTop() {
 	e.scroller.SetImmediate(0)
 }
 
-// CopySelection copies the current selection to the system clipboard and invokes OnCopy if configured.
+// CopySelection copies the current selection to the system clipboard and invokes OnCopy if
+// configured. A hidden password is never copied out.
 func (e *Editor) CopySelection() string {
 	s := e.SelectedText()
-	if s == "" {
+	if s == "" || e.secret() {
 		return ""
 	}
 	clipWrite(s)
@@ -350,6 +353,7 @@ func (e *Editor) Focus(win *host.Window, on bool, reducedMotion bool) {
 			}
 		}
 	} else {
+		e.rightDown = false // its release may come after the focus has gone: no menu then
 		hadIME := len(e.imeComp) > 0
 		if hadIME && win != nil {
 			win.CancelIME()

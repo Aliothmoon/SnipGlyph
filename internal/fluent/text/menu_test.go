@@ -142,3 +142,56 @@ func TestRightClickMenuOnReadOnlyAndPasswordFields(t *testing.T) {
 		t.Error("a hidden password can be copied or cut")
 	}
 }
+
+// Undo and redo take their step off the stack before telling OnChange, which may set the
+// text anew (and so clear the stacks) without upsetting them.
+func TestUndoSurvivesAnOnChangeThatSetsTheText(t *testing.T) {
+	th := theme.Resolve(theme.DefaultSettings())
+	var ed *Editor
+	reset := false
+	ed = New(Config{OnChange: func(s string) {
+		if reset {
+			ed.SetText(s)
+		}
+	}})
+	defer ed.Close()
+	ed.SetBounds(gfx.Rect{W: 300, H: 30})
+	ed.SetText("a")
+	ed.replaceSelection("b", true)
+	reset = true
+	if !ed.undo(nil, th) || ed.Text() != "a" {
+		t.Fatalf("undo left %q, want %q", ed.Text(), "a")
+	}
+	ed.replaceSelection("c", true)
+	ed.undo(nil, th)
+	if ed.redo(nil, th) && ed.Text() == "" {
+		t.Errorf("redo emptied the text")
+	}
+}
+
+// Ctrl+C copies nothing out of a hidden password, as its menu offers no copy; a right-click
+// whose release comes after the field lost its focus opens no menu.
+func TestPasswordCopyAndAStaleRightClick(t *testing.T) {
+	th := theme.Resolve(theme.DefaultSettings())
+	clip := "before"
+	menus := fakeClipboard(t, &clip)
+	pw := New(Config{Password: true})
+	defer pw.Close()
+	pw.SetBounds(gfx.Rect{W: 300, H: 30})
+	pw.SetText("secret")
+	pw.SelectAll()
+	pw.HandleEvent(nil, host.Event{Kind: host.EventKeyDown, VK: vkC, Mods: host.Modifiers{Ctrl: true}}, th)
+	if clip != "before" {
+		t.Errorf("Ctrl+C copied the hidden password: clipboard %q", clip)
+	}
+
+	ed := New(Config{})
+	defer ed.Close()
+	ed.SetBounds(gfx.Rect{W: 300, H: 30})
+	ed.HandleEvent(nil, host.Event{Kind: host.EventMouseDown, Button: host.ButtonRight, X: 10, Y: 10}, th)
+	ed.Focus(nil, false, true)
+	ed.HandleEvent(nil, host.Event{Kind: host.EventMouseUp, Button: host.ButtonRight, X: 10, Y: 10}, th)
+	if len(*menus) != 0 {
+		t.Error("a right-click released after the field lost its focus opened the menu")
+	}
+}

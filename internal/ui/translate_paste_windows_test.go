@@ -89,7 +89,7 @@ func TestTranslatePagePasteAndRightClickGPU(t *testing.T) {
 		label, src = ws.transP.pasteSrc.Text, ws.transP.source.Text()
 		snapWindowIfRequested(t, ws.win, "translate_paste_empty.png")
 	})
-	if label != i18n.Tr("剪贴板没有文字") || src == "" {
+	if label != i18n.Tr("无文字") || src == "" {
 		t.Errorf("粘贴 with an empty clipboard: button %q, source %q; want a note and the source kept", label, src)
 	}
 
@@ -156,5 +156,45 @@ func TestPopupPasteAndRightClickGPU(t *testing.T) {
 	})
 	if gone {
 		t.Error("the popup closed when its text box's menu opened")
+	}
+
+	// Closing the menu the way a pick does hands the activation back: the popup stays.
+	time.Sleep(300 * time.Millisecond)
+	var overlap bool
+	Do(func() {
+		gone = p.gone()
+		overlap = p.pasteSrc.Bounds.Right() > p.copySrc.Bounds.X
+	})
+	if gone {
+		t.Error("the popup closed after its text box's menu was used")
+	}
+	if overlap {
+		t.Error("the copy button covers part of 粘贴, taking its clicks")
+	}
+
+	// A click on another window while the menu is open closes the menu, and the popup with it.
+	var other *host.Window
+	var otherErr error
+	Do(func() {
+		r := p.source.Bounds()
+		p.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonRight, X: r.X + 10, Y: r.Y + 10})
+		p.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonRight, X: r.X + 10, Y: r.Y + 10})
+	})
+	time.Sleep(300 * time.Millisecond)
+	Do(func() {
+		other, otherErr = host.NewWindow(host.WindowConfig{Title: "other", WidthDIP: 120, HeightDIP: 80})
+		if otherErr == nil {
+			other.Show(false)
+			host.SetForegroundWindow(other.HWND())
+		}
+	})
+	if otherErr != nil {
+		t.Fatal(otherErr)
+	}
+	defer Do(func() { other.Close() })
+	time.Sleep(600 * time.Millisecond)
+	Do(func() { gone = p.gone() })
+	if !gone {
+		t.Error("the popup stayed open after a click elsewhere dismissed its text box's menu")
 	}
 }

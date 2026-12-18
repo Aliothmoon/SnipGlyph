@@ -78,6 +78,12 @@ func ConsumeMenuBlurDismiss(d time.Duration) bool {
 	return false
 }
 
+// MenuBlurDismissedWithin reports whether a menu closed within d because the activation went
+// elsewhere (a click away from it), leaving the timestamp for ConsumeMenuBlurDismiss.
+func MenuBlurDismissedWithin(d time.Duration) bool {
+	return !lastMenuBlurCloseAt.IsZero() && time.Since(lastMenuBlurCloseAt) < d
+}
+
 // ActiveMenuWindow returns the host window of the currently open PopupMenu, or nil.
 func ActiveMenuWindow() *host.Window {
 	if activeMenu == nil {

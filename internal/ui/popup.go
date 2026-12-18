@@ -133,9 +133,10 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 	p.titleBar.OnClose = p.closeAnimated
 
 	p.source = text.New(text.Config{
-		Multiline:  true,
-		Borderless: true,
-		FontSize:   14,
+		Multiline:   true,
+		Borderless:  true,
+		FontSize:    14,
+		OnMenuClose: p.menuClosed,
 		OnChange: func(s string) {
 			p.source.SetRTL(translate.IsRTLText(s))
 			has := s != ""
@@ -147,10 +148,11 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 		},
 	})
 	p.result = text.New(text.Config{
-		Multiline:  true,
-		ReadOnly:   true,
-		Borderless: true,
-		FontSize:   14,
+		Multiline:   true,
+		ReadOnly:    true,
+		Borderless:  true,
+		FontSize:    14,
+		OnMenuClose: p.menuClosed,
 	})
 
 	p.copySrc = widget.Button{
@@ -182,6 +184,7 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 	p.customLangEd = text.New(text.Config{
 		FontSize:    12,
 		Placeholder: "fa",
+		OnMenuClose: p.menuClosed,
 		OnSubmit: func(string) {
 			if p.expanded && p.Source() != "" {
 				p.requestTranslation()
@@ -280,6 +283,18 @@ func NewPopup(opts PopupOptions) (*Popup, error) {
 }
 
 func (p *Popup) gone() bool { return p.disposed || p.closing || p.win == nil }
+
+// menuClosed closes an unpinned popup when a text box's edit menu was dismissed by a click on
+// another window: the popup had lent its activation to the menu, so that click brings it no
+// deactivation of its own. A pick from the menu hands the activation back and keeps it open.
+func (p *Popup) menuClosed() {
+	if p.gone() || p.pinned || p.engineDD.IsOpen() || p.targetDD.IsOpen() || widget.IsMenuOpen() {
+		return
+	}
+	if widget.MenuBlurDismissedWithin(time.Second) && host.ForegroundWindow() != p.win.HWND() {
+		p.closeAnimated()
+	}
+}
 
 func (p *Popup) setPinned(on bool) {
 	p.pinned = on
@@ -431,7 +446,7 @@ func (p *Popup) pasteSource() {
 			return
 		}
 		if strings.TrimSpace(s) == "" {
-			flashButton(&p.pasteSrc, &p.pasteTimer, i18n.Tr("剪贴板没有文字"), func() string { return i18n.Tr("粘贴") },
+			flashButton(&p.pasteSrc, &p.pasteTimer, i18n.Tr("无文字"), func() string { return i18n.Tr("粘贴") },
 				func() bool { return !p.gone() }, p.win.Invalidate)
 			p.win.Invalidate()
 			return
@@ -642,11 +657,13 @@ func (p *Popup) layout(w, h float32) {
 		p.trCardR = gfx.Rect{X: pad, Y: p.srcCardR.Bottom() + 10, W: w - 2*pad, H: availH - 10 - half}
 	}
 
-	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 86, Y: p.srcCardR.Y + 8, W: 78, H: 24}
+	// The copy button's label sits centered in a slot wide enough for its "copied" state; the
+	// button is only as wide as the label, so paste beside it takes its own clicks.
+	const copySlotW float32 = 78
+	wCopy := min(copySlotW, uiLinkBtnWidth(&p.copySrc))
+	p.copySrc.Bounds = gfx.Rect{X: p.srcCardR.Right() - 86 + (copySlotW-wCopy)/2, Y: p.srcCardR.Y + 8, W: wCopy, H: 24}
 	wPaste := uiLinkBtnWidth(&p.pasteSrc)
-	// The copy button is wide enough for its "copied" state; sit beside its centered label.
-	copyInset := max(0, (p.copySrc.Bounds.W-uiLinkBtnWidth(&p.copySrc))/2)
-	p.pasteSrc.Bounds = gfx.Rect{X: p.copySrc.Bounds.X + copyInset - 2 - wPaste, Y: p.srcCardR.Y + 8, W: wPaste, H: 24}
+	p.pasteSrc.Bounds = gfx.Rect{X: p.copySrc.Bounds.X - 2 - wPaste, Y: p.srcCardR.Y + 8, W: wPaste, H: 24}
 	p.source.SetBounds(gfx.Rect{
 		X: p.srcCardR.X + 12,
 		Y: p.srcCardR.Y + 34,

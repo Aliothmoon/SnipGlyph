@@ -75,9 +75,10 @@ func (e *Editor) undo(win *host.Window, th *theme.Theme) bool {
 	if e.cfg.ReadOnly || len(e.undoStack) == 0 {
 		return false
 	}
-	e.redoStack = append(e.redoStack, undoSnap{text: string(e.runes), caret: e.caret, anch: e.anchor})
-	e.restore(e.undoStack[len(e.undoStack)-1], win, th)
+	snap := e.undoStack[len(e.undoStack)-1]
 	e.undoStack = e.undoStack[:len(e.undoStack)-1]
+	e.redoStack = append(e.redoStack, undoSnap{text: string(e.runes), caret: e.caret, anch: e.anchor})
+	e.restore(snap, win, th) // last: its OnChange may set the text, and the stacks, anew
 	return true
 }
 
@@ -85,9 +86,10 @@ func (e *Editor) redo(win *host.Window, th *theme.Theme) bool {
 	if e.cfg.ReadOnly || len(e.redoStack) == 0 {
 		return false
 	}
-	e.undoStack = append(e.undoStack, undoSnap{text: string(e.runes), caret: e.caret, anch: e.anchor})
-	e.restore(e.redoStack[len(e.redoStack)-1], win, th)
+	snap := e.redoStack[len(e.redoStack)-1]
 	e.redoStack = e.redoStack[:len(e.redoStack)-1]
+	e.undoStack = append(e.undoStack, undoSnap{text: string(e.runes), caret: e.caret, anch: e.anchor})
+	e.restore(snap, win, th)
 	return true
 }
 
@@ -161,7 +163,7 @@ func (e *Editor) contextMenuItems(win *host.Window) []widget.MenuItem {
 
 // showContextMenu opens the right-click menu at a screen point.
 func (e *Editor) showContextMenu(win *host.Window, at image.Point) {
-	_ = showMenu(at, e.contextMenuItems(win), nil)
+	_ = showMenu(at, e.contextMenuItems(win), e.cfg.OnMenuClose)
 }
 
 // caretScreenPoint is where the menu opens from the keyboard: under the caret.
