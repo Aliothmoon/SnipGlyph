@@ -4,9 +4,12 @@ package floatball
 
 import (
 	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +132,50 @@ func snap(t *testing.T, w *host.Window, name string) {
 	_ = png.Encode(f, img)
 }
 
+// snapComposite draws windows (bottom first) where they sit on screen, over gray, into SNAP_DIR.
+func snapComposite(t *testing.T, name string, top *host.Window, below ...*host.Window) {
+	dir := os.Getenv("SNAP_DIR")
+	if dir == "" {
+		return
+	}
+	wins := append(slices.Clone(below), top)
+	var area image.Rectangle
+	for _, w := range wins {
+		area = area.Union(w.BoundsPx())
+	}
+	area = area.Inset(-16)
+	out := image.NewRGBA(image.Rect(0, 0, area.Dx(), area.Dy()))
+	draw.Draw(out, out.Bounds(), image.NewUniform(color.RGBA{128, 128, 132, 255}), image.Point{}, draw.Src)
+	for _, w := range wins {
+		img, err := w.CaptureGPU()
+		if err != nil {
+			t.Logf("capture: %v", err)
+			return
+		}
+		// Captures clear to opaque black where the window is see-through: key it out.
+		o := w.BoundsPx().Min.Sub(area.Min)
+		for y := range img.Bounds().Dy() {
+			for x := range img.Bounds().Dx() {
+				if p := img.RGBAAt(x, y); p.R|p.G|p.B != 0 {
+					out.SetRGBA(o.X+x, o.Y+y, p)
+				}
+			}
+		}
+	}
+	f, err := os.Create(filepath.Join(dir, name))
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_ = png.Encode(f, out)
+}
+
+// beyond returns the point dist px from the ball's center through the middle of slice i.
+func beyond(l WheelLayout, i int, dist float64) image.Point {
+	x, y := polar(l.Center, dist, l.SliceMid(i))
+	return image.Pt(int(x), int(y))
+}
+
 // startBall shows an enabled ball docked at the right edge and returns it with the tools it ran.
 func startBall(t *testing.T, cfg Config) (*Controller, chan string) {
 	c, ran, _ := startBallDrops(t, cfg)
@@ -188,7 +235,7 @@ func hoverBall(t *testing.T, c *Controller) {
 	t.Fatal("the wheel did not open while the pointer rested on the ball")
 }
 
-func TestWheelOpensOnHoverAndLetsClicksThroughItsGaps(t *testing.T) {
+func TestWheelOpensOnHoverAndLetsClicksAroundIt(t *testing.T) {
 	requireUITests(t)
 	c, _ := startBall(t, DefaultConfig())
 	hoverBall(t, c)
@@ -196,20 +243,24 @@ func TestWheelOpensOnHoverAndLetsClicksThroughItsGaps(t *testing.T) {
 	type result struct {
 		ids                  []string
 		inFront, onButton    bool
+		cornerOwner, center  uintptr
 		gapOwner, ballHandle uintptr
 		wheelHandle          uintptr
 	}
 	var r result
 	host.Do(func() {
 		snap(t, c.wheel, "floatball_wheel.png")
+		snapComposite(t, "floatball_wheel_composite.png", c.wheel, c.win)
+		b := c.win.BoundsPx()
+		r.cornerOwner = windowAt(b.Min.Add(image.Pt(2, 2)))
+		r.center = windowAt(image.Pt((b.Min.X+b.Max.X)/2, (b.Min.Y+b.Max.Y)/2))
 		r.ids = append(r.ids, c.wheelIDs...)
 		r.wheelHandle, r.ballHandle = c.wheel.HWND(), c.win.HWND()
 		r.inFront = above(r.wheelHandle, r.ballHandle)
 		mid := c.layout.Slots[len(c.layout.Slots)/2]
 		r.onButton = windowAt(mid) == r.wheelHandle
-		// Halfway from the ball to a button lies outside every button.
-		gap := image.Pt((mid.X+c.layout.Center.X)/2, (mid.Y+c.layout.Center.Y)/2)
-		r.gapOwner = windowAt(gap)
+		// Just past the ring, in the window's square but outside the ring.
+		r.gapOwner = windowAt(beyond(c.layout, 2, c.layout.Outer+14))
 	})
 	want := []string{ToolCapture, ToolPin, ToolLongShot, ToolRecord, moreID}
 	if len(r.ids) != len(want) {
@@ -220,6 +271,12 @@ func TestWheelOpensOnHoverAndLetsClicksThroughItsGaps(t *testing.T) {
 			t.Fatalf("wheel buttons %v, want %v", r.ids, want)
 		}
 	}
+	if r.center != r.ballHandle {
+		t.Error("the middle of the ball does not take clicks")
+	}
+	if r.cornerOwner == r.ballHandle {
+		t.Error("the ball's square corners take clicks; want a round ball")
+	}
 	if !r.inFront {
 		t.Error("the wheel opens behind the ball")
 	}
@@ -227,7 +284,7 @@ func TestWheelOpensOnHoverAndLetsClicksThroughItsGaps(t *testing.T) {
 		t.Error("a wheel button does not take the click on it")
 	}
 	if r.gapOwner == r.wheelHandle {
-		t.Error("the space between the ball and a button belongs to the wheel; clicks there should reach the window below")
+		t.Error("the space just past the ring belongs to the wheel; clicks there should reach the window below")
 	}
 
 	// Away from the ball and the wheel, it closes after a moment.
@@ -291,7 +348,7 @@ func TestDraggingFilesOntoTheBallOpensTheDropWheel(t *testing.T) {
 		ids = append(ids, c.wheelIDs...)
 		registered = len(c.dropHwnds)
 		editor = c.layout.Slots[1]
-		gap = image.Pt((editor.X+center.X)/2, (editor.Y+center.Y)/2)
+		gap = beyond(c.layout, 1, c.layout.Outer+30)
 		overEditor = c.dragOver(editor)
 		hot = c.wheelHot
 		overGap = c.dragOver(gap)
@@ -310,7 +367,7 @@ func TestDraggingFilesOntoTheBallOpensTheDropWheel(t *testing.T) {
 		t.Errorf("over the editor button: accepted=%v hot=%d, want it accepted and highlighted", overEditor, hot)
 	}
 	if overGap {
-		t.Error("files are accepted between the ball and the buttons")
+		t.Error("files are accepted past the ring")
 	}
 	if !dropped {
 		t.Error("dropping on the editor button was refused")

@@ -4,6 +4,7 @@ package floatball
 
 import (
 	"image"
+	"math"
 	"sync"
 	"time"
 	"unsafe"
@@ -14,6 +15,7 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
+	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winapi"
@@ -239,6 +241,7 @@ func (c *Controller) showOnUI() error {
 		winapi.SetLayeredWindowAttributes.
 			Call(existing.HWND(), 0, 255, lwaAlpha)
 		existing.SetBoundsPx(nx, b.Min.Y, sz, sz)
+		shapeBall(existing)
 		existing.FadeShow(false, theme.Current().ReducedMotion)
 		existing.Invalidate()
 		return nil
@@ -258,9 +261,9 @@ func (c *Controller) showOnUI() error {
 		OwnedHidden: true,
 		TopMost:     true,
 		NoActivate:  true,
-		Backdrop:    host.BackdropAcrylic,
+		Backdrop:    host.BackdropTransparent, // the ball draws its own circle
 		Dark:        th.Dark,
-		Round:       host.RoundDefault,
+		Round:       host.RoundNone,
 		OnDropFiles: func(paths []string) { c.HandleDroppedFiles(paths) },
 		OnRender:    c.render,
 		OnEvent:     c.handleEvent,
@@ -306,6 +309,7 @@ func (c *Controller) showOnUI() error {
 	c.mu.Unlock()
 
 	win.SetBoundsPx(x, y, sz, sz)
+	shapeBall(win)
 	win.FadeShow(false, th.ReducedMotion)
 	return nil
 }
@@ -467,6 +471,7 @@ func (c *Controller) idleMonitorLoop() {
 							nx = wa.Max.X - tabW
 						}
 						curW.SetBoundsPx(nx, b.Min.Y, tabW, scalePx(ballDIP, dpi))
+						shapeBall(curW)
 					}
 					curW.Invalidate()
 				})
@@ -605,6 +610,7 @@ func (c *Controller) wake() {
 			nx = wa.Min.X
 		}
 		w.SetBoundsPx(nx, b.Min.Y, sz, sz)
+		shapeBall(w)
 	}
 	w.Invalidate()
 }
@@ -750,7 +756,7 @@ func (c *Controller) openWheel(drop bool) {
 	if ww.BoundsPx() != b { // moving onto a monitor with another DPI resized it
 		ww.SetBoundsPx(b.Min.X, b.Min.Y, b.Dx(), b.Dy())
 	}
-	setWheelRegion(ww.HWND(), c.layout, b.Min, drop, ball)
+	setWheelRegion(ww.HWND(), c.layout, b.Min)
 	ww.Show(false)
 	ww.Invalidate()
 	c.startTracking()
@@ -803,42 +809,30 @@ func (c *Controller) ensureWheelWindow() *host.Window {
 	return ww
 }
 
-// setWheelRegion clips the wheel window to its buttons so clicks between and around them
-// reach the windows below; for a file drag it covers the whole fan instead, so the files are
-// never dropped on whatever lies between the buttons.
-func setWheelRegion(hwnd uintptr, l WheelLayout, origin image.Point, drop bool, ball image.Rectangle) {
-	const rgnOr, rgnDiff, winding = 2, 4, 2
+// setWheelRegion clips the wheel window to its ring, from the ball's edge out, so clicks
+// around the ring reach the windows below while the space between the ball and the ring is
+// still the wheel's: a file dragged across it is never dropped on whatever lies beneath.
+func setWheelRegion(hwnd uintptr, l WheelLayout, origin image.Point) {
+	const rgnDiff, winding = 4, 2
 	var rgn uintptr
-	if drop {
-		poly := l.FanPolygon()
+	if l.Full {
+		ellipse := func(r float64) uintptr {
+			c := l.Center.Sub(origin)
+			ri := int(math.Ceil(r))
+			h, _, _ := procCreateEllipticRgn.Call(uintptr(c.X-ri), uintptr(c.Y-ri), uintptr(c.X+ri+1), uintptr(c.Y+ri+1))
+			return h
+		}
+		rgn = ellipse(l.Outer + 2*l.scale)
+		if hole := ellipse(ballWindowDIP/2*l.scale - 1); rgn != 0 && hole != 0 {
+			procCombineRgn.Call(rgn, rgn, hole, rgnDiff)
+			winapi.DeleteObject.Call(hole)
+		}
+	} else if poly := l.Region(); len(poly) > 2 {
 		pts := make([]struct{ X, Y int32 }, len(poly))
 		for i, p := range poly {
 			pts[i].X, pts[i].Y = int32(p.X-origin.X), int32(p.Y-origin.Y)
 		}
 		rgn, _, _ = procCreatePolygonRgn.Call(uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)), winding)
-		if rgn != 0 {
-			b := ball.Sub(origin)
-			hole, _, _ := procCreateEllipticRgn.Call(uintptr(b.Min.X), uintptr(b.Min.Y), uintptr(b.Max.X), uintptr(b.Max.Y))
-			if hole != 0 {
-				procCombineRgn.Call(rgn, rgn, hole, rgnDiff)
-				winapi.DeleteObject.Call(hole)
-			}
-		}
-	} else {
-		r := int(max(l.HitR, l.ButtonR+4*l.scale) + 0.5)
-		for _, s := range l.Slots {
-			x, y := s.X-origin.X, s.Y-origin.Y
-			e, _, _ := procCreateEllipticRgn.Call(uintptr(x-r), uintptr(y-r), uintptr(x+r+1), uintptr(y+r+1))
-			if e == 0 {
-				continue
-			}
-			if rgn == 0 {
-				rgn = e
-				continue
-			}
-			procCombineRgn.Call(rgn, rgn, e, rgnOr)
-			winapi.DeleteObject.Call(e)
-		}
 	}
 	if rgn == 0 {
 		return
@@ -933,7 +927,29 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 	pal := th.Palette
 	sc := float32(ww.DPI()) / 96
 	o := ww.BoundsPx().Min
+	l := c.layout
+	cx, cy := float32(l.Center.X-o.X)/sc, float32(l.Center.Y-o.Y)/sc
+	inner, outer := float32(l.Inner)/sc, float32(l.Outer)/sc
+	gapDeg := float64(wheelSliceGapDIP) / 2 / float64(inner+outer) * 2 * 180 / math.Pi // half the gap, at mid radius
+
+	// The ring opens out from the ball, its slices fading in one after another.
+	grow := float32(1)
 	animating := false
+	if !th.ReducedMotion {
+		grow = motion.EaseOutCubic(float32(now.Sub(c.wheelAt)) / float32(wheelPopDur))
+		animating = grow < 1
+	}
+	in, out := inner*(0.8+0.2*grow), outer*(0.8+0.2*grow)
+	lo, hi := l.SliceSpan(0)
+	for i := 1; i < len(c.wheelIDs); i++ {
+		a, b := l.SliceSpan(i)
+		lo, hi = min(lo, a), max(hi, b)
+	}
+	if l.Full {
+		lo, hi = 0, 360
+	}
+	fillRing(cv, cx, cy+1.5, in, out+1, lo, hi, gfx.RGBA(0, 0, 0, 0.18*grow)) // the shadow
+
 	for i, id := range c.wheelIDs {
 		p := float32(1)
 		if !th.ReducedMotion {
@@ -946,26 +962,72 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 				continue
 			}
 		}
-		s := c.layout.Slots[i]
-		cx, cy := float32(s.X-o.X)/sc, float32(s.Y-o.Y)/sc
-		r := float32(WheelButtonDIP) / 2 * (0.6 + 0.4*p)
 		hot := i == c.wheelHot
-		fill, fg := pal.Flyout, pal.Ink
+		fill, fg := pal.Flyout.WithAlpha(1), pal.Ink
 		if hot {
 			fill, fg = pal.Accent, pal.OnAccent
-			r += 1.5
 		} else if id == ToolCapture {
 			fg = pal.Accent
 		}
-		cv.FillCircle(cx, cy+1.5, r+1, gfx.RGBA(0, 0, 0, 0.20*p))
-		cv.FillCircle(cx, cy, r, fill.WithAlpha(fill.A*p))
-		if !hot {
-			cv.StrokeCircle(cx, cy, r-0.5, pal.StrokeStrong.WithAlpha(pal.StrokeStrong.A*p), 1)
-		}
-		ic := float32(18) * (0.6 + 0.4*p)
-		icons.Draw(cv, ToolIcon(id), gfx.Rect{X: cx - ic/2, Y: cy - ic/2, W: ic, H: ic}, fg.WithAlpha(fg.A*p))
+		a, b := l.SliceSpan(i)
+		fillRing(cv, cx, cy, in, out, a+gapDeg, b-gapDeg, fill.WithAlpha(fill.A*p))
+		mx, my := polar32(cx, cy, (in+out)/2, l.SliceMid(i))
+		ic := float32(18) * (0.7 + 0.3*p)
+		icons.Draw(cv, ToolIcon(id), gfx.Rect{X: mx - ic/2, Y: my - ic/2, W: ic, H: ic}, fg.WithAlpha(fg.A*p))
 	}
 	return animating
+}
+
+// fillRing fills the part of the ring between radii inner and outer around (cx, cy) that runs
+// from angle a0 to a1 (degrees counterclockwise from 3 o'clock); a whole ring when they span 360.
+func fillRing(cv *gfx.Canvas, cx, cy, inner, outer float32, a0, a1 float64, col gfx.Color) {
+	if a1 <= a0 || col.A <= 0 {
+		return
+	}
+	if a1-a0 >= 360 {
+		// Two half rings: an arc cannot close on itself.
+		fillRing(cv, cx, cy, inner, outer, a0, a0+180, col)
+		fillRing(cv, cx, cy, inner, outer, a0+180, a0+360, col)
+		return
+	}
+	fac := cv.D2DFactory()
+	if fac == nil {
+		return
+	}
+	geo, err := fac.CreatePathGeometry()
+	if err != nil {
+		return
+	}
+	defer com.Release(&geo)
+	sink, err := geo.Open()
+	if err != nil {
+		return
+	}
+	at := func(r float32, deg float64) com.D2D1_POINT_2F {
+		x, y := polar32(cx, cy, r, deg)
+		return com.D2D1_POINT_2F{X: x, Y: y}
+	}
+	size := uint32(com.D2D1_ARC_SIZE_SMALL)
+	if a1-a0 > 180 {
+		size = com.D2D1_ARC_SIZE_LARGE
+	}
+	// Counterclockwise in degrees is counterclockwise on screen too (y points down there,
+	// and polar32 flips it).
+	sink.BeginFigure(at(outer, a0), com.D2D1_FIGURE_BEGIN_FILLED)
+	sink.AddArc(&com.D2D1_ARC_SEGMENT{Point: at(outer, a1), Size: com.D2D1_SIZE_F{Width: outer, Height: outer},
+		SweepDirection: com.D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ArcSize: size})
+	sink.AddLine(at(inner, a1))
+	sink.AddArc(&com.D2D1_ARC_SEGMENT{Point: at(inner, a0), Size: com.D2D1_SIZE_F{Width: inner, Height: inner},
+		SweepDirection: com.D2D1_SWEEP_DIRECTION_CLOCKWISE, ArcSize: size})
+	sink.EndFigure(com.D2D1_FIGURE_END_CLOSED)
+	sink.Close()
+	com.Release(&sink)
+	cv.DrawPath(geo, col, 0, true)
+}
+
+func polar32(cx, cy, r float32, deg float64) (float32, float32) {
+	s, c := math.Sincos(deg * math.Pi / 180)
+	return cx + r*float32(c), cy - r*float32(s)
 }
 
 func (c *Controller) showMoreToolsMenu(anchor image.Point) {
@@ -1071,7 +1133,7 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 	c.mu.Unlock()
 
 	if tucked {
-		cv.FillRoundedRect(gfx.Rect{W: w, H: h}, 6, pal.Accent)
+		cv.FillRoundedRect(gfx.Rect{W: w, H: h}, w/2, pal.Accent) // a pill
 		chev := icons.ChevronLeft
 		if edge == -1 {
 			chev = icons.ChevronRight
@@ -1080,14 +1142,36 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 		return false
 	}
 
-	cv.DrawFluentSurface(gfx.Rect{W: w, H: h}, 10, pal.Flyout, pal.StrokeStrong, pal.Bevel, th.Dark)
-	r := float32(15)
+	// A round ball: a surface ring around an accent disc, on a soft shadow.
+	cx, cy := w*0.5, h*0.5
+	r := float32(BallDIP) / 2
+	cv.FillCircle(cx, cy+1.5, r, gfx.RGBA(0, 0, 0, 0.22))
+	cv.FillCircle(cx, cy, r, pal.Flyout.WithAlpha(1))
+	cv.StrokeCircle(cx, cy, r-0.5, pal.StrokeStrong, 1)
+	inner := r - 5
 	if hovered || c.wheelOpen {
-		r = 16
+		inner++
 	}
-	cv.FillCircle(w*0.5, h*0.5, r, pal.Accent)
-	icons.Draw(cv, icons.Camera, gfx.Rect{X: (w - 17) * 0.5, Y: (h - 17) * 0.5, W: 17, H: 17}, pal.OnAccent)
+	cv.FillCircle(cx, cy, inner, pal.Accent)
+	icons.Draw(cv, icons.Camera, gfx.Rect{X: cx - 8.5, Y: cy - 8.5, W: 17, H: 17}, pal.OnAccent)
 	return false
+}
+
+// shapeBall clips the ball window to its circle, so the corners around it reach the windows
+// below; the tab the ball tucks into at a screen edge keeps its whole rectangle. UI thread.
+func shapeBall(w *host.Window) {
+	if w == nil || w.Closed() {
+		return
+	}
+	b := w.BoundsPx()
+	var rgn uintptr
+	if b.Dx() >= b.Dy() {
+		rgn, _, _ = procCreateEllipticRgn.Call(0, 0, uintptr(b.Dx()+1), uintptr(b.Dy()+1))
+	}
+	// On success the window owns the region; none (0) removes the clip.
+	if ok, _, _ := procSetWindowRgn.Call(w.HWND(), rgn, 1); ok == 0 && rgn != 0 {
+		winapi.DeleteObject.Call(rgn)
+	}
 }
 
 // HandleDroppedFiles routes files dropped on the ball to the default drop action.
