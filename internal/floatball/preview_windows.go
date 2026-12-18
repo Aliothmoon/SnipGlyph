@@ -69,8 +69,7 @@ func (p WheelPreview) InsertMark(i int) (x0, y0, x1, y1 float32) {
 // WheelPreviewRadius returns how far from the ball's middle the wheel of n slices reaches at
 // scale sc, with room all round it.
 func WheelPreviewRadius(n int, sc float32) float32 {
-	room := image.Rect(-1000, -1000, 1000, 1000)
-	return float32(LayoutWheel(image.Point{}, max(1, n), room, float64(sc)).OuterEdge())
+	return float32(freeWheelOuterEdge(n, float64(sc)))
 }
 
 // WheelPreviewStyle tunes a wheel preview for an editor.

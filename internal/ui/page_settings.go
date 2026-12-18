@@ -2462,7 +2462,7 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 	}
 
 	// Rows scrolled out of view under the pointer are not there to press.
-	if rev, ok := clipPointer(ev, p.contentRect); ok {
+	if rev, ok := clipPointer(ev, p.contentRect, p.ws.win); ok {
 		c, d := handleSettingRows(p.rows, p.ws.win, rev, th)
 		if c {
 			for i := range p.rows {

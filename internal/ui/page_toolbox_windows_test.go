@@ -10,7 +10,9 @@ import (
 	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/tools"
 )
 
 // TestToolboxPageGPU: the sidebar's toolbox lists every tool as a card; clicking a card runs
@@ -205,5 +207,79 @@ func TestToolboxPageGPU(t *testing.T) {
 	Do(func() { recording = ws.toolboxP.recording() != nil })
 	if recording {
 		t.Error("the hotkey box kept recording after leaving the toolbox")
+	}
+}
+
+// The toolbox lays its tools out a section per group, in the catalog's order, cards in rows
+// under each heading, exactly as when it gathered them into groups first; and laying it out
+// again allocates nothing.
+func TestToolboxLayoutGPU(t *testing.T) {
+	requireUITests(t)
+	ws := openWorkspaceTest(t, PageToolbox)
+	var errs []string
+	var allocs float64
+	Do(func() {
+		p := ws.toolboxP
+		r := p.bounds
+		p.layout(r)
+		// The layout as it was: groups gathered first, then laid out.
+		var groups []struct {
+			title string
+			ids   []string
+		}
+		for _, tl := range tools.All() {
+			if tl.Group == tools.GroupNone {
+				continue
+			}
+			if n := len(groups); n == 0 || groups[n-1].title != tl.Group.Title() {
+				groups = append(groups, struct {
+					title string
+					ids   []string
+				}{title: tl.Group.Title()})
+			}
+			groups[len(groups)-1].ids = append(groups[len(groups)-1].ids, tl.ID)
+		}
+		w := p.heads[0].rect.W
+		cols := max(1, int((w+tbGap)/(tbCardMinW+tbGap)))
+		cw := (w - float32(cols-1)*tbGap) / float32(cols)
+		y := r.Y + 6 - p.scroller.Offset()
+		var heads []toolHead
+		var cards []toolCard
+		for gi, g := range groups {
+			if gi > 0 {
+				y += 14
+			}
+			heads = append(heads, toolHead{g.title, gfx.Rect{X: r.X, Y: y, W: w, H: 26}})
+			y += 26 + 6
+			for i, id := range g.ids {
+				col := i % cols
+				if col == 0 && i > 0 {
+					y += tbCardH + tbGap
+				}
+				cards = append(cards, toolCard{id: id, rect: gfx.Rect{X: r.X + float32(col)*(cw+tbGap), Y: y, W: cw, H: tbCardH}})
+			}
+			y += tbCardH
+		}
+		if len(heads) != len(p.heads) || len(cards) != len(p.cards) {
+			errs = append(errs, "the toolbox lays out a different number of sections or cards")
+			return
+		}
+		for i := range heads {
+			if heads[i] != p.heads[i] {
+				errs = append(errs, "section "+heads[i].title+" moved")
+			}
+		}
+		for i := range cards {
+			if cards[i].id != p.cards[i].id || cards[i].rect != p.cards[i].rect {
+				errs = append(errs, "card "+cards[i].id+" moved")
+			}
+		}
+		allocs = testing.AllocsPerRun(20, func() { p.layout(r) })
+	})
+	for _, e := range errs {
+		t.Error(e)
+	}
+	if allocs != 0 {
+		t.Errorf("laying the toolbox out again allocates %v times", allocs)
 	}
 }

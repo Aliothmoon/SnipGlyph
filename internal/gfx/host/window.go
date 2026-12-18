@@ -795,6 +795,16 @@ func (w *Window) SetClickThrough(on bool) {
 }
 
 func (w *Window) SetCapture() { procSetCapture.Call(w.hwnd) }
+
+// HasCapture reports whether the window has captured the mouse: something in it is being
+// dragged, and gets the pointer wherever it goes until it is let go.
+func (w *Window) HasCapture() bool {
+	if w == nil || w.closed {
+		return false
+	}
+	r, _, _ := procGetCapture.Call()
+	return r != 0 && r == uintptr(w.hwnd)
+}
 func (w *Window) ReleaseCapture() {
 	winapi.ReleaseCapture.Call()
 }

@@ -398,10 +398,11 @@ func handleSettingRows(rows []settingRow, win *host.Window, ev host.Event, th *t
 
 // clipPointer readies a pointer event for controls shown only inside clip, the visible part
 // of a scrolled list: a press, double-click or wheel outside it reaches none of them, and a
-// move there is a leave. A release always arrives, so a control pressed inside lets go. It
-// reports whether to deliver the event.
-func clipPointer(ev host.Event, clip gfx.Rect) (host.Event, bool) {
-	if clip.Contains(ev.X, ev.Y) {
+// move there is a leave. A release always arrives, so a control pressed inside lets go; and
+// while win has the mouse captured, a move outside is the drag's (selecting text in a box
+// past its end), so it goes through as it is. It reports whether to deliver the event.
+func clipPointer(ev host.Event, clip gfx.Rect, win *host.Window) (host.Event, bool) {
+	if clip.Contains(ev.X, ev.Y) || (ev.Kind == host.EventMouseMove && win.HasCapture()) {
 		return ev, true
 	}
 	switch ev.Kind {

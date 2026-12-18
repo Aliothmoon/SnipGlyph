@@ -27,6 +27,7 @@ var (
 
 	procValidateRect = winapi.User32.NewProc("ValidateRect")
 	procSetCapture   = winapi.User32.NewProc("SetCapture")
+	procGetCapture   = winapi.User32.NewProc("GetCapture")
 
 	procTrackMouseEvent = winapi.User32.NewProc("TrackMouseEvent")
 

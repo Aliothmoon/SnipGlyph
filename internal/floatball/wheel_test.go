@@ -160,3 +160,20 @@ func BenchmarkWheelTipAnchor(b *testing.B) {
 		})
 	}
 }
+
+// A wheel with room all round reaches as far out as LayoutWheel lays it, at any size and
+// scale, worked out without laying it out or allocating.
+func TestFreeWheelOuterEdgeMatchesLayout(t *testing.T) {
+	room := image.Rect(-100000, -100000, 100000, 100000)
+	for _, sc := range []float64{0.5, 0.6, 0.75, 0.9, 1, 1.25, 1.5, 1.75, 2, 2.5, 3} {
+		for n := 0; n <= 80; n++ {
+			want := LayoutWheel(image.Point{}, max(1, n), room, sc).OuterEdge()
+			if got := freeWheelOuterEdge(n, sc); got != want {
+				t.Errorf("n=%d scale=%v: outer edge %v, LayoutWheel's %v", n, sc, got, want)
+			}
+		}
+	}
+	if a := testing.AllocsPerRun(100, func() { _ = freeWheelOuterEdge(MaxWheelTools, 1.25) }); a != 0 {
+		t.Errorf("freeWheelOuterEdge allocates %v times", a)
+	}
+}

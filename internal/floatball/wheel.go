@@ -141,6 +141,39 @@ func layoutWheel(center image.Point, n int, workArea image.Rectangle, scale floa
 	return l
 }
 
+// freeWheelOuterEdge returns how far out the wheel of n tools at scale reaches with room all
+// round, as LayoutWheel lays it out, without laying it out: every ring is a whole circle, so
+// only how many slices each holds matters.
+func freeWheelOuterEdge(n int, scale float64) float64 {
+	if scale <= 0 {
+		scale = 1
+	}
+	n = max(n, 1)
+	thick, step := WheelRingDIP*scale, (WheelRingDIP+wheelRingGapDIP)*scale
+	hug := wheelInnerDIP * scale
+	// As layoutWheel's capacity, for a whole circle.
+	capacity := func(inner float64) int {
+		span := 360.0
+		return int(span * math.Pi / 180 * (inner + thick/2) / (wheelMinArcDIP * scale))
+	}
+	for inner := hug; inner <= hug+wheelGrowDIP*scale; inner += 2 * scale {
+		if capacity(inner) >= n {
+			return inner + thick
+		}
+	}
+	total, outer := 0, 0.0
+	for inner := hug; inner+thick <= wheelMaxRadiusDIP*scale && total < n; inner += step {
+		if c := capacity(inner); c > 0 {
+			total += c
+			outer = inner + thick
+		}
+	}
+	if total < n || outer == 0 {
+		return hug + thick
+	}
+	return outer
+}
+
 func newRing(inner, outer, lo, hi float64, full bool, first, count int, leftHalf bool) Ring {
 	r := Ring{Inner: inner, Outer: outer, Full: full, First: first, Count: count}
 	if full {

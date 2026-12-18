@@ -15,30 +15,6 @@ import (
 	"SnipGlyph/internal/tools"
 )
 
-// toolboxGroups lists every tool the toolbox offers, in its sections.
-func toolboxGroups() []struct {
-	title string
-	tools []string
-} {
-	var groups []struct {
-		title string
-		tools []string
-	}
-	for _, t := range tools.All() {
-		if t.Group == tools.GroupNone {
-			continue
-		}
-		if n := len(groups); n == 0 || groups[n-1].title != t.Group.Title() {
-			groups = append(groups, struct {
-				title string
-				tools []string
-			}{title: t.Group.Title()})
-		}
-		groups[len(groups)-1].tools = append(groups[len(groups)-1].tools, t.ID)
-	}
-	return groups
-}
-
 // hotkeyBoxFor returns the settings page's box recording the hotkey of the action running
 // tool id, or nil if none runs it. The toolbox shows the same box, so recording, conflicts and
 // saving all work as in settings.
@@ -92,23 +68,33 @@ func (p *toolboxPage) layout(r gfx.Rect) {
 	cw := (w - float32(cols-1)*tbGap) / float32(cols)
 	y := r.Y + 6 - p.scroller.Offset()
 	p.cards, p.heads = p.cards[:0], p.heads[:0]
-	for gi, g := range toolboxGroups() {
-		if gi > 0 {
-			y += 14
+	// Every tool the toolbox offers, in the catalog's order: a section per group, its
+	// tools in cards under its heading.
+	group, i := tools.GroupNone, 0
+	for _, t := range tools.All() {
+		if t.Group == tools.GroupNone {
+			continue
 		}
-		p.heads = append(p.heads, toolHead{g.title, gfx.Rect{X: r.X, Y: y, W: w, H: 26}})
-		y += 26 + 6
-		for i, id := range g.tools {
-			col := i % cols
-			if col == 0 && i > 0 {
-				y += tbCardH + tbGap
+		if t.Group != group {
+			if group != tools.GroupNone {
+				y += tbCardH + 14
 			}
-			card := toolCard{id: id, rect: gfx.Rect{X: r.X + float32(col)*(cw+tbGap), Y: y, W: cw, H: tbCardH}}
-			if card.hk = p.ws.setP.hotkeyBoxFor(id); card.hk != nil {
-				card.hk.Bounds = gfx.Rect{X: card.rect.X + 14, Y: card.rect.Bottom() - 12 - 28, W: min(260, cw-28), H: 28}
-			}
-			p.cards = append(p.cards, card)
+			group, i = t.Group, 0
+			p.heads = append(p.heads, toolHead{t.Group.Title(), gfx.Rect{X: r.X, Y: y, W: w, H: 26}})
+			y += 26 + 6
 		}
+		col := i % cols
+		if col == 0 && i > 0 {
+			y += tbCardH + tbGap
+		}
+		i++
+		card := toolCard{id: t.ID, rect: gfx.Rect{X: r.X + float32(col)*(cw+tbGap), Y: y, W: cw, H: tbCardH}}
+		if card.hk = p.ws.setP.hotkeyBoxFor(t.ID); card.hk != nil {
+			card.hk.Bounds = gfx.Rect{X: card.rect.X + 14, Y: card.rect.Bottom() - 12 - 28, W: min(260, cw-28), H: 28}
+		}
+		p.cards = append(p.cards, card)
+	}
+	if group != tools.GroupNone {
 		y += tbCardH
 	}
 	p.scroller.SetBounds(y+p.scroller.Offset()-r.Y+20, r.H)
@@ -154,7 +140,7 @@ func (p *toolboxPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) {
 	}
 	dirty := false
 	// A box scrolled out of the page under the pointer is not there to press.
-	if e, ok := clipPointer(ev, p.bounds); ok {
+	if e, ok := clipPointer(ev, p.bounds, win); ok {
 		for _, c := range p.cards {
 			if c.hk == nil {
 				continue
