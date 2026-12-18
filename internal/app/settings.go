@@ -12,6 +12,7 @@ import (
 	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/autostart"
 	"SnipGlyph/internal/config"
+	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/hook"
 	"SnipGlyph/internal/hotkey"
@@ -239,6 +240,16 @@ func (a *App) ensureWorkspace() error {
 			return nil
 		},
 		FloatToolShortcut: a.floatBallToolShortcut,
+		RunTool: func(id string) {
+			switch id {
+			case floatball.ToolCapture, floatball.ToolCustomCapture, floatball.ToolCaptureCopy, floatball.ToolLongShot,
+				floatball.ToolRecord, floatball.ToolOCR, floatball.ToolSilentOCR, floatball.ToolTranslate, floatball.ToolWhiteboard:
+				if a.workspace != nil {
+					a.workspace.HideImmediate()
+				}
+			}
+			a.runFloatBallTool(id)
+		},
 		TriggerHotkeyAction: func(rowIdx int) {
 			if rowIdx >= 0 && rowIdx < len(allActions) {
 				act := allActions[rowIdx]

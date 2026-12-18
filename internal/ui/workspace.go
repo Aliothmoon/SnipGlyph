@@ -36,6 +36,7 @@ const (
 	PageFileSearch
 	PageTranslate
 	PageHistory
+	PageToolbox
 	PageStitch
 	PageCompress
 	PageFormula
@@ -106,6 +107,7 @@ type WorkspaceOptions struct {
 	FetchAIModels           func(ctx context.Context, baseURL, apiKey, proxy string) ([]string, error)
 	TriggerHotkeyAction     func(rowIdx int)
 	FloatToolShortcut       func(toolID string) string // the hotkey bound to a floating ball tool, "" for none
+	RunTool                 func(toolID string)        // runs a floating ball tool, from the toolbox
 	StorageSummary          func() (clip, pin, hist, cache string)
 	ClearTempCaches         func(keepUpdates bool) error
 	CopyDiagnostics         func() error
@@ -182,6 +184,7 @@ type Workspace struct {
 	stitchP   *stitchPage
 	formulaP  *formulaPage
 	compressP *compressPage
+	toolboxP  *toolboxPage
 	trayP     *trayPage
 	fsP       *fileSearchPage
 	setP      *settingsPage
@@ -331,6 +334,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	ws.stitchP = newStitchPage(ws)
 	ws.formulaP = newFormulaPage(ws)
 	ws.compressP = newCompressPage(ws)
+	ws.toolboxP = newToolboxPage(ws)
 	ws.trayP = newTrayPage(ws)
 	ws.fsP = newFileSearchPage(ws)
 	ws.setP = newSettingsPage(ws)
@@ -410,7 +414,8 @@ func workspaceNavItems(tr *i18n.Catalog) []widget.NavItem {
 		{Icon: icons.Search, Label: i18n.Tr("文件搜索")},
 		{Icon: icons.Translate, Label: tr.NavTranslate},
 		{Icon: icons.History, Label: tr.NavHistory},
-		{Icon: icons.Image, Label: tr.NavWorkbench, Section: i18n.Tr("工具")},
+		{Icon: icons.Apps, Label: i18n.Tr("工具箱"), Section: i18n.Tr("工具")},
+		{Icon: icons.Image, Label: tr.NavWorkbench},
 		{Icon: icons.Compress, Label: tr.NavCompress},
 		{Icon: icons.Formula, Label: tr.NavFormula},
 		{Icon: icons.WindowPin, Label: tr.NavTrayWindows},
@@ -463,6 +468,9 @@ func (ws *Workspace) SelectPage(p Page) {
 	if prev == PageSettings && p != PageSettings {
 		ws.setP.leave()
 	}
+	if prev == PageToolbox && p != PageToolbox {
+		ws.toolboxP.leave()
+	}
 	if prev == PageTrayWindows && p != PageTrayWindows && ws.trayP != nil {
 		ws.trayP.hideLivePreview()
 	}
@@ -500,6 +508,9 @@ func (ws *Workspace) SelectPage(p Page) {
 		ws.formulaP.latexEd.Focus(ws.win, true, th.ReducedMotion)
 	case PageCompress:
 		ws.search.Focus(ws.win, false, true)
+	case PageToolbox:
+		ws.search.Focus(ws.win, false, true)
+		ws.setP.reloadFromConfig() // its hotkey boxes are the settings page's
 	case PageTrayWindows:
 		ws.search.Focus(ws.win, false, true)
 		ws.trayP.refresh(ws.trayP.selectedID())
@@ -733,8 +744,11 @@ func (ws *Workspace) hideMode(immediate bool) {
 	widget.DismissActiveMenu()
 	ws.tooltip.Dismiss()
 	ws.dismissUndo()
-	if ws.page == PageSettings {
+	switch ws.page {
+	case PageSettings:
 		ws.setP.leave()
+	case PageToolbox:
+		ws.toolboxP.leave()
 	}
 	if ws.trayP != nil {
 		ws.trayP.hideLivePreview()
@@ -1074,6 +1088,8 @@ func (ws *Workspace) layout(w, h float32) {
 		ws.formulaP.layout(ws.pageR)
 	case PageCompress:
 		ws.compressP.layout(ws.pageR)
+	case PageToolbox:
+		ws.toolboxP.layout(ws.pageR)
 	case PageTrayWindows:
 		ws.trayP.layout(ws.pageR)
 	case PageFileSearch:
@@ -1272,6 +1288,8 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		pc, pd = ws.formulaP.handleEvent(ev, th)
 	case PageCompress:
 		pc, pd = ws.compressP.handleEvent(ev, th)
+	case PageToolbox:
+		pc, pd = ws.toolboxP.handleEvent(ev, th)
 	case PageTrayWindows:
 		pc, pd = ws.trayP.handleEvent(ev, th)
 	case PageFileSearch:
@@ -1358,6 +1376,10 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		if ws.compressP.draw(c, th, now) {
 			keep = true
 		}
+	case PageToolbox:
+		if ws.toolboxP.draw(c, th, now) {
+			keep = true
+		}
 	case PageTrayWindows:
 		if ws.trayP.draw(c, th, now) {
 			keep = true
@@ -1391,6 +1413,8 @@ func (ws *Workspace) render(c *gfx.Canvas, now time.Time) bool {
 		hint, count, isErr = ws.formulaP.statusSummary()
 	case PageCompress:
 		hint, count, isErr = ws.compressP.statusSummary()
+	case PageToolbox:
+		hint, count, isErr = ws.toolboxP.statusSummary()
 	case PageTrayWindows:
 		hint, count, isErr = ws.trayP.statusSummary()
 	case PageFileSearch:

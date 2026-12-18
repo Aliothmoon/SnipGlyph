@@ -135,6 +135,7 @@ const (
 	Monitor
 	Note       // sticky note: a clipboard item's memo
 	PinRestore // a pin with a turning arrow for its needle: bring back a closed pin
+	Apps       // four tiles: every tool at a glance
 )
 
 // Draw paints icon id centered inside dst with color col at standard 1.38 DIP stroke.
@@ -736,6 +737,11 @@ func DrawWeighted(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color, strokeScale
 		}
 		drawPolyline(c, ox, oy, scale, sw, col, false, arc, false)
 		line(8.0, 2.0, 8.0, 7.6)
+	case Apps:
+		rrect(2.6, 2.6, 4.6, 4.6, 1.2, false)
+		rrect(8.8, 2.6, 4.6, 4.6, 1.2, false)
+		rrect(2.6, 8.8, 4.6, 4.6, 1.2, false)
+		rrect(8.8, 8.8, 4.6, 4.6, 1.2, false)
 	case PinRestore:
 		// A slightly smaller pin, with a counter-clockwise arrow tucked into the corner its
 		// head leaves free: the pin comes back.
