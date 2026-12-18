@@ -361,6 +361,42 @@ pub extern "C" fn sg_html_pointer(
     run_ffi(|| html::pointer_event(handle, kind, x_px, y_px, buttons, mods))
 }
 
+/// Writes 1 to out_hit when the point, in device px, is on the document's text.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_html_hit_text(handle: u64, x_px: i32, y_px: i32, out_hit: *mut u32) -> i32 {
+    run_ffi(|| unsafe {
+        if out_hit.is_null() {
+            return Err("null out_hit".to_string());
+        }
+        *out_hit = html::hit_text(handle, x_px, y_px)? as u32;
+        Ok(())
+    })
+}
+
+/// Selects the word at the point, in device px, writing 1 to out_ok when there was one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_html_select_word(handle: u64, x_px: i32, y_px: i32, out_ok: *mut u32) -> i32 {
+    run_ffi(|| unsafe {
+        if out_ok.is_null() {
+            return Err("null out_ok".to_string());
+        }
+        *out_ok = html::select_word(handle, x_px, y_px)? as u32;
+        Ok(())
+    })
+}
+
+/// Highlights selected text in rgba (0xRRGGBBAA, straight alpha) rather than Blitz's blue.
+#[unsafe(no_mangle)]
+pub extern "C" fn sg_html_set_selection_color(handle: u64, rgba: u32) -> i32 {
+    run_ffi(|| html::set_selection_color(handle, rgba))
+}
+
+/// Selects all the document's text.
+#[unsafe(no_mangle)]
+pub extern "C" fn sg_html_select_all(handle: u64) -> i32 {
+    run_ffi(|| html::select_all(handle))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sg_html_get_selected_text(
     handle: u64,

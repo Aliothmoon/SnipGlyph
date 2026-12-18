@@ -1,4 +1,10 @@
-use anyrender::ImageRenderer;
+use anyrender::{
+    AntiAliasing, BoxShadowKind, Filter, Glyph, ImageRenderer, MaskMode, NonUniformRoundedRect,
+    NormalizedCoord, Paint, PaintRef, PaintScene, RegisterResourceError, RenderContext, ResourceId,
+};
+use kurbo::{Affine, Shape, Stroke, Vec2};
+use peniko::{BlendMode, Color, Fill, FontData, StyleRef};
+use std::any::Any;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use atomic_refcell::AtomicRefCell;
 use blitz_dom::node::SpecialElementData;
@@ -32,6 +38,8 @@ struct HtmlSession {
     dark_mode: bool,
     renderer: Option<VelloCpuImageRenderer>,
     rgba_scratch: Vec<u8>,
+    /// What selected text is highlighted with, instead of Blitz's fixed light blue.
+    selection: Option<Color>,
 }
 
 enum HtmlCmd {
@@ -72,6 +80,27 @@ enum HtmlCmd {
     GetSelectedText {
         handle: u64,
         reply: mpsc::SyncSender<Result<String, String>>,
+    },
+    HitText {
+        handle: u64,
+        x_px: i32,
+        y_px: i32,
+        reply: mpsc::SyncSender<Result<bool, String>>,
+    },
+    SelectAll {
+        handle: u64,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
+    SetSelectionColor {
+        handle: u64,
+        rgba: u32,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
+    SelectWord {
+        handle: u64,
+        x_px: i32,
+        y_px: i32,
+        reply: mpsc::SyncSender<Result<bool, String>>,
     },
     GetPlainText {
         handle: u64,
@@ -182,6 +211,45 @@ fn worker_loop(rx: mpsc::Receiver<HtmlCmd>) {
                     s.get(&handle)
                         .map(|sess| sess.doc.get_selected_text().unwrap_or_default())
                         .ok_or_else(|| "invalid html handle".to_string())
+                });
+                let _ = reply.send(res);
+            }
+            HtmlCmd::HitText {
+                handle,
+                x_px,
+                y_px,
+                reply,
+            } => {
+                let res = run_session_op(&mut sessions, Some(handle), |s| {
+                    hit_text_local(s, handle, x_px, y_px)
+                });
+                let _ = reply.send(res);
+            }
+            HtmlCmd::SelectWord {
+                handle,
+                x_px,
+                y_px,
+                reply,
+            } => {
+                let res = run_session_op(&mut sessions, Some(handle), |s| {
+                    select_word_local(s, handle, x_px, y_px)
+                });
+                let _ = reply.send(res);
+            }
+            HtmlCmd::SetSelectionColor { handle, rgba, reply } => {
+                let res = run_session_op(&mut sessions, Some(handle), |s| {
+                    let sess = s
+                        .get_mut(&handle)
+                        .ok_or_else(|| "invalid html handle".to_string())?;
+                    let [r, g, b, a] = rgba.to_be_bytes();
+                    sess.selection = Some(Color::from_rgba8(r, g, b, a));
+                    Ok(())
+                });
+                let _ = reply.send(res);
+            }
+            HtmlCmd::SelectAll { handle, reply } => {
+                let res = run_session_op(&mut sessions, Some(handle), |s| {
+                    select_all_local(s, handle)
                 });
                 let _ = reply.send(res);
             }
@@ -452,6 +520,7 @@ fn create_local(
             dark_mode,
             renderer: None,
             rgba_scratch: Vec::new(),
+            selection: None,
         },
     );
     Ok(id)
@@ -536,6 +605,261 @@ fn content_right(doc: &BaseDocument, id: NodeId, parent_x: f32, outer: f32, righ
     }
 }
 
+/// Whether the point, in device px in the viewport, is on text: where pressing selects
+/// text rather than moves the window showing it.
+fn hit_text_local(
+    sessions: &mut HashMap<u64, HtmlSession>,
+    handle: u64,
+    x_px: i32,
+    y_px: i32,
+) -> Result<bool, String> {
+    let sess = sessions
+        .get(&handle)
+        .ok_or_else(|| "invalid html handle".to_string())?;
+    let scroll = sess.doc.viewport_scroll();
+    let x = x_px as f32 / sess.scale + scroll.x as f32;
+    let y = y_px as f32 / sess.scale + scroll.y as f32;
+    Ok(sess.doc.hit(x, y).is_some_and(|hit| hit.is_text))
+}
+
+/// Selects all the document's text: from the start of its first run of text to the end of
+/// its last.
+fn select_all_local(sessions: &mut HashMap<u64, HtmlSession>, handle: u64) -> Result<(), String> {
+    let sess = sessions
+        .get_mut(&handle)
+        .ok_or_else(|| "invalid html handle".to_string())?;
+    let mut roots = Vec::new();
+    inline_roots(&sess.doc, sess.doc.root_element().id, &mut roots);
+    if let (Some(&(first, _)), Some(&(last, len))) = (roots.first(), roots.last()) {
+        sess.doc.set_text_selection(first, 0, last, len);
+    }
+    Ok(())
+}
+
+/// Selects the word at the point, in device px in the viewport, reporting whether there was
+/// one: a run of letters and digits, of spaces, or of other characters, as a double-click
+/// selects in a text box.
+fn select_word_local(
+    sessions: &mut HashMap<u64, HtmlSession>,
+    handle: u64,
+    x_px: i32,
+    y_px: i32,
+) -> Result<bool, String> {
+    let sess = sessions
+        .get_mut(&handle)
+        .ok_or_else(|| "invalid html handle".to_string())?;
+    let scroll = sess.doc.viewport_scroll();
+    let x = x_px as f32 / sess.scale + scroll.x as f32;
+    let y = y_px as f32 / sess.scale + scroll.y as f32;
+    let Some((root, offset)) = sess.doc.find_text_position(x, y) else {
+        return Ok(false);
+    };
+    let Some(text) = sess
+        .doc
+        .get_node(root)
+        .and_then(|n| n.element_data())
+        .and_then(|el| el.inline_layout_data.as_ref())
+        .map(|tl| tl.text.clone())
+    else {
+        return Ok(false);
+    };
+    let (lo, hi) = word_bounds(&text, offset);
+    if lo == hi {
+        return Ok(false);
+    }
+    sess.doc.set_text_selection(root, lo, root, hi);
+    Ok(true)
+}
+
+fn char_class(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if c.is_alphanumeric() || c == '_' {
+        1
+    } else {
+        2
+    }
+}
+
+/// The byte range of the word of text at byte offset: the character after it, or before it
+/// at the end.
+fn word_bounds(text: &str, offset: usize) -> (usize, usize) {
+    let mut at = offset.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let Some(c) = text[at..].chars().next().or_else(|| text[..at].chars().next_back()) else {
+        return (0, 0);
+    };
+    if at == text.len() {
+        at -= c.len_utf8();
+    }
+    let class = char_class(c);
+    let lo = text[..at]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| char_class(c) == class)
+        .last()
+        .map_or(at, |(i, _)| i);
+    let hi = text[at..]
+        .char_indices()
+        .find(|&(_, c)| char_class(c) != class)
+        .map_or(text.len(), |(i, _)| at + i);
+    (lo, hi)
+}
+
+/// Collects the runs of text under id in document order, with their lengths in bytes.
+fn inline_roots(doc: &BaseDocument, id: NodeId, out: &mut Vec<(NodeId, usize)>) {
+    let node = &doc.tree()[id];
+    if node.flags.is_inline_root() {
+        if let Some(tl) = node.element_data().and_then(|el| el.inline_layout_data.as_ref()) {
+            if !tl.text.is_empty() {
+                out.push((id, tl.text.len()));
+            }
+            return;
+        }
+    }
+    if let Some(children) = &*node.layout_children.borrow() {
+        for &c in children.iter() {
+            inline_roots(doc, c, out);
+        }
+    }
+}
+
+/// The colour Blitz fills selected text with, which it does not let a page style.
+const BLITZ_SELECTION_RGBA: (u8, u8, u8, u8) = (180, 213, 255, 255);
+
+/// Paints into a scene as Blitz does, but with selected text highlighted in color.
+struct TintSelection<'s, S> {
+    scene: &'s mut S,
+    color: Color,
+}
+
+impl<S: PaintScene> RenderContext for TintSelection<'_, S> {
+    fn try_register_custom_resource(
+        &mut self,
+        resource: Box<dyn Any>,
+    ) -> Result<ResourceId, RegisterResourceError> {
+        self.scene.try_register_custom_resource(resource)
+    }
+    fn unregister_resource(&mut self, resource_id: ResourceId) {
+        self.scene.unregister_resource(resource_id)
+    }
+    fn renderer_specific_context(&self) -> Option<Box<dyn Any>> {
+        self.scene.renderer_specific_context()
+    }
+}
+
+impl<S: PaintScene> PaintScene for TintSelection<'_, S> {
+    fn reset(&mut self) {
+        self.scene.reset()
+    }
+
+    fn push_layer(
+        &mut self,
+        fill: Fill,
+        blend: impl Into<BlendMode>,
+        alpha: f32,
+        transform: Affine,
+        clip: &impl Shape,
+        filter: Option<Arc<Filter>>,
+        backdrop_filter: Option<Arc<Filter>>,
+    ) {
+        self.scene
+            .push_layer(fill, blend, alpha, transform, clip, filter, backdrop_filter)
+    }
+
+    fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
+        self.scene.push_clip_layer(fill, transform, clip)
+    }
+
+    fn push_mask_layer(&mut self, fill: Fill, mode: MaskMode, transform: Affine, clip: &impl Shape) {
+        self.scene.push_mask_layer(fill, mode, transform, clip)
+    }
+
+    fn pop_layer(&mut self) {
+        self.scene.pop_layer()
+    }
+
+    fn stroke<'a>(
+        &mut self,
+        style: &Stroke,
+        transform: Affine,
+        brush: impl Into<PaintRef<'a>>,
+        brush_transform: Option<Affine>,
+        shape: &impl Shape,
+        anti_aliasing: AntiAliasing,
+    ) {
+        self.scene
+            .stroke(style, transform, brush, brush_transform, shape, anti_aliasing)
+    }
+
+    fn fill<'a>(
+        &mut self,
+        style: Fill,
+        transform: Affine,
+        brush: impl Into<PaintRef<'a>>,
+        brush_transform: Option<Affine>,
+        shape: &impl Shape,
+        anti_aliasing: AntiAliasing,
+    ) {
+        let mut brush: PaintRef<'a> = brush.into();
+        if let Paint::Solid(c) = brush {
+            let p = c.to_rgba8();
+            if (p.r, p.g, p.b, p.a) == BLITZ_SELECTION_RGBA {
+                brush = Paint::Solid(self.color);
+            }
+        }
+        self.scene
+            .fill(style, transform, brush, brush_transform, shape, anti_aliasing)
+    }
+
+    fn draw_glyphs<'a, 's: 'a>(
+        &'s mut self,
+        font: &'a FontData,
+        font_size: f32,
+        hint: bool,
+        normalized_coords: &'a [NormalizedCoord],
+        embolden: Vec2,
+        style: impl Into<StyleRef<'a>>,
+        brush: impl Into<PaintRef<'a>>,
+        brush_alpha: f32,
+        transform: Affine,
+        glyph_transform: Option<Affine>,
+        glyphs: impl Iterator<Item = Glyph> + Clone,
+        anti_aliasing: AntiAliasing,
+    ) {
+        self.scene.draw_glyphs(
+            font,
+            font_size,
+            hint,
+            normalized_coords,
+            embolden,
+            style,
+            brush,
+            brush_alpha,
+            transform,
+            glyph_transform,
+            glyphs,
+            anti_aliasing,
+        )
+    }
+
+    fn draw_box_shadow(
+        &mut self,
+        transform: Affine,
+        box_shape: &NonUniformRoundedRect,
+        offset: Vec2,
+        spread: f64,
+        std_dev: f64,
+        color: Color,
+        kind: BoxShadowKind,
+    ) {
+        self.scene
+            .draw_box_shadow(transform, box_shape, offset, spread, std_dev, color, kind)
+    }
+}
+
 fn render_bgra_local(
     sessions: &mut HashMap<u64, HtmlSession>,
     handle: u64,
@@ -574,9 +898,14 @@ fn render_bgra_local(
     let scale_f64 = sess.scale as f64;
     let doc_ref = &mut sess.doc;
     let buf = &mut sess.rgba_scratch;
+    let selection = sess.selection;
     renderer.render_to_vec(
-        |scene| {
-            blitz_paint::paint_scene(scene, doc_ref, scale_f64, w, h, 0, 0);
+        |scene| match selection {
+            Some(color) => {
+                let mut tinted = TintSelection { scene, color };
+                blitz_paint::paint_scene(&mut tinted, doc_ref, scale_f64, w, h, 0, 0);
+            }
+            None => blitz_paint::paint_scene(scene, doc_ref, scale_f64, w, h, 0, 0),
         },
         buf,
     );
@@ -750,6 +1079,52 @@ pub fn get_selected_text(handle: u64) -> Result<String, String> {
     let (tx, rx) = mpsc::sync_channel(1);
     HTML_WORKER
         .send(HtmlCmd::GetSelectedText { handle, reply: tx })
+        .map_err(|_| "blitz worker closed".to_string())?;
+    rx.recv().map_err(|_| "blitz worker dropped reply".to_string())?
+}
+
+pub fn hit_text(handle: u64, x_px: i32, y_px: i32) -> Result<bool, String> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    HTML_WORKER
+        .send(HtmlCmd::HitText {
+            handle,
+            x_px,
+            y_px,
+            reply: tx,
+        })
+        .map_err(|_| "blitz worker closed".to_string())?;
+    rx.recv().map_err(|_| "blitz worker dropped reply".to_string())?
+}
+
+pub fn select_word(handle: u64, x_px: i32, y_px: i32) -> Result<bool, String> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    HTML_WORKER
+        .send(HtmlCmd::SelectWord {
+            handle,
+            x_px,
+            y_px,
+            reply: tx,
+        })
+        .map_err(|_| "blitz worker closed".to_string())?;
+    rx.recv().map_err(|_| "blitz worker dropped reply".to_string())?
+}
+
+pub fn set_selection_color(handle: u64, rgba: u32) -> Result<(), String> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    HTML_WORKER
+        .send(HtmlCmd::SetSelectionColor {
+            handle,
+            rgba,
+            reply: tx,
+        })
+        .map_err(|_| "blitz worker closed".to_string())?;
+    rx.recv().map_err(|_| "blitz worker dropped reply".to_string())?
+}
+
+pub fn select_all(handle: u64) -> Result<(), String> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    HTML_WORKER
+        .send(HtmlCmd::SelectAll { handle, reply: tx })
         .map_err(|_| "blitz worker closed".to_string())?;
     rx.recv().map_err(|_| "blitz worker dropped reply".to_string())?
 }

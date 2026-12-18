@@ -133,6 +133,85 @@ func TestHTMLBlitzFFI(t *testing.T) {
 	}
 }
 
+// Selecting text the way a text pin does: knowing where the text is, a word at a point,
+// all of it, and highlighting it in a colour of the pin's choosing.
+func TestHTMLSelectionFFI(t *testing.T) {
+	requireNative(t)
+	sess, err := NewHTMLSession(`<p style="margin:0">hello world_2 中文配音。</p><p style="margin:0">second</p>`, false, 400, 1.0, false)
+	if err != nil {
+		t.Fatalf("NewHTMLSession: %v", err)
+	}
+	defer sess.Close()
+	w, h, err := sess.Measure(400, 1.0)
+	if err != nil {
+		t.Fatalf("Measure: %v", err)
+	}
+	render := func() BGRAImage {
+		img, err := sess.RenderBGRA(uint32(w), uint32(h), 0)
+		if err != nil {
+			t.Fatalf("RenderBGRA: %v", err)
+		}
+		return img
+	}
+	render()
+	// The body's padding is 10 px above and 12 px left; a line is about 22 px tall.
+	if on, err := sess.HitText(16, 18); err != nil || !on {
+		t.Errorf("HitText on the first word = %v, %v; want on the text", on, err)
+	}
+	if on, err := sess.HitText(4, 4); err != nil || on {
+		t.Errorf("HitText in the padding = %v, %v; want off the text", on, err)
+	}
+	for _, c := range []struct {
+		x    int32
+		want string
+	}{{16, "hello"}} {
+		if ok, err := sess.SelectWordAt(c.x, 18); err != nil || !ok {
+			t.Fatalf("SelectWordAt(%d) = %v, %v", c.x, ok, err)
+		}
+		if sel, _ := sess.SelectedText(); sel != c.want {
+			t.Errorf("SelectWordAt(%d) selected %q, want %q", c.x, sel, c.want)
+		}
+	}
+	if ok, _ := sess.SelectWordAt(4, 4); ok {
+		t.Errorf("SelectWordAt in the padding selected a word")
+	}
+	if err := sess.SelectAll(); err != nil {
+		t.Fatalf("SelectAll: %v", err)
+	}
+	if sel, _ := sess.SelectedText(); !strings.HasPrefix(sel, "hello world_2 中文配音。") || !strings.HasSuffix(strings.TrimSpace(sel), "second") {
+		t.Errorf("SelectAll selected %q, want both paragraphs", sel)
+	}
+	// Blitz highlights a selection in a fixed light blue; the session's colour replaces it.
+	blitzBlue := func(img BGRAImage) int {
+		n := 0
+		for i := 0; i+3 < len(img.Pix); i += 4 {
+			if img.Pix[i] == 255 && img.Pix[i+1] == 213 && img.Pix[i+2] == 180 {
+				n++
+			}
+		}
+		return n
+	}
+	if n := blitzBlue(render()); n == 0 {
+		t.Fatalf("the selection is not highlighted in Blitz's blue to begin with")
+	}
+	if err := sess.SetSelectionColor(0x204060FF); err != nil {
+		t.Fatalf("SetSelectionColor: %v", err)
+	}
+	img := render()
+	if n := blitzBlue(img); n != 0 {
+		t.Errorf("%d pixels still in Blitz's selection blue", n)
+	}
+	n := 0
+	for i := 0; i+3 < len(img.Pix); i += 4 {
+		if img.Pix[i] == 0x60 && img.Pix[i+1] == 0x40 && img.Pix[i+2] == 0x20 {
+			n++
+		}
+	}
+	if n == 0 {
+		t.Errorf("the selection is not highlighted in the colour set")
+	}
+}
+
 func TestSVGAndCodecsFFI(t *testing.T) {
 	requireNative(t)
 

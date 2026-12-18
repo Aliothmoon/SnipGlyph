@@ -45,6 +45,12 @@ extern int32_t sg_html_render_bgra(
 extern int32_t sg_html_pointer(
     uint64_t handle, uint32_t kind, int32_t x_px, int32_t y_px,
     uint32_t buttons, uint32_t mods);
+extern int32_t sg_html_hit_text(
+    uint64_t handle, int32_t x_px, int32_t y_px, uint32_t* out_hit);
+extern int32_t sg_html_select_all(uint64_t handle);
+extern int32_t sg_html_set_selection_color(uint64_t handle, uint32_t rgba);
+extern int32_t sg_html_select_word(
+    uint64_t handle, int32_t x_px, int32_t y_px, uint32_t* out_ok);
 extern int32_t sg_html_get_selected_text(
     uint64_t handle, uint8_t** out_ptr, size_t* out_len);
 extern int32_t sg_html_get_plain_text(
@@ -505,6 +511,56 @@ func (s *HTMLSession) Pointer(kind PointerKind, xPx, yPx int32, buttonsMask, mod
 			C.uint32_t(buttonsMask),
 			C.uint32_t(modsMask),
 		)
+	})
+}
+
+// HitText reports whether the point, in physical pixels in the rendered viewport, is on
+// the document's text.
+func (s *HTMLSession) HitText(xPx, yPx int32) (bool, error) {
+	if s == nil || s.handle == 0 {
+		return false, errors.New("closed html session")
+	}
+	var hit C.uint32_t
+	hnd := s.handle
+	err := callFFI("html_hit_text", func() C.int32_t {
+		return C.sg_html_hit_text(C.uint64_t(hnd), C.int32_t(xPx), C.int32_t(yPx), &hit)
+	})
+	return hit != 0, err
+}
+
+// SelectWordAt selects the word at the point, in physical pixels in the rendered
+// viewport, and reports whether there was one.
+func (s *HTMLSession) SelectWordAt(xPx, yPx int32) (bool, error) {
+	if s == nil || s.handle == 0 {
+		return false, errors.New("closed html session")
+	}
+	var ok C.uint32_t
+	hnd := s.handle
+	err := callFFI("html_select_word", func() C.int32_t {
+		return C.sg_html_select_word(C.uint64_t(hnd), C.int32_t(xPx), C.int32_t(yPx), &ok)
+	})
+	return ok != 0, err
+}
+
+// SetSelectionColor highlights selected text in rgba, 0xRRGGBBAA with straight alpha.
+func (s *HTMLSession) SetSelectionColor(rgba uint32) error {
+	if s == nil || s.handle == 0 {
+		return errors.New("closed html session")
+	}
+	hnd := s.handle
+	return callFFI("html_set_selection_color", func() C.int32_t {
+		return C.sg_html_set_selection_color(C.uint64_t(hnd), C.uint32_t(rgba))
+	})
+}
+
+// SelectAll selects all the document's text.
+func (s *HTMLSession) SelectAll() error {
+	if s == nil || s.handle == 0 {
+		return errors.New("closed html session")
+	}
+	hnd := s.handle
+	return callFFI("html_select_all", func() C.int32_t {
+		return C.sg_html_select_all(C.uint64_t(hnd))
 	})
 }
 

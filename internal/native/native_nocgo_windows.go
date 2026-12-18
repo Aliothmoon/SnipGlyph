@@ -39,6 +39,10 @@ func (*HTMLSession) RenderBGRA(uint32, uint32, int32) (BGRAImage, error) {
 }
 func (*HTMLSession) Pointer(PointerKind, int32, int32, uint32, uint32) error { return ErrUnavailable }
 func (*HTMLSession) SelectedText() (string, error)                           { return "", ErrUnavailable }
+func (*HTMLSession) HitText(int32, int32) (bool, error)                      { return false, ErrUnavailable }
+func (*HTMLSession) SelectAll() error                                        { return ErrUnavailable }
+func (*HTMLSession) SetSelectionColor(uint32) error                          { return ErrUnavailable }
+func (*HTMLSession) SelectWordAt(int32, int32) (bool, error)                 { return false, ErrUnavailable }
 func (*HTMLSession) PlainText() (string, error)                              { return "", ErrUnavailable }
 
 func SVGToBGRA([]byte, uint32, uint32, float32) (BGRAImage, error) {

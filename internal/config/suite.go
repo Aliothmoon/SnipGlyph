@@ -477,6 +477,7 @@ func DefaultBuiltInShortcuts() []BuiltInShortcut {
 
 		// Tab 7: 文本贴图
 		mk(t6, "txtpin.ignore_fmt", "忽略/保留富文本格式", "F"),
+		mk(t6, "txtpin.select_all", "全选文本", "Ctrl+A"),
 
 		// Tab 8: 窗口贴图
 		mk(t7, "winpin.freeze", "冻结转为静态图像贴图", "P"),

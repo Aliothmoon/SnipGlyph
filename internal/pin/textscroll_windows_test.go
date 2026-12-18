@@ -167,7 +167,7 @@ func TestTextPinScrollsAndFollowsTheTheme(t *testing.T) {
 				// last. Drag along it, inside the paragraph: the engine extends a selection
 				// only over a paragraph's text.
 				_, _ = p.win.CaptureGPU()
-				y := textPinHeader + (p.win.HeightDIP()-textPinHeader)/2
+				y := p.win.HeightDIP() / 2
 				x1 := p.win.WidthDIP() - 14
 				p.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: 14, Y: y})
 				p.handleEvent(host.Event{Kind: host.EventMouseMove, X: x1, Y: y})

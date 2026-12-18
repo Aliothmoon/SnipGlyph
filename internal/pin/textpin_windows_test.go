@@ -179,7 +179,7 @@ func TestTextPinTextZooms(t *testing.T) {
 					if p.richText() {
 						kind = "rich"
 					}
-					// The text, inside the pin's highlight frame and below the drag header.
+					// The text, inside the pin's highlight frame.
 					text := func() (*image.RGBA, image.Rectangle) {
 						im, err := p.win.CaptureGPU()
 						if err != nil {
@@ -187,11 +187,7 @@ func TestTextPinTextZooms(t *testing.T) {
 							return nil, image.Rectangle{}
 						}
 						px := func(dip float32) int { return int(dip * float32(p.win.DPI()) / 96) }
-						r := im.Bounds().Inset(px(5))
-						if p.richText() {
-							r.Min.Y = px(textPinHeader + 3)
-						}
-						return im, inkRect(im, r)
+						return im, inkRect(im, im.Bounds().Inset(px(5)))
 					}
 					im, r1 := text()
 					if im == nil {
@@ -215,10 +211,10 @@ func TestTextPinTextZooms(t *testing.T) {
 					if !p.richText() {
 						continue
 					}
-					// Dragging across the zoomed text selects it.
-					y := textPinHeader + (p.win.HeightDIP()-textPinHeader)/2
+					// Dragging across the zoomed text, from its first character, selects it.
+					y := p.win.HeightDIP() / 2
 					x1 := p.win.WidthDIP() - 3
-					p.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: 3, Y: y})
+					p.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: 30, Y: y})
 					p.handleEvent(host.Event{Kind: host.EventMouseMove, X: x1, Y: y})
 					p.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonLeft, X: x1, Y: y})
 					if sel, _ := p.htmlSess.SelectedText(); !strings.Contains(sel, "中文配音 / P2英语") {
@@ -232,9 +228,6 @@ func TestTextPinTextZooms(t *testing.T) {
 							w, h = p.richW, p.richH
 						}
 						wantH := float32(h) * 2
-						if wantRich {
-							wantH = textPinHeader + float32(h-textPinHeader)*2
-						}
 						if p.richText() != wantRich || p.rec.Width != w || p.rec.Height != h ||
 							absF(p.win.WidthDIP()-float32(w)*2) > 2 || absF(p.win.HeightDIP()-wantH) > 2 {
 							errs = append(errs, fmt.Sprintf("formatted=%v: pin %d×%d DIP at 200%% (record %d×%d), want %d×%d (%.0f×%.0f)",
