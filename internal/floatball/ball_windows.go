@@ -5,12 +5,12 @@ package floatball
 import (
 	"image"
 	"sync"
-
 	"time"
 	"unsafe"
 
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/fluent/icons"
+	"SnipGlyph/internal/fluent/motion"
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
@@ -25,6 +25,24 @@ const (
 	lwaAlpha     = 0x00000002
 	qunsBusy     = 2
 	qunsD3DFull  = 3
+
+	ballDIP = 44 // the ball window
+	tabDIP  = 12 // the ball tucked into the screen edge
+
+	wheelDwell      = 150 * time.Millisecond // the pointer rests on the ball this long before the wheel opens
+	wheelLinger     = 300 * time.Millisecond // the pointer may stray off the wheel this long before it closes
+	wheelTrackTick  = 30 * time.Millisecond
+	wheelPopDur     = 160 * time.Millisecond
+	wheelPopStagger = 25 * time.Millisecond
+
+	moreID = "more" // the wheel button that opens the More menu
+)
+
+var (
+	procCreateEllipticRgn = winapi.Gdi32.NewProc("CreateEllipticRgn")
+	procCreatePolygonRgn  = winapi.Gdi32.NewProc("CreatePolygonRgn")
+	procCombineRgn        = winapi.Gdi32.NewProc("CombineRgn")
+	procSetWindowRgn      = winapi.User32.NewProc("SetWindowRgn")
 )
 
 // IsElevatedAdmin reports whether SnipGlyph is running elevated (Windows UIPI blocks drag-drop from non-admin Explorer).
@@ -40,44 +58,69 @@ func IsFullscreenAppActive() bool {
 	return int32(hr) >= 0 && (state == qunsBusy || state == qunsD3DFull)
 }
 
-// Callbacks binds Floating Ball button clicks, drag-and-drop pinning, and config updates.
+// Callbacks binds the Floating Ball's tools, file drops, and config updates.
 type Callbacks struct {
-	OnAction       func(actionID string)
-	OnDropFiles    func(paths []string)
+	OnAction       func(toolID string)
+	OnDropFiles    func(paths []string, dropAction string)
 	OnConfigChange func(cfg Config)
 	OnToast        func(msg string)
+	Shortcut       func(toolID string) string // the hotkey shown beside a tool's name, "" for none
+	OnCustomize    func()                     // opens the floating ball's tool settings
 }
 
-type fbHit struct {
-	id    string
-	label string
-	rect  gfx.Rect
-}
-
-func actionIconAndTip(id, fallbackLbl string) (icons.ID, string) {
+// ToolIcon returns the icon of a floating ball tool, the More button or a drop action.
+func ToolIcon(id string) icons.ID {
 	switch id {
-	case "capture":
-		return icons.Camera, i18n.Tr("区域截图")
-	case "pin":
-		return icons.Pin, i18n.Tr("贴图剪贴板")
-	case "longshot":
-		return icons.LongShot, i18n.Tr("滚动长截图")
-	case "record":
-		return icons.RecordVideo, i18n.Tr("区域录屏 / GIF")
-	case "ocr":
-		return icons.OCR, i18n.Tr("屏幕文字识别")
-	case "translate":
-		return icons.Translate, i18n.Tr("截图翻译")
-	case "stitch":
-		return icons.Stitch, i18n.Tr("拼图工作台")
-	case "workspace":
-		return icons.PanelLeft, i18n.Tr("打开主工作台")
-	default:
-		return icons.Sparkles, fallbackLbl
+	case ToolCapture:
+		return icons.Camera
+	case ToolPin:
+		return icons.Pin
+	case ToolLongShot:
+		return icons.LongShot
+	case ToolRecord:
+		return icons.RecordVideo
+	case ToolOCR:
+		return icons.OCR
+	case ToolTranslate:
+		return icons.Translate
+	case ToolStitch:
+		return icons.Stitch
+	case ToolWorkspace:
+		return icons.PanelLeft
+	case ToolWhiteboard:
+		return icons.Pencil
+	case ToolCustomCapture:
+		return icons.Crop
+	case ToolCaptureCopy:
+		return icons.Copy
+	case ToolSilentOCR:
+		return icons.Text
+	case ToolRestorePin:
+		return icons.Undo
+	case ToolInputTranslate:
+		return icons.Keyboard
+	case ToolClipboard:
+		return icons.Clipboard
+	case ToolLauncher:
+		return icons.Search
+	case ToolFileSearch:
+		return icons.Folder
+	case ToolViewer:
+		return icons.Image
+	case ToolCompress:
+		return icons.Compress
+	case moreID:
+		return icons.More
+	case DropActionEditor: // the other drop actions share their tool's ID
+		return icons.ImageEditor
 	}
+	return icons.Sparkles
 }
 
-// Controller manages the live desktop Floating Ball / Toolbar GPU window.
+// dropActions are the drop wheel's buttons, top to bottom.
+var dropActions = []string{DropActionPin, DropActionEditor, DropActionStitch, DropActionCompress}
+
+// Controller manages the desktop Floating Ball and the tool wheel that opens around it.
 type Controller struct {
 	mu             sync.Mutex
 	cfg            Config
@@ -85,7 +128,6 @@ type Controller struct {
 	win            *host.Window
 	shown          bool
 	monitorRunning bool
-	expanded       bool
 	hovered        bool
 	idleFaded      bool
 	tucked         bool
@@ -94,27 +136,38 @@ type Controller struct {
 	capturing      bool
 	dragging       bool
 	dragMoved      bool
-	pressedID      string
 	dragStartX     int
 	dragStartY     int
 	winStartX      int
 	winStartY      int
 	lastLeaveAt    time.Time
-	hits           []fbHit
-	hot            string
 	stopCh         chan struct{}
+
+	// The wheel. UI thread only.
+	wheel      *host.Window
+	wheelOpen  bool
+	wheelDrop  bool // showing drop actions for files dragged over the ball
+	wheelIDs   []string
+	layout     WheelLayout
+	wheelHot   int
+	wheelAt    time.Time // when it opened, for the pop-in
+	dwellSince time.Time // when the pointer came to rest on the ball
+	outSince   time.Time // when the pointer strayed off the wheel
+	noDwell    bool      // the ball was just clicked: wait for the pointer to leave before reopening
+	tracking   bool
 }
 
 // NewController constructs a Floating Ball controller (call Show/ApplyConfig to start).
 func NewController(cfg Config, cb Callbacks) *Controller {
 	return &Controller{
-		cfg:    cfg,
-		cb:     cb,
-		stopCh: make(chan struct{}),
+		cfg:      cfg,
+		cb:       cb,
+		stopCh:   make(chan struct{}),
+		wheelHot: -1,
 	}
 }
 
-// ApplyConfig updates settings live and shows/hides/resizes the floating ball accordingly.
+// ApplyConfig updates settings live and shows/hides the floating ball accordingly.
 func (c *Controller) ApplyConfig(cfg Config) {
 	c.mu.Lock()
 	c.cfg = cfg
@@ -154,19 +207,6 @@ func scalePx(dip, dpi int) int {
 	return int(float32(dip)*float32(dpi)/96.0 + 0.5)
 }
 
-func (c *Controller) desiredSize(cfg Config, expanded bool) (int, int) {
-	if !expanded && cfg.Mode == ModeBall {
-		return 44, 44
-	}
-	primary, more := cfg.VisibleButtons()
-	n := max(1, len(primary))
-	w := 24 + n*36 + 8 // Grip (20) + primary icons (34+2) + padding
-	if len(more) > 0 {
-		w += 32 // More (...) button
-	}
-	return w, 44
-}
-
 func (c *Controller) showOnUI() error {
 	c.mu.Lock()
 	existing := c.win
@@ -175,18 +215,15 @@ func (c *Controller) showOnUI() error {
 	c.mu.Unlock()
 
 	if existing != nil && !existing.Closed() {
-		exp := cfg.Mode == ModeToolbar
-		wDIP, hDIP := c.desiredSize(cfg, exp)
 		dpi := existing.DPI()
-		wPx, hPx := scalePx(wDIP, dpi), scalePx(hDIP, dpi)
+		sz := scalePx(ballDIP, dpi)
 		b := existing.BoundsPx()
 		nx := b.Min.X
 		if tuckEdge == 1 {
-			nx = b.Max.X - wPx
+			nx = b.Max.X - sz
 		}
 		c.mu.Lock()
 		c.shown = true
-		c.expanded = exp
 		c.tucked = false
 		c.idleFaded = false
 		c.autoHidden = false
@@ -195,7 +232,7 @@ func (c *Controller) showOnUI() error {
 		c.mu.Unlock()
 		winapi.SetLayeredWindowAttributes.
 			Call(existing.HWND(), 0, 255, lwaAlpha)
-		existing.SetBoundsPx(nx, b.Min.Y, wPx, hPx)
+		existing.SetBoundsPx(nx, b.Min.Y, sz, sz)
 		existing.FadeShow(false, theme.Current().ReducedMotion)
 		existing.Invalidate()
 		return nil
@@ -204,12 +241,11 @@ func (c *Controller) showOnUI() error {
 	th := theme.Current()
 	mon := capture.MonitorUnderCursorRect()
 	wa := image.Rect(mon.Left, mon.Top, mon.Right, mon.Bottom)
-	wDIP, hDIP := c.desiredSize(cfg, cfg.Mode == ModeToolbar)
 
 	win, err := host.NewWindow(host.WindowConfig{
 		Title:       "SnipGlyph Floating Ball",
-		WidthDIP:    wDIP,
-		HeightDIP:   hDIP,
+		WidthDIP:    ballDIP,
+		HeightDIP:   ballDIP,
 		Frameless:   true,
 		PopupStyle:  true,
 		ToolWindow:  true,
@@ -236,11 +272,11 @@ func (c *Controller) showOnUI() error {
 			}
 		}
 	}
-	wPx, hPx := scalePx(wDIP, dpi), scalePx(hDIP, dpi)
+	sz := scalePx(ballDIP, dpi)
 	if x < 0 {
-		x = wa.Max.X - wPx - 12
+		x = wa.Max.X - sz - 12
 	}
-	x, y, edge := ClampPositionToScreen(x, y, wPx, hPx, wa)
+	x, y, edge := ClampPositionToScreen(x, y, sz, sz, wa)
 
 	hwnd := win.HWND()
 	host.SetExcludedFromCapture(hwnd, true)
@@ -255,7 +291,6 @@ func (c *Controller) showOnUI() error {
 	c.win = win
 	c.shown = true
 	c.tuckEdge = edge
-	c.expanded = cfg.Mode == ModeToolbar
 	c.tucked = false
 	c.idleFaded = false
 	c.autoHidden = false
@@ -263,7 +298,7 @@ func (c *Controller) showOnUI() error {
 	c.ensureMonitorLocked()
 	c.mu.Unlock()
 
-	win.SetBoundsPx(x, y, wPx, hPx)
+	win.SetBoundsPx(x, y, sz, sz)
 	win.FadeShow(false, th.ReducedMotion)
 	return nil
 }
@@ -275,6 +310,7 @@ func (c *Controller) Hide() {
 	c.autoHidden = false
 	c.mu.Unlock()
 	host.Post(func() {
+		c.closeWheel()
 		c.mu.Lock()
 		w := c.win
 		stillHidden := !c.shown
@@ -297,6 +333,11 @@ func (c *Controller) Close() {
 		close(c.stopCh)
 	}
 	host.Do(func() {
+		c.closeWheel()
+		if c.wheel != nil && !c.wheel.Closed() {
+			c.wheel.Close()
+		}
+		c.wheel = nil
 		c.mu.Lock()
 		w := c.win
 		c.win = nil
@@ -362,6 +403,7 @@ func (c *Controller) idleMonitorLoop() {
 				c.autoHidden = true
 				c.mu.Unlock()
 				host.Post(func() {
+					c.closeWheel()
 					c.mu.Lock()
 					curW := c.win
 					stillAuto := c.autoHidden
@@ -402,35 +444,21 @@ func (c *Controller) idleMonitorLoop() {
 						return
 					}
 					c.idleFaded = true
-					collapse := cfg.Mode == ModeBall && c.expanded
-					if collapse {
-						c.expanded = false
-					}
 					doTuck := cfg.EdgeTuck && edge != 0
 					c.tucked = doTuck
 					c.mu.Unlock()
 					winapi.SetLayeredWindowAttributes.
 						Call(curW.HWND(), 0, uintptr(byte(op*255)), lwaAlpha)
-					b := curW.BoundsPx()
-					dpi := curW.DPI()
-					wa, _ := host.WorkAreaForWindow(curW.HWND())
 					if doTuck {
-						tabW := scalePx(12, dpi)
-						szH := scalePx(44, dpi)
-						nx := b.Min.X
+						b := curW.BoundsPx()
+						dpi := curW.DPI()
+						wa, _ := host.WorkAreaForWindow(curW.HWND())
+						tabW := scalePx(tabDIP, dpi)
+						nx := wa.Min.X
 						if edge == 1 {
 							nx = wa.Max.X - tabW
-						} else if edge == -1 {
-							nx = wa.Min.X
 						}
-						curW.SetBoundsPx(nx, b.Min.Y, tabW, szH)
-					} else if collapse {
-						sz := scalePx(44, dpi)
-						nx := b.Min.X
-						if edge == 1 {
-							nx = b.Max.X - sz
-						}
-						curW.SetBoundsPx(nx, b.Min.Y, sz, sz)
+						curW.SetBoundsPx(nx, b.Min.Y, tabW, scalePx(ballDIP, dpi))
 					}
 					curW.Invalidate()
 				})
@@ -447,108 +475,61 @@ func (c *Controller) handleEvent(ev host.Event) {
 		if c.dragging && w != nil {
 			cur := host.CursorPos()
 			dx, dy := cur.X-c.dragStartX, cur.Y-c.dragStartY
-			if dx > 4 || dx < -4 || dy > 4 || dy < -4 {
+			moved := dx > 4 || dx < -4 || dy > 4 || dy < -4
+			startMove := moved && !c.dragMoved
+			if moved {
 				c.dragMoved = true
-				widget.HidePopupTooltip()
 			}
 			nx, ny := c.winStartX+dx, c.winStartY+dy
 			c.mu.Unlock()
-			if dx > 4 || dx < -4 || dy > 4 || dy < -4 {
+			if startMove {
+				c.closeWheel()
+			}
+			if moved {
 				b := w.BoundsPx()
 				w.SetBoundsPx(nx, ny, b.Dx(), b.Dy())
 				w.SetCursor(host.CursorSizeAll)
 			}
 			return
 		}
-		wasHov := c.hovered
-		wasTucked := c.tucked
+		wasHov, wasTucked := c.hovered, c.tucked
 		c.hovered = true
 		c.idleFaded = false
 		c.tucked = false
-		cfg := c.cfg
-		expandNow := (!wasHov || wasTucked) && w != nil && (cfg.Mode == ModeBall && !c.expanded || wasTucked)
-		if cfg.Mode == ModeBall {
-			c.expanded = true
-		}
 		tuckEdge := c.tuckEdge
-		old := c.hot
-		c.hot = ""
-		var hotHit fbHit
-		for _, h := range c.hits {
-			if h.rect.Contains(ev.X, ev.Y) {
-				c.hot = h.id
-				hotHit = h
-				break
-			}
-		}
-		hotChanged := c.hot != old
 		c.mu.Unlock()
-
-		if (!wasHov || wasTucked) && w != nil {
+		if w == nil {
+			return
+		}
+		w.SetCursor(host.CursorHand)
+		if !wasHov || wasTucked {
 			winapi.SetLayeredWindowAttributes.
 				Call(w.HWND(), 0, 255, lwaAlpha)
-			if expandNow {
-				nwDIP, nhDIP := c.desiredSize(cfg, true)
-				dpi := w.DPI()
-				nw, nh := scalePx(nwDIP, dpi), scalePx(nhDIP, dpi)
+			if wasTucked {
+				sz := scalePx(ballDIP, w.DPI())
 				b := w.BoundsPx()
 				wa, _ := host.WorkAreaForWindow(w.HWND())
 				nx := b.Min.X
 				if tuckEdge == 1 {
-					nx = wa.Max.X - nw
+					nx = wa.Max.X - sz
 				} else if tuckEdge == -1 {
 					nx = wa.Min.X
 				}
-				w.SetBoundsPx(nx, b.Min.Y, nw, nh)
+				w.SetBoundsPx(nx, b.Min.Y, sz, sz)
 			}
-		}
-		if w != nil {
-			if c.hot == "grip" {
-				w.SetCursor(host.CursorSizeAll)
-			} else if c.hot != "" {
-				w.SetCursor(host.CursorHand)
-			} else {
-				w.SetCursor(host.CursorArrow)
-			}
-			if hotChanged {
-				if hotHit.label != "" {
-					wb := w.BoundsPx()
-					sc := float32(w.DPI()) / 96.0
-					anchor := image.Rect(
-						wb.Min.X+int(hotHit.rect.X*sc),
-						wb.Min.Y+int(hotHit.rect.Y*sc),
-						wb.Min.X+int(hotHit.rect.Right()*sc),
-						wb.Min.Y+int(hotHit.rect.Bottom()*sc),
-					)
-					widget.ShowPopupTooltip(anchor, hotHit.label, "")
-				} else {
-					widget.HidePopupTooltip()
-				}
-			}
-		}
-		if (hotChanged || !wasHov || wasTucked) && w != nil {
 			w.Invalidate()
 		}
+		c.startTracking()
 
 	case host.EventMouseLeave:
-		widget.HidePopupTooltip()
-		c.mu.Lock()
-		if c.dragging {
-			c.mu.Unlock()
-			return
-		}
-		c.hovered = false
-		c.hot = ""
-		c.lastLeaveAt = time.Now()
-		w := c.win
-		c.mu.Unlock()
-		if w != nil {
-			w.Invalidate()
+		if !c.tracking {
+			c.markLeft()
 		}
 
 	case host.EventMouseDown:
 		widget.HidePopupTooltip()
 		if ev.Button == host.ButtonRight {
+			c.closeWheel()
 			c.showContextMenu(ev.X, ev.Y)
 			return
 		}
@@ -556,13 +537,6 @@ func (c *Controller) handleEvent(ev host.Event) {
 			return
 		}
 		c.mu.Lock()
-		c.pressedID = ""
-		for _, h := range c.hits {
-			if h.rect.Contains(ev.X, ev.Y) {
-				c.pressedID = h.id
-				break
-			}
-		}
 		w := c.win
 		if w != nil {
 			cur := host.CursorPos()
@@ -582,10 +556,8 @@ func (c *Controller) handleEvent(ev host.Event) {
 		c.mu.Lock()
 		wasDrag := c.dragging
 		moved := c.dragMoved
-		pid := c.pressedID
 		c.dragging = false
 		c.dragMoved = false
-		c.pressedID = ""
 		w := c.win
 		c.mu.Unlock()
 		if w != nil {
@@ -610,55 +582,398 @@ func (c *Controller) handleEvent(ev host.Event) {
 			}
 			return
 		}
-		// Clean click (not dragged): dispatch hovered button or default capture!
-		if pid == "grip" {
-			return
-		}
-		if pid == "more" {
-			c.showMoreToolsMenu(ev.X, ev.Y)
-			return
-		}
-		if pid != "" {
-			if c.cb.OnAction != nil {
-				c.cb.OnAction(pid)
-			}
-			return
-		}
+		// A clean click on the ball captures.
+		c.closeWheel()
+		c.noDwell = true
 		if c.cb.OnAction != nil {
-			c.cb.OnAction("capture")
+			c.cb.OnAction(ToolCapture)
 		}
 	}
 }
 
-func (c *Controller) showMoreToolsMenu(xDIP, yDIP float32) {
+// markLeft records that the pointer has left the ball and its wheel.
+func (c *Controller) markLeft() {
+	widget.HidePopupTooltip()
 	c.mu.Lock()
-	cfg := c.cfg
-	w := c.win
-	c.mu.Unlock()
-	if w == nil {
+	if c.dragging {
+		c.mu.Unlock()
 		return
 	}
+	c.hovered = false
+	c.lastLeaveAt = time.Now()
+	w := c.win
+	c.mu.Unlock()
+	if w != nil {
+		w.Invalidate()
+	}
+}
+
+// startTracking follows the pointer while it is on the ball or its wheel: it opens the wheel
+// once the pointer rests on the ball and closes it once the pointer strays away. UI thread.
+func (c *Controller) startTracking() {
+	if c.tracking {
+		return
+	}
+	c.tracking = true
+	go func() {
+		t := time.NewTicker(wheelTrackTick)
+		defer t.Stop()
+		for {
+			select {
+			case <-c.stopCh:
+				return
+			case <-t.C:
+			}
+			keep := make(chan bool, 1)
+			host.Post(func() { keep <- c.track() })
+			select {
+			case k := <-keep:
+				if !k {
+					return
+				}
+			case <-c.stopCh:
+				return
+			}
+		}
+	}()
+}
+
+// track is one step of startTracking; it reports whether to keep going. UI thread.
+func (c *Controller) track() bool {
+	c.mu.Lock()
+	w := c.win
+	dragging := c.dragging
+	live := c.shown && !c.autoHidden
+	c.mu.Unlock()
+	if w == nil || w.Closed() || !live {
+		c.closeWheel()
+		c.tracking = false
+		return false
+	}
+	cur := host.CursorPos()
+	onBall := cur.In(w.BoundsPx())
+	now := time.Now()
+	if c.wheelOpen {
+		if c.wheelDrop {
+			return true // the drag's own enter, leave and drop notifications drive the drop wheel
+		}
+		c.setHot(c.layout.SlotAt(cur))
+		switch {
+		case onBall || c.layout.InKeepZone(cur):
+			c.outSince = time.Time{}
+		case c.outSince.IsZero():
+			c.outSince = now
+		case now.Sub(c.outSince) >= wheelLinger:
+			c.closeWheel()
+		}
+		if c.wheelOpen {
+			return true
+		}
+	}
+	if !onBall {
+		c.dwellSince = time.Time{}
+		c.noDwell = false
+		c.tracking = false
+		c.markLeft()
+		return false
+	}
+	if dragging || c.noDwell || widget.IsMenuOpen() {
+		c.dwellSince = time.Time{}
+		return true
+	}
+	if c.dwellSince.IsZero() {
+		c.dwellSince = now
+	} else if now.Sub(c.dwellSince) >= wheelDwell {
+		c.dwellSince = time.Time{}
+		c.openWheel(false)
+	}
+	return true
+}
+
+// openWheel shows the wheel around the ball: its tools, or for a file drag the drop actions. UI thread.
+func (c *Controller) openWheel(drop bool) {
+	w := c.win
+	if w == nil || w.Closed() {
+		return
+	}
+	var ids []string
+	if drop {
+		ids = dropActions
+	} else {
+		c.mu.Lock()
+		cfg := c.cfg
+		c.mu.Unlock()
+		wheel, more := cfg.VisibleButtons()
+		ids = append(ids, wheel...)
+		if len(more) > 0 {
+			ids = append(ids, moreID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	ww := c.ensureWheelWindow()
+	if ww == nil {
+		return
+	}
+	ball := w.BoundsPx()
+	center := image.Pt((ball.Min.X+ball.Max.X)/2, (ball.Min.Y+ball.Max.Y)/2)
+	wa, _ := host.WorkAreaForWindow(w.HWND())
+	c.layout = LayoutWheel(center, len(ids), wa, float64(w.DPI())/96)
+	c.wheelIDs = ids
+	c.wheelDrop = drop
+	c.wheelHot = -1
+	c.wheelOpen = true
+	c.wheelAt = time.Now()
+	c.outSince = time.Time{}
+
+	b := c.layout.Bounds()
+	ww.SetBoundsPx(b.Min.X, b.Min.Y, b.Dx(), b.Dy())
+	if ww.BoundsPx() != b { // moving onto a monitor with another DPI resized it
+		ww.SetBoundsPx(b.Min.X, b.Min.Y, b.Dx(), b.Dy())
+	}
+	setWheelRegion(ww.HWND(), c.layout, b.Min, drop, ball)
+	ww.Show(false)
+	ww.Invalidate()
+	c.startTracking()
+}
+
+// closeWheel hides the wheel. UI thread.
+func (c *Controller) closeWheel() {
+	if !c.wheelOpen {
+		return
+	}
+	c.wheelOpen = false
+	c.wheelDrop = false
+	c.wheelHot = -1
+	c.outSince = time.Time{}
+	widget.HidePopupTooltip()
+	if c.wheel != nil && !c.wheel.Closed() {
+		c.wheel.Hide()
+	}
+}
+
+func (c *Controller) ensureWheelWindow() *host.Window {
+	if c.wheel != nil && !c.wheel.Closed() {
+		return c.wheel
+	}
+	th := theme.Current()
+	ww, err := host.NewWindow(host.WindowConfig{
+		Title:              "SnipGlyph Floating Ball Wheel",
+		WidthDIP:           200,
+		HeightDIP:          200,
+		Frameless:          true,
+		PopupStyle:         true,
+		ToolWindow:         true,
+		Owner:              c.win, // in front of the ball
+		TopMost:            true,
+		NoActivate:         true,
+		NoMouseActivate:    true,
+		DisableTransitions: true,
+		Backdrop:           host.BackdropTransparent,
+		Dark:               th.Dark,
+		Round:              host.RoundNone,
+		OnRender:           c.renderWheel,
+		OnEvent:            c.handleWheelEvent,
+	})
+	if err != nil {
+		return nil
+	}
+	host.SetExcludedFromCapture(ww.HWND(), true)
+	c.wheel = ww
+	return ww
+}
+
+// setWheelRegion clips the wheel window to its buttons so clicks between and around them
+// reach the windows below; for a file drag it covers the whole fan instead, so the files are
+// never dropped on whatever lies between the buttons.
+func setWheelRegion(hwnd uintptr, l WheelLayout, origin image.Point, drop bool, ball image.Rectangle) {
+	const rgnOr, rgnDiff, winding = 2, 4, 2
+	var rgn uintptr
+	if drop {
+		poly := l.FanPolygon()
+		pts := make([]struct{ X, Y int32 }, len(poly))
+		for i, p := range poly {
+			pts[i].X, pts[i].Y = int32(p.X-origin.X), int32(p.Y-origin.Y)
+		}
+		rgn, _, _ = procCreatePolygonRgn.Call(uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)), winding)
+		if rgn != 0 {
+			b := ball.Sub(origin)
+			hole, _, _ := procCreateEllipticRgn.Call(uintptr(b.Min.X), uintptr(b.Min.Y), uintptr(b.Max.X), uintptr(b.Max.Y))
+			if hole != 0 {
+				procCombineRgn.Call(rgn, rgn, hole, rgnDiff)
+				winapi.DeleteObject.Call(hole)
+			}
+		}
+	} else {
+		r := int(max(l.HitR, l.ButtonR+4*l.scale) + 0.5)
+		for _, s := range l.Slots {
+			x, y := s.X-origin.X, s.Y-origin.Y
+			e, _, _ := procCreateEllipticRgn.Call(uintptr(x-r), uintptr(y-r), uintptr(x+r+1), uintptr(y+r+1))
+			if e == 0 {
+				continue
+			}
+			if rgn == 0 {
+				rgn = e
+				continue
+			}
+			procCombineRgn.Call(rgn, rgn, e, rgnOr)
+			winapi.DeleteObject.Call(e)
+		}
+	}
+	if rgn == 0 {
+		return
+	}
+	// On success the window owns the region.
+	if ok, _, _ := procSetWindowRgn.Call(hwnd, rgn, 1); ok == 0 {
+		winapi.DeleteObject.Call(rgn)
+	}
+}
+
+func (c *Controller) wheelLabel(id string) (label, shortcut string) {
+	switch {
+	case c.wheelDrop:
+		return DropActionLabel(id), ""
+	case id == moreID:
+		return i18n.Tr("更多工具"), ""
+	}
+	if c.cb.Shortcut != nil {
+		shortcut = c.cb.Shortcut(id)
+	}
+	return ToolLabel(id), shortcut
+}
+
+// setHot highlights wheel button i (-1 for none) and shows its name beside it. UI thread.
+func (c *Controller) setHot(i int) {
+	if !c.wheelOpen || i == c.wheelHot || i >= len(c.wheelIDs) {
+		return
+	}
+	c.wheelHot = i
+	if c.wheel != nil {
+		c.wheel.Invalidate()
+		if i >= 0 {
+			c.wheel.SetCursor(host.CursorHand)
+		}
+	}
+	if i < 0 {
+		widget.HidePopupTooltip()
+		return
+	}
+	s := c.layout.Slots[i]
+	r := int(c.layout.ButtonR)
+	side := widget.TooltipRight
+	if s.X < c.layout.Center.X {
+		side = widget.TooltipLeft
+	}
+	label, shortcut := c.wheelLabel(c.wheelIDs[i])
+	widget.ShowPopupTooltipSide(image.Rect(s.X-r, s.Y-r, s.X+r, s.Y+r), label, shortcut, side)
+}
+
+func (c *Controller) handleWheelEvent(ev host.Event) {
+	ww := c.wheel
+	if ww == nil || !c.wheelOpen {
+		return
+	}
+	sc := float32(ww.DPI()) / 96
+	o := ww.BoundsPx().Min
+	pt := image.Pt(o.X+int(ev.X*sc), o.Y+int(ev.Y*sc))
+	switch ev.Kind {
+	case host.EventMouseMove:
+		c.outSince = time.Time{}
+		c.setHot(c.layout.SlotAt(pt))
+	case host.EventMouseUp:
+		if ev.Button != host.ButtonLeft || c.wheelDrop {
+			return
+		}
+		if i := c.layout.SlotAt(pt); i >= 0 {
+			c.activate(i)
+		}
+	}
+}
+
+// activate runs wheel button i. UI thread.
+func (c *Controller) activate(i int) {
+	id := c.wheelIDs[i]
+	s := c.layout.Slots[i]
+	c.closeWheel()
+	if id == moreID {
+		c.showMoreToolsMenu(s)
+		return
+	}
+	if c.cb.OnAction != nil {
+		c.cb.OnAction(id)
+	}
+}
+
+func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
+	ww := c.wheel
+	if ww == nil || !c.wheelOpen {
+		return false
+	}
+	th := theme.Current()
+	pal := th.Palette
+	sc := float32(ww.DPI()) / 96
+	o := ww.BoundsPx().Min
+	animating := false
+	for i, id := range c.wheelIDs {
+		p := float32(1)
+		if !th.ReducedMotion {
+			t := now.Sub(c.wheelAt) - time.Duration(i)*wheelPopStagger
+			p = motion.EaseOutCubic(float32(t) / float32(wheelPopDur))
+			if p < 1 {
+				animating = true
+			}
+			if t <= 0 {
+				continue
+			}
+		}
+		s := c.layout.Slots[i]
+		cx, cy := float32(s.X-o.X)/sc, float32(s.Y-o.Y)/sc
+		r := float32(WheelButtonDIP) / 2 * (0.6 + 0.4*p)
+		hot := i == c.wheelHot
+		fill, fg := pal.Flyout, pal.Ink
+		if hot {
+			fill, fg = pal.Accent, pal.OnAccent
+			r += 1.5
+		} else if id == ToolCapture {
+			fg = pal.Accent
+		}
+		cv.FillCircle(cx, cy+1.5, r+1, gfx.RGBA(0, 0, 0, 0.20*p))
+		cv.FillCircle(cx, cy, r, fill.WithAlpha(fill.A*p))
+		if !hot {
+			cv.StrokeCircle(cx, cy, r-0.5, pal.StrokeStrong.WithAlpha(pal.StrokeStrong.A*p), 1)
+		}
+		ic := float32(18) * (0.6 + 0.4*p)
+		icons.Draw(cv, ToolIcon(id), gfx.Rect{X: cx - ic/2, Y: cy - ic/2, W: ic, H: ic}, fg.WithAlpha(fg.A*p))
+	}
+	return animating
+}
+
+func (c *Controller) showMoreToolsMenu(anchor image.Point) {
+	c.mu.Lock()
+	cfg := c.cfg
+	c.mu.Unlock()
 	_, more := cfg.VisibleButtons()
 	if len(more) == 0 {
 		return
 	}
 	var items []widget.MenuItem
-	for _, btn := range more {
-		id := btn.ID
-		ic, tip := actionIconAndTip(id, btn.Label)
-		items = append(items, widget.MenuItem{
-			Text: tip,
-			Icon: ic,
+	for _, id := range more {
+		it := widget.MenuItem{
+			Text: ToolLabel(id),
+			Icon: ToolIcon(id),
 			OnClick: func() {
 				if c.cb.OnAction != nil {
 					c.cb.OnAction(id)
 				}
 			},
-		})
+		}
+		if c.cb.Shortcut != nil {
+			it.Shortcut = c.cb.Shortcut(id)
+		}
+		items = append(items, it)
 	}
-	b := w.BoundsPx()
-	sc := float32(w.DPI()) / 96.0
-	_ = widget.ShowCaptureExcludedPopupMenu(image.Pt(b.Min.X+int(xDIP*sc), b.Min.Y+int(yDIP*sc)), items, nil)
+	_ = widget.ShowCaptureExcludedPopupMenu(anchor, items, nil)
 }
 
 func (c *Controller) showContextMenu(xDIP, yDIP float32) {
@@ -668,10 +983,6 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 	c.mu.Unlock()
 	if w == nil {
 		return
-	}
-	modeLbl := i18n.Tr("切换为常驻工具栏模式")
-	if cfg.Mode == ModeToolbar {
-		modeLbl = i18n.Tr("切换为自动收缩悬浮球模式")
 	}
 	curDrop := cfg.EffectiveDropAction()
 	setDrop := func(act string) func() {
@@ -688,36 +999,18 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 			}
 		}
 	}
-	dropSub := []widget.MenuItem{
-		{Text: DropActionLabel(DropActionPin), Icon: icons.Pin, Checked: curDrop == DropActionPin, OnClick: setDrop(DropActionPin)},
-		{Text: DropActionLabel(DropActionEditor), Icon: icons.ImageEditor, Checked: curDrop == DropActionEditor, OnClick: setDrop(DropActionEditor)},
-		{Text: DropActionLabel(DropActionStitch), Icon: icons.Stitch, Checked: curDrop == DropActionStitch, OnClick: setDrop(DropActionStitch)},
-		{Text: DropActionLabel(DropActionCompress), Icon: icons.Compress, Checked: curDrop == DropActionCompress, OnClick: setDrop(DropActionCompress)},
+	var dropSub []widget.MenuItem
+	for _, act := range dropActions {
+		dropSub = append(dropSub, widget.MenuItem{Text: DropActionLabel(act), Icon: ToolIcon(act), Checked: curDrop == act, OnClick: setDrop(act)})
 	}
-	items := []widget.MenuItem{
-		{Text: i18n.Tr("演示白板"), Icon: icons.Pencil, OnClick: func() {
-			if c.cb.OnAction != nil {
-				c.cb.OnAction("whiteboard")
-			}
-		}},
-		{Text: i18n.Tr("拖放文件动作") + " (" + DropActionLabel(curDrop) + ")", Icon: icons.File, Submenu: dropSub},
-		{Separator: true},
-		{Text: modeLbl, Icon: icons.PanelLeft, OnClick: func() {
-			c.mu.Lock()
-			if c.cfg.Mode == ModeBall {
-				c.cfg.Mode = ModeToolbar
-			} else {
-				c.cfg.Mode = ModeBall
-			}
-			nc := c.cfg
-			c.mu.Unlock()
-			c.ApplyConfig(nc)
-			if c.cb.OnConfigChange != nil {
-				c.cb.OnConfigChange(nc)
-			}
-		}},
-		{Separator: true},
-		{Text: i18n.Tr("今日不再显示 (次日自动恢复)"), Icon: icons.EyeOff, OnClick: func() {
+	var items []widget.MenuItem
+	if c.cb.OnCustomize != nil {
+		items = append(items, widget.MenuItem{Text: i18n.Tr("自定义工具…"), Icon: icons.Settings, OnClick: c.cb.OnCustomize})
+	}
+	items = append(items,
+		widget.MenuItem{Text: i18n.Tr("拖放文件动作") + " (" + DropActionLabel(curDrop) + ")", Icon: icons.File, Submenu: dropSub},
+		widget.MenuItem{Separator: true},
+		widget.MenuItem{Text: i18n.Tr("今日不再显示 (次日自动恢复)"), Icon: icons.EyeOff, OnClick: func() {
 			c.mu.Lock()
 			c.cfg.HideUntilDate = time.Now().Format("2006-01-02")
 			nc := c.cfg
@@ -727,7 +1020,7 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 				c.cb.OnConfigChange(nc)
 			}
 		}},
-		{Text: i18n.Tr("关闭悬浮球"), Icon: icons.Close, Danger: true, OnClick: func() {
+		widget.MenuItem{Text: i18n.Tr("关闭悬浮球"), Icon: icons.Close, Danger: true, OnClick: func() {
 			c.mu.Lock()
 			c.cfg.PermanentlyClosed = true
 			c.cfg.Enabled = false
@@ -738,7 +1031,7 @@ func (c *Controller) showContextMenu(xDIP, yDIP float32) {
 				c.cb.OnConfigChange(nc)
 			}
 		}},
-	}
+	)
 	if IsElevatedAdmin() {
 		items = append([]widget.MenuItem{{Text: i18n.Tr("提示: 管理员模式下无法接收文件拖放 (UIPI)"), Disabled: true}, {Separator: true}}, items...)
 	}
@@ -753,15 +1046,12 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 	w, h := cv.Width(), cv.Height()
 
 	c.mu.Lock()
-	cfg := c.cfg
-	expanded := c.expanded || cfg.Mode == ModeToolbar
 	tucked := c.tucked
 	edge := c.tuckEdge
-	hot := c.hot
-	c.hits = c.hits[:0]
+	hovered := c.hovered
+	c.mu.Unlock()
 
 	if tucked {
-		c.mu.Unlock()
 		cv.FillRoundedRect(gfx.Rect{W: w, H: h}, 6, pal.Accent)
 		chev := icons.ChevronLeft
 		if edge == -1 {
@@ -772,55 +1062,21 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 	}
 
 	cv.DrawFluentSurface(gfx.Rect{W: w, H: h}, 10, pal.Flyout, pal.StrokeStrong, pal.Bevel, th.Dark)
-
-	if !expanded {
-		// Sleek collapsed 44x44 capsule with crisp camera/capture brand icon
-		c.hits = append(c.hits, fbHit{id: "capture", label: i18n.Tr("区域截图 (拖拽移动 · 右键菜单)"), rect: gfx.Rect{W: w, H: h}})
-		c.mu.Unlock()
-		cv.FillCircle(w*0.5, h*0.5, 15, pal.Accent)
-		icons.Draw(cv, icons.Camera, gfx.Rect{X: (w - 17) * 0.5, Y: (h - 17) * 0.5, W: 17, H: 17}, pal.OnAccent)
-		return false
+	r := float32(15)
+	if hovered || c.wheelOpen {
+		r = 16
 	}
-
-	// Leading Drag Grip (⋮⋮)
-	gripR := gfx.Rect{X: 4, Y: 6, W: 16, H: h - 12}
-	c.hits = append(c.hits, fbHit{id: "grip", label: i18n.Tr("拖拽移动悬浮栏 (右键菜单)"), rect: gripR})
-	icons.Draw(cv, icons.GripDots, gfx.Rect{X: 5, Y: (h - 14) * 0.5, W: 14, H: 14}, pal.Ink3)
-	cv.Line(22.5, 11, 22.5, h-11, pal.Stroke, 1, false)
-
-	primary, more := cfg.VisibleButtons()
-	x := float32(26)
-	for _, btn := range primary {
-		ic, tip := actionIconAndTip(btn.ID, btn.Label)
-		r := gfx.Rect{X: x, Y: 5, W: 34, H: h - 10}
-		c.hits = append(c.hits, fbHit{id: btn.ID, label: tip, rect: r})
-		if hot == btn.ID {
-			cv.FillRoundedRect(r, 6, pal.HoverStrong)
-		}
-		fg := pal.Ink
-		if btn.ID == "capture" {
-			fg = pal.Accent
-		}
-		icons.Draw(cv, ic, gfx.Rect{X: r.X + (r.W-17)*0.5, Y: r.Y + (r.H-17)*0.5, W: 17, H: 17}, fg)
-		x += 36
-	}
-	if len(more) > 0 {
-		cv.Line(x+1.5, 11, x+1.5, h-11, pal.Stroke, 1, false)
-		x += 5
-		mr := gfx.Rect{X: x, Y: 5, W: 28, H: h - 10}
-		c.hits = append(c.hits, fbHit{id: "more", label: i18n.Tr("更多工具"), rect: mr})
-		if hot == "more" {
-			cv.FillRoundedRect(mr, 6, pal.HoverStrong)
-		}
-		icons.Draw(cv, icons.More, gfx.Rect{X: mr.X + (mr.W-16)*0.5, Y: mr.Y + (mr.H-16)*0.5, W: 16, H: 16}, pal.Ink2)
-	}
-	c.mu.Unlock()
+	cv.FillCircle(w*0.5, h*0.5, r, pal.Accent)
+	icons.Draw(cv, icons.Camera, gfx.Rect{X: (w - 17) * 0.5, Y: (h - 17) * 0.5, W: 17, H: 17}, pal.OnAccent)
 	return false
 }
 
-// HandleDroppedFiles forwards dropped file paths to Pin Manager.
+// HandleDroppedFiles routes files dropped on the ball to the default drop action.
 func (c *Controller) HandleDroppedFiles(paths []string) {
+	c.mu.Lock()
+	act := c.cfg.EffectiveDropAction()
+	c.mu.Unlock()
 	if len(paths) > 0 && c.cb.OnDropFiles != nil {
-		c.cb.OnDropFiles(paths)
+		c.cb.OnDropFiles(paths, act)
 	}
 }

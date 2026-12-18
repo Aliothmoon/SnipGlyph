@@ -15,6 +15,7 @@ import (
 	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/cliphist"
 	"SnipGlyph/internal/config"
+	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/motion"
 	"SnipGlyph/internal/fluent/text"
@@ -171,6 +172,8 @@ type settingsPage struct {
 	fbTog         *widget.Toggle
 	fbDropModes   []string
 	fbDropDD      *widget.Dropdown
+	fbTools       []fbToolRow // in wheel and More menu order
+	fbResetBt     widget.Button
 	gmTog         *widget.Toggle
 	mixNumTog     *widget.Toggle
 	gamePauseTog  *widget.Toggle
@@ -717,6 +720,26 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.fbTog = newTog(false)
 	p.fbDropModes = []string{"pin", "editor", "stitch", "compress"}
 	p.fbDropDD = newDD(nil, 0)
+	for _, b := range floatball.DefaultButtons() {
+		id := b.ID
+		seg := widget.NewSegmentedControl(fbPlacementLabels(), int(b.Visibility))
+		seg.OnChange = func(int) {
+			if p.placeFBTool(id) {
+				soon()
+			}
+		}
+		p.fbTools = append(p.fbTools, fbToolRow{
+			id:   id,
+			seg:  seg,
+			prev: int(b.Visibility),
+			up:   widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronUp, OnClick: func() { p.moveFBTool(id, -1); soon() }},
+			down: widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronDown, OnClick: func() { p.moveFBTool(id, 1); soon() }},
+		})
+	}
+	p.fbResetBt = widget.Button{Kind: widget.ButtonLink, OnClick: func() {
+		p.setFBTools(floatball.DefaultButtons(), theme.Current())
+		soon()
+	}}
 	p.gmTog = newTog(true)
 	p.mixNumTog = newTog(true)
 	p.gamePauseTog = newTog(true)
@@ -1173,6 +1196,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.lsTrimTog.SetChecked(cfg.Suite.LongShot.AutoTrim, instant)
 	p.fbTog.SetChecked(cfg.Suite.FloatBall.Enabled, instant)
 	p.fbDropDD.Selected = max(0, slices.Index(p.fbDropModes, cfg.Suite.FloatBall.EffectiveDropAction()))
+	p.setFBTools(floatball.NormalizeButtons(cfg.Suite.FloatBall.Buttons), instant)
 	p.gmTog.SetChecked(cfg.Suite.GlobalMouse.Enabled, instant)
 	p.mixNumTog.SetChecked(cfg.Suite.MixNumpad, instant)
 	p.gamePauseTog.SetChecked(cfg.Suite.PauseInFullscreenGame, instant)
@@ -1274,6 +1298,12 @@ func (p *settingsPage) reloadLabels() {
 	p.openAISettingsBt.Text = i18n.Tr("前往 AI 设置")
 	p.saveFmtDD.Items = []string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}
 	p.fbDropDD.Items = []string{i18n.Tr("贴到屏幕"), i18n.Tr("标注编辑"), i18n.Tr("图片工作台"), i18n.Tr("图片压缩")}
+	for i := range p.fbTools {
+		p.fbTools[i].seg.Items = fbPlacementLabels()
+		p.fbTools[i].up.Tooltip = i18n.Tr("上移")
+		p.fbTools[i].down.Tooltip = i18n.Tr("下移")
+	}
+	p.fbResetBt.Text = i18n.Tr("恢复默认")
 	p.lsEntrySeg.Items = []string{i18n.Tr("纵向滚动"), i18n.Tr("横向滚动"), i18n.Tr("手动拼接")}
 	p.pinOrderSeg.Items = []string{i18n.Tr("按最近关闭"), i18n.Tr("按创建时间")}
 	p.pinZoomSeg.Items = []string{i18n.Tr("鼠标指针"), i18n.Tr("窗口中心"), i18n.Tr("左上角")}
@@ -1430,6 +1460,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.FloatBall.Enabled = p.fbTog.Checked
 	cfg.Suite.FloatBall.PermanentlyClosed = !p.fbTog.Checked
 	cfg.Suite.FloatBall.DropAction = pickMode(p.fbDropModes, p.fbDropDD.Selected)
+	cfg.Suite.FloatBall.Buttons = p.fbButtons()
 	cfg.Suite.GlobalMouse.Enabled = p.gmTog.Checked
 	cfg.Suite.GlobalMouse.PauseInFullscreenGame = p.gamePauseTog.Checked
 	cfg.Suite.MixNumpad = p.mixNumTog.Checked
@@ -2200,6 +2231,10 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(settingRow{icon: icons.Serial, title: i18n.Tr("小键盘按键与主键盘通用"), desc: i18n.Tr("数字小键盘 0-9 和 +/- 等效主键盘快捷键"), tog: p.mixNumTog})
 		add(settingRow{icon: icons.Pause, title: i18n.Tr("全屏应用或游戏中暂停快捷键与手势"), desc: i18n.Tr("防止全屏运行游戏或演示时误触"), tog: p.gamePauseTog})
 		add(settingRow{icon: icons.EyeOff, title: i18n.Tr("进程忽略名单"), desc: i18n.Tr("逗号分隔进程名（不记录这些程序的剪贴板并忽略全局手势）"), ed: p.ignoreProcEd})
+
+		if p.fbTog.Checked {
+			p.fbToolRows(add)
+		}
 
 		header(i18n.Tr("录屏"))
 		hwRow := settingRow{icon: icons.RecordVideo, title: i18n.Tr("GPU 硬件加速"), desc: i18n.Tr("检测显卡能否为录屏编码；不可用时自动改用软件编码"), btns: btns(&p.hwTestBt)}

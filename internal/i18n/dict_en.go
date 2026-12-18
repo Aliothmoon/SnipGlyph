@@ -2027,4 +2027,13 @@ var enDict = map[string]string{
 	"将立即删除 %d 条超过 %s 的识别与翻译历史，之后也会按此规则自动清理。此操作不可撤销。":     "This immediately deletes %d OCR and translation history entries older than %s, and keeps clearing them by this rule. This cannot be undone.",
 	"将立即删除超过 %s 未使用的未置顶剪贴板记录，之后也会按此规则自动清理。此操作不可撤销。":      "This immediately deletes unpinned clipboard items unused for over %s, and keeps clearing them by this rule. This cannot be undone.",
 	"将立即删除 %d 条超过 %s 未使用的未置顶剪贴板记录，之后也会按此规则自动清理。此操作不可撤销。": "This immediately deletes %d unpinned clipboard items unused for over %s, and keeps clearing them by this rule. This cannot be undone.",
+	"自定义工具…": "Customize Tools…",
+	"恢复默认":   "Restore Defaults",
+	"轮盘":     "Wheel",
+	"更多":     "More",
+	"隐藏":     "Hidden",
+	"悬浮球工具":  "Floating Ball Tools",
+	"轮盘最多放 %d 个工具，请先把其他工具移到“更多”": "The wheel holds at most %d tools. Move another tool to More first.",
+	"快捷键 %s": "Hotkey %s",
+	"鼠标停在悬浮球上会展开轮盘，最多放 %d 个工具，其余进“更多”菜单；列表顺序即轮盘从上到下的顺序。": "Resting the pointer on the floating ball opens a wheel of up to %d tools; the rest go in the More menu. The list order is the wheel's top-to-bottom order.",
 }

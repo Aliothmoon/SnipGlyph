@@ -105,6 +105,7 @@ type WorkspaceOptions struct {
 	TestCloudProfile        func(ctx context.Context, p config.CloudProfile, proxy string) error
 	FetchAIModels           func(ctx context.Context, baseURL, apiKey, proxy string) ([]string, error)
 	TriggerHotkeyAction     func(rowIdx int)
+	FloatToolShortcut       func(toolID string) string // the hotkey bound to a floating ball tool, "" for none
 	StorageSummary          func() (clip, pin, hist, cache string)
 	ClearTempCaches         func(keepUpdates bool) error
 	CopyDiagnostics         func() error

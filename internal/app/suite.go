@@ -120,34 +120,15 @@ func (a *App) initSuite() {
 
 	// 3. Desktop Floating Ball / Toolbar
 	a.floatBall = floatball.NewController(a.cfg.Suite.FloatBall, floatball.Callbacks{
-		OnAction: func(id string) {
-			switch id {
-			case "capture":
-				a.trigger(InteractiveCapture)
-			case "pin":
-				a.trigger(PinClipboard)
-			case "longshot":
-				go a.selectAndStartLongShot()
-			case "record":
-				go a.selectAndStartRecorder()
-			case "ocr":
-				a.trigger(ScreenshotOCR)
-			case "translate":
-				a.trigger(ScreenshotTranslate)
-			case "stitch":
-				ui.Do(func() { a.openWorkspacePage(ui.PageStitch) })
-			case "whiteboard":
-				ui.Do(a.toggleWhiteboard)
-			case "workspace":
-				ui.Do(func() { a.openWorkspacePage(ui.PageClipboard) })
-			}
-		},
-		OnDropFiles: func(paths []string) {
+		OnAction: a.runFloatBallTool,
+		OnDropFiles: func(paths []string, act string) {
 			if len(paths) == 0 {
 				return
 			}
-			a.routeFloatBallDrop(paths)
+			a.routeFloatBallDrop(paths, act)
 		},
+		Shortcut:    a.floatBallToolShortcut,
+		OnCustomize: func() { ui.Do(a.openFloatBallToolSettings) },
 		OnConfigChange: func(fc floatball.Config) {
 			a.mutateConfig(func(c *config.Config) { c.Suite.FloatBall = fc })
 			if a.opts.ConfigPath != "" {
@@ -1728,8 +1709,67 @@ func (h *appScriptHost) ToggleWindowTopmostUnderMouse() bool {
 }
 func (h *appScriptHost) Quit() { ui.Exit(0) }
 
-func (a *App) routeFloatBallDrop(paths []string) {
-	act := a.cfg.Suite.FloatBall.EffectiveDropAction()
+// floatBallToolActions maps the floating ball tools that share a hotkey action to it.
+var floatBallToolActions = map[string]Action{
+	floatball.ToolCapture:        InteractiveCapture,
+	floatball.ToolPin:            PinClipboard,
+	floatball.ToolOCR:            ScreenshotOCR,
+	floatball.ToolTranslate:      ScreenshotTranslate,
+	floatball.ToolCustomCapture:  CustomCapture,
+	floatball.ToolCaptureCopy:    CaptureAndCopy,
+	floatball.ToolSilentOCR:      SilentOCR,
+	floatball.ToolRestorePin:     RestoreClosedPin,
+	floatball.ToolInputTranslate: InputTranslate,
+	floatball.ToolClipboard:      ClipboardHistory,
+	floatball.ToolLauncher:       QuickLauncher,
+}
+
+// runFloatBallTool runs a tool picked on the floating ball's wheel or More menu.
+func (a *App) runFloatBallTool(id string) {
+	if act, ok := floatBallToolActions[id]; ok {
+		a.trigger(act)
+		return
+	}
+	switch id {
+	case floatball.ToolLongShot:
+		go a.selectAndStartLongShot()
+	case floatball.ToolRecord:
+		go a.selectAndStartRecorder()
+	case floatball.ToolStitch:
+		ui.Do(func() { a.openWorkspacePage(ui.PageStitch) })
+	case floatball.ToolCompress:
+		ui.Do(func() { a.openWorkspacePage(ui.PageCompress) })
+	case floatball.ToolWorkspace:
+		ui.Do(func() { a.openWorkspacePage(ui.PageClipboard) })
+	case floatball.ToolWhiteboard:
+		ui.Do(a.toggleWhiteboard)
+	case floatball.ToolFileSearch:
+		ui.Do(func() { a.openFileSearchWindow("", false, "") })
+	case floatball.ToolViewer:
+		ui.Do(func() { a.openViewerFiles(nil, viewer.OpenOptions{}) })
+	}
+}
+
+// floatBallToolShortcut returns the hotkey bound to a floating ball tool, "" for none. UI thread.
+func (a *App) floatBallToolShortcut(id string) string {
+	if act, ok := floatBallToolActions[id]; ok {
+		if hk, ok := a.bound[act]; ok {
+			return hk.String()
+		}
+	}
+	return ""
+}
+
+// openFloatBallToolSettings opens the settings section that places the floating ball's tools. UI thread.
+func (a *App) openFloatBallToolSettings() {
+	if err := a.ensureWorkspace(); err != nil {
+		slog.Error("open unified workspace", "err", err)
+		return
+	}
+	a.workspace.OpenFloatBallToolSettings()
+}
+
+func (a *App) routeFloatBallDrop(paths []string, act string) {
 	switch act {
 	case floatball.DropActionEditor:
 		for _, p := range paths {

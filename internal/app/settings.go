@@ -238,6 +238,7 @@ func (a *App) ensureWorkspace() error {
 			ui.Exit(0)
 			return nil
 		},
+		FloatToolShortcut: a.floatBallToolShortcut,
 		TriggerHotkeyAction: func(rowIdx int) {
 			if rowIdx >= 0 && rowIdx < len(allActions) {
 				act := allActions[rowIdx]

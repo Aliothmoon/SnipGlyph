@@ -4,38 +4,163 @@ import (
 	"SnipGlyph/internal/i18n"
 	"image"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
-// DisplayMode selects compact Floating Ball (expands on hover) vs persistent Toolbar strip.
-type DisplayMode int
-
-const (
-	ModeBall DisplayMode = iota
-	ModeToolbar
-)
-
-// ButtonVisibility places each floating ball action into AlwaysShow, MoreTools, or Hidden.
+// ButtonVisibility places each floating ball tool on the hover wheel, in its More menu, or nowhere.
 type ButtonVisibility int
 
 const (
-	VisAlwaysShow ButtonVisibility = iota
+	VisWheel ButtonVisibility = iota // a button on the wheel (stored as 0, the old "always show")
 	VisMoreTools
 	VisHidden
 )
 
-// ToolButton configures one customizable tool entry on the Floating Ball / Toolbar.
+// MaxWheelTools is how many tools the wheel holds; a More button joins them when tools are in More.
+const MaxWheelTools = 6
+
+// ToolButton places one floating ball tool. The list order is the wheel's top-to-bottom order
+// and the More menu's order.
 type ToolButton struct {
 	ID         string           `json:"id"`
-	Label      string           `json:"label"`
 	Visibility ButtonVisibility `json:"visibility"`
 }
 
-// Config controls all Floating Ball / Toolbar behaviors.
+// Floating ball tool IDs.
+const (
+	ToolCapture        = "capture"
+	ToolPin            = "pin"
+	ToolLongShot       = "longshot"
+	ToolRecord         = "record"
+	ToolOCR            = "ocr"
+	ToolTranslate      = "translate"
+	ToolStitch         = "stitch"
+	ToolWorkspace      = "workspace"
+	ToolWhiteboard     = "whiteboard"
+	ToolCustomCapture  = "custom_capture"
+	ToolCaptureCopy    = "capture_copy"
+	ToolSilentOCR      = "silent_ocr"
+	ToolRestorePin     = "restore_pin"
+	ToolInputTranslate = "input_translate"
+	ToolClipboard      = "clipboard"
+	ToolLauncher       = "launcher"
+	ToolFileSearch     = "file_search"
+	ToolViewer         = "viewer"
+	ToolCompress       = "compress"
+)
+
+// defaultTools lists every tool in its default order and place; tools added later default to More.
+var defaultTools = []ToolButton{
+	{ToolCapture, VisWheel},
+	{ToolPin, VisWheel},
+	{ToolLongShot, VisWheel},
+	{ToolRecord, VisWheel},
+	{ToolOCR, VisMoreTools},
+	{ToolTranslate, VisMoreTools},
+	{ToolStitch, VisMoreTools},
+	{ToolWorkspace, VisMoreTools},
+	{ToolWhiteboard, VisMoreTools},
+	{ToolCustomCapture, VisMoreTools},
+	{ToolCaptureCopy, VisMoreTools},
+	{ToolSilentOCR, VisMoreTools},
+	{ToolRestorePin, VisMoreTools},
+	{ToolInputTranslate, VisMoreTools},
+	{ToolClipboard, VisMoreTools},
+	{ToolLauncher, VisMoreTools},
+	{ToolFileSearch, VisMoreTools},
+	{ToolViewer, VisMoreTools},
+	{ToolCompress, VisMoreTools},
+}
+
+// DefaultButtons returns every tool in its default order and place.
+func DefaultButtons() []ToolButton { return slices.Clone(defaultTools) }
+
+// ToolLabel returns the localized name of a floating ball tool ("" for an unknown ID).
+func ToolLabel(id string) string {
+	switch id {
+	case ToolCapture:
+		return i18n.Tr("区域截图")
+	case ToolPin:
+		return i18n.Tr("贴图剪贴板")
+	case ToolLongShot:
+		return i18n.Tr("滚动长截图")
+	case ToolRecord:
+		return i18n.Tr("区域录屏 / GIF")
+	case ToolOCR:
+		return i18n.Tr("屏幕文字识别")
+	case ToolTranslate:
+		return i18n.Tr("截图翻译")
+	case ToolStitch:
+		return i18n.Tr("拼图工作台")
+	case ToolWorkspace:
+		return i18n.Tr("打开主工作台")
+	case ToolWhiteboard:
+		return i18n.Tr("演示白板")
+	case ToolCustomCapture:
+		return i18n.Tr("自定义 / 延时截图")
+	case ToolCaptureCopy:
+		return i18n.Tr("截图并复制")
+	case ToolSilentOCR:
+		return i18n.Current().ActionSilentOCR
+	case ToolRestorePin:
+		return i18n.Tr("恢复贴图")
+	case ToolInputTranslate:
+		return i18n.Current().ActionInputTranslate
+	case ToolClipboard:
+		return i18n.Current().ActionClipboardHistory
+	case ToolLauncher:
+		return i18n.Tr("快捷启动器")
+	case ToolFileSearch:
+		return i18n.Tr("本地文件搜索")
+	case ToolViewer:
+		return i18n.Tr("打开看图器")
+	case ToolCompress:
+		return i18n.Tr("图片压缩")
+	}
+	return ""
+}
+
+// NormalizeButtons returns a complete tool list: unknown and repeated IDs dropped, missing
+// tools appended in their default place, and wheel tools past MaxWheelTools moved to More.
+// An empty list yields the defaults.
+func NormalizeButtons(in []ToolButton) []ToolButton {
+	if len(in) == 0 {
+		return DefaultButtons()
+	}
+	out := make([]ToolButton, 0, len(defaultTools))
+	seen := make(map[string]bool, len(defaultTools))
+	wheel := 0
+	add := func(b ToolButton) {
+		if ToolLabel(b.ID) == "" || seen[b.ID] {
+			return
+		}
+		seen[b.ID] = true
+		if b.Visibility < VisWheel || b.Visibility > VisHidden {
+			b.Visibility = VisMoreTools
+		}
+		if b.Visibility == VisWheel {
+			if wheel == MaxWheelTools {
+				b.Visibility = VisMoreTools
+			} else {
+				wheel++
+			}
+		}
+		out = append(out, b)
+	}
+	for _, b := range in {
+		add(b)
+	}
+	for _, b := range defaultTools {
+		add(b)
+	}
+	return out
+}
+
+// Config controls all Floating Ball behaviors.
 type Config struct {
 	Enabled           bool         `json:"enabled"`
-	Mode              DisplayMode  `json:"mode"`
 	X                 int          `json:"x"`
 	Y                 int          `json:"y"`
 	IdleOpacity       float64      `json:"idle_opacity"` // 1.0, 0.8, 0.6 (default), 0.5, 0.2
@@ -90,24 +215,14 @@ func DropActionLabel(act string) string {
 func DefaultConfig() Config {
 	return Config{
 		Enabled:           false, // User-toggleable from tray / settings
-		Mode:              ModeBall,
-		X:                 -1, // Auto right-edge dock
+		X:                 -1,    // Auto right-edge dock
 		Y:                 260,
 		IdleOpacity:       0.60,
 		IdleDelaySec:      3,
 		EdgeTuck:          true,
 		HideInFullscreen:  true,
 		HideDuringCapture: true,
-		Buttons: []ToolButton{
-			{ID: "capture", Label: i18n.Tr("截图"), Visibility: VisAlwaysShow},
-			{ID: "pin", Label: i18n.Tr("贴图"), Visibility: VisAlwaysShow},
-			{ID: "longshot", Label: i18n.Tr("长图"), Visibility: VisAlwaysShow},
-			{ID: "record", Label: i18n.Tr("录屏"), Visibility: VisAlwaysShow},
-			{ID: "ocr", Label: i18n.Tr("文字"), Visibility: VisMoreTools},
-			{ID: "translate", Label: i18n.Tr("翻译"), Visibility: VisMoreTools},
-			{ID: "stitch", Label: i18n.Tr("拼图"), Visibility: VisMoreTools},
-			{ID: "workspace", Label: i18n.Tr("工作台"), Visibility: VisMoreTools},
-		},
+		Buttons:           DefaultButtons(),
 	}
 }
 
@@ -177,15 +292,15 @@ func MatchIgnoreProcess(procName string, patterns []string) bool {
 	return false
 }
 
-// VisibleButtons returns the ordered AlwaysShow and MoreTools button lists.
-func (c Config) VisibleButtons() (primary, more []ToolButton) {
-	for _, b := range c.Buttons {
+// VisibleButtons returns the tool IDs on the wheel and in the More menu, in order.
+func (c Config) VisibleButtons() (wheel, more []string) {
+	for _, b := range NormalizeButtons(c.Buttons) {
 		switch b.Visibility {
-		case VisAlwaysShow:
-			primary = append(primary, b)
+		case VisWheel:
+			wheel = append(wheel, b.ID)
 		case VisMoreTools:
-			more = append(more, b)
+			more = append(more, b.ID)
 		}
 	}
-	return primary, more
+	return wheel, more
 }
