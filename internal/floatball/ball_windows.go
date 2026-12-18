@@ -99,7 +99,7 @@ func ToolIcon(id string) icons.ID {
 	case ToolSilentOCR:
 		return icons.Text
 	case ToolRestorePin:
-		return icons.Undo
+		return icons.PinRestore
 	case ToolInputTranslate:
 		return icons.Keyboard
 	case ToolClipboard:

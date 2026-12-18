@@ -133,7 +133,8 @@ const (
 	Mouse
 	Key
 	Monitor
-	Note // sticky note: a clipboard item's memo
+	Note       // sticky note: a clipboard item's memo
+	PinRestore // a pin with a turning arrow for its needle: bring back a closed pin
 )
 
 // Draw paints icon id centered inside dst with color col at standard 1.38 DIP stroke.
@@ -735,6 +736,18 @@ func DrawWeighted(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color, strokeScale
 		}
 		drawPolyline(c, ox, oy, scale, sw, col, false, arc, false)
 		line(8.0, 2.0, 8.0, 7.6)
+	case PinRestore:
+		// A slightly smaller pin, with a counter-clockwise arrow tucked into the corner its
+		// head leaves free: the pin comes back.
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{7.7, 1.8}, {11.4, 5.5}, {9.5, 6.9}, {8.7, 8.8}, {4.4, 4.5}, {6.3, 3.7},
+		}, true)
+		line(6.5, 6.7, 2.4, 10.8)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{12.0, 9.5}, {10.2, 10.2}, {9.5, 12.0}, {10.2, 13.8}, {12.0, 14.5}, {13.8, 13.8}, {14.5, 12.0},
+		}, false)
+		line(14.5, 12.0, 13.3, 10.9)
+		line(14.5, 12.0, 15.4, 10.6)
 	case Note:
 		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{{2.5, 2.5}, {13.5, 2.5}, {13.5, 9.5}, {9.5, 13.5}, {2.5, 13.5}}, true)
 		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{{13.5, 9.5}, {9.5, 9.5}, {9.5, 13.5}}, false)

@@ -603,7 +603,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		{icons.Crop, func(h *config.Hotkeys) *string { return &h.CustomCapture }},
 		{icons.Copy, func(h *config.Hotkeys) *string { return &h.CaptureAndCopy }},
 		{icons.Pin, func(h *config.Hotkeys) *string { return &h.PinClipboard }},
-		{icons.Undo, func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }},
+		{icons.PinRestore, func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }},
 		{icons.Refresh, func(h *config.Hotkeys) *string { return &h.SwitchPinGroup }},
 		{icons.Minimize, func(h *config.Hotkeys) *string { return &h.MinimizeToTray }},
 		{icons.Restore, func(h *config.Hotkeys) *string { return &h.RestoreAllTrayWindows }},
