@@ -2040,9 +2040,8 @@ var enDict = map[string]string{
 	"剪贴板没有文字":         "No text on the clipboard",
 	"当前":              "Current",
 	"拖放文件动作（管理员模式下无法接收拖放）":                  "File drop action (drops are blocked while running as administrator)",
-	"悬浮球轮盘展开方式":                             "Floating ball wheel opens on",
-	"悬停：鼠标停留即展开，单击悬浮球直接截图；单击：点一下悬浮球才展开":     "Hover: resting the pointer opens it and a click on the ball captures. Click: it opens only when the ball is clicked",
+	"悬浮球中心快捷操作":                             "Floating ball click action",
+	"单击悬浮球直接执行；选“无”时单击和悬停都会展开轮盘":            "A click on the ball runs it. With None, both a click and resting the pointer on the ball open the wheel",
 	"轮盘最多放 %d 个工具，其余进“更多”菜单；列表顺序即轮盘上的排列顺序。": "The wheel holds up to %d tools; the rest go in the More menu. The list order is the order round the wheel.",
-	"悬停": "Hover",
-	"单击": "Click",
+	"无": "None",
 }

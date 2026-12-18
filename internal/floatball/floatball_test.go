@@ -257,3 +257,25 @@ func TestWheelPicksBySliceDirection(t *testing.T) {
 		t.Errorf("%v, on the screen-edge side where the ring has no slices, picks one or keeps the wheel open", behind)
 	}
 }
+
+func TestQuickAction(t *testing.T) {
+	for in, want := range map[string]string{
+		"":         ToolCapture, // the default
+		CenterNone: "",
+		ToolOCR:    ToolOCR,
+		"bogus":    ToolCapture,
+	} {
+		if got := (Config{CenterAction: in}).QuickAction(); got != want {
+			t.Errorf("QuickAction(%q) = %q, want %q", in, got, want)
+		}
+	}
+	choices := CenterChoices()
+	if len(choices) != len(defaultTools)+1 || choices[0] != CenterNone {
+		t.Fatalf("CenterChoices = %v, want none then every tool", choices)
+	}
+	for _, id := range choices[1:] {
+		if (Config{CenterAction: id}).QuickAction() != id {
+			t.Errorf("choice %q is not a quick action", id)
+		}
+	}
+}

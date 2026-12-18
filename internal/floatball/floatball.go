@@ -172,10 +172,34 @@ type Config struct {
 	HideUntilDate     string   `json:"hide_until_date"`     // YYYY-MM-DD ("今日不再显示", auto-restores next day!)
 	PermanentlyClosed bool     `json:"permanently_closed"`
 	DropAction        string   `json:"drop_action,omitempty"` // "pin" (default), "editor", "stitch", "compress"
-	// OpenOnClick opens the wheel on a click on the ball instead of when the pointer rests on
-	// it; the click then no longer captures.
-	OpenOnClick bool         `json:"open_on_click,omitempty"`
-	Buttons     []ToolButton `json:"buttons"`
+	// CenterAction is the tool a click on the ball runs; CenterNone gives the ball none, so the
+	// click opens the wheel as resting on the ball does. Empty means capture.
+	CenterAction string       `json:"center_action,omitempty"`
+	Buttons      []ToolButton `json:"buttons"`
+}
+
+// CenterNone is the CenterAction of a ball without a quick action of its own.
+const CenterNone = "none"
+
+// QuickAction returns the tool a click on the ball runs, or "" when it has none.
+func (c Config) QuickAction() string {
+	switch a := strings.TrimSpace(c.CenterAction); {
+	case a == CenterNone:
+		return ""
+	case ToolLabel(a) != "":
+		return a
+	default:
+		return ToolCapture
+	}
+}
+
+// CenterChoices lists what the ball's click can be set to: CenterNone, then every tool.
+func CenterChoices() []string {
+	out := []string{CenterNone}
+	for _, b := range defaultTools {
+		out = append(out, b.ID)
+	}
+	return out
 }
 
 // Configurable file drop-target routes for the floating ball / toolbar.

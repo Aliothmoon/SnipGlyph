@@ -569,39 +569,75 @@ func TestRightClickOpensTheSettingsWheel(t *testing.T) {
 	}
 }
 
-// Set to open on a click, the wheel ignores a resting pointer, opens and closes on clicks, and
-// a click no longer captures.
-func TestWheelCanOpenOnClick(t *testing.T) {
+// A ball without a quick action opens the wheel both when the pointer rests on it and on a
+// click, which leaves an open wheel be and brings another level back to the tools; it runs no
+// tool. It looks like a plain touch button rather than an accent disc.
+func TestBallWithoutQuickActionOpensTheWheel(t *testing.T) {
 	requireUITests(t)
 	cfg := DefaultConfig()
-	cfg.OpenOnClick = true
+	cfg.CenterAction = CenterNone
 	c, ran := startBall(t, cfg)
 	host.Do(func() {
+		snapComposite(t, "floatball_ball_plain.png", c.win)
 		host.SetVirtualCursorPos(ballCenter(c))
 		c.handleEvent(host.Event{Kind: host.EventMouseMove, X: 22, Y: 22})
 	})
 	time.Sleep(wheelDwell + 300*time.Millisecond)
-	var hoverOpened, clickOpened, level, secondClickOpen = false, false, -1, true
+	var hoverOpened, clickKept, clickOpened bool
+	var level, back = -1, -1
 	host.Do(func() {
 		hoverOpened = c.wheelOpen
 		click(c, host.ButtonLeft)
-		clickOpened, level = c.wheelOpen, c.wheelLevel
+		clickKept, level = c.wheelOpen, c.wheelLevel
+		c.openLevel(levelSettings)
 		click(c, host.ButtonLeft)
-		secondClickOpen = c.wheelOpen
+		back = c.wheelLevel
+		c.closeWheel()
+		click(c, host.ButtonLeft)
+		clickOpened = c.wheelOpen
 	})
-	if hoverOpened {
-		t.Error("the wheel opened on hover though it is set to open on a click")
+	if !hoverOpened {
+		t.Error("resting on a ball without a quick action did not open the wheel")
 	}
-	if !clickOpened || level != levelTools {
-		t.Errorf("a click: open=%v level=%d, want the tools wheel", clickOpened, level)
+	if !clickKept || level != levelTools {
+		t.Errorf("a click on the open wheel: open=%v level=%d, want the tools wheel kept open", clickKept, level)
 	}
-	if secondClickOpen {
-		t.Error("a second click left the wheel open")
+	if back != levelTools {
+		t.Errorf("a click on the settings level went to level %d, want the tools", back)
+	}
+	if !clickOpened {
+		t.Error("a click did not open the wheel")
 	}
 	select {
 	case id := <-ran:
-		t.Errorf("a click ran %q; with the wheel on clicks it should only open the wheel", id)
+		t.Errorf("a click ran %q; a ball without a quick action should only open the wheel", id)
 	default:
+	}
+}
+
+// A ball given a quick action runs it on a click, and shows its icon.
+func TestClickingTheBallRunsItsQuickAction(t *testing.T) {
+	requireUITests(t)
+	cfg := DefaultConfig()
+	cfg.CenterAction = ToolOCR
+	c, ran := startBall(t, cfg)
+	var opened bool
+	host.Do(func() {
+		snapComposite(t, "floatball_ball_ocr.png", c.win)
+		host.SetVirtualCursorPos(ballCenter(c))
+		click(c, host.ButtonLeft)
+		opened = c.wheelOpen
+	})
+	select {
+	case id := <-ran:
+		if id != ToolOCR {
+			t.Errorf("a click ran %q, want %q", id, ToolOCR)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("a click on the ball ran nothing")
+	}
+	if opened {
+		t.Error("a click that ran the quick action opened the wheel too")
 	}
 }
 

@@ -172,8 +172,9 @@ type settingsPage struct {
 	fbTog         *widget.Toggle
 	fbDropModes   []string
 	fbDropDD      *widget.Dropdown
-	fbOpenSeg     *widget.SegmentedControl // how the wheel opens: on hover, or on a click
-	fbTools       []fbToolRow              // in wheel and More menu order
+	fbCenterModes []string
+	fbCenterDD    *widget.Dropdown // what a click on the ball runs, or none: then it opens the wheel
+	fbTools       []fbToolRow      // in wheel and More menu order
 	fbResetBt     widget.Button
 	gmTog         *widget.Toggle
 	mixNumTog     *widget.Toggle
@@ -721,7 +722,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.fbTog = newTog(false)
 	p.fbDropModes = []string{"pin", "editor", "stitch", "compress"}
 	p.fbDropDD = newDD(nil, 0)
-	p.fbOpenSeg = newSeg(fbOpenLabels())
+	p.fbCenterModes = floatball.CenterChoices()
+	p.fbCenterDD = newDD(fbCenterLabels(p.fbCenterModes), 0)
 	for _, b := range floatball.DefaultButtons() {
 		id := b.ID
 		seg := widget.NewSegmentedControl(fbPlacementLabels(), int(b.Visibility))
@@ -1198,11 +1200,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.lsTrimTog.SetChecked(cfg.Suite.LongShot.AutoTrim, instant)
 	p.fbTog.SetChecked(cfg.Suite.FloatBall.Enabled, instant)
 	p.fbDropDD.Selected = max(0, slices.Index(p.fbDropModes, cfg.Suite.FloatBall.EffectiveDropAction()))
-	openOn := 0 // hover
-	if cfg.Suite.FloatBall.OpenOnClick {
-		openOn = 1
-	}
-	p.fbOpenSeg.SetSelected(openOn, instant)
+	p.fbCenterDD.Selected = max(0, slices.Index(p.fbCenterModes, fbCenterMode(cfg.Suite.FloatBall)))
 	p.setFBTools(floatball.NormalizeButtons(cfg.Suite.FloatBall.Buttons), instant)
 	p.gmTog.SetChecked(cfg.Suite.GlobalMouse.Enabled, instant)
 	p.mixNumTog.SetChecked(cfg.Suite.MixNumpad, instant)
@@ -1305,7 +1303,7 @@ func (p *settingsPage) reloadLabels() {
 	p.openAISettingsBt.Text = i18n.Tr("前往 AI 设置")
 	p.saveFmtDD.Items = []string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}
 	p.fbDropDD.Items = []string{i18n.Tr("贴到屏幕"), i18n.Tr("标注编辑"), i18n.Tr("图片工作台"), i18n.Tr("图片压缩")}
-	p.fbOpenSeg.Items = fbOpenLabels()
+	p.fbCenterDD.Items = fbCenterLabels(p.fbCenterModes)
 	for i := range p.fbTools {
 		p.fbTools[i].seg.Items = fbPlacementLabels()
 		p.fbTools[i].up.Tooltip = i18n.Tr("上移")
@@ -1468,7 +1466,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.FloatBall.Enabled = p.fbTog.Checked
 	cfg.Suite.FloatBall.PermanentlyClosed = !p.fbTog.Checked
 	cfg.Suite.FloatBall.DropAction = pickMode(p.fbDropModes, p.fbDropDD.Selected)
-	cfg.Suite.FloatBall.OpenOnClick = p.fbOpenSeg.Selected == 1
+	cfg.Suite.FloatBall.CenterAction = pickMode(p.fbCenterModes, p.fbCenterDD.Selected)
 	cfg.Suite.FloatBall.Buttons = p.fbButtons()
 	cfg.Suite.GlobalMouse.Enabled = p.gmTog.Checked
 	cfg.Suite.GlobalMouse.PauseInFullscreenGame = p.gamePauseTog.Checked
@@ -2235,7 +2233,7 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(settingRow{icon: icons.RecordDot, title: i18n.Tr("显示桌面悬浮球"), desc: i18n.Tr("停靠在屏幕边缘，可快速截图或拖入文件处理"), tog: p.fbTog})
 		if p.fbTog.Checked {
 			add(settingRow{icon: icons.File, title: i18n.Tr("悬浮球拖放动作"), desc: i18n.Tr("拖入图片或文件到悬浮球时执行的默认动作"), dd: p.fbDropDD})
-			add(settingRow{icon: icons.Cursor, title: i18n.Tr("悬浮球轮盘展开方式"), desc: i18n.Tr("悬停：鼠标停留即展开，单击悬浮球直接截图；单击：点一下悬浮球才展开"), seg: p.fbOpenSeg})
+			add(settingRow{icon: icons.Cursor, title: i18n.Tr("悬浮球中心快捷操作"), desc: i18n.Tr("单击悬浮球直接执行；选“无”时单击和悬停都会展开轮盘"), dd: p.fbCenterDD})
 		}
 		add(settingRow{icon: icons.Arrow, title: i18n.Tr("启用全局鼠标手势"), desc: i18n.Tr("按住 Win 键拖拽鼠标即可快捷贴图、复制或识字"), tog: p.gmTog})
 		add(settingRow{icon: icons.Serial, title: i18n.Tr("小键盘按键与主键盘通用"), desc: i18n.Tr("数字小键盘 0-9 和 +/- 等效主键盘快捷键"), tog: p.mixNumTog})

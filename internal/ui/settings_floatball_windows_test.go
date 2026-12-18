@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -114,22 +115,22 @@ func TestSettingsFloatBallToolsGPU(t *testing.T) {
 		t.Errorf("refusing a seventh wheel tool said nothing")
 	}
 
-	// The wheel can open on a click instead of on hover.
+	// The ball's click can run no tool at all, and so open the wheel.
 	for len(saved) > 0 {
 		<-saved
 	}
 	Do(func() {
 		p := ws.setP
-		p.fbOpenSeg.SetSelected(1, theme.Current())
-		p.fbOpenSeg.OnChange(1)
+		p.fbCenterDD.Selected = slices.Index(p.fbCenterModes, floatball.CenterNone)
+		p.fbCenterDD.OnChange(p.fbCenterDD.Selected)
 		p.flush()
 	})
 	select {
 	case got = <-saved:
-		if !got.Suite.FloatBall.OpenOnClick {
-			t.Error("choosing 单击 saved the wheel opening on hover")
+		if a := got.Suite.FloatBall.QuickAction(); a != "" {
+			t.Errorf("choosing 无 saved the click running %q", a)
 		}
 	case <-time.After(2 * time.Second):
-		t.Error("choosing how the wheel opens saved nothing")
+		t.Error("choosing the ball's click action saved nothing")
 	}
 }

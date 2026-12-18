@@ -147,4 +147,23 @@ func (ws *Workspace) OpenFloatBallToolSettings() {
 	ws.setP.showSection(settingsTabCapture, fbToolsHeader())
 }
 
-func fbOpenLabels() []string { return []string{i18n.Tr("悬停"), i18n.Tr("单击")} }
+// fbCenterLabels names the choices for what a click on the floating ball runs.
+func fbCenterLabels(modes []string) []string {
+	out := make([]string, len(modes))
+	for i, m := range modes {
+		if m == floatball.CenterNone {
+			out[i] = i18n.Tr("无")
+		} else {
+			out[i] = floatball.ToolLabel(m)
+		}
+	}
+	return out
+}
+
+// fbCenterMode is the choice cfg's click on the floating ball matches.
+func fbCenterMode(cfg floatball.Config) string {
+	if a := cfg.QuickAction(); a != "" {
+		return a
+	}
+	return floatball.CenterNone
+}

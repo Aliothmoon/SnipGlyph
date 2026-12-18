@@ -562,7 +562,7 @@ func (c *Controller) handleEvent(ev host.Event) {
 		}
 		c.mu.Lock()
 		wasDrag := c.dragging
-		openOnClick := c.cfg.OpenOnClick
+		quick := c.cfg.QuickAction()
 		moved := c.dragMoved
 		c.dragging = false
 		c.dragMoved = false
@@ -590,11 +590,10 @@ func (c *Controller) handleEvent(ev host.Event) {
 			}
 			return
 		}
-		// A clean click on the ball opens or closes the wheel, or captures, as set.
-		if openOnClick {
-			if c.wheelOpen && !c.wheelDrop && c.wheelLevel == levelTools {
-				c.closeWheel()
-			} else {
+		// A clean click runs the ball's quick action; a ball without one opens the wheel, as
+		// resting on it does (and leaves an open one be, which the rest may just have opened).
+		if quick == "" {
+			if !c.wheelOpen || c.wheelDrop || c.wheelLevel != levelTools {
 				c.openLevel(levelTools)
 			}
 			return
@@ -602,7 +601,7 @@ func (c *Controller) handleEvent(ev host.Event) {
 		c.closeWheel()
 		c.noDwell = true
 		if c.cb.OnAction != nil {
-			c.cb.OnAction(ToolCapture)
+			c.cb.OnAction(quick)
 		}
 	}
 }
@@ -725,10 +724,7 @@ func (c *Controller) track() bool {
 		c.markLeft()
 		return false
 	}
-	c.mu.Lock()
-	openOnClick := c.cfg.OpenOnClick
-	c.mu.Unlock()
-	if dragging || c.noDwell || openOnClick || widget.IsMenuOpen() {
+	if dragging || c.noDwell || widget.IsMenuOpen() {
 		c.dwellSince = time.Time{}
 		return true
 	}
@@ -1130,6 +1126,9 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 		fillRing(cv, cx, cy+1.5, in, out+1, min(lo, hi), max(lo, hi), gfx.RGBA(0, 0, 0, 0.18*grow))
 	}
 	dropAct := c.dropAction()
+	c.mu.Lock()
+	quick := c.cfg.QuickAction()
+	c.mu.Unlock()
 	// Slices pop in one after another, all within a moment however many there are.
 	stagger := min(wheelPopStagger, wheelPopSpread/time.Duration(max(1, len(c.wheelIDs))))
 
@@ -1155,7 +1154,7 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 			fill, fg = pal.Accent, pal.OnAccent
 		case current:
 			fill, fg = mix(fill, pal.Accent, 0.22), pal.Accent
-		case id == ToolCapture && c.wheelLevel == levelTools && !c.wheelDrop:
+		case id == quick && c.wheelLevel == levelTools && !c.wheelDrop:
 			fg = pal.Accent
 		}
 		in, out := radii(l.RingOf(i))
@@ -1230,30 +1229,47 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 	tucked := c.tucked
 	edge := c.tuckEdge
 	hovered := c.hovered
+	quick := c.cfg.QuickAction()
 	c.mu.Unlock()
 
+	// A ball with a quick action is an accent disc showing it; one without is a plain touch
+	// button: white rings on a dark glassy disc, the same in either theme.
+	glass := gfx.RGBA(28, 28, 30, 0.74)
+	white := gfx.RGBA(255, 255, 255, 1)
 	if tucked {
-		cv.FillRoundedRect(gfx.Rect{W: w, H: h}, w/2, pal.Accent) // a pill
+		bg, fg := pal.Accent, pal.OnAccent
+		if quick == "" {
+			bg, fg = glass, white
+		}
+		cv.FillRoundedRect(gfx.Rect{W: w, H: h}, w/2, bg) // a pill
 		chev := icons.ChevronLeft
 		if edge == -1 {
 			chev = icons.ChevronRight
 		}
-		icons.Draw(cv, chev, gfx.Rect{X: (w - 10) * 0.5, Y: (h - 10) * 0.5, W: 10, H: 10}, pal.OnAccent)
+		icons.Draw(cv, chev, gfx.Rect{X: (w - 10) * 0.5, Y: (h - 10) * 0.5, W: 10, H: 10}, fg)
 		return false
 	}
 
-	// A round ball: a surface ring around an accent disc, on a soft shadow.
 	cx, cy := w*0.5, h*0.5
 	r := float32(BallDIP) / 2
+	grow := float32(0)
+	if hovered || c.wheelOpen {
+		grow = 1
+	}
 	cv.FillCircle(cx, cy+1.5, r, gfx.RGBA(0, 0, 0, 0.22))
+	if quick == "" {
+		cv.FillCircle(cx, cy, r, glass)
+		cv.StrokeCircle(cx, cy, r-0.5, white.WithAlpha(0.14), 1)
+		cv.FillCircle(cx, cy, 14.5+grow*0.5, white.WithAlpha(0.16))
+		cv.FillCircle(cx, cy, 11.5+grow*0.5, white.WithAlpha(0.30))
+		cv.FillCircle(cx, cy, 8.5+grow, white.WithAlpha(0.94))
+		return false
+	}
+	// A surface ring around an accent disc.
 	cv.FillCircle(cx, cy, r, pal.Flyout.WithAlpha(1))
 	cv.StrokeCircle(cx, cy, r-0.5, pal.StrokeStrong, 1)
-	inner := r - 5
-	if hovered || c.wheelOpen {
-		inner++
-	}
-	cv.FillCircle(cx, cy, inner, pal.Accent)
-	icons.Draw(cv, icons.Camera, gfx.Rect{X: cx - 8.5, Y: cy - 8.5, W: 17, H: 17}, pal.OnAccent)
+	cv.FillCircle(cx, cy, r-5+grow, pal.Accent)
+	icons.Draw(cv, ToolIcon(quick), gfx.Rect{X: cx - 8.5, Y: cy - 8.5, W: 17, H: 17}, pal.OnAccent)
 	return false
 }
 
