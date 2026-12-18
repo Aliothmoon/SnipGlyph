@@ -646,6 +646,27 @@ func (w *Window) ClientDIPToScreen(xDIP, yDIP float32) image.Point {
 	return image.Pt(int(pt.X), int(pt.Y))
 }
 
+// ClientRectToScreen converts a rectangle of the client area, in DIP, to screen pixels.
+func (w *Window) ClientRectToScreen(r gfx.Rect) image.Rectangle {
+	return image.Rectangle{Min: w.ClientDIPToScreen(r.X, r.Y), Max: w.ClientDIPToScreen(r.Right(), r.Bottom())}
+}
+
+// QueryDropFiles returns the paths a shell drop (an HDROP) carries.
+func QueryDropFiles(hDrop uintptr) []string {
+	n, _, _ := procDragQueryFileW.Call(hDrop, 0xFFFFFFFF, 0, 0)
+	paths := make([]string, 0, n)
+	for i := uintptr(0); i < n; i++ {
+		cch, _, _ := procDragQueryFileW.Call(hDrop, i, 0, 0)
+		if cch == 0 {
+			continue
+		}
+		buf := make([]uint16, cch+1)
+		procDragQueryFileW.Call(hDrop, i, uintptr(unsafe.Pointer(&buf[0])), cch+1)
+		paths = append(paths, windows.UTF16ToString(buf))
+	}
+	return paths
+}
+
 func (w *Window) BoundsPx() image.Rectangle {
 	var r rectW
 	winapi.GetWindowRect.
@@ -1263,18 +1284,7 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		if wp != 0 {
 			defer procDragFinish.Call(wp)
 			if w.cfg.OnDropFiles != nil {
-				n, _, _ := procDragQueryFileW.Call(wp, 0xFFFFFFFF, 0, 0)
-				var paths []string
-				for i := uintptr(0); i < n; i++ {
-					cch, _, _ := procDragQueryFileW.Call(wp, i, 0, 0)
-					if cch == 0 {
-						continue
-					}
-					buf := make([]uint16, cch+1)
-					procDragQueryFileW.Call(wp, i, uintptr(unsafe.Pointer(&buf[0])), cch+1)
-					paths = append(paths, windows.UTF16ToString(buf))
-				}
-				if len(paths) > 0 {
+				if paths := QueryDropFiles(wp); len(paths) > 0 {
 					w.cfg.OnDropFiles(paths)
 				}
 			}

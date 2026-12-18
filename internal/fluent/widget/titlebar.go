@@ -189,11 +189,7 @@ func (tb *TitleBar) buttonAt(x, y float32) *Button {
 }
 
 // screenRect converts r from win's client DIPs to screen pixels.
-func screenRect(win *host.Window, r gfx.Rect) image.Rectangle {
-	wb := win.BoundsPx()
-	sc := float32(win.DPI()) / 96
-	return image.Rect(wb.Min.X+int(r.X*sc), wb.Min.Y+int(r.Y*sc), wb.Min.X+int(r.Right()*sc), wb.Min.Y+int(r.Bottom()*sc))
-}
+func screenRect(win *host.Window, r gfx.Rect) image.Rectangle { return win.ClientRectToScreen(r) }
 
 func (tb *TitleBar) HoveredTooltip() (string, gfx.Rect, bool) {
 	for _, b := range tb.buttons() {
