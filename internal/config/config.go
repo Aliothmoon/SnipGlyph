@@ -255,6 +255,44 @@ type Hotkeys struct {
 	QuickLauncher         string `json:"quick_launcher"`
 }
 
+// Field returns the hotkey of the action named name (its JSON name, which is also its id in
+// the tools catalog), or nil for an unknown name.
+func (h *Hotkeys) Field(name string) *string {
+	switch name {
+	case "screenshot_ocr":
+		return &h.ScreenshotOCR
+	case "silent_ocr":
+		return &h.SilentOCR
+	case "screenshot_translate":
+		return &h.ScreenshotTranslate
+	case "selection_translate":
+		return &h.SelectionTranslate
+	case "input_translate":
+		return &h.InputTranslate
+	case "clipboard_history":
+		return &h.ClipboardHistory
+	case "interactive_capture":
+		return &h.InteractiveCapture
+	case "custom_capture":
+		return &h.CustomCapture
+	case "capture_and_copy":
+		return &h.CaptureAndCopy
+	case "pin_clipboard":
+		return &h.PinClipboard
+	case "restore_closed_pin":
+		return &h.RestoreClosedPin
+	case "switch_pin_group":
+		return &h.SwitchPinGroup
+	case "minimize_to_tray":
+		return &h.MinimizeToTray
+	case "restore_all_tray_windows":
+		return &h.RestoreAllTrayWindows
+	case "quick_launcher":
+		return &h.QuickLauncher
+	}
+	return nil
+}
+
 func Default() Config {
 	return Config{
 		Language: "auto",

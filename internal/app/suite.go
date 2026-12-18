@@ -32,6 +32,7 @@ import (
 
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/toast"
+	"SnipGlyph/internal/tools"
 	"SnipGlyph/internal/traymin"
 	"SnipGlyph/internal/ui"
 	"SnipGlyph/internal/viewer"
@@ -1708,50 +1709,35 @@ func (h *appScriptHost) ToggleWindowTopmostUnderMouse() bool {
 }
 func (h *appScriptHost) Quit() { ui.Exit(0) }
 
-// floatBallToolActions maps the floating ball tools that share a hotkey action to it.
-var floatBallToolActions = map[string]Action{
-	floatball.ToolCapture:        InteractiveCapture,
-	floatball.ToolPin:            PinClipboard,
-	floatball.ToolOCR:            ScreenshotOCR,
-	floatball.ToolTranslate:      ScreenshotTranslate,
-	floatball.ToolCustomCapture:  CustomCapture,
-	floatball.ToolCaptureCopy:    CaptureAndCopy,
-	floatball.ToolSilentOCR:      SilentOCR,
-	floatball.ToolRestorePin:     RestoreClosedPin,
-	floatball.ToolInputTranslate: InputTranslate,
-	floatball.ToolClipboard:      ClipboardHistory,
-	floatball.ToolLauncher:       QuickLauncher,
-}
-
 // runFloatBallTool runs a tool picked on the floating ball's wheel or More menu.
 func (a *App) runFloatBallTool(id string) {
-	if act, ok := floatBallToolActions[id]; ok {
+	if act, ok := toolAction(id); ok {
 		a.trigger(act)
 		return
 	}
 	switch id {
-	case floatball.ToolLongShot:
+	case tools.LongShot:
 		go a.selectAndStartLongShot()
-	case floatball.ToolRecord:
+	case tools.Record:
 		go a.selectAndStartRecorder()
-	case floatball.ToolStitch:
+	case tools.Stitch:
 		ui.Do(func() { a.openWorkspacePage(ui.PageStitch) })
-	case floatball.ToolCompress:
+	case tools.Compress:
 		ui.Do(func() { a.openWorkspacePage(ui.PageCompress) })
-	case floatball.ToolWorkspace:
+	case tools.Workspace:
 		ui.Do(func() { a.openWorkspacePage(ui.PageClipboard) })
-	case floatball.ToolWhiteboard:
+	case tools.Whiteboard:
 		ui.Do(a.toggleWhiteboard)
-	case floatball.ToolFileSearch:
+	case tools.FileSearch:
 		ui.Do(func() { a.openFileSearchWindow("", false, "") })
-	case floatball.ToolViewer:
+	case tools.Viewer:
 		ui.Do(func() { a.openViewerFiles(nil, viewer.OpenOptions{}) })
 	}
 }
 
 // floatBallToolShortcut returns the hotkey bound to a floating ball tool, "" for none. UI thread.
 func (a *App) floatBallToolShortcut(id string) string {
-	if act, ok := floatBallToolActions[id]; ok {
+	if act, ok := toolAction(id); ok {
 		if hk, ok := a.bound[act]; ok {
 			return hk.String()
 		}

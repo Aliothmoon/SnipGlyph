@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -70,6 +71,7 @@ type notifyIconDataW struct {
 // MenuItem is one tray context-menu entry. A zero Text makes a separator.
 type MenuItem struct {
 	Text     string
+	Icon     icons.ID // icons.None: one picked by the text, for the fixed entries
 	Shortcut string
 	Primary  bool
 	Disabled bool
@@ -351,7 +353,7 @@ func BuildTrayWidgetItems(src []MenuItem) []widget.MenuItem {
 		wi := widget.MenuItem{
 			Text:     it.Text,
 			Shortcut: it.Shortcut,
-			Icon:     trayIconFor(it.Text, tr),
+			Icon:     cmp.Or(it.Icon, trayIconFor(it.Text, tr)),
 			Primary:  it.Primary,
 			Disabled: it.Disabled,
 			Danger:   it.Text == tr.TrayExit,
@@ -379,22 +381,6 @@ func trayIconFor(label string, tr *i18n.Catalog) icons.ID {
 	switch label {
 	case tr.TrayOpenMain:
 		return icons.PanelLeft
-	case "交互截图", "区域截图":
-		return icons.Camera
-	case "贴图 (剪贴板)":
-		return icons.Pin
-	case tr.ActionScreenshotOCR, tr.ActionSilentOCR:
-		return icons.OCR
-	case tr.ActionScreenshotTranslate, tr.ActionSelectionTranslate, tr.ActionInputTranslate:
-		return icons.Translate
-	case tr.ActionClipboardHistory:
-		return icons.Clipboard
-	case tr.ActionMinimizeToTray:
-		return icons.Minimize
-	case tr.ActionRestoreAllTray, "还原全部窗口":
-		return icons.Restore
-	case "在工作区预览":
-		return icons.Eye
 	case tr.TrayHistory:
 		return icons.History
 	case tr.TraySettings:

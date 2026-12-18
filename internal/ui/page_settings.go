@@ -28,6 +28,7 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/mcpserver"
 	"SnipGlyph/internal/save"
+	"SnipGlyph/internal/tools"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/updater"
 )
@@ -42,16 +43,11 @@ const (
 	settingsStatusTTL = 3 * time.Second
 )
 
-// Indices into settingsPage.hotkeys that other rows refer to.
-const (
-	hkRestoreClosedPin = 10
-	hkQuickLauncher    = 14
-)
-
+// hotkeyRow records the global hotkey of an action of the tools catalog.
 type hotkeyRow struct {
+	id     string // the action's id (tools.Act*)
 	label  string
 	icon   icons.ID
-	ptr    func(*config.Hotkeys) *string
 	box    *widget.HotkeyBox
 	testBt widget.Button
 }
@@ -577,30 +573,10 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.animSeg.OnChange = func(int) { preview() }
 	p.accentTog.OnChange = func(bool) { preview() }
 
-	// Hotkeys
-	defs := []struct {
-		icon icons.ID
-		ptr  func(*config.Hotkeys) *string
-	}{
-		{icons.OCR, func(h *config.Hotkeys) *string { return &h.ScreenshotOCR }},
-		{icons.Text, func(h *config.Hotkeys) *string { return &h.SilentOCR }},
-		{icons.Translate, func(h *config.Hotkeys) *string { return &h.ScreenshotTranslate }},
-		{icons.Cursor, func(h *config.Hotkeys) *string { return &h.SelectionTranslate }},
-		{icons.Keyboard, func(h *config.Hotkeys) *string { return &h.InputTranslate }},
-		{icons.Clipboard, func(h *config.Hotkeys) *string { return &h.ClipboardHistory }},
-		{icons.Camera, func(h *config.Hotkeys) *string { return &h.InteractiveCapture }},
-		{icons.Crop, func(h *config.Hotkeys) *string { return &h.CustomCapture }},
-		{icons.Copy, func(h *config.Hotkeys) *string { return &h.CaptureAndCopy }},
-		{icons.Pin, func(h *config.Hotkeys) *string { return &h.PinClipboard }},
-		{icons.PinRestore, func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }},
-		{icons.Refresh, func(h *config.Hotkeys) *string { return &h.SwitchPinGroup }},
-		{icons.Minimize, func(h *config.Hotkeys) *string { return &h.MinimizeToTray }},
-		{icons.Restore, func(h *config.Hotkeys) *string { return &h.RestoreAllTrayWindows }},
-		{icons.Search, func(h *config.Hotkeys) *string { return &h.QuickLauncher }},
-	}
-	p.liveOSWarn = make([]string, len(defs))
-	for idx, d := range defs {
-		rowIdx := idx
+	// Hotkeys, one per action of the tools catalog.
+	p.liveOSWarn = make([]string, len(tools.Actions()))
+	for rowIdx, act := range tools.Actions() {
+		id := act.ID
 		hb := widget.NewHotkeyBox("", tr.HotkeyUnset, tr.SettingsKeyHint)
 		hb.OnRecord = func(on bool) {
 			if on {
@@ -628,10 +604,10 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		hb.OnReason = func(reason string) { p.setStatus(reason, reason != "") }
 		testBt := widget.Button{Kind: widget.ButtonSubtle, Icon: icons.Play, Text: i18n.Tr("试调"), OnClick: func() {
 			if ws.opts.TriggerHotkeyAction != nil {
-				ws.opts.TriggerHotkeyAction(rowIdx)
+				ws.opts.TriggerHotkeyAction(id)
 			}
 		}}
-		p.hotkeys = append(p.hotkeys, hotkeyRow{icon: d.icon, ptr: d.ptr, box: hb, testBt: testBt})
+		p.hotkeys = append(p.hotkeys, hotkeyRow{id: id, icon: act.Icon(), box: hb, testBt: testBt})
 	}
 
 	// Translate
@@ -1136,7 +1112,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.accentTog.SetChecked(cfg.Appearance.Accent != "default", instant)
 
 	for i, hk := range p.hotkeys {
-		hk.box.Value = *hk.ptr(&cfg.Hotkeys)
+		hk.box.Value = *cfg.Hotkeys.Field(hk.id)
 		p.liveOSWarn[i] = ""
 	}
 
@@ -1270,15 +1246,8 @@ func (p *settingsPage) reloadLabels() {
 	langNames[len(p.langs)] = i18n.Tr("自定义语言代码…")
 	p.targetDD.Items = langNames
 
-	hkLabels := []string{
-		tr.ActionScreenshotOCR, tr.ActionSilentOCR, tr.ActionScreenshotTranslate,
-		tr.ActionSelectionTranslate, tr.ActionInputTranslate, tr.ActionClipboardHistory,
-		i18n.Tr("区域截图"), i18n.Tr("自定义截图"), i18n.Tr("截图并直接复制"),
-		i18n.Tr("贴图 (剪贴板)"), i18n.Tr("恢复最近关闭贴图"), i18n.Tr("切换贴图分组"),
-		tr.ActionMinimizeToTray, tr.ActionRestoreAllTray, tr.ActionQuickLauncher,
-	}
 	for i := range p.hotkeys {
-		p.hotkeys[i].label = hkLabels[i]
+		p.hotkeys[i].label = tools.Actions()[i].Label()
 		p.hotkeys[i].box.EmptyLabel = tr.HotkeyUnset
 		p.hotkeys[i].box.PromptLabel = tr.SettingsKeyHint
 	}
@@ -1388,7 +1357,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Launcher.DisablePinyin = !p.fsPinyinTog.Checked
 	cfg.Launcher.ExcludeFolders = parseFolderList(p.fsExcludeEd.Text())
 	for _, hk := range p.hotkeys {
-		*hk.ptr(&cfg.Hotkeys) = hk.box.Value
+		*cfg.Hotkeys.Field(hk.id) = hk.box.Value
 	}
 	cfg.Translate.Engine = pickMode(p.engineModes, p.engineDD.Selected)
 	if p.targetDD.Selected == len(p.langs) {
@@ -2039,17 +2008,18 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 				desc:  i18n.Tr("点击标红的项重新录制，Backspace 可清除")})
 		}
 		groups := []struct {
-			title string
-			idx   []int
+			title   string
+			actions []string
 		}{
-			{i18n.Tr("截图与识别"), []int{6, 7, 8, 0, 1}},
-			{i18n.Tr("翻译"), []int{2, 3, 4}},
-			{i18n.Tr("贴图"), []int{9, 10, 11}},
-			{i18n.Tr("窗口与工具"), []int{5, 12, 13, 14}},
+			{i18n.Tr("截图与识别"), []string{tools.ActInteractiveCapture, tools.ActCustomCapture, tools.ActCaptureAndCopy, tools.ActScreenshotOCR, tools.ActSilentOCR}},
+			{i18n.Tr("翻译"), []string{tools.ActScreenshotTranslate, tools.ActSelectionTranslate, tools.ActInputTranslate}},
+			{i18n.Tr("贴图"), []string{tools.ActPinClipboard, tools.ActRestoreClosedPin, tools.ActSwitchPinGroup}},
+			{i18n.Tr("窗口与工具"), []string{tools.ActClipboardHistory, tools.ActMinimizeToTray, tools.ActRestoreAllTray, tools.ActQuickLauncher}},
 		}
 		for _, g := range groups {
 			header(g.title)
-			for _, i := range g.idx {
+			for _, id := range g.actions {
+				i := p.hotkeyIndex(id)
 				hk := &p.hotkeys[i]
 				hk.box.Warning = warns[i]
 				add(settingRow{icon: hk.icon, title: hk.label, desc: warns[i], warn: warns[i] != "", hk: hk.box, btns: btns(&hk.testBt)})
@@ -2109,7 +2079,7 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 	case catPin:
 		header(i18n.Tr("贴图"))
 		orderDesc := i18n.Tr("恢复已关闭贴图时的弹出顺序")
-		if v := p.hotkeys[hkRestoreClosedPin].box.Value; v != "" {
+		if v := p.hotkeyBox(tools.ActRestoreClosedPin).Value; v != "" {
 			orderDesc = i18n.Trf("按 %s 恢复已关闭贴图时的弹出顺序", v)
 		}
 		add(settingRow{icon: icons.Pin, title: i18n.Tr("启动时恢复未关闭的贴图"), desc: i18n.Tr("自动重新打开上次退出时保留在屏幕上的贴图"), tog: p.pinRestTog})
@@ -2267,7 +2237,7 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 	case catSearch:
 		header(i18n.Tr("快捷启动器"))
 		launchDesc := i18n.Tr("尚未设置呼出快捷键")
-		if v := p.hotkeys[hkQuickLauncher].box.Value; v != "" {
+		if v := p.hotkeyBox(tools.ActQuickLauncher).Value; v != "" {
 			launchDesc = i18n.Trf("按 %s 搜索应用、文件与命令", v)
 		}
 		add(settingRow{icon: icons.Search, title: i18n.Tr("启用快捷启动器"), desc: launchDesc, btns: btns(&p.launcherOpenBt), tog: p.launcherTog})
@@ -2527,9 +2497,27 @@ func (p *settingsPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool 
 	return keep
 }
 
+// hotkeyIndex returns the index in p.hotkeys of action id's row, -1 if there is none.
+func (p *settingsPage) hotkeyIndex(id string) int {
+	for i := range p.hotkeys {
+		if p.hotkeys[i].id == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// hotkeyBox returns the box recording action id's hotkey, nil for an unknown id.
+func (p *settingsPage) hotkeyBox(id string) *widget.HotkeyBox {
+	if i := p.hotkeyIndex(id); i >= 0 {
+		return p.hotkeys[i].box
+	}
+	return nil
+}
+
 func (p *settingsPage) computeHotkeyWarnings() ([]string, int) {
 	warns := make([]string, len(p.hotkeys))
-	var osWarns []string
+	var osWarns map[string]string
 	var savedCfg config.Config
 	hasSaved := false
 	if p.ws != nil && p.ws.opts.HotkeyWarnings != nil {
@@ -2559,10 +2547,9 @@ func (p *settingsPage) computeHotkeyWarnings() ([]string, int) {
 			warns[i] = p.liveOSWarn[i]
 			continue
 		}
-		if i < len(osWarns) && osWarns[i] != "" && hasSaved {
-			savedVal := strings.TrimSpace(*hk.ptr(&savedCfg.Hotkeys))
-			if strings.EqualFold(v, savedVal) {
-				warns[i] = osWarns[i]
+		if w := osWarns[hk.id]; w != "" && hasSaved {
+			if strings.EqualFold(v, strings.TrimSpace(*savedCfg.Hotkeys.Field(hk.id))) {
+				warns[i] = w
 			}
 		}
 	}

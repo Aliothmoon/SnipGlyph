@@ -18,6 +18,7 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/tools"
 	"SnipGlyph/internal/winapi"
 )
 
@@ -72,45 +73,10 @@ type Callbacks struct {
 
 // ToolIcon returns the icon of a floating ball tool, the More button or a drop action.
 func ToolIcon(id string) icons.ID {
+	if ic := tools.Icon(id); ic != icons.None {
+		return ic
+	}
 	switch id {
-	case ToolCapture:
-		return icons.Camera
-	case ToolPin:
-		return icons.Pin
-	case ToolLongShot:
-		return icons.LongShot
-	case ToolRecord:
-		return icons.RecordVideo
-	case ToolOCR:
-		return icons.OCR
-	case ToolTranslate:
-		return icons.Translate
-	case ToolStitch:
-		return icons.Stitch
-	case ToolWorkspace:
-		return icons.PanelLeft
-	case ToolWhiteboard:
-		return icons.Pencil
-	case ToolCustomCapture:
-		return icons.Crop
-	case ToolCaptureCopy:
-		return icons.Copy
-	case ToolSilentOCR:
-		return icons.Text
-	case ToolRestorePin:
-		return icons.PinRestore
-	case ToolInputTranslate:
-		return icons.Keyboard
-	case ToolClipboard:
-		return icons.Clipboard
-	case ToolLauncher:
-		return icons.Search
-	case ToolFileSearch:
-		return icons.Folder
-	case ToolViewer:
-		return icons.Image
-	case ToolCompress:
-		return icons.Compress
 	case moreID:
 		return icons.More
 	case DropActionEditor: // the other drop actions share their tool's ID

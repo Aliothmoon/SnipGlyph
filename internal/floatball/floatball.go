@@ -1,12 +1,14 @@
 package floatball
 
 import (
-	"SnipGlyph/internal/i18n"
 	"image"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/tools"
 )
 
 // ButtonVisibility places each floating ball tool on the hover wheel, in its More menu, or nowhere.
@@ -28,27 +30,27 @@ type ToolButton struct {
 	Visibility ButtonVisibility `json:"visibility"`
 }
 
-// Floating ball tool IDs.
+// Floating ball tool IDs: the tools catalog's.
 const (
-	ToolCapture        = "capture"
-	ToolPin            = "pin"
-	ToolLongShot       = "longshot"
-	ToolRecord         = "record"
-	ToolOCR            = "ocr"
-	ToolTranslate      = "translate"
-	ToolStitch         = "stitch"
-	ToolWorkspace      = "workspace"
-	ToolWhiteboard     = "whiteboard"
-	ToolCustomCapture  = "custom_capture"
-	ToolCaptureCopy    = "capture_copy"
-	ToolSilentOCR      = "silent_ocr"
-	ToolRestorePin     = "restore_pin"
-	ToolInputTranslate = "input_translate"
-	ToolClipboard      = "clipboard"
-	ToolLauncher       = "launcher"
-	ToolFileSearch     = "file_search"
-	ToolViewer         = "viewer"
-	ToolCompress       = "compress"
+	ToolCapture        = tools.Capture
+	ToolPin            = tools.Pin
+	ToolLongShot       = tools.LongShot
+	ToolRecord         = tools.Record
+	ToolOCR            = tools.OCR
+	ToolTranslate      = tools.Translate
+	ToolStitch         = tools.Stitch
+	ToolWorkspace      = tools.Workspace
+	ToolWhiteboard     = tools.Whiteboard
+	ToolCustomCapture  = tools.CustomCapture
+	ToolCaptureCopy    = tools.CaptureCopy
+	ToolSilentOCR      = tools.SilentOCR
+	ToolRestorePin     = tools.RestorePin
+	ToolInputTranslate = tools.InputTranslate
+	ToolClipboard      = tools.Clipboard
+	ToolLauncher       = tools.Launcher
+	ToolFileSearch     = tools.FileSearch
+	ToolViewer         = tools.Viewer
+	ToolCompress       = tools.Compress
 )
 
 // defaultTools lists every tool in its default order and place; tools added later default to More.
@@ -78,49 +80,7 @@ var defaultTools = []ToolButton{
 func DefaultButtons() []ToolButton { return slices.Clone(defaultTools) }
 
 // ToolLabel returns the localized name of a floating ball tool ("" for an unknown ID).
-func ToolLabel(id string) string {
-	switch id {
-	case ToolCapture:
-		return i18n.Tr("区域截图")
-	case ToolPin:
-		return i18n.Tr("贴图剪贴板")
-	case ToolLongShot:
-		return i18n.Tr("滚动长截图")
-	case ToolRecord:
-		return i18n.Tr("区域录屏 / GIF")
-	case ToolOCR:
-		return i18n.Tr("屏幕文字识别")
-	case ToolTranslate:
-		return i18n.Tr("截图翻译")
-	case ToolStitch:
-		return i18n.Tr("拼图工作台")
-	case ToolWorkspace:
-		return i18n.Tr("打开主工作台")
-	case ToolWhiteboard:
-		return i18n.Tr("演示白板")
-	case ToolCustomCapture:
-		return i18n.Tr("自定义 / 延时截图")
-	case ToolCaptureCopy:
-		return i18n.Tr("截图并复制")
-	case ToolSilentOCR:
-		return i18n.Current().ActionSilentOCR
-	case ToolRestorePin:
-		return i18n.Tr("恢复贴图")
-	case ToolInputTranslate:
-		return i18n.Current().ActionInputTranslate
-	case ToolClipboard:
-		return i18n.Current().ActionClipboardHistory
-	case ToolLauncher:
-		return i18n.Tr("快捷启动器")
-	case ToolFileSearch:
-		return i18n.Tr("本地文件搜索")
-	case ToolViewer:
-		return i18n.Tr("打开看图器")
-	case ToolCompress:
-		return i18n.Tr("图片压缩")
-	}
-	return ""
-}
+func ToolLabel(id string) string { return tools.Label(id) }
 
 // NormalizeButtons returns a complete tool list: unknown and repeated IDs dropped, missing
 // tools appended in their default place, and wheel tools past MaxWheelTools moved to More.

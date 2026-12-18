@@ -5,8 +5,6 @@ package ui
 import (
 	"time"
 
-	"SnipGlyph/internal/config"
-	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/motion"
 	"SnipGlyph/internal/fluent/theme"
@@ -14,6 +12,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/tools"
 )
 
 // toolboxGroups lists every tool the toolbox offers, in its sections.
@@ -21,102 +20,31 @@ func toolboxGroups() []struct {
 	title string
 	tools []string
 } {
-	return []struct {
+	var groups []struct {
 		title string
 		tools []string
-	}{
-		{i18n.Tr("截图与录制"), []string{floatball.ToolCapture, floatball.ToolCustomCapture, floatball.ToolCaptureCopy, floatball.ToolLongShot, floatball.ToolRecord}},
-		{i18n.Tr("识别与翻译"), []string{floatball.ToolOCR, floatball.ToolSilentOCR, floatball.ToolTranslate, floatball.ToolInputTranslate}},
-		{i18n.Tr("贴图与白板"), []string{floatball.ToolPin, floatball.ToolRestorePin, floatball.ToolWhiteboard}},
-		{i18n.Tr("效率工具"), []string{floatball.ToolClipboard, floatball.ToolLauncher, floatball.ToolFileSearch, floatball.ToolViewer, floatball.ToolStitch, floatball.ToolCompress}},
 	}
-}
-
-// toolDesc says in a line what tool id does.
-func toolDesc(id string) string {
-	switch id {
-	case floatball.ToolCapture:
-		return i18n.Tr("框选区域或窗口，标注后保存、复制或贴到屏幕")
-	case floatball.ToolCustomCapture:
-		return i18n.Tr("输入精确的区域或设置倒计时后再截图")
-	case floatball.ToolCaptureCopy:
-		return i18n.Tr("截图时双击选区即复制到剪贴板")
-	case floatball.ToolLongShot:
-		return i18n.Tr("框选区域后滚动页面，自动拼成长图")
-	case floatball.ToolRecord:
-		return i18n.Tr("框选区域录制视频或 GIF")
-	case floatball.ToolOCR:
-		return i18n.Tr("框选屏幕区域，识别其中的文字")
-	case floatball.ToolSilentOCR:
-		return i18n.Tr("框选后直接复制识别出的文字，不弹窗口")
-	case floatball.ToolTranslate:
-		return i18n.Tr("框选屏幕区域，识别并翻译其中的文字")
-	case floatball.ToolInputTranslate:
-		return i18n.Tr("弹出输入框，输入或粘贴文字即译")
-	case floatball.ToolPin:
-		return i18n.Tr("把剪贴板里的图片或文字贴在屏幕最上层")
-	case floatball.ToolRestorePin:
-		return i18n.Tr("重新打开最近关闭的贴图")
-	case floatball.ToolWhiteboard:
-		return i18n.Tr("在屏幕上直接画笔标注，适合演示讲解")
-	case floatball.ToolClipboard:
-		return i18n.Tr("打开剪贴板历史面板，粘贴以前复制的内容")
-	case floatball.ToolLauncher:
-		return i18n.Tr("搜索并启动应用、文件与命令")
-	case floatball.ToolFileSearch:
-		return i18n.Tr("按文件名在本机快速查找文件")
-	case floatball.ToolViewer:
-		return i18n.Tr("打开看图器浏览图片")
-	case floatball.ToolStitch:
-		return i18n.Tr("把多张图片拼接、排版成一张")
-	case floatball.ToolCompress:
-		return i18n.Tr("批量压缩图片体积")
-	}
-	return ""
-}
-
-// toolHotkey returns the config field of tool id's global hotkey, or nil if it has none.
-func toolHotkey(id string) func(*config.Hotkeys) *string {
-	switch id {
-	case floatball.ToolCapture:
-		return func(h *config.Hotkeys) *string { return &h.InteractiveCapture }
-	case floatball.ToolCustomCapture:
-		return func(h *config.Hotkeys) *string { return &h.CustomCapture }
-	case floatball.ToolCaptureCopy:
-		return func(h *config.Hotkeys) *string { return &h.CaptureAndCopy }
-	case floatball.ToolOCR:
-		return func(h *config.Hotkeys) *string { return &h.ScreenshotOCR }
-	case floatball.ToolSilentOCR:
-		return func(h *config.Hotkeys) *string { return &h.SilentOCR }
-	case floatball.ToolTranslate:
-		return func(h *config.Hotkeys) *string { return &h.ScreenshotTranslate }
-	case floatball.ToolInputTranslate:
-		return func(h *config.Hotkeys) *string { return &h.InputTranslate }
-	case floatball.ToolPin:
-		return func(h *config.Hotkeys) *string { return &h.PinClipboard }
-	case floatball.ToolRestorePin:
-		return func(h *config.Hotkeys) *string { return &h.RestoreClosedPin }
-	case floatball.ToolClipboard:
-		return func(h *config.Hotkeys) *string { return &h.ClipboardHistory }
-	case floatball.ToolLauncher:
-		return func(h *config.Hotkeys) *string { return &h.QuickLauncher }
-	}
-	return nil
-}
-
-// hotkeyBoxFor returns the settings page's box recording tool id's hotkey, or nil. The
-// toolbox shows the same box, so recording, conflicts and saving all work as in settings.
-func (p *settingsPage) hotkeyBoxFor(id string) *widget.HotkeyBox {
-	f := toolHotkey(id)
-	if f == nil {
-		return nil
-	}
-	var h config.Hotkeys
-	want := f(&h)
-	for i := range p.hotkeys {
-		if p.hotkeys[i].ptr(&h) == want {
-			return p.hotkeys[i].box
+	for _, t := range tools.All() {
+		if t.Group == tools.GroupNone {
+			continue
 		}
+		if n := len(groups); n == 0 || groups[n-1].title != t.Group.Title() {
+			groups = append(groups, struct {
+				title string
+				tools []string
+			}{title: t.Group.Title()})
+		}
+		groups[len(groups)-1].tools = append(groups[len(groups)-1].tools, t.ID)
+	}
+	return groups
+}
+
+// hotkeyBoxFor returns the settings page's box recording the hotkey of the action running
+// tool id, or nil if none runs it. The toolbox shows the same box, so recording, conflicts and
+// saving all work as in settings.
+func (p *settingsPage) hotkeyBoxFor(id string) *widget.HotkeyBox {
+	if a, ok := tools.ActionOf(id); ok {
+		return p.hotkeyBox(a.ID)
 	}
 	return nil
 }
@@ -318,12 +246,12 @@ func (p *toolboxPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		// The tool's icon on an accent tile, its name and what it does.
 		tile := gfx.Rect{X: r.X + 14, Y: r.Y + 14, W: 36, H: 36}
 		c.FillRoundedRect(tile, 8, pal.Accent.WithAlpha(0.14))
-		icons.Draw(c, floatball.ToolIcon(card.id), tile.Inset(9, 9), pal.Accent)
+		icons.Draw(c, tools.Icon(card.id), tile.Inset(9, 9), pal.Accent)
 		tx := r.X + 64
-		c.DrawText(floatball.ToolLabel(card.id), gfx.Rect{X: tx, Y: r.Y + 12, W: r.Right() - tx - 12, H: 20},
+		c.DrawText(tools.Label(card.id), gfx.Rect{X: tx, Y: r.Y + 12, W: r.Right() - tx - 12, H: 20},
 			gfx.TextStyle{Family: th.FontSans, Size: 13.5, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink)
 		// What the tool does, or why its hotkey is marked.
-		desc, descCol := toolDesc(card.id), pal.Ink2
+		desc, descCol := tools.Desc(card.id), pal.Ink2
 		if card.hk != nil && card.hk.Warning != "" {
 			desc, descCol = card.hk.Warning, pal.Danger
 		}

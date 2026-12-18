@@ -22,6 +22,7 @@ import (
 	"SnipGlyph/internal/input"
 	"SnipGlyph/internal/launcher"
 	"SnipGlyph/internal/toast"
+	"SnipGlyph/internal/tools"
 	"SnipGlyph/internal/ui"
 	"SnipGlyph/internal/viewer"
 	"SnipGlyph/internal/winclip"
@@ -459,64 +460,64 @@ func (a *App) launcherClipHooks() launcher.ClipboardHooks {
 func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 	return []launcher.SnipGlyphCmd{
 		{
-			ID: "file_search", Title: i18n.Tr("本地文件搜索"), Icon: launcher.IconSearch,
+			ID: "file_search", Title: tools.Label(tools.FileSearch), Icon: launcher.IconSearch,
 			Aliases: []string{"files", "everything", "wenjian", "wj", "sousuo", "ss", "local", "search"},
 			Action: func() launcher.ActionResult {
 				return launcher.ActionResult{Hide: true, OpenFileSearchEmpty: true}
 			},
 		},
 		{
-			ID: "interactive_capture", Title: i18n.Tr("交互截图"), Icon: launcher.IconSnip,
+			ID: "interactive_capture", Title: InteractiveCapture.String(), Icon: launcher.IconSnip,
 			Aliases: []string{"capture", "screenshot", "jietu", "jt", "snip"},
 			Run:     func() { a.trigger(InteractiveCapture) },
 		},
 		{
-			ID: "screenshot_ocr", Title: i18n.Current().ActionScreenshotOCR, Icon: launcher.IconOCR,
+			ID: "screenshot_ocr", Title: ScreenshotOCR.String(), Icon: launcher.IconOCR,
 			Aliases: []string{"ocr", "text", "jietushibie", "sb", "wenzi"},
 			Run:     func() { a.trigger(ScreenshotOCR) },
 		},
 		{
-			ID: "silent_ocr", Title: i18n.Current().ActionSilentOCR, Icon: launcher.IconOCR,
+			ID: "silent_ocr", Title: SilentOCR.String(), Icon: launcher.IconOCR,
 			Aliases: []string{"silent", "jingmo", "jmocr"},
 			Run:     func() { a.trigger(SilentOCR) },
 		},
 		{
-			ID: "screenshot_translate", Title: i18n.Current().ActionScreenshotTranslate, Icon: launcher.IconTranslate,
+			ID: "screenshot_translate", Title: ScreenshotTranslate.String(), Icon: launcher.IconTranslate,
 			Aliases: []string{"translate", "fanyi", "fy", "jietufanyi"},
 			Run:     func() { a.trigger(ScreenshotTranslate) },
 		},
 		{
-			ID: "input_translate", Title: i18n.Current().ActionInputTranslate, Icon: launcher.IconTranslate,
+			ID: "input_translate", Title: InputTranslate.String(), Icon: launcher.IconTranslate,
 			Aliases: []string{"shurufanyi", "trans", "tr"},
 			Run:     func() { a.trigger(InputTranslate) },
 		},
 		{
-			ID: "pin_clipboard", Title: i18n.Tr("贴图 (剪贴板)"), Icon: launcher.IconPin,
+			ID: "pin_clipboard", Title: PinClipboard.String(), Icon: launcher.IconPin,
 			Aliases: []string{"pin", "tietu", "tt"},
 			Run:     func() { a.trigger(PinClipboard) },
 		},
 		{
-			ID: "clipboard_history", Title: i18n.Current().ActionClipboardHistory, Icon: launcher.IconClipboard,
+			ID: "clipboard_history", Title: ClipboardHistory.String(), Icon: launcher.IconClipboard,
 			Aliases: []string{"clip", "clipboard", "jianqieban", "jqb"},
 			Run:     func() { a.openWorkspacePage(ui.PageClipboard) },
 		},
 		{
-			ID: "whiteboard", Title: i18n.Tr("演示白板 / 激光笔"), Icon: launcher.IconSnip,
+			ID: "whiteboard", Title: tools.Label(tools.Whiteboard), Icon: launcher.IconSnip,
 			Aliases: []string{"whiteboard", "baiban", "bb", "laser", "jiguang", "jg", "present", "annotate"},
 			Run:     func() { ui.Do(a.toggleWhiteboard) },
 		},
 		{
-			ID: "image_viewer", Title: i18n.Tr("打开看图器"), Icon: launcher.IconImage,
+			ID: "image_viewer", Title: tools.Label(tools.Viewer), Icon: launcher.IconImage,
 			Aliases: []string{"viewer", "kantu", "kt", "image"},
 			Run:     func() { a.openViewerFiles(nil, viewer.OpenOptions{}) },
 		},
 		{
-			ID: "compress", Title: i18n.Tr("图片压缩"), Icon: launcher.IconImage,
+			ID: "compress", Title: tools.Label(tools.Compress), Icon: launcher.IconImage,
 			Aliases: []string{"compress", "yasuo", "ys", "png", "webp"},
 			Run:     func() { a.openWorkspacePage(ui.PageCompress) },
 		},
 		{
-			ID: "stitch", Title: i18n.Tr("长截图拼接"), Icon: launcher.IconImage,
+			ID: "stitch", Title: tools.Label(tools.Stitch), Icon: launcher.IconImage,
 			Aliases: []string{"stitch", "pinjie", "changjietu", "pj"},
 			Run:     func() { a.openWorkspacePage(ui.PageStitch) },
 		},
@@ -531,12 +532,12 @@ func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 			Run:     func() { a.openWorkspaceCoords(nil, "") },
 		},
 		{
-			ID: "minimize_to_tray", Title: i18n.Current().ActionMinimizeToTray, Icon: launcher.IconWindow,
+			ID: "minimize_to_tray", Title: MinimizeToTray.String(), Icon: launcher.IconWindow,
 			Aliases: []string{"tray", "shouna", "tuopan", "sn"},
 			Run:     func() { a.trigger(MinimizeToTray) },
 		},
 		{
-			ID: "restore_all_tray", Title: i18n.Current().ActionRestoreAllTray, Icon: launcher.IconWindow,
+			ID: "restore_all_tray", Title: RestoreAllTrayWindows.String(), Icon: launcher.IconWindow,
 			Aliases: []string{"restore", "huanyuan", "hy"},
 			Run:     func() { a.trigger(RestoreAllTrayWindows) },
 		},

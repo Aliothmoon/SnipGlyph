@@ -21,6 +21,7 @@ import (
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/tools"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/winclip"
 )
@@ -550,11 +551,12 @@ func TestTrayPopupMenuUnifiedGPU(t *testing.T) {
 	menuItems := []MenuItem{
 		{Text: tr.TrayOpenMain, Primary: true},
 		{},
-		{Text: tr.ActionScreenshotOCR, Shortcut: "Ctrl+Alt+A"},
-		{Text: tr.ActionSilentOCR, Shortcut: "Ctrl+Alt+S"},
-		{Text: tr.ActionScreenshotTranslate, Shortcut: "Ctrl+Alt+T"},
-		{Text: tr.ActionInputTranslate, Shortcut: "Ctrl+Alt+I"},
-		{Text: tr.ActionClipboardHistory, Shortcut: "Alt+V"},
+		// The app's actions come with their icons from the tools catalog.
+		{Text: tools.Label(tools.OCR), Icon: tools.Icon(tools.OCR), Shortcut: "Ctrl+Alt+A"},
+		{Text: tools.Label(tools.SilentOCR), Icon: tools.Icon(tools.SilentOCR), Shortcut: "Ctrl+Alt+S"},
+		{Text: tools.Label(tools.Translate), Icon: tools.Icon(tools.Translate), Shortcut: "Ctrl+Alt+T"},
+		{Text: tools.Label(tools.InputTranslate), Icon: tools.Icon(tools.InputTranslate), Shortcut: "Ctrl+Alt+I"},
+		{Text: tools.Label(tools.Clipboard), Icon: tools.Icon(tools.Clipboard), Shortcut: "Alt+V"},
 		{},
 		{Text: tr.TrayHistory},
 		{Text: tr.TraySettings},

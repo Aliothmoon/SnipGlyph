@@ -87,7 +87,7 @@ type WorkspaceOptions struct {
 	CurrentConfig   func() config.Config
 	AutostartStatus func() bool
 	SaveSettings    func(cfg config.Config, autostart bool) ([]string, error)
-	HotkeyWarnings  func() []string
+	HotkeyWarnings  func() map[string]string // why each action's hotkey failed to register, by action id
 	ProbeHotkey     func(raw string) string
 	ListenKeys      func(on bool)
 	TestBaidu       func(ctx context.Context, b config.Baidu) (string, error)
@@ -105,7 +105,7 @@ type WorkspaceOptions struct {
 	MCPCallCount            func() int64
 	TestCloudProfile        func(ctx context.Context, p config.CloudProfile, proxy string) error
 	FetchAIModels           func(ctx context.Context, baseURL, apiKey, proxy string) ([]string, error)
-	TriggerHotkeyAction     func(rowIdx int)
+	TriggerHotkeyAction     func(actionID string)
 	FloatToolShortcut       func(toolID string) string // the hotkey bound to a floating ball tool, "" for none
 	RunTool                 func(toolID string)        // runs a floating ball tool, from the toolbox
 	StorageSummary          func() (clip, pin, hist, cache string)

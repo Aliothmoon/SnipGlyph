@@ -22,6 +22,7 @@ import (
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/filesearch"
+	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/hotkey"
 	"SnipGlyph/internal/i18n"
@@ -31,6 +32,7 @@ import (
 	"SnipGlyph/internal/recorder"
 	"SnipGlyph/internal/shellexec"
 	"SnipGlyph/internal/toast"
+	"SnipGlyph/internal/tools"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
 	"SnipGlyph/internal/updater"
@@ -60,117 +62,58 @@ const (
 	QuickLauncher
 )
 
-var allActions = []Action{
-	ScreenshotOCR, SilentOCR, ScreenshotTranslate, SelectionTranslate, InputTranslate, ClipboardHistory,
-	InteractiveCapture, CustomCapture, CaptureAndCopy, PinClipboard, RestoreClosedPin, SwitchPinGroup,
-	MinimizeToTray, RestoreAllTrayWindows, QuickLauncher,
+// allActions lists every action, in the order of the tools catalog's actions.
+var allActions = func() []Action {
+	out := make([]Action, len(tools.Actions()))
+	for i := range out {
+		out[i] = Action(i + 1)
+	}
+	return out
+}()
+
+// spec returns the action's entry in the tools catalog; the constants above follow its order.
+func (a Action) spec() tools.Action {
+	if all := tools.Actions(); a >= 1 && int(a) <= len(all) {
+		return all[a-1]
+	}
+	return tools.Action{}
+}
+
+// actionByID returns the action with catalog id.
+func actionByID(id string) (Action, bool) {
+	for _, act := range allActions {
+		if act.spec().ID == id {
+			return act, true
+		}
+	}
+	return 0, false
+}
+
+// toolAction returns the action that runs tool id, if one does.
+func toolAction(tool string) (Action, bool) {
+	if spec, ok := tools.ActionOf(tool); ok {
+		return actionByID(spec.ID)
+	}
+	return 0, false
 }
 
 func (a Action) String() string {
-	tr := i18n.Current()
-	switch a {
-	case ScreenshotOCR:
-		return tr.ActionScreenshotOCR
-	case SilentOCR:
-		return tr.ActionSilentOCR
-	case ScreenshotTranslate:
-		return tr.ActionScreenshotTranslate
-	case SelectionTranslate:
-		return tr.ActionSelectionTranslate
-	case InputTranslate:
-		return tr.ActionInputTranslate
-	case ClipboardHistory:
-		return tr.ActionClipboardHistory
-	case InteractiveCapture:
-		return i18n.Tr("交互截图")
-	case CustomCapture:
-		return i18n.Tr("自定义 / 延时截图")
-	case CaptureAndCopy:
-		return i18n.Tr("截图并复制")
-	case PinClipboard:
-		return i18n.Tr("贴图 (剪贴板)")
-	case RestoreClosedPin:
-		return i18n.Tr("恢复贴图")
-	case SwitchPinGroup:
-		return i18n.Tr("切换贴图组")
-	case MinimizeToTray:
-		return tr.ActionMinimizeToTray
-	case RestoreAllTrayWindows:
-		return tr.ActionRestoreAllTray
-	case QuickLauncher:
-		return tr.ActionQuickLauncher
+	if s := a.spec(); s.ID != "" {
+		return s.Label()
 	}
 	return fmt.Sprintf("Action(%d)", int(a))
 }
 
 func (a Action) logName() string {
-	switch a {
-	case ScreenshotOCR:
-		return "screenshot_ocr"
-	case SilentOCR:
-		return "silent_ocr"
-	case ScreenshotTranslate:
-		return "screenshot_translate"
-	case SelectionTranslate:
-		return "selection_translate"
-	case InputTranslate:
-		return "input_translate"
-	case ClipboardHistory:
-		return "clipboard_history"
-	case InteractiveCapture:
-		return "interactive_capture"
-	case CustomCapture:
-		return "custom_capture"
-	case CaptureAndCopy:
-		return "capture_and_copy"
-	case PinClipboard:
-		return "pin_clipboard"
-	case RestoreClosedPin:
-		return "restore_closed_pin"
-	case SwitchPinGroup:
-		return "switch_pin_group"
-	case MinimizeToTray:
-		return "minimize_to_tray"
-	case RestoreAllTrayWindows:
-		return "restore_all_tray_windows"
-	case QuickLauncher:
-		return "quick_launcher"
+	if id := a.spec().ID; id != "" {
+		return id
 	}
 	return fmt.Sprintf("action_%d", int(a))
 }
 
 func (a Action) hotkey(h config.Hotkeys) string {
-	switch a {
-	case ScreenshotOCR:
-		return h.ScreenshotOCR
-	case SilentOCR:
-		return h.SilentOCR
-	case ScreenshotTranslate:
-		return h.ScreenshotTranslate
-	case SelectionTranslate:
-		return h.SelectionTranslate
-	case InputTranslate:
-		return h.InputTranslate
-	case ClipboardHistory:
-		return h.ClipboardHistory
-	case InteractiveCapture:
-		return h.InteractiveCapture
-	case CustomCapture:
-		return h.CustomCapture
-	case CaptureAndCopy:
-		return h.CaptureAndCopy
-	case PinClipboard:
-		return h.PinClipboard
-	case RestoreClosedPin:
-		return h.RestoreClosedPin
-	case SwitchPinGroup:
-		return h.SwitchPinGroup
-	case MinimizeToTray:
-		return h.MinimizeToTray
-	case RestoreAllTrayWindows:
-		return h.RestoreAllTrayWindows
-	case QuickLauncher:
-		return h.QuickLauncher
+	if f := h.Field(a.spec().ID); f != nil {
+		return *f
 	}
 	return ""
 }
@@ -493,12 +436,11 @@ func (a *App) registerHotkeys() []string {
 	return problems
 }
 
-func (a *App) hotkeyWarnings() []string {
-	out := make([]string, len(allActions))
-	for i, act := range allActions {
-		if a.hotkeyConflicts != nil {
-			out[i] = a.hotkeyConflicts[act]
-		}
+// hotkeyWarnings returns why each action's hotkey could not be registered, by action id.
+func (a *App) hotkeyWarnings() map[string]string {
+	out := make(map[string]string, len(a.hotkeyConflicts))
+	for act, msg := range a.hotkeyConflicts {
+		out[act.logName()] = msg
 	}
 	return out
 }
@@ -506,7 +448,7 @@ func (a *App) hotkeyWarnings() []string {
 func (a *App) menu() []ui.MenuItem {
 	tr := i18n.Current()
 	item := func(act Action) ui.MenuItem {
-		it := ui.MenuItem{Text: act.String(), OnClick: func() { a.trigger(act) }}
+		it := ui.MenuItem{Text: act.String(), Icon: act.spec().Icon(), OnClick: func() { a.trigger(act) }}
 		if hk, ok := a.bound[act]; ok {
 			it.Shortcut = hk.String()
 		}
@@ -515,7 +457,7 @@ func (a *App) menu() []ui.MenuItem {
 	items := []ui.MenuItem{
 		{Text: tr.TrayOpenMain, Primary: true, OnClick: func() { a.openWorkspacePage(ui.PageClipboard) }},
 		item(QuickLauncher),
-		{Text: i18n.Tr("本地文件搜索"), OnClick: func() { ui.Do(func() { a.openFileSearchWindow("", false, "") }) }},
+		{Text: tools.Label(tools.FileSearch), Icon: tools.Icon(tools.FileSearch), OnClick: func() { ui.Do(func() { a.openFileSearchWindow("", false, "") }) }},
 		{},
 		item(InteractiveCapture),
 		item(PinClipboard),
@@ -523,8 +465,8 @@ func (a *App) menu() []ui.MenuItem {
 		item(SilentOCR),
 		item(ScreenshotTranslate),
 		item(MinimizeToTray),
-		{Text: i18n.Tr("打开看图器"), OnClick: func() { a.openViewerFiles(nil, viewer.OpenOptions{}) }},
-		{Text: i18n.Tr("演示白板"), OnClick: func() { ui.Do(a.toggleWhiteboard) }},
+		{Text: tools.Label(tools.Viewer), Icon: tools.Icon(tools.Viewer), OnClick: func() { a.openViewerFiles(nil, viewer.OpenOptions{}) }},
+		{Text: tools.Label(tools.Whiteboard), Icon: tools.Icon(tools.Whiteboard), OnClick: func() { ui.Do(a.toggleWhiteboard) }},
 	}
 	if a.trayMin != nil {
 		if wins := a.trayMin.List(); len(wins) > 0 {
@@ -549,12 +491,14 @@ func (a *App) menu() []ui.MenuItem {
 				ui.MenuItem{},
 				ui.MenuItem{
 					Text: i18n.Tr("在工作区预览"),
+					Icon: icons.Eye,
 					OnClick: func() {
 						ui.Do(func() { a.openTrayWindowPage(0) })
 					},
 				},
 				ui.MenuItem{
 					Text: i18n.Tr("还原全部窗口"),
+					Icon: icons.Restore,
 					OnClick: func() {
 						ui.Do(a.runRestoreAllTrayWindows)
 					},

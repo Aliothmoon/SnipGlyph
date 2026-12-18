@@ -12,7 +12,6 @@ import (
 	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/autostart"
 	"SnipGlyph/internal/config"
-	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/hook"
 	"SnipGlyph/internal/hotkey"
@@ -24,6 +23,7 @@ import (
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/stitch"
 	"SnipGlyph/internal/toast"
+	"SnipGlyph/internal/tools"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/ui"
 	"SnipGlyph/internal/updater"
@@ -241,26 +241,20 @@ func (a *App) ensureWorkspace() error {
 		},
 		FloatToolShortcut: a.floatBallToolShortcut,
 		RunTool: func(id string) {
-			switch id {
-			case floatball.ToolCapture, floatball.ToolCustomCapture, floatball.ToolCaptureCopy, floatball.ToolLongShot,
-				floatball.ToolRecord, floatball.ToolOCR, floatball.ToolSilentOCR, floatball.ToolTranslate, floatball.ToolWhiteboard:
-				if a.workspace != nil {
-					a.workspace.HideImmediate()
-				}
+			if tools.Covers(id) && a.workspace != nil {
+				a.workspace.HideImmediate()
 			}
 			a.runFloatBallTool(id)
 		},
-		TriggerHotkeyAction: func(rowIdx int) {
-			if rowIdx >= 0 && rowIdx < len(allActions) {
-				act := allActions[rowIdx]
-				if a.workspace != nil {
-					switch act {
-					case ScreenshotOCR, SilentOCR, ScreenshotTranslate, InteractiveCapture, CustomCapture, CaptureAndCopy:
-						a.workspace.HideImmediate()
-					}
-				}
-				a.trigger(act)
+		TriggerHotkeyAction: func(id string) {
+			act, ok := actionByID(id)
+			if !ok {
+				return
 			}
+			if act.spec().Covers() && a.workspace != nil {
+				a.workspace.HideImmediate()
+			}
+			a.trigger(act)
 		},
 		OnPrtScTakeover:   hook.SetPrtScTakeover,
 		OnExplorerMenu:    func(on bool) error { return hook.SetExplorerContextMenu(on, a.opts.Exe) },
