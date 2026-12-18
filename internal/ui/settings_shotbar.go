@@ -20,23 +20,18 @@ import (
 // button along the bar, into the More menu open beneath it, or into the tray of hidden
 // buttons; or right-click one to pick its place.
 type shotbarEditor struct {
+	dragTrack
 	items    []shotbar.Item
-	onChange func() // after the user changed items
+	hidden   []string // the hidden buttons' ids, kept with items
+	onChange func()   // after the user changed items
 
-	bounds gfx.Rect
-	sc     float32 // the preview's scale: 1, or less to fit
+	sc float32 // the preview's scale: 1, or less to fit
 
 	// Where the last frame put things.
 	pv    capture.ToolbarPreview
-	trayR gfx.Rect
+	tray  hiddenTray
 	chips []capture.PreviewButton
-
-	hot      string
-	press    string // the button the left button went down on
-	pressAt  gfx.Point
-	dragging bool
-	at       gfx.Point // the pointer, while dragging
-	drop     shotbarDrop
+	drop  shotbarDrop
 }
 
 // shotbarDrop is where a dragged button would land.
@@ -48,30 +43,29 @@ type shotbarDrop struct {
 }
 
 const (
-	sbPad      = float32(16)
-	sbTrayGap  = float32(18)
-	sbTrayHead = float32(20)
-	sbChip     = float32(30)
+	sbPad  = float32(16)
+	sbChip = float32(30)
 )
+
+// setItems sets the buttons' places.
+func (e *shotbarEditor) setItems(items []shotbar.Item) {
+	e.items = items
+	e.hidden = shotbar.IDs(items, shotbar.Hidden)
+}
 
 func (e *shotbarEditor) scaleFor(w float32) float32 {
 	barW, _, _, _ := capture.ToolbarPreviewSize(e.items, 1)
 	return min(1, max(0.5, (w-2*sbPad)/barW))
 }
 
-// trayCols returns how many hidden buttons a row of the tray holds in width w at scale sc.
-func trayCols(w, sc float32) int { return max(1, int((w-2*sbPad-12)/((sbChip+4)*sc))) }
-
-func (e *shotbarEditor) trayHeight(w, sc float32) float32 {
-	n := len(shotbar.IDs(e.items, shotbar.Hidden))
-	rows := max(1, (n+trayCols(w, sc)-1)/trayCols(w, sc))
-	return 12 + float32(rows)*(sbChip+4)*sc
+func (e *shotbarEditor) trayAt(sc float32) hiddenTray {
+	return hiddenTray{chip: sbChip * sc, pitch: (sbChip + 4) * sc}
 }
 
 func (e *shotbarEditor) BlockHeight(w float32) float32 {
 	sc := e.scaleFor(w)
 	_, barH, _, menuH := capture.ToolbarPreviewSize(e.items, sc)
-	return sbPad + barH + 6*sc + menuH + sbTrayGap + sbTrayHead + e.trayHeight(w, sc) + sbPad
+	return sbPad + barH + 6*sc + menuH + trayGap + trayHead + e.trayAt(sc).height(w-2*sbPad, len(e.hidden)) + sbPad
 }
 
 func (e *shotbarEditor) SetBounds(r gfx.Rect) {
@@ -80,45 +74,25 @@ func (e *shotbarEditor) SetBounds(r gfx.Rect) {
 }
 
 func (e *shotbarEditor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
-	pal := th.Palette
 	sc := e.sc
-	ghost := ""
-	if e.dragging {
-		ghost = e.press
-	}
+	ghost := e.ghost()
 	x, y := e.bounds.X+sbPad, e.bounds.Y+sbPad
 	e.pv = capture.DrawToolbarPreview(c, th, e.items, x, y, sc, capture.PreviewStyle{Hot: e.hot, Ghost: ghost})
 
 	// The hidden buttons' tray.
-	ty := max(e.pv.Bar.Bottom(), e.pv.Menu.Bottom()) + sbTrayGap
-	c.DrawText(i18n.Tr("隐藏的按钮（快捷键仍然可用）"), gfx.Rect{X: x, Y: ty, W: e.bounds.W - 2*sbPad, H: sbTrayHead},
-		gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
-	e.trayR = gfx.Rect{X: x, Y: ty + sbTrayHead, W: e.bounds.W - 2*sbPad, H: e.trayHeight(e.bounds.W, sc)}
-	trayFill := pal.Layer
-	if e.dragging && e.drop.ok && e.drop.place == shotbar.Hidden {
-		trayFill = pal.Accent.WithAlpha(0.08)
-	}
-	c.FillRoundedRect(e.trayR, 8, trayFill)
-	c.StrokeRoundedRect(e.trayR, 8, pal.StrokeStrong, 1)
+	e.tray = e.trayAt(sc).layoutAt(x, max(e.pv.Bar.Bottom(), e.pv.Menu.Bottom())+trayGap, e.bounds.W-2*sbPad, len(e.hidden))
+	e.tray.drawFrame(c, th, i18n.Tr("隐藏的按钮（快捷键仍然可用）"), i18n.Tr("把按钮拖到这里即可隐藏"), len(e.hidden),
+		e.dragging && e.drop.ok && e.drop.place == shotbar.Hidden)
 	e.chips = e.chips[:0]
-	cols := trayCols(e.bounds.W, sc)
-	hidden := shotbar.IDs(e.items, shotbar.Hidden)
-	for i, id := range hidden {
-		r := gfx.Rect{
-			X: e.trayR.X + 6 + float32(i%cols)*(sbChip+4)*sc,
-			Y: e.trayR.Y + 6 + float32(i/cols)*(sbChip+4)*sc,
-			W: sbChip * sc, H: sbChip * sc,
-		}
+	for i, id := range e.hidden {
+		r := e.tray.cell(i)
 		capture.DrawToolbarButton(c, th, r, id, sc, e.hot == id, true, ghost == id)
 		e.chips = append(e.chips, capture.PreviewButton{ID: id, Rect: r})
-	}
-	if len(hidden) == 0 {
-		c.DrawText(i18n.Tr("把按钮拖到这里即可隐藏"), e.trayR, gfx.TextStyle{Family: th.FontSans, Size: 12, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink3)
 	}
 
 	if e.dragging {
 		if e.drop.ok {
-			c.FillRoundedRect(e.drop.caret, 1, pal.Accent)
+			c.FillRoundedRect(e.drop.caret, 1, th.Palette.Accent)
 		}
 		s := sbChip * sc
 		capture.DrawToolbarButton(c, th, gfx.Rect{X: e.at.X - s/2, Y: e.at.Y - s/2, W: s, H: s}, e.press, sc, true, true, false)
@@ -138,9 +112,8 @@ func (e *shotbarEditor) buttonAt(p gfx.Point) (string, gfx.Rect, bool) {
 	return "", gfx.Rect{}, false
 }
 
-// dropAt works out where the dragged button would land if let go at p.
-func (e *shotbarEditor) dropAt(p gfx.Point) shotbarDrop {
-	id := e.press
+// dropAt works out where button id, dragged, would land if let go at p.
+func (e *shotbarEditor) dropAt(id string, p gfx.Point) shotbarDrop {
 	sc := e.sc
 	others := func(list []capture.PreviewButton) []capture.PreviewButton {
 		var out []capture.PreviewButton
@@ -190,26 +163,14 @@ func (e *shotbarEditor) dropAt(p gfx.Point) shotbarDrop {
 		}
 		return shotbarDrop{ok: true, place: shotbar.InMore, index: i, caret: gfx.Rect{X: m.X + 8*sc, Y: cy - 1, W: m.W - 16*sc, H: 2}}
 	}
-	if t := e.trayR; t.Contains(p.X, p.Y) {
-		cs := others(e.chips)
-		i := 0
-		for i < len(cs) {
-			c := cs[i].Rect
-			if c.Y > p.Y || (c.Bottom() > p.Y && c.X+c.W/2 > p.X) {
-				break
+	if e.tray.rect.Contains(p.X, p.Y) {
+		var cells []gfx.Rect
+		for _, c := range e.chips {
+			if c.ID != id {
+				cells = append(cells, c.Rect)
 			}
-			i++
 		}
-		var caret gfx.Rect
-		switch {
-		case i < len(cs):
-			caret = gfx.Rect{X: cs[i].Rect.X - 3, Y: cs[i].Rect.Y, W: 2, H: cs[i].Rect.H}
-		case len(cs) > 0:
-			l := cs[len(cs)-1].Rect
-			caret = gfx.Rect{X: l.Right() + 1, Y: l.Y, W: 2, H: l.H}
-		default:
-			caret = gfx.Rect{X: t.X + 6, Y: t.Y + 6, W: 2, H: sbChip * sc}
-		}
+		i, caret := e.tray.insertAt(cells, p)
 		return shotbarDrop{ok: true, place: shotbar.Hidden, index: i, caret: caret}
 	}
 	return shotbarDrop{}
@@ -219,28 +180,25 @@ func (e *shotbarEditor) apply(items []shotbar.Item) {
 	if slices.Equal(items, e.items) {
 		return
 	}
-	e.items = items
+	e.setItems(items)
 	if e.onChange != nil {
 		e.onChange()
 	}
 }
 
+// placeOf returns button id's place and its index among the items there.
 func (e *shotbarEditor) placeOf(id string) (shotbar.Place, int) {
-	n := 0
-	for _, it := range e.items {
-		if it.ID == id {
-			for _, o := range e.items {
-				if o.ID == id {
-					break
-				}
-				if o.Place == it.Place {
-					n++
-				}
-			}
-			return it.Place, n
+	i := slices.IndexFunc(e.items, func(it shotbar.Item) bool { return it.ID == id })
+	if i < 0 {
+		return shotbar.OnBar, 0
+	}
+	place, n := e.items[i].Place, 0
+	for _, o := range e.items[:i] {
+		if o.Place == place {
+			n++
 		}
 	}
-	return shotbar.OnBar, 0
+	return place, n
 }
 
 // showMenu opens the right-click menu of button id at screen point at.
@@ -268,57 +226,30 @@ func (e *shotbarEditor) showMenu(win *host.Window, id string, at image.Point) {
 	_ = widget.ShowPopupMenu(at, items, nil)
 }
 
-func (e *shotbarEditor) setHot(win *host.Window, id string, r gfx.Rect) {
-	if id == e.hot {
-		return
-	}
-	e.hot = id
-	if id == "" || e.dragging {
-		widget.HidePopupTooltip()
-		return
-	}
+// tip names button id for its tooltip.
+func (e *shotbarEditor) tip(id string) (string, string) {
 	_, label := capture.ToolbarItemLook(id)
-	a, b := win.ClientDIPToScreen(r.X, r.Y), win.ClientDIPToScreen(r.Right(), r.Bottom())
-	widget.ShowPopupTooltip(image.Rectangle{Min: a, Max: b}, label, i18n.Tr("拖动或右键调整"))
+	return label, i18n.Tr("拖动或右键调整")
 }
 
 func (e *shotbarEditor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (bool, bool) {
 	p := gfx.Point{X: ev.X, Y: ev.Y}
 	switch ev.Kind {
 	case host.EventMouseMove:
-		if e.press != "" {
-			if !e.dragging && (abs32(p.X-e.pressAt.X) > 4 || abs32(p.Y-e.pressAt.Y) > 4) {
-				e.dragging = true
-				e.hot = ""
-				widget.HidePopupTooltip()
+		if e.pressed() {
+			if !e.follow(p) {
+				return true, false
 			}
-			if e.dragging {
-				e.at = p
-				e.drop = e.dropAt(p)
-				win.SetCursor(host.CursorSizeAll)
-				return true, true
-			}
-			return true, false
-		}
-		id, r, ok := e.buttonAt(p)
-		if !e.bounds.Contains(p.X, p.Y) || !ok {
-			if e.hot != "" {
-				e.setHot(win, "", gfx.Rect{})
-				return false, true
-			}
-			return false, false
-		}
-		win.SetCursor(host.CursorHand)
-		if id != e.hot {
-			e.setHot(win, id, r)
+			e.drop = e.dropAt(e.press, p)
+			win.SetCursor(host.CursorSizeAll)
 			return true, true
 		}
-		return true, false
+		id, r, ok := e.buttonAt(p)
+		return e.hover(win, p, id, r, ok, e.tip)
 
 	case host.EventMouseLeave:
-		if e.hot != "" && !e.dragging {
-			e.setHot(win, "", gfx.Rect{})
-			return false, true
+		if !e.dragging {
+			return false, e.setHot(win, "", gfx.Rect{}, e.tip)
 		}
 
 	case host.EventMouseDown:
@@ -329,27 +260,24 @@ func (e *shotbarEditor) HandleEvent(win *host.Window, ev host.Event, th *theme.T
 		if !ok {
 			return true, false
 		}
-		widget.HidePopupTooltip()
-		if ev.Button == host.ButtonRight {
+		switch ev.Button {
+		case host.ButtonRight:
+			widget.HidePopupTooltip()
 			e.showMenu(win, id, host.CursorPos())
 			return true, true
-		}
-		if ev.Button == host.ButtonLeft {
-			e.press, e.pressAt, e.dragging = id, p, false
-			win.SetCapture()
+		case host.ButtonLeft:
+			e.begin(win, id, p)
 			return true, true
 		}
 
 	case host.EventMouseUp:
-		if ev.Button != host.ButtonLeft || e.press == "" {
+		if ev.Button != host.ButtonLeft || !e.pressed() {
 			return false, false
 		}
-		// Done with the press before releasing the capture, which reports its loss at once.
-		id, dragging := e.press, e.dragging
-		e.press, e.dragging, e.drop = "", false, shotbarDrop{}
-		win.ReleaseCapture()
-		if dragging {
-			if d := e.dropAt(p); d.ok {
+		id, dragged := e.end(win)
+		e.drop = shotbarDrop{}
+		if dragged {
+			if d := e.dropAt(id, p); d.ok {
 				e.apply(shotbar.Move(e.items, id, d.place, d.index))
 			}
 		}
@@ -358,27 +286,10 @@ func (e *shotbarEditor) HandleEvent(win *host.Window, ev host.Event, th *theme.T
 	return false, false
 }
 
-func (e *shotbarEditor) pressed() bool              { return e.press != "" }
-func (e *shotbarEditor) hovering() bool             { return e.hot != "" }
-func (e *shotbarEditor) contains(x, y float32) bool { return e.bounds.Contains(x, y) }
-
 // reset drops a press or drag and the hover, as when the pointer was taken away.
 func (e *shotbarEditor) reset(win *host.Window) {
-	pressed, hovering := e.pressed(), e.hovering()
-	e.hot, e.press, e.dragging, e.drop = "", "", false, shotbarDrop{}
-	if hovering {
-		widget.HidePopupTooltip()
-	}
-	if pressed && win != nil {
-		win.ReleaseCapture()
-	}
-}
-
-func abs32(v float32) float32 {
-	if v < 0 {
-		return -v
-	}
-	return v
+	e.clear(win)
+	e.drop = shotbarDrop{}
 }
 
 func shotbarHeader() string { return i18n.Tr("截图工具栏") }

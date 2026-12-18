@@ -20,6 +20,7 @@ import (
 // Tools are dragged between them, or onto the ball to make one its quick action; a right-click
 // offers the same moves.
 type fbWheelEditor struct {
+	dragTrack
 	buttons  []floatball.ToolButton
 	quick    func() string // the ball's quick action
 	setQuick func(string)  // sets it
@@ -27,25 +28,20 @@ type fbWheelEditor struct {
 	refuse   func(string)  // says why a move was refused
 	shortcut func(string) string
 
-	bounds gfx.Rect
-	sc     float32
+	// The tools of each place, kept with buttons.
+	wheel, moreTools, hidden []string
+
+	sc float32
 
 	// Where the last frame put things.
 	main, more floatball.WheelPreview
-	trayR      gfx.Rect
+	tray       hiddenTray
 	chips      []fbChip
-
-	hot      string
-	press    string
-	pressAt  gfx.Point
-	dragging bool
-	at       gfx.Point
-	drop     fbDrop
+	drop       fbDrop
 }
 
 type fbChip struct {
 	id   string
-	c    gfx.Point
 	rect gfx.Rect
 }
 
@@ -66,9 +62,30 @@ const (
 	fbeChip    = float32(34)
 )
 
+// fbTray is the hidden tools' tray; its chips keep their size whatever the wheels' scale.
+var fbTray = hiddenTray{chip: fbeChip, pitch: fbeChip + 6}
+
+// setButtons sets the tools' places.
+func (e *fbWheelEditor) setButtons(b []floatball.ToolButton) {
+	e.buttons = b
+	e.wheel = floatball.ButtonIDs(b, floatball.VisWheel)
+	e.moreTools = floatball.ButtonIDs(b, floatball.VisMoreTools)
+	e.hidden = floatball.ButtonIDs(b, floatball.VisHidden)
+}
+
+// ids returns the tools placed at vis.
+func (e *fbWheelEditor) ids(vis floatball.ButtonVisibility) []string {
+	switch vis {
+	case floatball.VisWheel:
+		return e.wheel
+	case floatball.VisMoreTools:
+		return e.moreTools
+	}
+	return e.hidden
+}
+
 func (e *fbWheelEditor) radii(sc float32) (main, more float32) {
-	return floatball.WheelPreviewRadius(floatball.MaxWheelTools, sc),
-		floatball.WheelPreviewRadius(len(floatball.ButtonIDs(e.buttons, floatball.VisMoreTools)), sc)
+	return floatball.WheelPreviewRadius(floatball.MaxWheelTools, sc), floatball.WheelPreviewRadius(len(e.moreTools), sc)
 }
 
 // scaleFor returns the scale that fits both wheels and the gap between them in width w.
@@ -84,20 +101,10 @@ func (e *fbWheelEditor) wheelXs(x, sc float32) (c1, c2 float32) {
 	return c1, c1 + r1 + fbeGap*sc + r2
 }
 
-func (e *fbWheelEditor) trayCols(w float32) int {
-	return max(1, int((w-2*fbePad-12)/(fbeChip+6)))
-}
-
-func (e *fbWheelEditor) trayHeight(w float32) float32 {
-	n := len(floatball.ButtonIDs(e.buttons, floatball.VisHidden))
-	rows := max(1, (n+e.trayCols(w)-1)/e.trayCols(w))
-	return 12 + float32(rows)*(fbeChip+6)
-}
-
 func (e *fbWheelEditor) BlockHeight(w float32) float32 {
 	sc := e.scaleFor(w)
 	r1, r2 := e.radii(sc)
-	return fbePad + 2*max(r1, r2) + fbeCaption + sbTrayGap + sbTrayHead + e.trayHeight(w) + fbePad
+	return fbePad + 2*max(r1, r2) + fbeCaption + trayGap + trayHead + fbTray.height(w-2*fbePad, len(e.hidden)) + fbePad
 }
 
 func (e *fbWheelEditor) SetBounds(r gfx.Rect) {
@@ -110,47 +117,28 @@ func (e *fbWheelEditor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 	sc := e.sc
 	r1, r2 := e.radii(sc)
 	rmax := max(r1, r2)
-	ghost := ""
-	if e.dragging {
-		ghost = e.press
-	}
+	ghost := e.ghost()
 	quick := e.quick()
-	wheel := floatball.ButtonIDs(e.buttons, floatball.VisWheel)
-	more := floatball.ButtonIDs(e.buttons, floatball.VisMoreTools)
 
 	cy := e.bounds.Y + fbePad + rmax
 	c1, c2 := e.wheelXs(e.bounds.X, sc)
-	ballHot := e.dragging && e.drop.ok && e.drop.ball
-	e.main = floatball.DrawWheelPreview(c, th, c1, cy, sc, wheel, quick, floatball.WheelPreviewStyle{Hot: e.hot, Ghost: ghost, BallHot: ballHot})
-	e.more = floatball.DrawWheelPreview(c, th, c2, cy, sc, more, quick, floatball.WheelPreviewStyle{Hot: e.hot, Ghost: ghost, BallHot: ballHot})
+	st := floatball.WheelPreviewStyle{Hot: e.hot, Ghost: ghost, BallHot: e.dragging && e.drop.ok && e.drop.ball}
+	e.main = floatball.DrawWheelPreview(c, th, c1, cy, sc, e.wheel, quick, st)
+	e.more = floatball.DrawWheelPreview(c, th, c2, cy, sc, e.moreTools, quick, st)
 	capSt := gfx.TextStyle{Family: th.FontSans, Size: 12, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}
 	capY := cy + rmax + 2
-	c.DrawText(i18n.Trf("轮盘 %d/%d", len(wheel), floatball.MaxWheelTools), gfx.Rect{X: c1 - 90, Y: capY, W: 180, H: fbeCaption - 4}, capSt, pal.Ink2)
+	c.DrawText(i18n.Trf("轮盘 %d/%d", len(e.wheel), floatball.MaxWheelTools), gfx.Rect{X: c1 - 90, Y: capY, W: 180, H: fbeCaption - 4}, capSt, pal.Ink2)
 	c.DrawText(i18n.Tr("“更多”轮盘"), gfx.Rect{X: c2 - 90, Y: capY, W: 180, H: fbeCaption - 4}, capSt, pal.Ink2)
 
 	// The hidden tools' tray.
-	x := e.bounds.X + fbePad
-	ty := capY + fbeCaption + sbTrayGap - 4
-	c.DrawText(i18n.Tr("隐藏的工具（快捷键仍然可用）"), gfx.Rect{X: x, Y: ty, W: e.bounds.W - 2*fbePad, H: sbTrayHead},
-		gfx.TextStyle{Family: th.FontSans, Size: 12, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink2)
-	e.trayR = gfx.Rect{X: x, Y: ty + sbTrayHead, W: e.bounds.W - 2*fbePad, H: e.trayHeight(e.bounds.W)}
-	trayFill := pal.Layer
-	if e.dragging && e.drop.ok && !e.drop.ball && e.drop.vis == floatball.VisHidden {
-		trayFill = pal.Accent.WithAlpha(0.08)
-	}
-	c.FillRoundedRect(e.trayR, 8, trayFill)
-	c.StrokeRoundedRect(e.trayR, 8, pal.StrokeStrong, 1)
+	e.tray = fbTray.layoutAt(e.bounds.X+fbePad, capY+fbeCaption+trayGap-4, e.bounds.W-2*fbePad, len(e.hidden))
+	e.tray.drawFrame(c, th, i18n.Tr("隐藏的工具（快捷键仍然可用）"), i18n.Tr("把工具拖到这里即可隐藏"), len(e.hidden),
+		e.dragging && e.drop.ok && !e.drop.ball && e.drop.vis == floatball.VisHidden)
 	e.chips = e.chips[:0]
-	cols := e.trayCols(e.bounds.W)
-	hidden := floatball.ButtonIDs(e.buttons, floatball.VisHidden)
-	for i, id := range hidden {
-		cx := e.trayR.X + 6 + fbeChip/2 + float32(i%cols)*(fbeChip+6)
-		ccy := e.trayR.Y + 6 + fbeChip/2 + float32(i/cols)*(fbeChip+6)
-		floatball.DrawToolChip(c, th, cx, ccy, fbeChip, id, e.hot == id, ghost == id)
-		e.chips = append(e.chips, fbChip{id, gfx.Point{X: cx, Y: ccy}, gfx.Rect{X: cx - fbeChip/2, Y: ccy - fbeChip/2, W: fbeChip, H: fbeChip}})
-	}
-	if len(hidden) == 0 {
-		c.DrawText(i18n.Tr("把工具拖到这里即可隐藏"), e.trayR, gfx.TextStyle{Family: th.FontSans, Size: 12, Align: gfx.AlignCenter, VAlign: gfx.VAlignCenter}, pal.Ink3)
+	for i, id := range e.hidden {
+		r := e.tray.cell(i)
+		floatball.DrawToolChip(c, th, r.X+r.W/2, r.Y+r.H/2, fbeChip, id, e.hot == id, ghost == id)
+		e.chips = append(e.chips, fbChip{id, r})
 	}
 
 	if e.dragging {
@@ -181,9 +169,8 @@ func (e *fbWheelEditor) toolAt(x, y float32) (string, gfx.Rect, bool) {
 	return "", gfx.Rect{}, false
 }
 
-// dropAt works out where the dragged tool would land if let go at (x, y).
-func (e *fbWheelEditor) dropAt(x, y float32) fbDrop {
-	id := e.press
+// dropAt works out where tool id, dragged, would land if let go at (x, y).
+func (e *fbWheelEditor) dropAt(id string, x, y float32) fbDrop {
 	// among returns i, an index into list, as one into list without the dragged tool.
 	among := func(list []string, i int) int {
 		if k := slices.Index(list, id); k >= 0 && i > k {
@@ -209,27 +196,16 @@ func (e *fbWheelEditor) dropAt(x, y float32) fbDrop {
 		}
 		return d
 	}
-	if t := e.trayR; t.Contains(x, y) {
-		hidden := floatball.ButtonIDs(e.buttons, floatball.VisHidden)
-		i := 0
-		for i < len(e.chips) {
-			ch := e.chips[i]
-			if ch.rect.Y > y || (ch.rect.Bottom() > y && ch.c.X > x) {
-				break
+	if e.tray.rect.Contains(x, y) {
+		var cells []gfx.Rect
+		for _, ch := range e.chips {
+			if ch.id != id {
+				cells = append(cells, ch.rect)
 			}
-			i++
 		}
-		d := fbDrop{ok: true, vis: floatball.VisHidden, index: among(hidden, i)}
-		if i < len(e.chips) {
-			r := e.chips[i].rect
-			d.mark = [4]float32{r.X - 3, r.Y, r.X - 3, r.Bottom()}
-		} else if n := len(e.chips); n > 0 {
-			r := e.chips[n-1].rect
-			d.mark = [4]float32{r.Right() + 3, r.Y, r.Right() + 3, r.Bottom()}
-		} else {
-			d.mark = [4]float32{t.X + 8, t.Y + 6, t.X + 8, t.Y + 6 + fbeChip}
-		}
-		return d
+		i, caret := e.tray.insertAt(cells, gfx.Point{X: x, Y: y})
+		cx := caret.X + caret.W/2
+		return fbDrop{ok: true, vis: floatball.VisHidden, index: i, mark: [4]float32{cx, caret.Y, cx, caret.Bottom()}}
 	}
 	return fbDrop{}
 }
@@ -242,19 +218,25 @@ func (e *fbWheelEditor) move(id string, vis floatball.ButtonVisibility, before i
 		}
 		return
 	}
-	if slices.Equal(out, e.buttons) {
+	e.apply(out)
+}
+
+// apply sets the tools' places as the user changed them.
+func (e *fbWheelEditor) apply(b []floatball.ToolButton) {
+	if slices.Equal(b, e.buttons) {
 		return
 	}
-	e.buttons = out
+	e.setButtons(b)
 	if e.onChange != nil {
 		e.onChange()
 	}
 }
 
+// placeOf returns tool id's place and its index among the tools there.
 func (e *fbWheelEditor) placeOf(id string) (floatball.ButtonVisibility, int) {
-	for _, b := range e.buttons {
-		if b.ID == id {
-			return b.Visibility, slices.Index(floatball.ButtonIDs(e.buttons, b.Visibility), id)
+	for _, vis := range []floatball.ButtonVisibility{floatball.VisWheel, floatball.VisMoreTools, floatball.VisHidden} {
+		if i := slices.Index(e.ids(vis), id); i >= 0 {
+			return vis, i
 		}
 	}
 	return floatball.VisHidden, 0
@@ -262,7 +244,7 @@ func (e *fbWheelEditor) placeOf(id string) (floatball.ButtonVisibility, int) {
 
 func (e *fbWheelEditor) showToolMenu(win *host.Window, id string, at image.Point) {
 	vis, idx := e.placeOf(id)
-	count := len(floatball.ButtonIDs(e.buttons, vis))
+	count := len(e.ids(vis))
 	moveTo := func(v floatball.ButtonVisibility, before int) func() {
 		return func() {
 			e.move(id, v, before)
@@ -297,63 +279,40 @@ func (e *fbWheelEditor) showBallMenu(win *host.Window, at image.Point) {
 	_ = widget.ShowPopupMenu(at, items, nil)
 }
 
-func (e *fbWheelEditor) setHot(win *host.Window, id string, r gfx.Rect) {
-	if id == e.hot {
-		return
-	}
-	e.hot = id
-	if id == "" || e.dragging {
-		widget.HidePopupTooltip()
-		return
-	}
+// tip names tool id for its tooltip, with its hotkey.
+func (e *fbWheelEditor) tip(id string) (string, string) {
 	sc := ""
 	if e.shortcut != nil {
 		sc = e.shortcut(id)
 	}
-	a, b := win.ClientDIPToScreen(r.X, r.Y), win.ClientDIPToScreen(r.Right(), r.Bottom())
-	widget.ShowPopupTooltip(image.Rectangle{Min: a, Max: b}, floatball.ToolLabel(id), sc)
+	return floatball.ToolLabel(id), sc
 }
+
+func (e *fbWheelEditor) onBall(x, y float32) bool { return e.main.OnBall(x, y) || e.more.OnBall(x, y) }
 
 func (e *fbWheelEditor) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (bool, bool) {
 	x, y := ev.X, ev.Y
+	p := gfx.Point{X: x, Y: y}
 	switch ev.Kind {
 	case host.EventMouseMove:
-		if e.press != "" {
-			if !e.dragging && (abs32(x-e.pressAt.X) > 4 || abs32(y-e.pressAt.Y) > 4) {
-				e.dragging = true
-				e.hot = ""
-				widget.HidePopupTooltip()
+		if e.pressed() {
+			if !e.follow(p) {
+				return true, false
 			}
-			if e.dragging {
-				e.at = gfx.Point{X: x, Y: y}
-				e.drop = e.dropAt(x, y)
-				win.SetCursor(host.CursorSizeAll)
-				return true, true
-			}
-			return true, false
-		}
-		id, r, ok := e.toolAt(x, y)
-		if !e.bounds.Contains(x, y) || !ok {
-			if e.hot != "" {
-				e.setHot(win, "", gfx.Rect{})
-				return false, true
-			}
-			if e.bounds.Contains(x, y) && (e.main.OnBall(x, y) || e.more.OnBall(x, y)) {
-				win.SetCursor(host.CursorHand)
-			}
-			return false, false
-		}
-		win.SetCursor(host.CursorHand)
-		if id != e.hot {
-			e.setHot(win, id, r)
+			e.drop = e.dropAt(e.press, x, y)
+			win.SetCursor(host.CursorSizeAll)
 			return true, true
 		}
-		return true, false
+		id, r, ok := e.toolAt(x, y)
+		c, d := e.hover(win, p, id, r, ok, e.tip)
+		if !c && e.bounds.Contains(x, y) && e.onBall(x, y) {
+			win.SetCursor(host.CursorHand)
+		}
+		return c, d
 
 	case host.EventMouseLeave:
-		if e.hot != "" && !e.dragging {
-			e.setHot(win, "", gfx.Rect{})
-			return false, true
+		if !e.dragging {
+			return false, e.setHot(win, "", gfx.Rect{}, e.tip)
 		}
 
 	case host.EventMouseDown:
@@ -363,31 +322,28 @@ func (e *fbWheelEditor) HandleEvent(win *host.Window, ev host.Event, th *theme.T
 		widget.HidePopupTooltip()
 		id, _, ok := e.toolAt(x, y)
 		if !ok {
-			if ev.Button == host.ButtonRight && (e.main.OnBall(x, y) || e.more.OnBall(x, y)) {
+			if ev.Button == host.ButtonRight && e.onBall(x, y) {
 				e.showBallMenu(win, host.CursorPos())
 			}
 			return true, false
 		}
-		if ev.Button == host.ButtonRight {
+		switch ev.Button {
+		case host.ButtonRight:
 			e.showToolMenu(win, id, host.CursorPos())
 			return true, true
-		}
-		if ev.Button == host.ButtonLeft {
-			e.press, e.pressAt, e.dragging = id, gfx.Point{X: x, Y: y}, false
-			win.SetCapture()
+		case host.ButtonLeft:
+			e.begin(win, id, p)
 			return true, true
 		}
 
 	case host.EventMouseUp:
-		if ev.Button != host.ButtonLeft || e.press == "" {
+		if ev.Button != host.ButtonLeft || !e.pressed() {
 			return false, false
 		}
-		// Done with the press before releasing the capture, which reports its loss at once.
-		id, dragging := e.press, e.dragging
-		e.press, e.dragging, e.drop = "", false, fbDrop{}
-		win.ReleaseCapture()
-		if dragging {
-			switch d := e.dropAt(x, y); {
+		id, dragged := e.end(win)
+		e.drop = fbDrop{}
+		if dragged {
+			switch d := e.dropAt(id, x, y); {
 			case d.ok && d.ball:
 				e.setQuick(id)
 			case d.ok:
@@ -401,18 +357,8 @@ func (e *fbWheelEditor) HandleEvent(win *host.Window, ev host.Event, th *theme.T
 	return false, false
 }
 
-func (e *fbWheelEditor) pressed() bool              { return e.press != "" }
-func (e *fbWheelEditor) hovering() bool             { return e.hot != "" }
-func (e *fbWheelEditor) contains(x, y float32) bool { return e.bounds.Contains(x, y) }
-
 // reset drops a press or drag and the hover, as when the pointer was taken away.
 func (e *fbWheelEditor) reset(win *host.Window) {
-	pressed, hovering := e.pressed(), e.hovering()
-	e.hot, e.press, e.dragging, e.drop = "", "", false, fbDrop{}
-	if hovering {
-		widget.HidePopupTooltip()
-	}
-	if pressed && win != nil {
-		win.ReleaseCapture()
-	}
+	e.clear(win)
+	e.drop = fbDrop{}
 }

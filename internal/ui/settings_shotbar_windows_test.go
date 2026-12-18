@@ -116,7 +116,7 @@ func TestSettingsShotbarEditorGPU(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	Do(func() {
 		pin, found = previewRect(ws.setP.shotbarEd.pv.Buttons, shotbar.Pin)
-		tray = ws.setP.shotbarEd.trayR
+		tray = ws.setP.shotbarEd.tray.rect
 	})
 	if !found {
 		t.Fatal("the preview shows no pin button on the bar")
@@ -233,5 +233,71 @@ func checkDragEditorLetsGo(t *testing.T, ws *Workspace, ed dragEditor, from func
 	})
 	if still {
 		t.Error("leaving the category left the editor's hover")
+	}
+}
+
+// TestDragEditorsReorderInPlaceGPU: dragging a button one place along the screenshot toolbar,
+// or a tool one slot round the ball's wheel, moves it by exactly that one place.
+func TestDragEditorsReorderInPlaceGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	cfg.Suite.FloatBall.Enabled = true
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			CurrentConfig: func() config.Config { return cfg },
+			SaveSettings: func(c config.Config, _ bool) ([]string, error) {
+				cfg = c
+				return nil, nil
+			},
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenCaptureToolbarSettings()
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(400 * time.Millisecond)
+
+	// The first button of the bar, let go just before the third.
+	var first, second, third string
+	var bar []string
+	Do(func() {
+		e := ws.setP.shotbarEd
+		b := e.pv.Buttons
+		first, second, third = b[0].ID, b[1].ID, b[2].ID
+		to := gfx.Point{X: b[2].Rect.X + 2, Y: b[2].Rect.Y + b[2].Rect.H/2}
+		dragTo(ws.handleEvent, b[0].Rect, to)
+		bar = shotbar.IDs(e.items, shotbar.OnBar)
+	})
+	i1, i2, i3 := slices.Index(bar, first), slices.Index(bar, second), slices.Index(bar, third)
+	if !(i2 < i1 && i1 < i3) {
+		t.Errorf("dragging %s just before %s gave the bar %v; want it between %s and %s", first, third, bar, second, third)
+	}
+
+	// The first tool of the wheel, let go at the start of the third slot.
+	Do(func() { ws.OpenFloatBallToolSettings() })
+	time.Sleep(300 * time.Millisecond)
+	var wheel, before []string
+	Do(func() {
+		e := ws.setP.fbWheelEd
+		ws.setP.layoutControls()
+		ws.win.RenderNow()
+		before = slices.Clone(e.main.IDs)
+		dragTo(ws.handleEvent, e.main.SliceRect(0), wheelPoint(e.main, 2, 0.1))
+		wheel = slices.Clone(e.wheel)
+	})
+	if len(before) < 3 {
+		t.Fatalf("the wheel shows %v; want at least three tools", before)
+	}
+	want := append([]string{before[1], before[0]}, before[2:]...)
+	if !slices.Equal(wheel, want) {
+		t.Errorf("dragging %s to the start of the third slot gave the wheel %v; want %v", before[0], wheel, want)
 	}
 }

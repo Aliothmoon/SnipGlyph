@@ -708,8 +708,7 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.fbCenterModes = floatball.CenterChoices()
 	p.fbCenterDD = newDD(fbCenterLabels(p.fbCenterModes), 0)
 	p.fbWheelEd = &fbWheelEditor{
-		buttons: floatball.DefaultButtons(),
-		quick:   func() string { return pickMode(p.fbCenterModes, p.fbCenterDD.Selected) },
+		quick: func() string { return pickMode(p.fbCenterModes, p.fbCenterDD.Selected) },
 		setQuick: func(id string) {
 			p.fbCenterDD.Selected = max(0, slices.Index(p.fbCenterModes, id))
 			soon()
@@ -731,18 +730,15 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 			return ""
 		},
 	}
-	p.shotbarEd = &shotbarEditor{items: shotbar.Default(), onChange: func() {
+	p.fbWheelEd.setButtons(floatball.DefaultButtons())
+	p.shotbarEd = &shotbarEditor{onChange: func() {
 		p.layoutControls()
 		soon()
 		ws.invalidate()
 	}}
+	p.shotbarEd.setItems(shotbar.Default())
 	p.shotbarReset = widget.Button{Kind: widget.ButtonLink, OnClick: func() { p.shotbarEd.apply(shotbar.Default()) }}
-	p.fbResetBt = widget.Button{Kind: widget.ButtonLink, OnClick: func() {
-		p.fbWheelEd.buttons = floatball.DefaultButtons()
-		p.layoutControls()
-		soon()
-		ws.invalidate()
-	}}
+	p.fbResetBt = widget.Button{Kind: widget.ButtonLink, OnClick: func() { p.fbWheelEd.apply(floatball.DefaultButtons()) }}
 	p.gmTog = newTog(true)
 	p.mixNumTog = newTog(true)
 	p.gamePauseTog = newTog(true)
@@ -1191,8 +1187,8 @@ func (p *settingsPage) reloadFromConfig() {
 	p.fbTog.SetChecked(cfg.Suite.FloatBall.Enabled, instant)
 	p.fbDropDD.Selected = max(0, slices.Index(p.fbDropModes, cfg.Suite.FloatBall.EffectiveDropAction()))
 	p.fbCenterDD.Selected = max(0, slices.Index(p.fbCenterModes, cfg.Suite.FloatBall.QuickAction()))
-	p.shotbarEd.items = shotbar.Normalize(cfg.Suite.Capture.Toolbar)
-	p.fbWheelEd.buttons = floatball.NormalizeButtons(cfg.Suite.FloatBall.Buttons)
+	p.shotbarEd.setItems(shotbar.Normalize(cfg.Suite.Capture.Toolbar))
+	p.fbWheelEd.setButtons(floatball.NormalizeButtons(cfg.Suite.FloatBall.Buttons))
 	p.gmTog.SetChecked(cfg.Suite.GlobalMouse.Enabled, instant)
 	p.mixNumTog.SetChecked(cfg.Suite.MixNumpad, instant)
 	p.gamePauseTog.SetChecked(cfg.Suite.PauseInFullscreenGame, instant)

@@ -151,7 +151,7 @@ func TestSettingsFloatBallToolsGPU(t *testing.T) {
 	// A tool into the hidden tray, and one onto the ball, which makes it the quick action.
 	drain()
 	drag(floatball.ToolViewer, func(e *fbWheelEditor) gfx.Point {
-		return gfx.Point{X: e.trayR.X + e.trayR.W/2, Y: e.trayR.Y + e.trayR.H/2}
+		return gfx.Point{X: e.tray.rect.X + e.tray.rect.W/2, Y: e.tray.rect.Y + e.tray.rect.H/2}
 	})
 	got := waitSave("dragging a tool into the hidden tray")
 	if !slices.Contains(floatball.ButtonIDs(got.Suite.FloatBall.Buttons, floatball.VisHidden), floatball.ToolViewer) {
