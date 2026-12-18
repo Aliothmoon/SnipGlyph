@@ -89,6 +89,7 @@ const (
 	sessCaretTimerID  = 13
 	wmUIAReady        = 0x8000 + 42 // WM_APP + 42: async UIA probe result ready
 	wmAutoMosaicReady = 0x8000 + 43 // WM_APP + 43: async Auto-Mosaic OCR targets ready
+	wmTestCall        = 0x8000 + 44 // WM_APP + 44: runs testCall on the session's thread
 	wmSetCursorMsg    = 0x0020
 	csDblClks         = 0x0008
 )
@@ -303,6 +304,10 @@ type interactiveSession struct {
 
 // RunInteractive runs the full two-phase capture, single-row vector-icon annotation
 // toolbar, live cursor layer, color picker loupe, and multi-mode overlay session.
+// testCall, set by tests, is what a wmTestCall message runs on the session's thread: there a
+// test may look at the session while it runs. Nil otherwise.
+var testCall func(s *interactiveSession)
+
 func RunInteractive(ctx context.Context, opts SessionOptions) (SessionResult, error) {
 	if !busy.TryLock() {
 		return SessionResult{}, ErrBusy
@@ -962,6 +967,11 @@ func sessWndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 	case wmUIAReady:
 		s.onUIAResultReady()
+		return 0
+	case wmTestCall:
+		if testCall != nil {
+			testCall(s)
+		}
 		return 0
 	case wmAutoMosaicReady:
 		s.autoMosMu.Lock()

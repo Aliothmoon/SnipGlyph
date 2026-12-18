@@ -423,6 +423,7 @@ func TestSettingsAutosaveGPU(t *testing.T) {
 	Do(func() {
 		autoBefore = ws.setP.autoTog.Checked
 		ws.handleEvent(tab) // language
+		ws.handleEvent(tab) // start minimized
 		ws.handleEvent(tab) // autostart
 		afterTab = ws.setP.focus.Current()
 		ws.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x20})
@@ -437,10 +438,10 @@ func TestSettingsAutosaveGPU(t *testing.T) {
 		afterBack = ws.setP.focus.Current()
 	})
 	if afterTab != widget.Focusable(ws.setP.autoTog) || autoAfter == autoBefore || !ringShown {
-		t.Fatalf("Tab, Tab, Space: focus=%v toggled=%v ring=%v, want the autostart toggle switched with the ring", afterTab, autoAfter != autoBefore, ringShown)
+		t.Fatalf("Tab ×3, Space: focus=%v toggled=%v ring=%v, want the autostart toggle switched with the ring", afterTab, autoAfter != autoBefore, ringShown)
 	}
-	if afterBack != widget.Focusable(ws.setP.langDD) {
-		t.Fatalf("Shift+Tab: focus=%v, want the language dropdown", afterBack)
+	if afterBack != widget.Focusable(ws.setP.startMinTog) {
+		t.Fatalf("Shift+Tab: focus=%v, want the start-minimized toggle", afterBack)
 	}
 
 	// 5. Ctrl+Tab cycles pages and wraps from the last to the first.

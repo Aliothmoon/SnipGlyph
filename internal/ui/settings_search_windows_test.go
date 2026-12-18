@@ -118,3 +118,45 @@ func TestSettingsSearchGPU(t *testing.T) {
 		t.Errorf("after picking a category: query %q, category %d; want no query and %d", query, cat, catPin)
 	}
 }
+
+// TestSettingsNavClicksGPU: clicking each category in the settings navigation shows it, and
+// none is empty.
+func TestSettingsNavClicksGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageSettings)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(300 * time.Millisecond)
+	for cat := catCount - 1; cat >= 0; cat-- {
+		var shown, rows int
+		Do(func() {
+			r := ws.setP.nav.ItemRect(cat)
+			ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: r.X + r.W/2, Y: r.Y + r.H/2})
+			ws.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: r.X + r.W/2, Y: r.Y + r.H/2})
+			ws.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonLeft, X: r.X + r.W/2, Y: r.Y + r.H/2})
+			ws.setP.layoutControls()
+			shown, rows = ws.setP.cat, len(ws.setP.rows)
+		})
+		if shown != cat {
+			t.Errorf("clicking category %d showed %d", cat, shown)
+		}
+		if rows < 2 {
+			t.Errorf("category %d shows %d rows", cat, rows)
+		}
+	}
+}

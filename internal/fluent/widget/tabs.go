@@ -255,6 +255,9 @@ func NewNavRail(items []NavItem) *NavRail {
 	return &NavRail{Items: items, hot: -1}
 }
 
+// ItemRect returns where item i sits.
+func (n *NavRail) ItemRect(i int) gfx.Rect { return n.itemRect(i) }
+
 func (n *NavRail) itemRect(i int) gfx.Rect {
 	const itemH float32 = 36
 	const gap float32 = 4
