@@ -18,9 +18,7 @@ import (
 // Opening an animated GIF must not crash: its placeholder image has a size but no pixels,
 // and the palette and histogram workers used to slice that empty buffer in a goroutine.
 func TestOpenAnimatedGIFDoesNotCrash(t *testing.T) {
-	if os.Getenv("SNIPGLYPH_UI_TESTS") == "" {
-		t.Skip("set SNIPGLYPH_UI_TESTS=1 to run GPU UI window tests")
-	}
+	requireUITests(t)
 	pal := color.Palette{color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}}
 	var buf bytes.Buffer
 	g := &gif.GIF{}
@@ -40,36 +38,23 @@ func TestOpenAnimatedGIFDoesNotCrash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := host.Init(); err != nil {
-		t.Fatalf("host.Init: %v", err)
+	m := NewManager(Settings{}, nil, Callbacks{})
+	var w *Window
+	var openErr error
+	host.Do(func() { w, openErr = m.OpenFiles([]string{path}, OpenOptions{}) })
+	if openErr != nil || w == nil {
+		t.Fatalf("OpenFiles: %v", openErr)
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer host.Exit(0)
-		m := NewManager(Settings{}, nil, Callbacks{})
-		var w *Window
-		host.Do(func() {
-			var err error
-			if w, err = m.OpenFiles([]string{path}, OpenOptions{}); err != nil {
-				t.Errorf("OpenFiles: %v", err)
-			}
-		})
-		if w == nil {
-			return
-		}
-		// Long enough for the decode, the palette and the histogram workers to run.
-		time.Sleep(1500 * time.Millisecond)
-		host.Do(func() {
-			if w.loadErr != "" {
-				t.Errorf("load error: %s", w.loadErr)
-			}
-			if w.curMeta.FrameCount < 2 {
-				t.Errorf("opened as %d frame(s), want the animation", w.curMeta.FrameCount)
-			}
-			w.Close()
-		})
-	}()
-	host.Run()
-	<-done
+	defer host.Do(func() { w.Close() })
+	// Long enough for the decode, the palette and the histogram workers to run.
+	time.Sleep(1500 * time.Millisecond)
+	var loadErr string
+	var frames int
+	host.Do(func() { loadErr, frames = w.loadErr, w.curMeta.FrameCount })
+	if loadErr != "" {
+		t.Errorf("load error: %s", loadErr)
+	}
+	if frames < 2 {
+		t.Errorf("opened as %d frame(s), want the animation", frames)
+	}
 }
