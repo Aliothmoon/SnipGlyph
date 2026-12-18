@@ -61,7 +61,7 @@ type fbDrop struct {
 
 const (
 	fbePad     = float32(16)
-	fbeGap     = float32(64) // between the two wheels
+	fbeGap     = float32(64) // between the two wheels, at scale 1
 	fbeCaption = float32(24)
 	fbeChip    = float32(34)
 )
@@ -71,10 +71,17 @@ func (e *fbWheelEditor) radii(sc float32) (main, more float32) {
 		floatball.WheelPreviewRadius(len(floatball.ButtonIDs(e.buttons, floatball.VisMoreTools)), sc)
 }
 
+// scaleFor returns the scale that fits both wheels and the gap between them in width w.
 func (e *fbWheelEditor) scaleFor(w float32) float32 {
 	r1, r2 := e.radii(1)
-	need := 2*fbePad + 2*r1 + fbeGap + 2*r2 + 24
-	return min(1, max(0.6, w/need))
+	return min(1, max(0.6, (w-2*fbePad-24)/(2*r1+fbeGap+2*r2)))
+}
+
+// wheelXs returns the centres of the two wheels drawn at scale sc in a block starting at x.
+func (e *fbWheelEditor) wheelXs(x, sc float32) (c1, c2 float32) {
+	r1, r2 := e.radii(sc)
+	c1 = x + fbePad + 12 + r1
+	return c1, c1 + r1 + fbeGap*sc + r2
 }
 
 func (e *fbWheelEditor) trayCols(w float32) int {
@@ -112,8 +119,7 @@ func (e *fbWheelEditor) Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
 	more := floatball.ButtonIDs(e.buttons, floatball.VisMoreTools)
 
 	cy := e.bounds.Y + fbePad + rmax
-	c1 := e.bounds.X + fbePad + 12 + r1
-	c2 := c1 + r1 + fbeGap + r2
+	c1, c2 := e.wheelXs(e.bounds.X, sc)
 	ballHot := e.dragging && e.drop.ok && e.drop.ball
 	e.main = floatball.DrawWheelPreview(c, th, c1, cy, sc, wheel, quick, floatball.WheelPreviewStyle{Hot: e.hot, Ghost: ghost, BallHot: ballHot})
 	e.more = floatball.DrawWheelPreview(c, th, c2, cy, sc, more, quick, floatball.WheelPreviewStyle{Hot: e.hot, Ghost: ghost, BallHot: ballHot})
@@ -376,19 +382,37 @@ func (e *fbWheelEditor) HandleEvent(win *host.Window, ev host.Event, th *theme.T
 		if ev.Button != host.ButtonLeft || e.press == "" {
 			return false, false
 		}
+		// Done with the press before releasing the capture, which reports its loss at once.
+		id, dragging := e.press, e.dragging
+		e.press, e.dragging, e.drop = "", false, fbDrop{}
 		win.ReleaseCapture()
-		if e.dragging {
+		if dragging {
 			switch d := e.dropAt(x, y); {
 			case d.ok && d.ball:
-				e.setQuick(e.press)
+				e.setQuick(id)
 			case d.ok:
-				e.move(e.press, d.vis, d.index)
+				e.move(id, d.vis, d.index)
 			case d.full:
-				e.move(e.press, floatball.VisWheel, d.index) // refused, and says why
+				e.move(id, floatball.VisWheel, d.index) // refused, and says why
 			}
 		}
-		e.press, e.dragging, e.drop = "", false, fbDrop{}
 		return true, true
 	}
 	return false, false
+}
+
+func (e *fbWheelEditor) pressed() bool              { return e.press != "" }
+func (e *fbWheelEditor) hovering() bool             { return e.hot != "" }
+func (e *fbWheelEditor) contains(x, y float32) bool { return e.bounds.Contains(x, y) }
+
+// reset drops a press or drag and the hover, as when the pointer was taken away.
+func (e *fbWheelEditor) reset(win *host.Window) {
+	pressed, hovering := e.pressed(), e.hovering()
+	e.hot, e.press, e.dragging, e.drop = "", "", false, fbDrop{}
+	if hovering {
+		widget.HidePopupTooltip()
+	}
+	if pressed && win != nil {
+		win.ReleaseCapture()
+	}
 }

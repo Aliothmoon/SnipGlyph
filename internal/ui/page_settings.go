@@ -1823,7 +1823,20 @@ func (p *settingsPage) stopAllHotkeyRec() {
 }
 
 // leave runs when the page is hidden: it closes popups and saves what is still waiting.
+// dragEditors lists the page's editors whose items are dragged about.
+func (p *settingsPage) dragEditors() []dragEditor {
+	return []dragEditor{p.shotbarEd, p.fbWheelEd}
+}
+
+// resetDrags drops any drag or hover in the drag editors.
+func (p *settingsPage) resetDrags() {
+	for _, ed := range p.dragEditors() {
+		ed.reset(p.ws.win)
+	}
+}
+
 func (p *settingsPage) leave() {
+	p.resetDrags()
 	p.closeAllDropdowns()
 	p.stopAllHotkeyRec()
 	p.focus.Clear()
@@ -2343,6 +2356,15 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 }
 
 func (p *settingsPage) handleOverlay(ev host.Event, th *theme.Theme) bool {
+	for _, ed := range p.dragEditors() {
+		c, d := trackDragEditor(ed, p.ws.win, ev, th)
+		if d {
+			p.ws.invalidate()
+		}
+		if c {
+			return true
+		}
+	}
 	for _, dd := range p.allDropdowns() {
 		if dd.IsOpen() {
 			if c, d := dd.HandleOverlayEvent(p.ws.win, ev, th, p.ws.win.HeightDIP()); c || d {

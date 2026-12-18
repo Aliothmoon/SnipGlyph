@@ -144,4 +144,94 @@ func TestSettingsShotbarEditorGPU(t *testing.T) {
 	if !menuOpen {
 		t.Error("right-clicking a button in the preview opened no menu")
 	}
+
+	checkDragEditorLetsGo(t, ws, ws.setP.shotbarEd, func() gfx.Rect { return ws.setP.shotbarEd.pv.Buttons[0].Rect })
+}
+
+// checkDragEditorLetsGo: a drag in ed (from the item at from) let go anywhere in the window,
+// even over something that keeps the pointer to itself, ends there and changes nothing, as
+// does a drag whose capture is taken away; and a hover's tooltip goes when the pointer moves
+// to something else.
+func checkDragEditorLetsGo(t *testing.T, ws *Workspace, ed dragEditor, from func() gfx.Rect) {
+	t.Helper()
+	targets := []struct {
+		name string
+		at   func() gfx.Point
+	}{
+		{"the sidebar", func() gfx.Point { r := ws.nav.ItemRect(1); return gfx.Point{X: r.X + r.W/2, Y: r.Y + r.H/2} }},
+		{"the close button", func() gfx.Point { r := ws.closeBt.Bounds; return gfx.Point{X: r.X + r.W/2, Y: r.Y + r.H/2} }},
+		{"the settings navigation", func() gfx.Point {
+			r := ws.setP.nav.ItemRect(0)
+			return gfx.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+		}},
+	}
+	for _, tg := range targets {
+		var pressed, shown bool
+		var page Page
+		Do(func() {
+			ws.setP.flush()
+			ws.setP.layoutControls()
+			dragTo(ws.handleEvent, from(), tg.at())
+			pressed, page, shown = ed.pressed(), ws.page, ws.win.ActuallyVisible()
+		})
+		if pressed {
+			t.Errorf("a drag let go over %s left the editor holding the pointer", tg.name)
+		}
+		if page != PageSettings || !shown {
+			t.Errorf("a drag let go over %s acted on it: page %d, shown %v", tg.name, page, shown)
+		}
+	}
+
+	// Another window taking the capture ends a drag.
+	var pressed bool
+	Do(func() {
+		r := from()
+		x, y := r.X+r.W/2, r.Y+r.H/2
+		ws.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: x, Y: y})
+		ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: x + 20, Y: y + 20})
+		ws.handleEvent(host.Event{Kind: host.EventCaptureLost})
+		pressed = ed.pressed()
+		ed.reset(ws.win)
+	})
+	if pressed {
+		t.Error("losing the capture left a drag going")
+	}
+
+	// A hover's tooltip goes when the pointer moves on to the settings navigation, which keeps
+	// moves over it to itself, and to the main sidebar.
+	for _, tg := range targets {
+		if tg.name == "the close button" {
+			continue
+		}
+		var hot, still bool
+		Do(func() {
+			ws.setP.layoutControls()
+			r := from()
+			ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: r.X + r.W/2, Y: r.Y + r.H/2})
+			hot = ed.hovering()
+			p := tg.at()
+			ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: p.X, Y: p.Y})
+			still = ed.hovering()
+		})
+		if !hot {
+			t.Fatalf("hovering an item of the editor did not mark it")
+		}
+		if still {
+			t.Errorf("moving on to %s left the editor's hover and tooltip", tg.name)
+		}
+	}
+
+	// Leaving the category drops a hover.
+	var still bool
+	Do(func() {
+		r := from()
+		ws.handleEvent(host.Event{Kind: host.EventMouseMove, X: r.X + r.W/2, Y: r.Y + r.H/2})
+		cat := ws.setP.cat
+		ws.setP.selectCat((cat + 1) % catCount)
+		still = ed.hovering()
+		ws.setP.selectCat(cat)
+	})
+	if still {
+		t.Error("leaving the category left the editor's hover")
+	}
 }

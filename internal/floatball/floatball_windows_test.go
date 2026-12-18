@@ -194,6 +194,7 @@ func startBallDrops(t *testing.T, cfg Config) (*Controller, chan string, chan dr
 	cfg.Enabled = true
 	cfg.X, cfg.Y = -1, 300
 	cfg.IdleDelaySec = 60
+	cfg.HideInFullscreen = false // a full-screen window elsewhere must not hide the ball under test
 	c := NewController(cfg, Callbacks{
 		OnAction:    func(id string) { ran <- id },
 		OnDropFiles: func(paths []string, act string) { drops <- dropped{paths, act} },

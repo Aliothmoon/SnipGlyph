@@ -354,6 +354,11 @@ func handleSettingRows(rows []settingRow, win *host.Window, ev host.Event, th *t
 					dirty = true
 				}
 			}
+			if r.block != nil && any(r.block) != skipCtl {
+				if _, d := r.block.HandleEvent(win, leave, th); d {
+					dirty = true
+				}
+			}
 		}
 	}
 	for i := range rows {
@@ -389,6 +394,48 @@ func handleSettingRows(rows []settingRow, win *host.Window, ev host.Event, th *t
 		}
 	}
 	return false, dirty
+}
+
+// dragEditor is a block whose items are dragged about. A drag keeps the pointer from press
+// to release wherever it goes, and a hover shows a tooltip.
+type dragEditor interface {
+	settingBlock
+	pressed() bool
+	hovering() bool
+	contains(x, y float32) bool
+	reset(win *host.Window)
+}
+
+// trackDragEditor gives ed the pointer before anything else in the window can take it: all
+// of it while ed is pressed (consumed), so a drag ends wherever it is let go and a lost
+// capture ends it too; and a move away from it, a wheel or a leave while ed hovers, so its
+// tooltip goes even when the pointer went to something that keeps the move to itself.
+func trackDragEditor(ed dragEditor, win *host.Window, ev host.Event, th *theme.Theme) (consumed, dirty bool) {
+	if ed.pressed() {
+		switch ev.Kind {
+		case host.EventCaptureLost:
+			ed.reset(win)
+			return false, true
+		case host.EventMouseMove, host.EventMouseUp:
+			_, d := ed.HandleEvent(win, ev, th)
+			return true, d
+		}
+		return false, false
+	}
+	if !ed.hovering() {
+		return false, false
+	}
+	switch ev.Kind {
+	case host.EventMouseMove:
+		if !ed.contains(ev.X, ev.Y) {
+			_, d := ed.HandleEvent(win, host.Event{Kind: host.EventMouseLeave}, th)
+			return false, d
+		}
+	case host.EventMouseWheel, host.EventMouseLeave:
+		_, d := ed.HandleEvent(win, host.Event{Kind: host.EventMouseLeave}, th)
+		return false, d
+	}
+	return false, false
 }
 
 // editorFocus lets Tab land in a text field. The caret shows the focus, so it has no ring.

@@ -77,6 +77,7 @@ func (p *settingsPage) selectCat(cat int) {
 // leaveView tidies up before the page shows other rows: open menus and fields close, edits
 // are saved and the view goes back to the top.
 func (p *settingsPage) leaveView() {
+	p.resetDrags()
 	p.closeAllDropdowns()
 	p.stopAllHotkeyRec()
 	p.blurEditors()

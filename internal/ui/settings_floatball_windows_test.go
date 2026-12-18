@@ -164,6 +164,8 @@ func TestSettingsFloatBallToolsGPU(t *testing.T) {
 	}
 	Do(func() { snapWindowIfRequested(t, ws.win, "settings_floatball_edited.png") })
 
+	checkDragEditorLetsGo(t, ws, ws.setP.fbWheelEd, func() gfx.Rect { return ws.setP.fbWheelEd.main.SliceRect(0) })
+
 	// The dropdown sets it too.
 	drain()
 	Do(func() {

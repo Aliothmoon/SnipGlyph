@@ -344,16 +344,34 @@ func (e *shotbarEditor) HandleEvent(win *host.Window, ev host.Event, th *theme.T
 		if ev.Button != host.ButtonLeft || e.press == "" {
 			return false, false
 		}
+		// Done with the press before releasing the capture, which reports its loss at once.
+		id, dragging := e.press, e.dragging
+		e.press, e.dragging, e.drop = "", false, shotbarDrop{}
 		win.ReleaseCapture()
-		if e.dragging {
+		if dragging {
 			if d := e.dropAt(p); d.ok {
-				e.apply(shotbar.Move(e.items, e.press, d.place, d.index))
+				e.apply(shotbar.Move(e.items, id, d.place, d.index))
 			}
 		}
-		e.press, e.dragging, e.drop = "", false, shotbarDrop{}
 		return true, true
 	}
 	return false, false
+}
+
+func (e *shotbarEditor) pressed() bool              { return e.press != "" }
+func (e *shotbarEditor) hovering() bool             { return e.hot != "" }
+func (e *shotbarEditor) contains(x, y float32) bool { return e.bounds.Contains(x, y) }
+
+// reset drops a press or drag and the hover, as when the pointer was taken away.
+func (e *shotbarEditor) reset(win *host.Window) {
+	pressed, hovering := e.pressed(), e.hovering()
+	e.hot, e.press, e.dragging, e.drop = "", "", false, shotbarDrop{}
+	if hovering {
+		widget.HidePopupTooltip()
+	}
+	if pressed && win != nil {
+		win.ReleaseCapture()
+	}
 }
 
 func abs32(v float32) float32 {
