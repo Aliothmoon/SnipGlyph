@@ -493,6 +493,13 @@ func (c *Controller) idleMonitorLoop() {
 
 func (c *Controller) handleEvent(ev host.Event) {
 	switch ev.Kind {
+	case host.EventDPIChange:
+		// Moving onto a monitor with another DPI resized the window: clip it to its new circle.
+		c.mu.Lock()
+		w := c.win
+		c.mu.Unlock()
+		shapeBall(w)
+
 	case host.EventMouseMove:
 		c.mu.Lock()
 		w := c.win
@@ -832,7 +839,7 @@ func (c *Controller) showWheel(ids []string, drop bool, level int) {
 // actions it goes back to the settings. UI thread.
 func (c *Controller) rightClick() {
 	switch {
-	case c.wheelDrop:
+	case c.wheelOpen && c.wheelDrop:
 		return
 	case c.wheelOpen && c.wheelLevel == levelDropPick:
 		c.openLevel(levelSettings)
@@ -851,10 +858,8 @@ func (c *Controller) closeWheel() {
 	if !c.wheelOpen {
 		return
 	}
+	// The rest of the wheel's state stays as it was, for the fade-out to keep drawing it.
 	c.wheelOpen = false
-	c.wheelDrop = false
-	c.wheelLevel = levelTools
-	c.wheelHot = -1
 	c.outSince = time.Time{}
 	widget.HidePopupTooltip()
 	if c.wheel != nil && !c.wheel.Closed() {
@@ -1096,7 +1101,8 @@ func (c *Controller) configChanged(cfg Config) {
 
 func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 	ww := c.wheel
-	if ww == nil || !c.wheelOpen || len(c.layout.Rings) == 0 {
+	// Also once closed: a frame redrawn during the fade-out must not blank it.
+	if ww == nil || len(c.layout.Rings) == 0 {
 		return false
 	}
 	th := theme.Current()

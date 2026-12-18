@@ -640,6 +640,63 @@ func TestClickingTheBallRunsItsQuickAction(t *testing.T) {
 }
 
 var procFindWindowW = winapi.User32.NewProc("FindWindowW")
+var procGetWindowRgnBox = winapi.User32.NewProc("GetWindowRgnBox")
+
+// Moved onto a monitor with another DPI, the ball's window grows; its round clip grows with it
+// rather than cutting the ball short.
+func TestBallReclipsOnDPIChange(t *testing.T) {
+	requireUITests(t)
+	c, _ := startBall(t, DefaultConfig())
+	var box image.Rectangle
+	var sz int
+	host.Do(func() {
+		b := c.win.BoundsPx()
+		sz = b.Dx() * 3 / 2
+		c.win.SetBoundsPx(b.Min.X, b.Min.Y, sz, sz) // as WM_DPICHANGED does before telling it
+		c.handleEvent(host.Event{Kind: host.EventDPIChange})
+		var r [4]int32
+		procGetWindowRgnBox.Call(c.win.HWND(), uintptr(unsafe.Pointer(&r)))
+		box = image.Rect(int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+	})
+	if box.Dx() < sz-1 || box.Dy() < sz-1 {
+		t.Errorf("the clip after a DPI change spans %v, want the whole %dx%d window", box, sz, sz)
+	}
+}
+
+// Closed, the wheel keeps drawing itself as it was while it fades out, so a frame redrawn then
+// (one is while its slices still pop in) does not blank it at once.
+func TestClosingWheelKeepsDrawingWhileItFades(t *testing.T) {
+	requireUITests(t)
+	c, _ := startBall(t, DefaultConfig())
+	host.Do(func() {
+		host.SetVirtualCursorPos(ballCenter(c))
+		c.openLevel(levelSettings)
+	})
+	time.Sleep(wheelPopDur + wheelPopSpread + 100*time.Millisecond)
+	var lit int
+	var capErr error
+	host.Do(func() {
+		c.closeWheel()
+		img, err := c.wheel.CaptureGPU()
+		if err != nil {
+			capErr = err
+			return
+		}
+		for y := range img.Bounds().Dy() {
+			for x := range img.Bounds().Dx() {
+				if p := img.RGBAAt(x, y); p.R|p.G|p.B != 0 {
+					lit++
+				}
+			}
+		}
+	})
+	if capErr != nil {
+		t.Fatal(capErr)
+	}
+	if lit == 0 {
+		t.Error("the wheel drew nothing once closed, so a redraw during its fade-out blanks it")
+	}
+}
 
 // More opens as a level of the wheel, like the right-click ones: its tools on rings round the
 // ball; their tooltips show in front of the wheel and clear of it; a right-click goes back.
