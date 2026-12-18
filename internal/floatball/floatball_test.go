@@ -278,3 +278,48 @@ func TestQuickAction(t *testing.T) {
 		}
 	}
 }
+
+func TestMoveButton(t *testing.T) {
+	bs := DefaultButtons()
+	bs, ok := MoveButton(bs, ToolWhiteboard, VisWheel, 0)
+	if w := ButtonIDs(bs, VisWheel); !ok || w[0] != ToolWhiteboard || len(w) != 5 {
+		t.Fatalf("wheel %v (ok %v), want the whiteboard first of five", w, ok)
+	}
+	bs, _ = MoveButton(bs, ToolOCR, VisWheel, 99)
+	if _, ok := MoveButton(bs, ToolTranslate, VisWheel, 0); ok {
+		t.Error("a seventh tool went onto a full wheel")
+	}
+	if _, ok := MoveButton(bs, ToolOCR, VisWheel, 0); !ok {
+		t.Error("reordering within a full wheel was refused")
+	}
+	bs, _ = MoveButton(bs, ToolPin, VisHidden, 0)
+	if h := ButtonIDs(bs, VisHidden); len(h) != 1 || h[0] != ToolPin {
+		t.Errorf("hidden %v, want [pin]", h)
+	}
+	if len(NormalizeButtons(bs)) != len(bs) {
+		t.Error("moves lost or doubled a tool")
+	}
+}
+
+// A drop on the first half of a slice goes before it, on the second half after it.
+func TestInsertAt(t *testing.T) {
+	room := image.Rect(-1000, -1000, 1000, 1000)
+	l := LayoutWheel(image.Point{}, 4, room, 1)
+	at := func(i int, f float64) image.Point {
+		r, start := l.SliceEdge(i)
+		x, y := polar(l.Center, (r.Inner+r.Outer)/2, start+r.Dir*r.Slice*f)
+		return image.Pt(int(math.Round(x)), int(math.Round(y)))
+	}
+	for _, c := range []struct {
+		slot int
+		f    float64
+		want int
+	}{{0, 0.2, 0}, {0, 0.8, 1}, {2, 0.3, 2}, {3, 0.9, 4}} {
+		if got, ok := l.InsertAt(at(c.slot, c.f)); !ok || got != c.want {
+			t.Errorf("drop %.1f into slot %d: InsertAt = %d (ok %v), want %d", c.f, c.slot, got, ok, c.want)
+		}
+	}
+	if _, ok := l.InsertAt(image.Point{}); ok {
+		t.Error("a drop on the ball counts as one on the rings")
+	}
+}

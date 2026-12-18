@@ -175,7 +175,7 @@ type settingsPage struct {
 	fbDropDD      *widget.Dropdown
 	fbCenterModes []string
 	fbCenterDD    *widget.Dropdown // what a click on the ball runs, or none: then it opens the wheel
-	fbTools       []fbToolRow      // in wheel and More menu order
+	fbWheelEd     *fbWheelEditor   // the floating ball's tools, on previews of its wheels
 	fbResetBt     widget.Button
 	shotbarEd     *shotbarEditor // the screenshot toolbar's buttons, on a preview of it
 	shotbarReset  widget.Button
@@ -727,21 +727,29 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.fbDropDD = newDD(nil, 0)
 	p.fbCenterModes = floatball.CenterChoices()
 	p.fbCenterDD = newDD(fbCenterLabels(p.fbCenterModes), 0)
-	for _, b := range floatball.DefaultButtons() {
-		id := b.ID
-		seg := widget.NewSegmentedControl(fbPlacementLabels(), int(b.Visibility))
-		seg.OnChange = func(int) {
-			if p.placeFBTool(id) {
-				soon()
+	p.fbWheelEd = &fbWheelEditor{
+		buttons: floatball.DefaultButtons(),
+		quick:   func() string { return pickMode(p.fbCenterModes, p.fbCenterDD.Selected) },
+		setQuick: func(id string) {
+			p.fbCenterDD.Selected = max(0, slices.Index(p.fbCenterModes, id))
+			soon()
+			ws.invalidate()
+		},
+		onChange: func() {
+			p.layoutControls()
+			soon()
+			ws.invalidate()
+		},
+		refuse: func(msg string) {
+			p.setStatus(msg, true)
+			ws.invalidate()
+		},
+		shortcut: func(id string) string {
+			if ws.opts.FloatToolShortcut != nil {
+				return ws.opts.FloatToolShortcut(id)
 			}
-		}
-		p.fbTools = append(p.fbTools, fbToolRow{
-			id:   id,
-			seg:  seg,
-			prev: int(b.Visibility),
-			up:   widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronUp, OnClick: func() { p.moveFBTool(id, -1); soon() }},
-			down: widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronDown, OnClick: func() { p.moveFBTool(id, 1); soon() }},
-		})
+			return ""
+		},
 	}
 	p.shotbarEd = &shotbarEditor{items: shotbar.Default(), onChange: func() {
 		p.layoutControls()
@@ -750,8 +758,10 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	}}
 	p.shotbarReset = widget.Button{Kind: widget.ButtonLink, OnClick: func() { p.shotbarEd.apply(shotbar.Default()) }}
 	p.fbResetBt = widget.Button{Kind: widget.ButtonLink, OnClick: func() {
-		p.setFBTools(floatball.DefaultButtons(), theme.Current())
+		p.fbWheelEd.buttons = floatball.DefaultButtons()
+		p.layoutControls()
 		soon()
+		ws.invalidate()
 	}}
 	p.gmTog = newTog(true)
 	p.mixNumTog = newTog(true)
@@ -1211,7 +1221,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.fbDropDD.Selected = max(0, slices.Index(p.fbDropModes, cfg.Suite.FloatBall.EffectiveDropAction()))
 	p.fbCenterDD.Selected = max(0, slices.Index(p.fbCenterModes, cfg.Suite.FloatBall.QuickAction()))
 	p.shotbarEd.items = shotbar.Normalize(cfg.Suite.Capture.Toolbar)
-	p.setFBTools(floatball.NormalizeButtons(cfg.Suite.FloatBall.Buttons), instant)
+	p.fbWheelEd.buttons = floatball.NormalizeButtons(cfg.Suite.FloatBall.Buttons)
 	p.gmTog.SetChecked(cfg.Suite.GlobalMouse.Enabled, instant)
 	p.mixNumTog.SetChecked(cfg.Suite.MixNumpad, instant)
 	p.gamePauseTog.SetChecked(cfg.Suite.PauseInFullscreenGame, instant)
@@ -1314,11 +1324,6 @@ func (p *settingsPage) reloadLabels() {
 	p.saveFmtDD.Items = []string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}
 	p.fbDropDD.Items = []string{i18n.Tr("贴到屏幕"), i18n.Tr("标注编辑"), i18n.Tr("图片工作台"), i18n.Tr("图片压缩")}
 	p.fbCenterDD.Items = fbCenterLabels(p.fbCenterModes)
-	for i := range p.fbTools {
-		p.fbTools[i].seg.Items = fbPlacementLabels()
-		p.fbTools[i].up.Tooltip = i18n.Tr("上移")
-		p.fbTools[i].down.Tooltip = i18n.Tr("下移")
-	}
 	p.fbResetBt.Text = i18n.Tr("恢复默认")
 	p.shotbarReset.Text = i18n.Tr("恢复默认")
 	p.lsEntrySeg.Items = []string{i18n.Tr("纵向滚动"), i18n.Tr("横向滚动"), i18n.Tr("手动拼接")}
@@ -1479,7 +1484,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.FloatBall.DropAction = pickMode(p.fbDropModes, p.fbDropDD.Selected)
 	cfg.Suite.FloatBall.CenterAction = pickMode(p.fbCenterModes, p.fbCenterDD.Selected)
 	cfg.Suite.Capture.Toolbar = slices.Clone(p.shotbarEd.items)
-	cfg.Suite.FloatBall.Buttons = p.fbButtons()
+	cfg.Suite.FloatBall.Buttons = slices.Clone(p.fbWheelEd.buttons)
 	cfg.Suite.GlobalMouse.Enabled = p.gmTog.Checked
 	cfg.Suite.GlobalMouse.PauseInFullscreenGame = p.gamePauseTog.Checked
 	cfg.Suite.MixNumpad = p.mixNumTog.Checked

@@ -391,3 +391,29 @@ func (l WheelLayout) TipAnchor(i int) (image.Rectangle, TipSide) {
 	}
 	return image.Rect(pt.X-1, pt.Y-1, pt.X+1, pt.Y+1), side
 }
+
+// InsertAt returns where a slice dropped at pt would go: before slot i, counting along the
+// rings (len(Slots) for after the last), and whether pt is over the rings at all.
+func (l WheelLayout) InsertAt(pt image.Point) (int, bool) {
+	i := l.SlotAt(pt)
+	if i < 0 {
+		return 0, false
+	}
+	r := l.RingOf(i)
+	deg, _ := l.along(r, pt)
+	if math.Mod(deg, r.Slice) > r.Slice/2 {
+		i++
+	}
+	return i, true
+}
+
+// SliceEdge returns the angle of the edge slot i starts at, on its ring: where a slice put
+// before it would go. Slot len(Slots) is the end of the last ring.
+func (l WheelLayout) SliceEdge(i int) (Ring, float64) {
+	if i >= len(l.Slots) {
+		r := l.Rings[len(l.Rings)-1]
+		return r, r.Start + r.Dir*r.Span()
+	}
+	r := l.RingOf(i)
+	return r, r.Start + r.Dir*float64(i-r.First)*r.Slice
+}

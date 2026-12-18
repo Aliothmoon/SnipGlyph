@@ -1123,14 +1123,7 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 		k := (0.8 + 0.2*grow) / sc
 		return float32(r.Inner) * k, float32(r.Outer) * k
 	}
-	for _, r := range l.Rings { // the shadows
-		in, out := radii(r)
-		lo, hi := r.Start, r.Start+r.Dir*r.Span()
-		if r.Full {
-			lo, hi = 0, 360
-		}
-		fillRing(cv, cx, cy+1.5, in, out+1, min(lo, hi), max(lo, hi), gfx.RGBA(0, 0, 0, 0.18*grow))
-	}
+	paintRingShadows(cv, l, cx, cy, radii, grow)
 	dropAct := c.dropAction()
 	c.mu.Lock()
 	quick := c.cfg.QuickAction()
@@ -1164,14 +1157,33 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 			fg = pal.Accent
 		}
 		in, out := radii(l.RingOf(i))
-		gapDeg := float64(wheelSliceGapDIP) / float64(in+out) * 180 / math.Pi // half the gap, at mid radius
-		a, b := l.SliceSpan(i)
-		fillRing(cv, cx, cy, in, out, a+gapDeg, b-gapDeg, fill.WithAlpha(fill.A*p))
-		mx, my := polar32(cx, cy, (in+out)/2, l.SliceMid(i))
-		ic := float32(18) * (0.7 + 0.3*p)
-		icons.Draw(cv, ToolIcon(id), gfx.Rect{X: mx - ic/2, Y: my - ic/2, W: ic, H: ic}, fg.WithAlpha(fg.A*p))
+		paintSlice(cv, l, i, cx, cy, in, out, 1, ToolIcon(id), fill.WithAlpha(fill.A*p), fg.WithAlpha(fg.A*p), 0.7+0.3*p)
 	}
 	return animating
+}
+
+// paintRingShadows draws the soft shadows under wheel l's rings round (cx, cy); radii gives a
+// ring's radii on the canvas.
+func paintRingShadows(cv *gfx.Canvas, l WheelLayout, cx, cy float32, radii func(Ring) (float32, float32), alpha float32) {
+	for _, r := range l.Rings {
+		in, out := radii(r)
+		lo, hi := r.Start, r.Start+r.Dir*r.Span()
+		if r.Full {
+			lo, hi = 0, 360
+		}
+		fillRing(cv, cx, cy+1.5, in, out+1, min(lo, hi), max(lo, hi), gfx.RGBA(0, 0, 0, 0.18*alpha))
+	}
+}
+
+// paintSlice draws slice i of wheel l round (cx, cy), between radii in and out, with icon ic
+// at iconScale of its size; sc scales the gap between slices.
+func paintSlice(cv *gfx.Canvas, l WheelLayout, i int, cx, cy, in, out, sc float32, ic icons.ID, fill, fg gfx.Color, iconScale float32) {
+	gapDeg := float64(wheelSliceGapDIP*sc) / float64(in+out) * 180 / math.Pi // half the gap, at mid radius
+	a, b := l.SliceSpan(i)
+	fillRing(cv, cx, cy, in, out, a+gapDeg, b-gapDeg, fill)
+	mx, my := polar32(cx, cy, (in+out)/2, l.SliceMid(i))
+	s := 18 * sc * iconScale
+	icons.Draw(cv, ic, gfx.Rect{X: mx - s/2, Y: my - s/2, W: s, H: s}, fg)
 }
 
 // fillRing fills the part of the ring between radii inner and outer around (cx, cy) that runs
@@ -1240,12 +1252,10 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 
 	// A ball with a quick action is an accent disc showing it; one without is a plain touch
 	// button: white rings on a dark glassy disc, the same in either theme.
-	glass := gfx.RGBA(28, 28, 30, 0.74)
-	white := gfx.RGBA(255, 255, 255, 1)
 	if tucked {
 		bg, fg := pal.Accent, pal.OnAccent
 		if quick == "" {
-			bg, fg = glass, white
+			bg, fg = ballGlass, gfx.RGBA(255, 255, 255, 1)
 		}
 		cv.FillRoundedRect(gfx.Rect{W: w, H: h}, w/2, bg) // a pill
 		chev := icons.ChevronLeft
@@ -1256,28 +1266,38 @@ func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 		return false
 	}
 
-	cx, cy := w*0.5, h*0.5
-	r := float32(BallDIP) / 2
 	grow := float32(0)
 	if hovered || c.wheelOpen {
 		grow = 1
 	}
-	cv.FillCircle(cx, cy+1.5, r, gfx.RGBA(0, 0, 0, 0.22))
+	paintBall(cv, w*0.5, h*0.5, 1, quick, grow, pal)
+	return false
+}
+
+// paintBall draws the ball round (cx, cy) at scale sc: an accent disc showing quick, its quick
+// action, or without one a plain touch button. grow (0..1) swells its middle, on hover.
+func paintBall(cv *gfx.Canvas, cx, cy, sc float32, quick string, grow float32, pal theme.Palette) {
+	r := float32(BallDIP) / 2 * sc
+	cv.FillCircle(cx, cy+1.5*sc, r, gfx.RGBA(0, 0, 0, 0.22))
 	if quick == "" {
-		cv.FillCircle(cx, cy, r, glass)
+		white := gfx.RGBA(255, 255, 255, 1)
+		cv.FillCircle(cx, cy, r, ballGlass)
 		cv.StrokeCircle(cx, cy, r-0.5, white.WithAlpha(0.14), 1)
-		cv.FillCircle(cx, cy, 14.5+grow*0.5, white.WithAlpha(0.16))
-		cv.FillCircle(cx, cy, 11.5+grow*0.5, white.WithAlpha(0.30))
-		cv.FillCircle(cx, cy, 8.5+grow, white.WithAlpha(0.94))
-		return false
+		cv.FillCircle(cx, cy, (14.5+grow*0.5)*sc, white.WithAlpha(0.16))
+		cv.FillCircle(cx, cy, (11.5+grow*0.5)*sc, white.WithAlpha(0.30))
+		cv.FillCircle(cx, cy, (8.5+grow)*sc, white.WithAlpha(0.94))
+		return
 	}
 	// A surface ring around an accent disc.
 	cv.FillCircle(cx, cy, r, pal.Flyout.WithAlpha(1))
 	cv.StrokeCircle(cx, cy, r-0.5, pal.StrokeStrong, 1)
-	cv.FillCircle(cx, cy, r-5+grow, pal.Accent)
-	icons.Draw(cv, ToolIcon(quick), gfx.Rect{X: cx - 8.5, Y: cy - 8.5, W: 17, H: 17}, pal.OnAccent)
-	return false
+	cv.FillCircle(cx, cy, r-(5-grow)*sc, pal.Accent)
+	s := 17 * sc
+	icons.Draw(cv, ToolIcon(quick), gfx.Rect{X: cx - s/2, Y: cy - s/2, W: s, H: s}, pal.OnAccent)
 }
+
+// ballGlass is the disc of a ball without a quick action, the same in either theme.
+var ballGlass = gfx.RGBA(28, 28, 30, 0.74)
 
 // shapeBall clips the ball window to its circle, so the corners around it reach the windows
 // below; the tab the ball tucks into at a screen edge keeps its whole rectangle. UI thread.

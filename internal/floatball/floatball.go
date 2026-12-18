@@ -327,3 +327,49 @@ func (c Config) VisibleButtons() (wheel, more []string) {
 	}
 	return wheel, more
 }
+
+// MoveButton puts tool id at visibility vis, before the tool at index before among the tools
+// with that visibility (at their end when out of range), and returns the new list. A move onto
+// a wheel already holding MaxWheelTools other tools returns the list as it was and false.
+func MoveButton(buttons []ToolButton, id string, vis ButtonVisibility, before int) ([]ToolButton, bool) {
+	i := slices.IndexFunc(buttons, func(b ToolButton) bool { return b.ID == id })
+	if i < 0 {
+		return buttons, false
+	}
+	out := slices.Delete(slices.Clone(buttons), i, i+1)
+	if vis == VisWheel {
+		n := 0
+		for _, b := range out {
+			if b.Visibility == VisWheel {
+				n++
+			}
+		}
+		if n >= MaxWheelTools {
+			return buttons, false
+		}
+	}
+	at := len(out)
+	n := 0
+	for j, b := range out {
+		if b.Visibility != vis {
+			continue
+		}
+		if n == before {
+			at = j
+			break
+		}
+		n++
+	}
+	return slices.Insert(out, at, ToolButton{ID: id, Visibility: vis}), true
+}
+
+// ButtonIDs returns, in order, the tools of buttons with visibility vis.
+func ButtonIDs(buttons []ToolButton, vis ButtonVisibility) []string {
+	var out []string
+	for _, b := range buttons {
+		if b.Visibility == vis {
+			out = append(out, b.ID)
+		}
+	}
+	return out
+}

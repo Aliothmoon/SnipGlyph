@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -9,8 +10,8 @@ import (
 
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/floatball"
-	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/fluent/widget"
+	"SnipGlyph/internal/gfx"
 )
 
 // TestSettingsFloatBallToolsGPU: the floating ball's "customize tools" entry opens settings at
@@ -72,75 +73,116 @@ func TestSettingsFloatBallToolsGPU(t *testing.T) {
 		t.Errorf("tool section header at y=%.0f, want it scrolled to the top of the page (y≈%.0f)", headerTop, contentTop)
 	}
 
-	// Move the whiteboard to the top and put it on the wheel.
+	var startsNone bool
 	Do(func() {
 		p := ws.setP
-		for p.fbToolIndex(floatball.ToolWhiteboard) > 0 {
-			p.fbTools[p.fbToolIndex(floatball.ToolWhiteboard)].up.OnClick()
-		}
-		r := &p.fbTools[0]
-		r.seg.SetSelected(int(floatball.VisWheel), theme.Current())
-		r.seg.OnChange(int(floatball.VisWheel))
-		p.flush()
+		startsNone = p.fbCenterModes[p.fbCenterDD.Selected] == floatball.CenterNone
 	})
-	var got config.Config
-	select {
-	case got = <-saved:
-	case <-time.After(2 * time.Second):
-		t.Fatal("moving a tool saved nothing")
+	if !startsNone {
+		t.Error("the ball's click action does not start as 无")
 	}
-	wheel, _ := got.Suite.FloatBall.VisibleButtons()
+
+	drain := func() {
+		for len(saved) > 0 {
+			<-saved
+		}
+	}
+	waitSave := func(what string) config.Config {
+		Do(func() { ws.setP.flush() })
+		select {
+		case c := <-saved:
+			return c
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s saved nothing", what)
+		}
+		return config.Config{}
+	}
+	// drag drags tool id from wherever the editor shows it to the point to gives.
+	drag := func(id string, to func(e *fbWheelEditor) gfx.Point) {
+		Do(func() {
+			ws.setP.layoutControls()
+			ws.win.Invalidate()
+		})
+		time.Sleep(120 * time.Millisecond)
+		Do(func() {
+			e := ws.setP.fbWheelEd
+			var from gfx.Rect
+			for _, w := range []floatball.WheelPreview{e.main, e.more} {
+				if k := slices.Index(w.IDs, id); k >= 0 {
+					from = w.SliceRect(k)
+				}
+			}
+			for _, ch := range e.chips {
+				if ch.id == id {
+					from = ch.rect
+				}
+			}
+			dragTo(ws.handleEvent, from, to(e))
+		})
+	}
+	firstSlot := func(e *fbWheelEditor) gfx.Point { return wheelPoint(e.main, 0, 0.2) }
+
+	// The whiteboard, from the More wheel to the front of the ball's wheel.
+	drain()
+	drag(floatball.ToolWhiteboard, firstSlot)
+	wheel, _ := waitSave("dragging the whiteboard onto the wheel").Suite.FloatBall.VisibleButtons()
 	if len(wheel) != 5 || wheel[0] != floatball.ToolWhiteboard {
 		t.Errorf("saved wheel %v, want the whiteboard first and the four defaults after it", wheel)
 	}
 
 	// Fill the wheel, then try a seventh tool.
-	var refused bool
+	drain()
+	drag(floatball.ToolOCR, firstSlot)
+	waitSave("dragging OCR onto the wheel")
+	drag(floatball.ToolTranslate, firstSlot)
 	var status string
+	var onWheel int
 	Do(func() {
-		p := ws.setP
-		place := func(id string) bool {
-			r := &p.fbTools[p.fbToolIndex(id)]
-			r.seg.SetSelected(int(floatball.VisWheel), theme.Current())
-			return p.placeFBTool(id)
-		}
-		place(floatball.ToolOCR)
-		refused = !place(floatball.ToolTranslate)
-		status = p.statusText
-		if r := p.fbTools[p.fbToolIndex(floatball.ToolTranslate)]; r.seg.Selected == int(floatball.VisWheel) {
-			refused = false
-		}
+		status = ws.setP.statusText
+		onWheel = len(floatball.ButtonIDs(ws.setP.fbWheelEd.buttons, floatball.VisWheel))
 	})
-	if !refused {
-		t.Errorf("a seventh tool went onto the wheel")
+	if onWheel != floatball.MaxWheelTools {
+		t.Errorf("the wheel holds %d tools after a seventh was dropped on it, want %d", onWheel, floatball.MaxWheelTools)
 	}
 	if status == "" {
 		t.Errorf("refusing a seventh wheel tool said nothing")
 	}
 
-	// The ball's click runs nothing at first; picking a tool for it saves.
-	for len(saved) > 0 {
-		<-saved
+	// A tool into the hidden tray, and one onto the ball, which makes it the quick action.
+	drain()
+	drag(floatball.ToolViewer, func(e *fbWheelEditor) gfx.Point {
+		return gfx.Point{X: e.trayR.X + e.trayR.W/2, Y: e.trayR.Y + e.trayR.H/2}
+	})
+	got := waitSave("dragging a tool into the hidden tray")
+	if !slices.Contains(floatball.ButtonIDs(got.Suite.FloatBall.Buttons, floatball.VisHidden), floatball.ToolViewer) {
+		t.Error("a tool dropped in the tray is not hidden")
 	}
-	var startsNone bool
+	drain()
+	drag(floatball.ToolPin, func(e *fbWheelEditor) gfx.Point { return e.main.Center() })
+	if a := waitSave("dropping a tool on the ball").Suite.FloatBall.QuickAction(); a != floatball.ToolPin {
+		t.Errorf("dropping pin on the ball made the quick action %q", a)
+	}
+	Do(func() { snapWindowIfRequested(t, ws.win, "settings_floatball_edited.png") })
+
+	// The dropdown sets it too.
+	drain()
 	Do(func() {
 		p := ws.setP
-		startsNone = p.fbCenterModes[p.fbCenterDD.Selected] == floatball.CenterNone
 		p.fbCenterDD.Selected = slices.Index(p.fbCenterModes, floatball.ToolOCR)
 		p.fbCenterDD.OnChange(p.fbCenterDD.Selected)
-		p.flush()
 	})
-	if !startsNone {
-		t.Error("the ball's click action does not start as 无")
+	if a := waitSave("choosing the ball's click action").Suite.FloatBall.QuickAction(); a != floatball.ToolOCR {
+		t.Errorf("choosing OCR saved the click running %q", a)
 	}
-	select {
-	case got = <-saved:
-		if a := got.Suite.FloatBall.QuickAction(); a != floatball.ToolOCR {
-			t.Errorf("choosing OCR saved the click running %q", a)
-		}
-	case <-time.After(2 * time.Second):
-		t.Error("choosing the ball's click action saved nothing")
-	}
+}
+
+// wheelPoint returns the point a fraction f of the way along slot i of w, at its ring's middle.
+func wheelPoint(w floatball.WheelPreview, i int, f float64) gfx.Point {
+	r, start := w.Layout.SliceEdge(i)
+	deg := (start + r.Dir*r.Slice*f) * math.Pi / 180
+	rad := (r.Inner + r.Outer) / 2
+	c := w.Center()
+	return gfx.Point{X: c.X + float32(rad*math.Cos(deg)), Y: c.Y - float32(rad*math.Sin(deg))}
 }
 
 // TestSettingsDropdownsAllOpen: the page draws and routes the open list of only the dropdowns
