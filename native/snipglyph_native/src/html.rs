@@ -404,7 +404,7 @@ fn create_local(
     dpi_scale_x100: u32,
     dark_mode: bool,
 ) -> Result<u64, String> {
-    let scale = (dpi_scale_x100 as f32 / 100.0).clamp(0.5, 4.0);
+    let scale = (dpi_scale_x100 as f32 / 100.0).clamp(0.1, 16.0);
     let width_px = max_width_px.clamp(80, 4096);
     let init_h = 600u32;
 
@@ -463,7 +463,7 @@ fn measure_local(
     let sess = sessions
         .get_mut(&handle)
         .ok_or_else(|| "invalid html handle".to_string())?;
-    let scale = (dpi_scale_x100 as f32 / 100.0).clamp(0.5, 4.0);
+    let scale = (dpi_scale_x100 as f32 / 100.0).clamp(0.1, 16.0);
     let w = max_width_px.clamp(80, 4096);
     if let Some((mw, ms)) = sess.measured_for {
         if mw == w && (ms - scale).abs() < 1e-4 {

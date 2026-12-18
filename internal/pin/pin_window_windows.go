@@ -74,10 +74,14 @@ type PinWindow struct {
 	cachedH  int
 
 	// Rich Text (Blitz 0.3) & Plain Text state
-	htmlSess   *native.HTMLSession
-	htmlDirty  bool
-	textSelect bool
-	textScroll float32
+	htmlSess    *native.HTMLSession
+	htmlDirty   bool
+	htmlScale   uint32 // the document's scale, in hundredths, as the engine takes it
+	richW       int    // DIP: the formatted text's size, under the drag header
+	richH       int
+	textSelect  bool
+	htmlPressed bool // selecting text in the formatted text, the button held
+	textScroll  float32
 
 	// Color & File cached metadata
 	parsedColor color.NRGBA
@@ -259,22 +263,8 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 			rec.Height = p.frames[0].Bounds().Dy()
 		}
 	case KindText:
-		if richTextPin(rec.TextBody, rec.HTMLBody, rec.IgnoreFmt) {
-			isMD := strings.TrimSpace(rec.HTMLBody) == ""
-			body := rec.HTMLBody
-			if isMD {
-				body = rec.TextBody
-			}
-			if sess, err := native.NewHTMLSession(body, isMD, 560, 1.0, th.Dark); err == nil {
-				p.htmlSess = sess
-				// As wide as its content and as tall, below the drag header (22) and up to
-				// 680 px; beyond it scrolls.
-				if mw, mh, err := sess.Measure(560, 1.0); err == nil {
-					rec.Width = min(800, max(richTextPinMinW, mw))
-					rec.Height = min(680, max(56, mh+24))
-				}
-				p.htmlDirty = true
-			}
+		if p.openRichText(th.Dark) {
+			rec.Width, rec.Height = p.richW, p.richH
 		}
 	}
 
@@ -386,12 +376,77 @@ func (p *PinWindow) targetWindowPx() (int, int) {
 	}
 	// Color, Text, and File pins store logical DIP dimensions; Image/Formula/Dynamic/Window are 1:1 physical pixels!
 	scale := 1.0
-	if p.rec.Kind == KindColor || p.rec.Kind == KindFile || (p.rec.Kind == KindText && p.htmlSess == nil) {
+	if p.rec.Kind == KindColor || p.rec.Kind == KindFile || p.rec.Kind == KindText {
 		scale = float64(dpi) / 96.0
 	}
+	zh := float64(baseH) * p.rec.Zoom
+	if p.richText() {
+		// The drag header keeps its size; the text under it zooms.
+		zh = textPinHeader + float64(baseH-textPinHeader)*p.rec.Zoom
+	}
 	w := max(48, int(math.Round(float64(baseW)*p.rec.Zoom*scale)))
-	h := max(36, int(math.Round(float64(baseH)*p.rec.Zoom*scale)))
+	h := max(36, int(math.Round(zh*scale)))
 	return w, h
+}
+
+// richText reports whether the pin shows its text formatted, under the drag header.
+func (p *PinWindow) richText() bool {
+	return p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil
+}
+
+// openRichText starts the native document of a text pin shown formatted, unless it has
+// one, and reports whether it has: it measures the document at richW by richH DIP.
+func (p *PinWindow) openRichText(dark bool) bool {
+	if p.htmlSess != nil {
+		return true
+	}
+	if !richTextPin(p.rec.TextBody, p.rec.HTMLBody, p.rec.IgnoreFmt) {
+		return false
+	}
+	isMD := strings.TrimSpace(p.rec.HTMLBody) == ""
+	body := p.rec.TextBody
+	if !isMD {
+		body = themeHTML(p.rec.HTMLBody, dark)
+	}
+	sess, err := native.NewHTMLSession(body, isMD, textPinMaxW, 1.0, dark)
+	if err != nil {
+		return false
+	}
+	// As wide as its content and as tall, below the drag header, up to richTextPinMaxH.
+	// At scale 1 a CSS pixel is a DIP.
+	mw, mh, err := sess.Measure(textPinMaxW, 1.0)
+	if err != nil {
+		_ = sess.Close()
+		return false
+	}
+	p.htmlSess, p.htmlScale, p.htmlDirty = sess, 100, true
+	p.richW = max(richTextPinMinW, mw)
+	p.richH = min(richTextPinMaxH, max(56, mh+textPinHeader+2))
+	return true
+}
+
+// toggleIgnoreFmt shows the text of a text pin plain or formatted, and fits the pin to it.
+func (p *PinWindow) toggleIgnoreFmt() {
+	if p.rec.Kind != KindText {
+		return
+	}
+	p.rec.IgnoreFmt = !p.rec.IgnoreFmt
+	if p.openRichText(theme.Current().Dark) && !p.rec.IgnoreFmt {
+		p.rec.Width, p.rec.Height = p.richW, p.richH
+	} else {
+		p.rec.Width, p.rec.Height = plainTextPinSize(p.rec.TextBody)
+	}
+	p.textScroll = 0
+	p.htmlDirty = true
+	p.setZoom(p.rec.Zoom)
+	p.win.Invalidate()
+}
+
+// htmlPoint maps a point in the window, in DIP, to the formatted text's raster under the
+// drag header, as the engine takes pointer events.
+func (p *PinWindow) htmlPoint(x, y float32) (int32, int32) {
+	w, h := max(1, p.win.WidthDIP()), max(1, p.win.HeightDIP()-textPinHeader)
+	return int32(x * float32(p.cachedW) / w), int32((y - textPinHeader) * float32(p.cachedH) / h)
 }
 
 func (p *PinWindow) syncWindowChrome() {
@@ -1144,9 +1199,19 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 		if p.inProgResize || p.win == nil || p.win.Closed() {
 			return
 		}
-		if p.rec.Kind == KindColor || p.rec.Kind == KindFile || p.rec.Kind == KindText {
+		if p.rec.Kind == KindColor || p.rec.Kind == KindFile {
 			p.rec.Width = max(120, int(p.win.WidthDIP()))
 			p.rec.Height = max(48, int(p.win.HeightDIP()))
+		} else if p.rec.Kind == KindText {
+			// Resizing a text pin reflows its text at its zoom: the record keeps the size
+			// at 100%.
+			z := float32(p.rec.Zoom)
+			hd := p.win.HeightDIP() / z
+			if p.richText() {
+				hd = textPinHeader + (p.win.HeightDIP()-textPinHeader)/z
+			}
+			p.rec.Width = max(24, int(math.Round(float64(p.win.WidthDIP()/z))))
+			p.rec.Height = max(24, int(math.Round(float64(hd))))
 			p.htmlDirty = true
 		} else if p.rec.Width > 0 {
 			baseW := p.rec.Width
@@ -1338,9 +1403,12 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 					p.clearOCRSelection()
 				}
 			}
-			// Rich Text Pin: top 22 DIP grip header always drags the window; body selects text when textSelect is true!
-			if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && !ev.Mods.Alt && ev.Y > 22 {
-				_ = p.htmlSess.Pointer(native.PointerDown, int32(ev.X), int32(ev.Y-22), 1, 0)
+			// Rich Text Pin: the drag header always drags the window; body selects text when textSelect is true!
+			if p.richText() && p.textSelect && !ev.Mods.Alt && ev.Y > textPinHeader {
+				x, y := p.htmlPoint(ev.X, ev.Y)
+				_ = p.htmlSess.Pointer(native.PointerDown, x, y, 1, 0)
+				p.htmlPressed = true
+				p.win.SetCapture()
 				p.htmlDirty = true
 				p.win.Invalidate()
 				return
@@ -1458,8 +1526,16 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				p.win.SetCursor(host.CursorArrow)
 			}
 		}
-		if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && ev.Y > 22 {
-			_ = p.htmlSess.Pointer(native.PointerMove, int32(ev.X), int32(ev.Y-22), 0, 0)
+		if p.richText() && (p.htmlPressed || (p.textSelect && ev.Y > textPinHeader)) {
+			// The engine selects text only on a move with the button held.
+			x, y := p.htmlPoint(ev.X, ev.Y)
+			if p.htmlPressed {
+				_ = p.htmlSess.Pointer(native.PointerMove, x, y, 1, 0)
+				p.htmlDirty = true
+				p.win.Invalidate()
+			} else {
+				_ = p.htmlSess.Pointer(native.PointerMove, x, y, 0, 0)
+			}
 		}
 		if !wasHov {
 			p.win.Invalidate()
@@ -1503,8 +1579,11 @@ func (p *PinWindow) handleEvent(ev host.Event) {
 				p.win.ReleaseCapture()
 				p.syncAnnotRecord()
 				p.persistPin("drag_move")
-			} else if p.rec.Kind == KindText && !p.rec.IgnoreFmt && p.htmlSess != nil && p.textSelect && ev.Y > 22 {
-				_ = p.htmlSess.Pointer(native.PointerUp, int32(ev.X), int32(ev.Y-22), 0, 0)
+			} else if p.htmlPressed && p.richText() {
+				x, y := p.htmlPoint(ev.X, ev.Y)
+				_ = p.htmlSess.Pointer(native.PointerUp, x, y, 0, 0)
+				p.htmlPressed = false
+				p.win.ReleaseCapture()
 				p.htmlDirty = true
 				p.win.Invalidate()
 			}
@@ -2488,12 +2567,7 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 		}
 		return
 	case p.keyMatch("txtpin.ignore_fmt", ev, 'F', false, false, false):
-		if p.rec.Kind == KindText {
-			p.rec.IgnoreFmt = !p.rec.IgnoreFmt
-			p.syncAnnotRecord()
-			p.persistPin("toggle_ignore_fmt")
-			p.win.Invalidate()
-		}
+		p.toggleIgnoreFmt()
 		return
 	case p.keyMatch("winpin.freeze", ev, 'P', false, false, false):
 		if p.rec.Kind == KindWindow && p.liveMirror != nil {
@@ -3120,7 +3194,7 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 				})
 			}
 		} else if p.rec.Kind == KindText {
-			addCheck(p.rec.IgnoreFmt, i18n.Tr("纯文本模式 (忽略格式)"), "F", icons.Text, func() { p.rec.IgnoreFmt = !p.rec.IgnoreFmt; p.win.Invalidate() })
+			addCheck(p.rec.IgnoreFmt, i18n.Tr("纯文本模式 (忽略格式)"), "F", icons.Text, p.toggleIgnoreFmt)
 			add(i18n.Tr("翻译文本"), "", icons.Translate, func() {
 				if p.mgr.opts.OnTranslate != nil {
 					go p.mgr.opts.OnTranslate(nil, p.rec.TextBody)
@@ -3281,11 +3355,11 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 
 	case KindText:
 		c.FillRect(c.Bounds(), pal.WindowBg)
-		// Subtle top 22 DIP drag header on Rich Text Pins so users can drag effortlessly without holding Alt!
-		topPad := float32(0)
-		if !p.rec.IgnoreFmt && p.htmlSess != nil {
-			topPad = 22
-			c.FillRect(gfx.Rect{X: 0, Y: 0, W: w, H: 22}, pal.Layer)
+		// Subtle drag header on Rich Text Pins so users can drag effortlessly without holding Alt!
+		z := float32(p.rec.Zoom)
+		if p.richText() {
+			const topPad = textPinHeader
+			c.FillRect(gfx.Rect{X: 0, Y: 0, W: w, H: topPad}, pal.Layer)
 			icons.Draw(c, icons.GripDots, gfx.Rect{X: 8, Y: 4, W: 14, H: 14}, pal.Ink3)
 			modeHint := i18n.Tr("拖拽栏 · 文本可框选 (按 E 切换整窗拖拽)")
 			if !p.textSelect {
@@ -3293,13 +3367,24 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 			}
 			// A pin fitted to a short text keeps just the grip: a hint cut to a word says nothing.
 			if w-34 >= 150 {
-				c.DrawText(modeHint, gfx.Rect{X: 26, Y: 0, W: w - 34, H: 22}, gfx.TextStyle{
+				c.DrawText(modeHint, gfx.Rect{X: 26, Y: 0, W: w - 34, H: topPad}, gfx.TextStyle{
 					Family: th.FontSans, Size: 10.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
 				}, pal.Ink3)
 			}
-			bodyHPx := max(1, p.win.HeightPx()-pinScalePx(22, p.win.DPI()))
-			if p.htmlDirty || p.bmp == nil || p.cachedW != p.win.WidthPx() || p.cachedH != bodyHPx {
-				if ras, err := p.htmlSess.RenderBGRA(uint32(max(1, p.win.WidthPx())), uint32(bodyHPx), 0); err == nil && len(ras.Pix) > 0 {
+			// The text at the pin's zoom, rasterized pixel for pixel; past what the engine
+			// draws (4096 px a side, a scale of 16), smaller and stretched.
+			pxPerDIP := float64(p.win.DPI()) / 96
+			rw, rh := float64(max(1, p.win.WidthPx())), max(1, float64(h-topPad)*pxPerDIP)
+			scale := pxPerDIP * p.rec.Zoom
+			f := min(1, 4096/rw, 4096/rh, 16/scale)
+			rw, rh, scale = math.Round(rw*f), math.Round(rh*f), scale*f
+			if sx := uint32(float32(scale) * 100); sx != p.htmlScale {
+				if _, _, err := p.htmlSess.Measure(uint32(math.Ceil(textPinMaxW*scale)), float32(scale)); err == nil {
+					p.htmlScale, p.htmlDirty = sx, true
+				}
+			}
+			if p.htmlDirty || p.bmp == nil || p.cachedW != int(rw) || p.cachedH != int(rh) {
+				if ras, err := p.htmlSess.RenderBGRA(uint32(max(1, rw)), uint32(max(1, rh)), 0); err == nil && len(ras.Pix) > 0 {
 					com.Release(&p.bmp)
 					nrgba := unpremultiplyBGRA(ras.Pix, ras.Width, ras.Height)
 					if bmp, bErr := p.win.Surface().NewBitmapFromNRGBA(ras.Width, ras.Height, nrgba.Pix); bErr == nil {
@@ -3314,8 +3399,11 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 				c.DrawBitmap(p.bmp, gfx.Rect{X: 0, Y: topPad, W: w, H: max(1, h-topPad)}, 1.0, false)
 			}
 		} else {
-			c.PushClip(c.Bounds().Inset(textPinPad, textPinPad))
-			c.DrawText(p.rec.TextBody, gfx.Rect{X: textPinPad, Y: textPinPad - p.textScroll, W: max(20, w-2*textPinPad), H: 4000}, plainTextStyle(th), pal.Ink)
+			// The text at the pin's zoom: it wraps where it does at 100%.
+			pad, st := textPinPad*z, plainTextStyle(th)
+			st.Size *= z
+			c.PushClip(c.Bounds().Inset(pad, pad))
+			c.DrawText(p.rec.TextBody, gfx.Rect{X: pad, Y: pad - p.textScroll*z, W: max(20, w-2*pad), H: 4000 * z}, st, pal.Ink)
 			c.PopClip()
 		}
 
@@ -3539,9 +3627,11 @@ func loadImageFile(path string) (*image.NRGBA, error) {
 
 const (
 	textPinPad      = 10  // DIP round a plain text pin's text
-	textPinMaxW     = 560 // DIP: a plain text pin's wider text wraps
+	textPinMaxW     = 560 // DIP: a text pin's wider text wraps
 	textPinMaxH     = 560 // DIP: a plain text pin's taller text scrolls
-	richTextPinMinW = 72  // px: room for the drag header's grip
+	textPinHeader   = 22  // DIP: a formatted text pin's drag header
+	richTextPinMinW = 72  // DIP: room for the drag header's grip
+	richTextPinMaxH = 680 // DIP: a formatted text pin's height, header included, at most
 )
 
 // richTextPin reports whether a text pin of text and html shows it formatted: HTML or
