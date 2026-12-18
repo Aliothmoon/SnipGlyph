@@ -12,7 +12,7 @@ import (
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
-	"SnipGlyph/internal/winapi"
+	"SnipGlyph/internal/winclip"
 )
 
 // The clipboard and the menu, swapped out by tests.
@@ -23,13 +23,7 @@ var (
 	showMenu    = widget.ShowPopupMenu
 )
 
-var procIsClipboardFormatAvailable = winapi.User32.NewProc("IsClipboardFormatAvailable")
-
-func clipboardHasText() bool {
-	const cfUnicodeText = 13
-	r, _, _ := procIsClipboardFormatAvailable.Call(cfUnicodeText)
-	return r != 0
-}
+func clipboardHasText() bool { return winclip.HasText() }
 
 // focusedIn remembers each window's focused editor, so an editor that takes focus itself (on
 // a right-click, which pages do not route focus for) can take it from the window's other one.

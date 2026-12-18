@@ -77,12 +77,8 @@ func (p *settingsPage) selectCat(cat int) {
 // leaveView tidies up before the page shows other rows: open menus and fields close, edits
 // are saved and the view goes back to the top.
 func (p *settingsPage) leaveView() {
-	p.resetDrags()
-	p.closeAllDropdowns()
-	p.stopAllHotkeyRec()
+	p.leave()
 	p.blurEditors()
-	p.focus.Clear()
-	p.flush()
 	p.scroller.SetImmediate(0)
 }
 
@@ -131,6 +127,15 @@ func (p *settingsPage) escape() bool {
 	return false
 }
 
+// openSettingsSection opens settings at the section headed header in category cat.
+func (ws *Workspace) openSettingsSection(cat int, header string) {
+	if ws.disposed {
+		return
+	}
+	ws.OpenPage(PageSettings)
+	ws.setP.showSection(cat, header)
+}
+
 // navCompact reports whether the page is too narrow for the navigation's labels.
 func navCompact(w float32) bool { return w < 640 }
 
@@ -164,47 +169,56 @@ func (p *settingsPage) searchRows(rows []settingRow) []settingRow {
 	found := false
 	for cat := range catCount {
 		p.searchScratch = p.catRows(p.searchScratch[:0], cat)
-		all := p.searchScratch
-		catHit := p.matches(labels[cat].Label)
-		// Sections: a header and the rows after it, up to the next header.
-		for i := 0; i < len(all); {
-			j := i + 1
-			if all[i].header == "" {
-				j = i // rows before any header form a section of their own
-			}
-			for j < len(all) && all[j].header == "" {
-				j++
-			}
-			head := settingRow{header: labels[cat].Label}
-			body := all[i:j]
-			if all[i].header != "" {
-				head = all[i]
-				if all[i].header != labels[cat].Label {
-					head.header = labels[cat].Label + "  ›  " + all[i].header
-				}
-				body = all[i+1 : j]
-			}
-			whole := catHit || (all[i].header != "" && p.matches(all[i].header))
-			// The section's header, then its matching rows; taken back if none match.
-			start := len(rows)
-			rows = append(rows, head)
-			for _, r := range body {
-				if whole || (r.plain == "" && r.block == nil && (p.matches(r.title) || p.matches(r.desc))) {
-					rows = append(rows, r)
-				}
-			}
-			if len(rows) > start+1 || (whole && all[i].header != "") {
-				found = true
-			} else {
-				rows = rows[:start]
-			}
-			i = j
-		}
+		var hit bool
+		rows, hit = p.appendMatchedCatRows(rows, p.searchScratch, labels[cat].Label)
+		found = found || hit
 	}
 	if !found {
 		rows = append(rows, settingRow{plain: i18n.Trf("没有找到与“%s”相关的设置", strings.TrimSpace(p.searchEd.Text()))})
 	}
 	return rows
+}
+
+// appendMatchedCatRows appends to rows the sections of category cat's rows (all) that match
+// the search, each under a header naming category and section, and reports whether any did.
+// A section is a header and the rows after it up to the next one; a section, or a category,
+// whose own name matches comes whole.
+func (p *settingsPage) appendMatchedCatRows(rows, all []settingRow, cat string) ([]settingRow, bool) {
+	catHit := p.matches(cat)
+	found := false
+	for i := 0; i < len(all); {
+		j := i + 1
+		if all[i].header == "" {
+			j = i // rows before any header form a section of their own
+		}
+		for j < len(all) && all[j].header == "" {
+			j++
+		}
+		head, body := settingRow{header: cat}, all[i:j]
+		if all[i].header != "" {
+			head = all[i]
+			if all[i].header != cat {
+				head.header = cat + "  ›  " + all[i].header
+			}
+			body = all[i+1 : j]
+		}
+		whole := catHit || (all[i].header != "" && p.matches(all[i].header))
+		// The section's header, then its matching rows; taken back if none match.
+		start := len(rows)
+		rows = append(rows, head)
+		for _, r := range body {
+			if whole || (r.plain == "" && r.block == nil && (p.matches(r.title) || p.matches(r.desc))) {
+				rows = append(rows, r)
+			}
+		}
+		if len(rows) > start+1 || (whole && all[i].header != "") {
+			found = true
+		} else {
+			rows = rows[:start]
+		}
+		i = j
+	}
+	return rows, found
 }
 
 // showSection opens settings category cat scrolled to the section titled header.

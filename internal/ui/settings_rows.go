@@ -396,6 +396,23 @@ func handleSettingRows(rows []settingRow, win *host.Window, ev host.Event, th *t
 	return false, dirty
 }
 
+// clipPointer readies a pointer event for controls shown only inside clip, the visible part
+// of a scrolled list: a press, double-click or wheel outside it reaches none of them, and a
+// move there is a leave. A release always arrives, so a control pressed inside lets go. It
+// reports whether to deliver the event.
+func clipPointer(ev host.Event, clip gfx.Rect) (host.Event, bool) {
+	if clip.Contains(ev.X, ev.Y) {
+		return ev, true
+	}
+	switch ev.Kind {
+	case host.EventMouseMove:
+		ev.Kind = host.EventMouseLeave
+	case host.EventMouseDown, host.EventMouseDoubleClick, host.EventMouseWheel:
+		return ev, false
+	}
+	return ev, true
+}
+
 // dragEditor is a block whose items are dragged about. A drag keeps the pointer from press
 // to release wherever it goes, and a hover shows a tooltip.
 type dragEditor interface {

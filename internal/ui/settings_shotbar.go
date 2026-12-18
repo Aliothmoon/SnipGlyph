@@ -204,7 +204,7 @@ func (e *shotbarEditor) placeOf(id string) (shotbar.Place, int) {
 // showMenu opens the right-click menu of button id at screen point at.
 func (e *shotbarEditor) showMenu(win *host.Window, id string, at image.Point) {
 	place, idx := e.placeOf(id)
-	count := len(shotbar.IDs(e.items, place))
+	count := shotbar.Count(e.items, place)
 	moveTo := func(p shotbar.Place, before int) func() {
 		return func() {
 			e.apply(shotbar.Move(e.items, id, p, before))
@@ -296,9 +296,5 @@ func shotbarHeader() string { return i18n.Tr("截图工具栏") }
 
 // OpenCaptureToolbarSettings opens settings at the screenshot toolbar's editor.
 func (ws *Workspace) OpenCaptureToolbarSettings() {
-	if ws.disposed {
-		return
-	}
-	ws.OpenPage(PageSettings)
-	ws.setP.showSection(catCapture, shotbarHeader())
+	ws.openSettingsSection(catCapture, shotbarHeader())
 }

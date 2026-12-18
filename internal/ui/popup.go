@@ -448,7 +448,6 @@ func (p *Popup) pasteSource() {
 		if strings.TrimSpace(s) == "" {
 			flashButton(&p.pasteSrc, &p.pasteTimer, i18n.Tr("无文字"), func() string { return i18n.Tr("粘贴") },
 				func() bool { return !p.gone() }, p.win.Invalidate)
-			p.win.Invalidate()
 			return
 		}
 		p.SetSource(s)

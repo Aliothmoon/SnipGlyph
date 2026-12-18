@@ -537,7 +537,6 @@ func (p *translatePage) pasteSource() {
 		if strings.TrimSpace(s) == "" {
 			flashButton(&p.pasteSrc, &p.pasteSrcTm, i18n.Tr("无文字"), func() string { return i18n.Tr("粘贴") },
 				func() bool { return !p.ws.disposed }, p.ws.invalidate)
-			p.ws.invalidate()
 			return
 		}
 		p.LoadText(s, "")
@@ -639,17 +638,7 @@ func (p *translatePage) layout(r gfx.Rect) {
 }
 
 func (p *translatePage) handleOverlay(ev host.Event, th *theme.Theme) bool {
-	for _, dd := range []*widget.Dropdown{p.targetDD, p.engineDD} {
-		if dd.IsOpen() {
-			if c, d := dd.HandleOverlayEvent(p.ws.win, ev, th, p.ws.win.HeightDIP()); c || d {
-				if c {
-					return true
-				}
-				p.ws.invalidate()
-			}
-		}
-	}
-	return false
+	return p.ws.handleDropdownOverlays(ev, th, p.targetDD, p.engineDD)
 }
 
 // focusables lists the controls in Tab order: the toolbar, then each card.

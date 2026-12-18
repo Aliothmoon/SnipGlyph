@@ -166,15 +166,21 @@ func flashButton(btn *widget.Button, timer **time.Timer, msg string, label func(
 	if *timer != nil {
 		(*timer).Stop()
 	}
-	*timer = time.AfterFunc(1600*time.Millisecond, func() {
+	var t *time.Timer
+	t = time.AfterFunc(1600*time.Millisecond, func() {
 		Post(func() {
-			if alive() {
-				*timer = nil
-				btn.Text = label()
-				invalidate()
+			// A later flash owns the button now if the timer was replaced: one that fired
+			// before Stop could catch it must not cut that one short.
+			if *timer != t || !alive() {
+				return
 			}
+			*timer = nil
+			btn.Text = label()
+			invalidate()
 		})
 	})
+	*timer = t
+	invalidate()
 }
 
 func openURL(u string) { shellexec.Start(u, "", "") }

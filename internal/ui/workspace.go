@@ -1114,6 +1114,37 @@ func (ws *Workspace) layout(w, h float32) {
 	ws.statusR = gfx.Rect{X: 0, Y: h - workspaceStatusH, W: w, H: workspaceStatusH}
 }
 
+// escape answers Esc: it clears the title bar's search, or backs out of what the page has
+// open (its own search, say), and hides the window when there is nothing to back out of.
+func (ws *Workspace) escape() {
+	if ws.showSearchBar() && ws.search.Text() != "" {
+		ws.search.SetText("")
+		switch ws.page {
+		case PageClipboard:
+			ws.clipP.onSearchChanged("")
+		case PageHistory:
+			ws.histP.onSearchChanged("")
+		case PageTrayWindows:
+			ws.trayP.onSearchChanged("")
+		}
+		ws.invalidate()
+		return
+	}
+	if ws.pageEscape() {
+		return
+	}
+	ws.Hide()
+}
+
+// pageEscape lets the page back out of what it has open on Esc, and reports whether it did.
+func (ws *Workspace) pageEscape() bool {
+	switch ws.page {
+	case PageSettings:
+		return ws.setP.escape()
+	}
+	return false
+}
+
 func (ws *Workspace) hitTest(x, y float32) host.HitResult {
 	if !ws.titleR.Contains(x, y) {
 		return host.HitClient
@@ -1233,22 +1264,7 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 			}
 		}
 		if ev.VK == 0x1B && ws.page != PageFileSearch && ws.clipP.editing == 0 && ws.clipP.onPrompt == nil {
-			if ws.showSearchBar() && ws.search.Text() != "" {
-				ws.search.SetText("")
-				if ws.page == PageClipboard {
-					ws.clipP.onSearchChanged("")
-				} else if ws.page == PageHistory {
-					ws.histP.onSearchChanged("")
-				} else if ws.page == PageTrayWindows {
-					ws.trayP.onSearchChanged("")
-				}
-				ws.invalidate()
-				return
-			}
-			if ws.page == PageSettings && ws.setP.escape() {
-				return
-			}
-			ws.Hide()
+			ws.escape()
 			return
 		}
 	}

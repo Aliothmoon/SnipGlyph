@@ -3137,15 +3137,10 @@ func (p *clipPage) extractAndCopyImageOCR(id int64) {
 }
 
 func (p *clipPage) handleOverlay(ev host.Event, th *theme.Theme) bool {
-	if p.sourceDD != nil && p.sourceDD.IsOpen() {
-		if c, d := p.sourceDD.HandleOverlayEvent(p.ws.win, ev, th, p.ws.win.HeightDIP()); c || d {
-			if c {
-				return true
-			}
-			p.ws.invalidate()
-		}
+	if p.sourceDD == nil {
+		return false
 	}
-	return false
+	return p.ws.handleDropdownOverlays(ev, th, p.sourceDD)
 }
 
 func (p *clipPage) drawOverlay(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {

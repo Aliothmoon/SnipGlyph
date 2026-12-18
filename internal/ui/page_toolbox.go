@@ -142,15 +142,7 @@ func (p *toolboxPage) leave() { p.ws.setP.stopAllHotkeyRec() }
 // is the box's, so the window's shortcuts (Esc hides it, Ctrl+digit and Ctrl+Tab switch
 // pages) can't fire while a key is being recorded.
 func (p *toolboxPage) handleOverlay(ev host.Event, th *theme.Theme) bool {
-	hk := p.recording()
-	if hk == nil {
-		return false
-	}
-	c, d := hk.HandleEvent(p.ws.win, ev, th)
-	if d {
-		p.ws.invalidate()
-	}
-	return c || isKeyEvent(ev)
+	return p.ws.handleRecordingHotkey(ev, th, p.recording())
 }
 
 func (p *toolboxPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) {
@@ -161,26 +153,17 @@ func (p *toolboxPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) {
 		return true, true
 	}
 	dirty := false
-	for _, c := range p.cards {
-		if c.hk == nil {
-			continue
-		}
-		// A box scrolled out of the page under the pointer is not there to press.
-		e := ev
-		switch ev.Kind {
-		case host.EventMouseMove:
-			if !inside {
-				e.Kind = host.EventMouseLeave
-			}
-		case host.EventMouseDown, host.EventMouseUp, host.EventMouseDoubleClick:
-			if !inside {
+	// A box scrolled out of the page under the pointer is not there to press.
+	if e, ok := clipPointer(ev, p.bounds); ok {
+		for _, c := range p.cards {
+			if c.hk == nil {
 				continue
 			}
-		}
-		if cc, d := c.hk.HandleEvent(win, e, th); cc {
-			return true, true
-		} else if d {
-			dirty = true
+			if cc, d := c.hk.HandleEvent(win, e, th); cc {
+				return true, true
+			} else if d {
+				dirty = true
+			}
 		}
 	}
 	switch ev.Kind {

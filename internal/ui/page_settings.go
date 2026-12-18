@@ -1799,7 +1799,6 @@ func (p *settingsPage) stopAllHotkeyRec() {
 	}
 }
 
-// leave runs when the page is hidden: it closes popups and saves what is still waiting.
 // dragEditors lists the page's editors whose items are dragged about.
 func (p *settingsPage) dragEditors() []dragEditor {
 	return []dragEditor{p.shotbarEd, p.fbWheelEd}
@@ -1812,6 +1811,7 @@ func (p *settingsPage) resetDrags() {
 	}
 }
 
+// leave runs when the page is hidden: it closes popups and saves what is still waiting.
 func (p *settingsPage) leave() {
 	p.resetDrags()
 	p.closeAllDropdowns()
@@ -2120,8 +2120,6 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 		if p.fbTog.Checked {
 			add(settingRow{icon: icons.File, title: i18n.Tr("悬浮球拖放动作"), desc: i18n.Tr("拖入图片或文件到悬浮球时执行的默认动作"), dd: p.fbDropDD})
 			add(settingRow{icon: icons.Cursor, title: i18n.Tr("悬浮球中心快捷操作"), desc: i18n.Tr("单击悬浮球直接执行；选“无”时单击和悬停都会展开轮盘"), dd: p.fbCenterDD})
-		}
-		if p.fbTog.Checked {
 			p.fbToolRows(add)
 		}
 
@@ -2355,28 +2353,53 @@ func (p *settingsPage) handleOverlay(ev host.Event, th *theme.Theme) bool {
 			return true
 		}
 	}
-	for _, dd := range p.allDropdowns() {
-		if dd.IsOpen() {
-			if c, d := dd.HandleOverlayEvent(p.ws.win, ev, th, p.ws.win.HeightDIP()); c || d {
-				if c {
-					return true
-				}
-				p.ws.invalidate()
-			}
-		}
+	if p.ws.handleDropdownOverlays(ev, th, p.allDropdowns()...) {
+		return true
 	}
+	return p.ws.handleRecordingHotkey(ev, th, p.recordingHotkey())
+}
+
+// recordingHotkey returns the hotkey box that is recording, if any.
+func (p *settingsPage) recordingHotkey() *widget.HotkeyBox {
 	for _, hk := range p.hotkeys {
 		if hk.box.Recording() {
-			c, d := hk.box.HandleEvent(p.ws.win, ev, th)
-			if d {
-				p.ws.invalidate()
-			}
-			// While recording every key is the box's, even one it refuses, so none of
-			// them reaches the window's own shortcuts.
-			return c || isKeyEvent(ev)
+			return hk.box
+		}
+	}
+	return nil
+}
+
+// handleDropdownOverlays gives the open one of dds the event before the page beneath: its
+// list overlays the page. It reports whether the list consumed the event.
+func (ws *Workspace) handleDropdownOverlays(ev host.Event, th *theme.Theme, dds ...*widget.Dropdown) bool {
+	for _, dd := range dds {
+		if dd == nil || !dd.IsOpen() {
+			continue
+		}
+		c, d := dd.HandleOverlayEvent(ws.win, ev, th, ws.win.HeightDIP())
+		if c {
+			return true
+		}
+		if d {
+			ws.invalidate()
 		}
 	}
 	return false
+}
+
+// handleRecordingHotkey gives hk, a hotkey box recording a key (or nil), the event before
+// anything else: while it records, every key is its own, even one it refuses, so none
+// reaches the window's shortcuts (Esc hiding it, Ctrl+digit switching pages). It reports
+// whether the event was consumed.
+func (ws *Workspace) handleRecordingHotkey(ev host.Event, th *theme.Theme, hk *widget.HotkeyBox) bool {
+	if hk == nil {
+		return false
+	}
+	c, d := hk.HandleEvent(ws.win, ev, th)
+	if d {
+		ws.invalidate()
+	}
+	return c || isKeyEvent(ev)
 }
 
 // isKeyEvent reports whether ev is a keystroke.
@@ -2438,19 +2461,24 @@ func (p *settingsPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) 
 		dirty = true
 	}
 
-	if c, d := handleSettingRows(p.rows, p.ws.win, ev, th); c {
-		for i := range p.rows {
-			r := &p.rows[i]
-			for _, b := range r.btns {
-				p.ws.buttonTip(b, ev, now)
+	// Rows scrolled out of view under the pointer are not there to press.
+	if rev, ok := clipPointer(ev, p.contentRect); ok {
+		c, d := handleSettingRows(p.rows, p.ws.win, rev, th)
+		if c {
+			for i := range p.rows {
+				r := &p.rows[i]
+				for _, b := range r.btns {
+					p.ws.buttonTip(b, ev, now)
+				}
+				if r.ed != nil {
+					p.ws.editorTip(r.ed, ev, now)
+				}
 			}
-			if r.ed != nil {
-				p.ws.editorTip(r.ed, ev, now)
-			}
+			return true, true
 		}
-		return true, true
-	} else if d {
-		dirty = true
+		if d {
+			dirty = true
+		}
 	}
 
 	var ptrKind uint8

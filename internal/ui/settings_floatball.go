@@ -19,11 +19,7 @@ func (p *settingsPage) fbToolRows(add func(settingRow)) {
 
 // OpenFloatBallToolSettings opens settings at the section that places the floating ball's tools.
 func (ws *Workspace) OpenFloatBallToolSettings() {
-	if ws.disposed {
-		return
-	}
-	ws.OpenPage(PageSettings)
-	ws.setP.showSection(catFloatBall, fbToolsHeader())
+	ws.openSettingsSection(catFloatBall, fbToolsHeader())
 }
 
 // fbCenterLabels names the choices for what a click on the floating ball runs.

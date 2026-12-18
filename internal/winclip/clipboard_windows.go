@@ -26,6 +26,7 @@ var (
 	procGetClipboardOwner          = winapi.User32.NewProc("GetClipboardOwner")
 	procRegisterClipboardFormat    = winapi.User32.NewProc("RegisterClipboardFormatW")
 	procGetClipboardFormatName     = winapi.User32.NewProc("GetClipboardFormatNameW")
+	procIsClipboardFormatAvailable = winapi.User32.NewProc("IsClipboardFormatAvailable")
 
 	procGlobalAlloc   = winapi.Kernel32.NewProc("GlobalAlloc")
 	procGlobalFree    = winapi.Kernel32.NewProc("GlobalFree")
@@ -345,4 +346,10 @@ func globalBytes(h uintptr) ([]byte, error) {
 	data := make([]byte, n)
 	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&data[0])), p, n)
 	return data, nil
+}
+
+// HasText reports whether the clipboard holds text, without opening it.
+func HasText() bool {
+	r, _, _ := procIsClipboardFormatAvailable.Call(CFUnicodeText)
+	return r != 0
 }

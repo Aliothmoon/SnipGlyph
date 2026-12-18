@@ -129,7 +129,7 @@ func (a *App) initSuite() {
 			a.routeFloatBallDrop(paths, act)
 		},
 		Shortcut:    a.floatBallToolShortcut,
-		OnCustomize: func() { ui.Do(a.openFloatBallToolSettings) },
+		OnCustomize: func() { ui.Do(func() { a.openWorkspaceWith((*ui.Workspace).OpenFloatBallToolSettings) }) },
 		OnConfigChange: func(fc floatball.Config) {
 			a.mutateConfig(func(c *config.Config) { c.Suite.FloatBall = fc })
 			if a.opts.ConfigPath != "" {
@@ -402,7 +402,7 @@ func (a *App) defaultCaptureOptions() capture.SessionOptions {
 		ColorFormatIndex:       a.cfg.Suite.Capture.ColorFormatIndex,
 		InitialTool:            initTool,
 		Toolbar:                a.cfg.Suite.Capture.Toolbar,
-		OnCustomizeToolbar:     func() { ui.Do(a.openCaptureToolbarSettings) },
+		OnCustomizeToolbar:     func() { ui.Do(func() { a.openWorkspaceWith((*ui.Workspace).OpenCaptureToolbarSettings) }) },
 		OnToolChange: func(t annotate.ToolKind) {
 			a.lastAnnotTool = t
 		},
@@ -1745,23 +1745,13 @@ func (a *App) floatBallToolShortcut(id string) string {
 	return ""
 }
 
-// openFloatBallToolSettings opens the settings section that places the floating ball's tools. UI thread.
-func (a *App) openFloatBallToolSettings() {
+// openWorkspaceWith opens the main window and has open show what it should. UI thread.
+func (a *App) openWorkspaceWith(open func(*ui.Workspace)) {
 	if err := a.ensureWorkspace(); err != nil {
 		slog.Error("open unified workspace", "err", err)
 		return
 	}
-	a.workspace.OpenFloatBallToolSettings()
-}
-
-// openCaptureToolbarSettings opens the settings section that places the screenshot toolbar's
-// buttons. UI thread.
-func (a *App) openCaptureToolbarSettings() {
-	if err := a.ensureWorkspace(); err != nil {
-		slog.Error("open unified workspace", "err", err)
-		return
-	}
-	a.workspace.OpenCaptureToolbarSettings()
+	open(a.workspace)
 }
 
 func (a *App) routeFloatBallDrop(paths []string, act string) {

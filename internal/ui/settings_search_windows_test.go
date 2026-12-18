@@ -240,3 +240,50 @@ func TestPointerMovesDoNotRelayoutGPU(t *testing.T) {
 		t.Errorf("a move after a change laid the window out %d times, want 1", after)
 	}
 }
+
+// TestSettingsRowsOutOfViewIgnoreClicksGPU: a toggle scrolled below the visible part of the
+// page, under the status bar, does not switch when that spot is clicked.
+func TestSettingsRowsOutOfViewIgnoreClicksGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{ClipStore: clipStore, CurrentConfig: func() config.Config { return cfg }})
+		if wsErr == nil {
+			ws.holdOpen = true
+			ws.OpenPage(PageSettings)
+			ws.setP.selectCat(catCapture)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+	time.Sleep(300 * time.Millisecond)
+
+	var found, before, after bool
+	Do(func() {
+		p := ws.setP
+		p.layoutControls()
+		for _, r := range p.rows {
+			b := r.tog
+			if b == nil || b.Bounds.Y < p.contentRect.Bottom()+2 {
+				continue
+			}
+			found, before = true, b.Checked
+			x, y := b.Bounds.X+b.Bounds.W/2, b.Bounds.Y+b.Bounds.H/2
+			ws.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: x, Y: y})
+			ws.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonLeft, X: x, Y: y})
+			after = b.Checked
+			break
+		}
+	})
+	if !found {
+		t.Fatal("no toggle lies below the visible part of the page; the check needs one")
+	}
+	if after != before {
+		t.Error("clicking under the page switched a toggle scrolled out of view")
+	}
+}
