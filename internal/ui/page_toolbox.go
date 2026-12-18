@@ -208,14 +208,25 @@ func (p *toolboxPage) recording() *widget.HotkeyBox {
 
 func (p *toolboxPage) leave() { p.ws.setP.stopAllHotkeyRec() }
 
+// handleOverlay gives a recording hotkey box the events before the window does: every key
+// is the box's, so the window's shortcuts (Esc hides it, Ctrl+digit and Ctrl+Tab switch
+// pages) can't fire while a key is being recorded.
+func (p *toolboxPage) handleOverlay(ev host.Event, th *theme.Theme) bool {
+	hk := p.recording()
+	if hk == nil {
+		return false
+	}
+	c, d := hk.HandleEvent(p.ws.win, ev, th)
+	if d {
+		p.ws.invalidate()
+	}
+	return c || isKeyEvent(ev)
+}
+
 func (p *toolboxPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) {
 	win := p.ws.win
-	if hk := p.recording(); hk != nil {
-		if c, d := hk.HandleEvent(win, ev, th); c || d {
-			return c, d
-		}
-	}
-	if ev.Kind == host.EventMouseWheel && !ev.Horizontal && p.bounds.Contains(ev.X, ev.Y) {
+	inside := p.bounds.Contains(ev.X, ev.Y)
+	if ev.Kind == host.EventMouseWheel && !ev.Horizontal && inside {
 		p.scroller.OnWheel(ev.WheelDelta, host.WheelScrollLines(), time.Now(), th.ReducedMotion)
 		return true, true
 	}
@@ -224,7 +235,19 @@ func (p *toolboxPage) handleEvent(ev host.Event, th *theme.Theme) (bool, bool) {
 		if c.hk == nil {
 			continue
 		}
-		if cc, d := c.hk.HandleEvent(win, ev, th); cc {
+		// A box scrolled out of the page under the pointer is not there to press.
+		e := ev
+		switch ev.Kind {
+		case host.EventMouseMove:
+			if !inside {
+				e.Kind = host.EventMouseLeave
+			}
+		case host.EventMouseDown, host.EventMouseUp, host.EventMouseDoubleClick:
+			if !inside {
+				continue
+			}
+		}
+		if cc, d := c.hk.HandleEvent(win, e, th); cc {
 			return true, true
 		} else if d {
 			dirty = true
@@ -270,6 +293,11 @@ func (p *toolboxPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		keep = true
 	}
 	p.layout(p.bounds)
+	// The boxes are the settings page's; mark conflicts here as there.
+	warns, _ := p.ws.setP.computeHotkeyWarnings()
+	for i := range p.ws.setP.hotkeys {
+		p.ws.setP.hotkeys[i].box.Warning = warns[i]
+	}
 	c.PushClip(gfx.Rect{X: p.bounds.X - 1, Y: p.bounds.Y, W: p.bounds.W + 1, H: p.bounds.H})
 	for _, h := range p.heads {
 		c.DrawText(h.title, h.rect, gfx.TextStyle{Family: th.FontSans, Size: 13.5, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter}, pal.Ink)
@@ -294,8 +322,13 @@ func (p *toolboxPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 		tx := r.X + 64
 		c.DrawText(floatball.ToolLabel(card.id), gfx.Rect{X: tx, Y: r.Y + 12, W: r.Right() - tx - 12, H: 20},
 			gfx.TextStyle{Family: th.FontSans, Size: 13.5, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter, Ellipsis: true}, pal.Ink)
-		c.DrawText(toolDesc(card.id), gfx.Rect{X: tx, Y: r.Y + 34, W: r.Right() - tx - 12, H: 32},
-			gfx.TextStyle{Family: th.FontSans, Size: 11.5, Wrap: true, Ellipsis: true, LineSpacing: 16}, pal.Ink2)
+		// What the tool does, or why its hotkey is marked.
+		desc, descCol := toolDesc(card.id), pal.Ink2
+		if card.hk != nil && card.hk.Warning != "" {
+			desc, descCol = card.hk.Warning, pal.Danger
+		}
+		c.DrawText(desc, gfx.Rect{X: tx, Y: r.Y + 34, W: r.Right() - tx - 12, H: 32},
+			gfx.TextStyle{Family: th.FontSans, Size: 11.5, Wrap: true, Ellipsis: true, LineSpacing: 16}, descCol)
 		if card.hk != nil {
 			if card.hk.Draw(c, th, now) {
 				keep = true
@@ -314,5 +347,9 @@ func (p *toolboxPage) draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool {
 }
 
 func (p *toolboxPage) statusSummary() (hint, count string, isErr bool) {
+	// Why a recorded key was refused shows here too, as it does in settings.
+	if s := p.ws.setP; s.statusText != "" {
+		return s.statusText, i18n.Trf("%d 个工具", len(p.cards)), s.statusErr
+	}
 	return i18n.Tr("点击卡片即可打开工具；点快捷键框可重新录制"), i18n.Trf("%d 个工具", len(p.cards)), false
 }

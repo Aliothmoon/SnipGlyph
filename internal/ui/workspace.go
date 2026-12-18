@@ -1172,6 +1172,10 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 		ws.invalidate()
 		return
 	}
+	if ws.page == PageToolbox && ws.toolboxP.handleOverlay(ev, th) {
+		ws.invalidate()
+		return
+	}
 
 	if ws.handleUndoBar(ev, th, now) {
 		return
@@ -1222,6 +1226,9 @@ func (ws *Workspace) handleEvent(ev host.Event) {
 					ws.trayP.onSearchChanged("")
 				}
 				ws.invalidate()
+				return
+			}
+			if ws.page == PageSettings && ws.setP.escape() {
 				return
 			}
 			ws.Hide()

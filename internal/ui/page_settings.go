@@ -2355,13 +2355,23 @@ func (p *settingsPage) handleOverlay(ev host.Event, th *theme.Theme) bool {
 	}
 	for _, hk := range p.hotkeys {
 		if hk.box.Recording() {
-			if c, d := hk.box.HandleEvent(p.ws.win, ev, th); c || d {
-				if c {
-					return true
-				}
+			c, d := hk.box.HandleEvent(p.ws.win, ev, th)
+			if d {
 				p.ws.invalidate()
 			}
+			// While recording every key is the box's, even one it refuses, so none of
+			// them reaches the window's own shortcuts.
+			return c || isKeyEvent(ev)
 		}
+	}
+	return false
+}
+
+// isKeyEvent reports whether ev is a keystroke.
+func isKeyEvent(ev host.Event) bool {
+	switch ev.Kind {
+	case host.EventKeyDown, host.EventKeyUp, host.EventChar:
+		return true
 	}
 	return false
 }

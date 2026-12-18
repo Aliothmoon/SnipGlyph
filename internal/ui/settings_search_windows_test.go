@@ -107,6 +107,40 @@ func TestSettingsSearchGPU(t *testing.T) {
 		t.Error("a search matching nothing did not say so")
 	}
 
+	// Esc clears the search and shows the category again, then leaves the empty box; neither
+	// hides the window.
+	esc := func() {
+		ws.handleEvent(host.Event{Kind: host.EventKeyDown, VK: 0x1B})
+		ws.handleEvent(host.Event{Kind: host.EventKeyUp, VK: 0x1B})
+	}
+	search("截图")
+	var q, txt string
+	var navActive int
+	var focused bool
+	Do(func() {
+		esc()
+		q, txt, navActive, focused = ws.setP.query, ws.setP.searchEd.Text(), ws.setP.nav.Active, ws.setP.searchEd.Focused()
+	})
+	if q != "" || txt != "" || navActive != ws.setP.cat {
+		t.Errorf("after Esc: query %q, text %q, navigation on %d; want the search cleared and category %d shown", q, txt, navActive, ws.setP.cat)
+	}
+	if !focused {
+		t.Error("the first Esc left the search box; it should only clear it")
+	}
+	Do(func() {
+		esc()
+		focused = ws.setP.searchEd.Focused()
+	})
+	if focused {
+		t.Error("Esc in the empty search box kept it focused")
+	}
+	time.Sleep(400 * time.Millisecond)
+	var shown bool
+	Do(func() { shown = ws.win.ActuallyVisible() })
+	if !shown {
+		t.Error("Esc in the settings search hid the window")
+	}
+
 	// Picking a category leaves the search.
 	var query string
 	var cat int

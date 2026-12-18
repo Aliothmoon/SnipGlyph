@@ -90,25 +90,44 @@ func (p *settingsPage) newSearchEditor() *text.Editor {
 		Placeholder: i18n.Tr("搜索设置"),
 		LeadingIcon: icons.Search,
 		ClearButton: true,
-		OnChange: func(s string) {
-			q := strings.ToLower(strings.TrimSpace(s))
-			if q == p.query {
-				return
-			}
-			p.query = q
-			// While searching no category is the one shown.
-			if q != "" {
-				p.nav.Active = -1
-			} else {
-				p.nav.Select(p.cat, theme.Current())
-			}
-			p.closeAllDropdowns()
-			p.stopAllHotkeyRec()
-			p.scroller.SetImmediate(0)
-			p.ws.invalidate()
-		},
-		OnEscape: func() { p.searchEd.SetText("") },
+		OnChange:    p.setQuery,
+		OnEscape:    func() { p.escape() },
 	})
+}
+
+// setQuery shows the settings matching s, or the current category again when s is empty.
+func (p *settingsPage) setQuery(s string) {
+	q := strings.ToLower(strings.TrimSpace(s))
+	if q == p.query {
+		return
+	}
+	p.query = q
+	// While searching no category is the one shown.
+	if q != "" {
+		p.nav.Active = -1
+	} else {
+		p.nav.Select(p.cat, theme.Current())
+	}
+	p.closeAllDropdowns()
+	p.stopAllHotkeyRec()
+	p.scroller.SetImmediate(0)
+	p.ws.invalidate()
+}
+
+// escape handles Esc on the page: it clears the search, or leaves the empty search box.
+// It reports false when there is nothing to back out of, so Esc goes on to hide the window.
+func (p *settingsPage) escape() bool {
+	if p.searchEd.Text() != "" || p.query != "" {
+		p.searchEd.SetText("")
+		p.setQuery("")
+		return true
+	}
+	if p.searchEd.Focused() {
+		p.searchEd.Focus(p.ws.win, false, theme.Current().ReducedMotion)
+		p.ws.invalidate()
+		return true
+	}
+	return false
 }
 
 // navCompact reports whether the page is too narrow for the navigation's labels.

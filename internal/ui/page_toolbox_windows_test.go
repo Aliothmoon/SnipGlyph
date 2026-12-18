@@ -8,6 +8,8 @@ import (
 
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/floatball"
+	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx/host"
 )
 
@@ -106,7 +108,96 @@ func TestToolboxPageGPU(t *testing.T) {
 		t.Errorf("clicking the hotkey box ran %q", id)
 	default:
 	}
+
+	// While recording, keys are the box's: Ctrl+Tab and Ctrl+2 don't switch pages, Esc stops
+	// the recording rather than hiding the window.
+	record := func() {
+		for _, c := range ws.toolboxP.cards {
+			if c.id == floatball.ToolCapture && !c.hk.Recording() {
+				b := c.hk.Bounds
+				ws.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: b.X + 10, Y: b.Y + b.H/2})
+				ws.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonLeft, X: b.X + 10, Y: b.Y + b.H/2})
+			}
+		}
+	}
+	for _, key := range []struct {
+		name string
+		vk   uint32
+		ctrl bool
+	}{{"Ctrl+Tab", 0x09, true}, {"Ctrl+2", '2', true}, {"Esc", 0x1B, false}} {
+		var page Page
+		var was, still bool
+		Do(func() {
+			record()
+			was = ws.toolboxP.recording() != nil
+			ws.handleEvent(host.Event{Kind: host.EventKeyDown, VK: key.vk, Mods: host.Modifiers{Ctrl: key.ctrl}})
+			ws.handleEvent(host.Event{Kind: host.EventKeyUp, VK: key.vk, Mods: host.Modifiers{Ctrl: key.ctrl}})
+			page = ws.page
+			still = ws.toolboxP.recording() != nil
+		})
+		if !was {
+			t.Fatalf("%s: the hotkey box was not recording", key.name)
+		}
+		if page != PageToolbox {
+			t.Errorf("%s while recording switched to page %d", key.name, page)
+		}
+		if key.vk == 0x1B && still {
+			t.Error("Esc did not stop the recording")
+		}
+	}
+	time.Sleep(400 * time.Millisecond)
+	var shown bool
+	Do(func() { shown = ws.win.ActuallyVisible() })
+	if !shown {
+		t.Error("Esc while recording hid the window")
+	}
+
+	// A hotkey box scrolled below the page is not there to press.
+	var below, pressed bool
+	Do(func() {
+		p := ws.toolboxP
+		for _, c := range p.cards {
+			if c.hk != nil && c.hk.Bounds.Y > p.bounds.Bottom() {
+				below = true
+				b := c.hk.Bounds
+				ws.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: b.X + 10, Y: b.Y + b.H/2})
+				ws.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonLeft, X: b.X + 10, Y: b.Y + b.H/2})
+				pressed = c.hk.Recording()
+				c.hk.SetRecording(false, theme.Current())
+				break
+			}
+		}
+	})
+	if !below {
+		t.Fatal("every hotkey box fits in the page; the check needs one below it")
+	}
+	if pressed {
+		t.Error("a click below the page started recording on a box scrolled out of it")
+	}
+
+	// A conflict found by settings shows on the card too.
+	var warn string
+	Do(func() {
+		var capture, ocr *widget.HotkeyBox
+		for _, c := range ws.toolboxP.cards {
+			switch c.id {
+			case floatball.ToolCapture:
+				capture = c.hk
+			case floatball.ToolOCR:
+				ocr = c.hk
+			}
+		}
+		capture.Value, ocr.Value = "Ctrl+Alt+F9", "Ctrl+Alt+F9"
+		ws.invalidate()
+		ws.win.RenderNow()
+		warn = capture.Warning
+	})
+	if warn == "" {
+		t.Error("two tools sharing a hotkey left their cards unmarked")
+	}
+
 	// Leaving the page stops the recording.
+	Do(record)
 	Do(func() { ws.OpenPage(PageClipboard) })
 	Do(func() { recording = ws.toolboxP.recording() != nil })
 	if recording {
