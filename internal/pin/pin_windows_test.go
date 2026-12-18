@@ -25,7 +25,7 @@ func TestPinWindowsLiveGPUSmoke(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		if err := host.Init(); err != nil {
+		if err := initTestHost(); err != nil {
 			done <- err
 			return
 		}
@@ -172,7 +172,7 @@ func TestPinTwoStageCropBoundsRotationAndUndo(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		if err := host.Init(); err != nil {
+		if err := initTestHost(); err != nil {
 			done <- err
 			return
 		}
