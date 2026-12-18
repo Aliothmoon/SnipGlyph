@@ -499,3 +499,108 @@ func TestDropTargetTakesShellFiles(t *testing.T) {
 		t.Fatal("the drop ran nothing")
 	}
 }
+
+func click(c *Controller, button host.MouseButton) {
+	c.handleEvent(host.Event{Kind: host.EventMouseDown, Button: button, X: 22, Y: 22})
+	c.handleEvent(host.Event{Kind: host.EventMouseUp, Button: button, X: 22, Y: 22})
+}
+
+func ballCenter(c *Controller) image.Point {
+	b := c.win.BoundsPx()
+	return image.Pt((b.Min.X+b.Max.X)/2, (b.Min.Y+b.Max.Y)/2)
+}
+
+// A right-click turns the wheel into the floating ball's settings, and from there into the
+// drop actions; picking one saves it, and further right-clicks step back.
+func TestRightClickOpensTheSettingsWheel(t *testing.T) {
+	requireUITests(t)
+	c, _ := startBall(t, DefaultConfig())
+	saved := make(chan Config, 4)
+	var level, levelAgain, pickLevel, backLevel int
+	var ids, pickIDs []string
+	var openAfterPick bool
+	host.Do(func() {
+		c.cb.OnConfigChange = func(cfg Config) { saved <- cfg }
+		c.cb.OnCustomize = func() {}
+		host.SetVirtualCursorPos(ballCenter(c)) // on the ball: the wheel stays open
+		click(c, host.ButtonRight)
+		level, ids = c.wheelLevel, slices.Clone(c.wheelIDs)
+	})
+	time.Sleep(250 * time.Millisecond)
+	host.Do(func() {
+		snapComposite(t, "floatball_settings_wheel.png", c.wheel, c.win)
+		click(c, host.ButtonRight)
+		levelAgain = c.wheelLevel
+		click(c, host.ButtonRight)
+		c.activate(slices.Index(c.wheelIDs, setDropPick))
+		pickLevel, pickIDs = c.wheelLevel, slices.Clone(c.wheelIDs)
+		click(c, host.ButtonRight)
+		backLevel = c.wheelLevel
+		c.activate(slices.Index(c.wheelIDs, setDropPick))
+	})
+	time.Sleep(250 * time.Millisecond)
+	host.Do(func() {
+		snapComposite(t, "floatball_droppick_wheel.png", c.wheel, c.win)
+		c.activate(slices.Index(c.wheelIDs, DropActionStitch))
+		openAfterPick = c.wheelOpen
+	})
+	if level != levelSettings || !slices.Equal(ids, settingsSlices) {
+		t.Errorf("right-click: level %d with %v, want the settings %v", level, ids, settingsSlices)
+	}
+	if levelAgain != levelTools {
+		t.Errorf("a second right-click: level %d, want back to the tools", levelAgain)
+	}
+	if pickLevel != levelDropPick || !slices.Equal(pickIDs, dropActions) {
+		t.Errorf("drop action slice: level %d with %v, want the drop actions", pickLevel, pickIDs)
+	}
+	if backLevel != levelSettings {
+		t.Errorf("right-click among the drop actions: level %d, want back to the settings", backLevel)
+	}
+	if openAfterPick {
+		t.Error("the wheel stayed open after a drop action was picked")
+	}
+	select {
+	case cfg := <-saved:
+		if cfg.EffectiveDropAction() != DropActionStitch {
+			t.Errorf("saved drop action %q, want %q", cfg.DropAction, DropActionStitch)
+		}
+	case <-time.After(time.Second):
+		t.Error("picking a drop action saved nothing")
+	}
+}
+
+// Set to open on a click, the wheel ignores a resting pointer, opens and closes on clicks, and
+// a click no longer captures.
+func TestWheelCanOpenOnClick(t *testing.T) {
+	requireUITests(t)
+	cfg := DefaultConfig()
+	cfg.OpenOnClick = true
+	c, ran := startBall(t, cfg)
+	host.Do(func() {
+		host.SetVirtualCursorPos(ballCenter(c))
+		c.handleEvent(host.Event{Kind: host.EventMouseMove, X: 22, Y: 22})
+	})
+	time.Sleep(wheelDwell + 300*time.Millisecond)
+	var hoverOpened, clickOpened, level, secondClickOpen = false, false, -1, true
+	host.Do(func() {
+		hoverOpened = c.wheelOpen
+		click(c, host.ButtonLeft)
+		clickOpened, level = c.wheelOpen, c.wheelLevel
+		click(c, host.ButtonLeft)
+		secondClickOpen = c.wheelOpen
+	})
+	if hoverOpened {
+		t.Error("the wheel opened on hover though it is set to open on a click")
+	}
+	if !clickOpened || level != levelTools {
+		t.Errorf("a click: open=%v level=%d, want the tools wheel", clickOpened, level)
+	}
+	if secondClickOpen {
+		t.Error("a second click left the wheel open")
+	}
+	select {
+	case id := <-ran:
+		t.Errorf("a click ran %q; with the wheel on clicks it should only open the wheel", id)
+	default:
+	}
+}

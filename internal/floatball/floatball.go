@@ -160,19 +160,22 @@ func NormalizeButtons(in []ToolButton) []ToolButton {
 
 // Config controls all Floating Ball behaviors.
 type Config struct {
-	Enabled           bool         `json:"enabled"`
-	X                 int          `json:"x"`
-	Y                 int          `json:"y"`
-	IdleOpacity       float64      `json:"idle_opacity"` // 1.0, 0.8, 0.6 (default), 0.5, 0.2
-	IdleDelaySec      int          `json:"idle_delay_sec"`
-	EdgeTuck          bool         `json:"edge_tuck"`
-	HideInFullscreen  bool         `json:"hide_in_fullscreen"`  // Win default true
-	HideDuringCapture bool         `json:"hide_during_capture"` // Default true
-	IgnoreProcesses   []string     `json:"ignore_processes"`    // Wildcard `*` process patterns
-	HideUntilDate     string       `json:"hide_until_date"`     // YYYY-MM-DD ("今日不再显示", auto-restores next day!)
-	PermanentlyClosed bool         `json:"permanently_closed"`
-	DropAction        string       `json:"drop_action,omitempty"` // "pin" (default), "editor", "stitch", "compress"
-	Buttons           []ToolButton `json:"buttons"`
+	Enabled           bool     `json:"enabled"`
+	X                 int      `json:"x"`
+	Y                 int      `json:"y"`
+	IdleOpacity       float64  `json:"idle_opacity"` // 1.0, 0.8, 0.6 (default), 0.5, 0.2
+	IdleDelaySec      int      `json:"idle_delay_sec"`
+	EdgeTuck          bool     `json:"edge_tuck"`
+	HideInFullscreen  bool     `json:"hide_in_fullscreen"`  // Win default true
+	HideDuringCapture bool     `json:"hide_during_capture"` // Default true
+	IgnoreProcesses   []string `json:"ignore_processes"`    // Wildcard `*` process patterns
+	HideUntilDate     string   `json:"hide_until_date"`     // YYYY-MM-DD ("今日不再显示", auto-restores next day!)
+	PermanentlyClosed bool     `json:"permanently_closed"`
+	DropAction        string   `json:"drop_action,omitempty"` // "pin" (default), "editor", "stitch", "compress"
+	// OpenOnClick opens the wheel on a click on the ball instead of when the pointer rests on
+	// it; the click then no longer captures.
+	OpenOnClick bool         `json:"open_on_click,omitempty"`
+	Buttons     []ToolButton `json:"buttons"`
 }
 
 // Configurable file drop-target routes for the floating ball / toolbar.

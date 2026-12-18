@@ -105,7 +105,7 @@ func (p *settingsPage) moveFBTool(id string, delta int) {
 // fbToolRows lists the floating ball tool section.
 func (p *settingsPage) fbToolRows(add func(settingRow)) {
 	add(settingRow{header: fbToolsHeader(), btns: []*widget.Button{&p.fbResetBt}})
-	add(settingRow{plain: i18n.Trf("鼠标停在悬浮球上会展开轮盘，最多放 %d 个工具，其余进“更多”菜单；列表顺序即轮盘从上到下的顺序。", floatball.MaxWheelTools)})
+	add(settingRow{plain: i18n.Trf("轮盘最多放 %d 个工具，其余进“更多”菜单；列表顺序即轮盘上的排列顺序。", floatball.MaxWheelTools)})
 	for i := range p.fbTools {
 		r := &p.fbTools[i]
 		r.up.Disabled = i == 0
@@ -146,3 +146,5 @@ func (ws *Workspace) OpenFloatBallToolSettings() {
 	ws.OpenPage(PageSettings)
 	ws.setP.showSection(settingsTabCapture, fbToolsHeader())
 }
+
+func fbOpenLabels() []string { return []string{i18n.Tr("悬停"), i18n.Tr("单击")} }

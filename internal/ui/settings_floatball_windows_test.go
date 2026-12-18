@@ -113,4 +113,23 @@ func TestSettingsFloatBallToolsGPU(t *testing.T) {
 	if status == "" {
 		t.Errorf("refusing a seventh wheel tool said nothing")
 	}
+
+	// The wheel can open on a click instead of on hover.
+	for len(saved) > 0 {
+		<-saved
+	}
+	Do(func() {
+		p := ws.setP
+		p.fbOpenSeg.SetSelected(1, theme.Current())
+		p.fbOpenSeg.OnChange(1)
+		p.flush()
+	})
+	select {
+	case got = <-saved:
+		if !got.Suite.FloatBall.OpenOnClick {
+			t.Error("choosing 单击 saved the wheel opening on hover")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("choosing how the wheel opens saved nothing")
+	}
 }

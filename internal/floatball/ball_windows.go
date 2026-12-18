@@ -115,6 +115,14 @@ func ToolIcon(id string) icons.ID {
 		return icons.More
 	case DropActionEditor: // the other drop actions share their tool's ID
 		return icons.ImageEditor
+	case setCustomize:
+		return icons.Settings
+	case setDropPick:
+		return icons.File
+	case setHideToday:
+		return icons.EyeOff
+	case setClose:
+		return icons.Close
 	}
 	return icons.Sparkles
 }
@@ -149,6 +157,7 @@ type Controller struct {
 	wheel      *host.Window
 	wheelOpen  bool
 	wheelDrop  bool // showing drop actions for files dragged over the ball
+	wheelLevel int  // levelTools, levelSettings or levelDropPick
 	wheelIDs   []string
 	layout     WheelLayout
 	wheelHot   int
@@ -156,6 +165,7 @@ type Controller struct {
 	dwellSince time.Time // when the pointer came to rest on the ball
 	outSince   time.Time // when the pointer strayed off the wheel
 	noDwell    bool      // the ball was just clicked: wait for the pointer to leave before reopening
+	rightDown  bool      // a right-click started on the ball or the wheel: its release acts
 	tracking   bool
 
 	// File drags. UI thread only.
@@ -521,8 +531,7 @@ func (c *Controller) handleEvent(ev host.Event) {
 	case host.EventMouseDown:
 		widget.HidePopupTooltip()
 		if ev.Button == host.ButtonRight {
-			c.closeWheel()
-			c.showContextMenu(ev.X, ev.Y)
+			c.rightDown = true // it acts on release, as context menus do
 			return
 		}
 		if ev.Button != host.ButtonLeft {
@@ -542,11 +551,17 @@ func (c *Controller) handleEvent(ev host.Event) {
 		c.mu.Unlock()
 
 	case host.EventMouseUp:
+		if ev.Button == host.ButtonRight && c.rightDown {
+			c.rightDown = false
+			c.rightClick()
+			return
+		}
 		if ev.Button != host.ButtonLeft {
 			return
 		}
 		c.mu.Lock()
 		wasDrag := c.dragging
+		openOnClick := c.cfg.OpenOnClick
 		moved := c.dragMoved
 		c.dragging = false
 		c.dragMoved = false
@@ -574,7 +589,15 @@ func (c *Controller) handleEvent(ev host.Event) {
 			}
 			return
 		}
-		// A clean click on the ball captures.
+		// A clean click on the ball opens or closes the wheel, or captures, as set.
+		if openOnClick {
+			if c.wheelOpen && !c.wheelDrop && c.wheelLevel == levelTools {
+				c.closeWheel()
+			} else {
+				c.openLevel(levelTools)
+			}
+			return
+		}
 		c.closeWheel()
 		c.noDwell = true
 		if c.cb.OnAction != nil {
@@ -701,7 +724,10 @@ func (c *Controller) track() bool {
 		c.markLeft()
 		return false
 	}
-	if dragging || c.noDwell || widget.IsMenuOpen() {
+	c.mu.Lock()
+	openOnClick := c.cfg.OpenOnClick
+	c.mu.Unlock()
+	if dragging || c.noDwell || openOnClick || widget.IsMenuOpen() {
 		c.dwellSince = time.Time{}
 		return true
 	}
@@ -714,16 +740,45 @@ func (c *Controller) track() bool {
 	return true
 }
 
+// The wheel's levels: the tools, and on a right-click the floating ball's own settings and the
+// drop actions to pick the default from.
+const (
+	levelTools = iota
+	levelSettings
+	levelDropPick
+)
+
+// The settings level's slices.
+const (
+	setCustomize = "set_customize"
+	setDropPick  = "set_drop"
+	setHideToday = "set_hide_today"
+	setClose     = "set_close"
+)
+
+var settingsSlices = []string{setCustomize, setDropPick, setHideToday, setClose}
+
 // openWheel shows the wheel around the ball: its tools, or for a file drag the drop actions. UI thread.
 func (c *Controller) openWheel(drop bool) {
-	w := c.win
-	if w == nil || w.Closed() {
+	if drop {
+		c.showWheel(dropActions, true, levelTools)
 		return
 	}
+	c.openLevel(levelTools)
+}
+
+// openLevel shows one of the wheel's levels. UI thread.
+func (c *Controller) openLevel(level int) {
 	var ids []string
-	if drop {
+	switch level {
+	case levelSettings:
+		ids = settingsSlices
+		if c.cb.OnCustomize == nil {
+			ids = ids[1:]
+		}
+	case levelDropPick:
 		ids = dropActions
-	} else {
+	default:
 		c.mu.Lock()
 		cfg := c.cfg
 		c.mu.Unlock()
@@ -733,19 +788,27 @@ func (c *Controller) openWheel(drop bool) {
 			ids = append(ids, moreID)
 		}
 	}
-	if len(ids) == 0 {
+	c.showWheel(ids, false, level)
+}
+
+// showWheel lays the slices ids out round the ball and shows them, popping in. UI thread.
+func (c *Controller) showWheel(ids []string, drop bool, level int) {
+	w := c.win
+	if w == nil || w.Closed() || len(ids) == 0 {
 		return
 	}
 	ww := c.ensureWheelWindow()
 	if ww == nil {
 		return
 	}
+	widget.HidePopupTooltip()
 	ball := w.BoundsPx()
 	center := image.Pt((ball.Min.X+ball.Max.X)/2, (ball.Min.Y+ball.Max.Y)/2)
 	wa, _ := host.WorkAreaForWindow(w.HWND())
 	c.layout = LayoutWheel(center, len(ids), wa, float64(w.DPI())/96)
 	c.wheelIDs = ids
 	c.wheelDrop = drop
+	c.wheelLevel = level
 	c.wheelHot = -1
 	c.wheelOpen = true
 	c.wheelAt = time.Now()
@@ -757,23 +820,40 @@ func (c *Controller) openWheel(drop bool) {
 		ww.SetBoundsPx(b.Min.X, b.Min.Y, b.Dx(), b.Dy())
 	}
 	setWheelRegion(ww.HWND(), c.layout, b.Min)
-	ww.Show(false)
+	ww.Show(false) // also brings it back from a fade-out under way
 	ww.Invalidate()
 	c.startTracking()
 }
 
-// closeWheel hides the wheel. UI thread.
+// rightClick steps through the wheel's levels: tools, settings, then back; from the drop
+// actions it goes back to the settings. UI thread.
+func (c *Controller) rightClick() {
+	switch {
+	case c.wheelDrop:
+		return
+	case c.wheelOpen && c.wheelLevel == levelDropPick:
+		c.openLevel(levelSettings)
+	case c.wheelOpen && c.wheelLevel == levelSettings:
+		c.openLevel(levelTools)
+	default:
+		c.wake()
+		c.openLevel(levelSettings)
+	}
+}
+
+// closeWheel fades the wheel out. UI thread.
 func (c *Controller) closeWheel() {
 	if !c.wheelOpen {
 		return
 	}
 	c.wheelOpen = false
 	c.wheelDrop = false
+	c.wheelLevel = levelTools
 	c.wheelHot = -1
 	c.outSince = time.Time{}
 	widget.HidePopupTooltip()
 	if c.wheel != nil && !c.wheel.Closed() {
-		c.wheel.Hide()
+		c.wheel.FadeHide(theme.Current().ReducedMotion)
 	}
 }
 
@@ -847,8 +927,24 @@ func (c *Controller) wheelLabel(id string) (label, shortcut string) {
 	switch {
 	case c.wheelDrop:
 		return DropActionLabel(id), ""
+	case c.wheelLevel == levelDropPick:
+		if id == c.dropAction() {
+			return DropActionLabel(id), i18n.Tr("当前")
+		}
+		return DropActionLabel(id), ""
 	case id == moreID:
 		return i18n.Tr("更多工具"), ""
+	case id == setCustomize:
+		return i18n.Tr("自定义工具…"), ""
+	case id == setDropPick:
+		if IsElevatedAdmin() {
+			return i18n.Tr("拖放文件动作（管理员模式下无法接收拖放）"), DropActionLabel(c.dropAction())
+		}
+		return i18n.Tr("拖放文件动作"), DropActionLabel(c.dropAction())
+	case id == setHideToday:
+		return i18n.Tr("今日不再显示 (次日自动恢复)"), ""
+	case id == setClose:
+		return i18n.Tr("关闭悬浮球"), ""
 	}
 	if c.cb.Shortcut != nil {
 		shortcut = c.cb.Shortcut(id)
@@ -894,7 +990,14 @@ func (c *Controller) handleWheelEvent(ev host.Event) {
 	case host.EventMouseMove:
 		c.outSince = time.Time{}
 		c.setHot(c.layout.SlotAt(pt))
+	case host.EventMouseDown:
+		c.rightDown = ev.Button == host.ButtonRight
 	case host.EventMouseUp:
+		if ev.Button == host.ButtonRight && c.rightDown {
+			c.rightDown = false
+			c.rightClick()
+			return
+		}
 		if ev.Button != host.ButtonLeft || c.wheelDrop {
 			return
 		}
@@ -904,10 +1007,19 @@ func (c *Controller) handleWheelEvent(ev host.Event) {
 	}
 }
 
-// activate runs wheel button i. UI thread.
+// activate runs wheel slice i. UI thread.
 func (c *Controller) activate(i int) {
 	id := c.wheelIDs[i]
 	s := c.layout.Slots[i]
+	switch c.wheelLevel {
+	case levelSettings:
+		c.runSetting(id)
+		return
+	case levelDropPick:
+		c.closeWheel()
+		c.setDropAction(id)
+		return
+	}
 	c.closeWheel()
 	if id == moreID {
 		c.showMoreToolsMenu(s)
@@ -915,6 +1027,60 @@ func (c *Controller) activate(i int) {
 	}
 	if c.cb.OnAction != nil {
 		c.cb.OnAction(id)
+	}
+}
+
+func (c *Controller) dropAction() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cfg.EffectiveDropAction()
+}
+
+// runSetting runs a slice of the settings level. UI thread.
+func (c *Controller) runSetting(id string) {
+	if id == setDropPick {
+		c.openLevel(levelDropPick)
+		return
+	}
+	c.closeWheel()
+	switch id {
+	case setCustomize:
+		if c.cb.OnCustomize != nil {
+			c.cb.OnCustomize()
+		}
+	case setHideToday:
+		c.mu.Lock()
+		c.cfg.HideUntilDate = time.Now().Format("2006-01-02")
+		nc := c.cfg
+		c.mu.Unlock()
+		c.Hide()
+		c.configChanged(nc)
+	case setClose:
+		c.mu.Lock()
+		c.cfg.PermanentlyClosed = true
+		c.cfg.Enabled = false
+		nc := c.cfg
+		c.mu.Unlock()
+		c.Hide()
+		c.configChanged(nc)
+	}
+}
+
+// setDropAction makes act what files dropped on the ball itself go to. UI thread.
+func (c *Controller) setDropAction(act string) {
+	c.mu.Lock()
+	c.cfg.DropAction = act
+	nc := c.cfg
+	c.mu.Unlock()
+	c.configChanged(nc)
+	if c.cb.OnToast != nil {
+		c.cb.OnToast(i18n.Tr("拖放默认动作: ") + DropActionLabel(act))
+	}
+}
+
+func (c *Controller) configChanged(cfg Config) {
+	if c.cb.OnConfigChange != nil {
+		c.cb.OnConfigChange(cfg)
 	}
 }
 
@@ -949,6 +1115,7 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 		lo, hi = 0, 360
 	}
 	fillRing(cv, cx, cy+1.5, in, out+1, lo, hi, gfx.RGBA(0, 0, 0, 0.18*grow)) // the shadow
+	dropAct := c.dropAction()
 
 	for i, id := range c.wheelIDs {
 		p := float32(1)
@@ -963,10 +1130,16 @@ func (c *Controller) renderWheel(cv *gfx.Canvas, now time.Time) bool {
 			}
 		}
 		hot := i == c.wheelHot
+		current := c.wheelLevel == levelDropPick && id == dropAct
 		fill, fg := pal.Flyout.WithAlpha(1), pal.Ink
-		if hot {
+		switch {
+		case hot && id == setClose:
+			fill, fg = pal.Danger, pal.OnDanger
+		case hot:
 			fill, fg = pal.Accent, pal.OnAccent
-		} else if id == ToolCapture {
+		case current:
+			fill, fg = mix(fill, pal.Accent, 0.22), pal.Accent
+		case id == ToolCapture && c.wheelLevel == levelTools && !c.wheelDrop:
 			fg = pal.Accent
 		}
 		a, b := l.SliceSpan(i)
@@ -1057,70 +1230,6 @@ func (c *Controller) showMoreToolsMenu(anchor image.Point) {
 	_ = widget.ShowCaptureExcludedPopupMenu(anchor, items, nil)
 }
 
-func (c *Controller) showContextMenu(xDIP, yDIP float32) {
-	c.mu.Lock()
-	cfg := c.cfg
-	w := c.win
-	c.mu.Unlock()
-	if w == nil {
-		return
-	}
-	curDrop := cfg.EffectiveDropAction()
-	setDrop := func(act string) func() {
-		return func() {
-			c.mu.Lock()
-			c.cfg.DropAction = act
-			nc := c.cfg
-			c.mu.Unlock()
-			if c.cb.OnConfigChange != nil {
-				c.cb.OnConfigChange(nc)
-			}
-			if c.cb.OnToast != nil {
-				c.cb.OnToast(i18n.Tr("拖放默认动作: ") + DropActionLabel(act))
-			}
-		}
-	}
-	var dropSub []widget.MenuItem
-	for _, act := range dropActions {
-		dropSub = append(dropSub, widget.MenuItem{Text: DropActionLabel(act), Icon: ToolIcon(act), Checked: curDrop == act, OnClick: setDrop(act)})
-	}
-	var items []widget.MenuItem
-	if c.cb.OnCustomize != nil {
-		items = append(items, widget.MenuItem{Text: i18n.Tr("自定义工具…"), Icon: icons.Settings, OnClick: c.cb.OnCustomize})
-	}
-	items = append(items,
-		widget.MenuItem{Text: i18n.Tr("拖放文件动作") + " (" + DropActionLabel(curDrop) + ")", Icon: icons.File, Submenu: dropSub},
-		widget.MenuItem{Separator: true},
-		widget.MenuItem{Text: i18n.Tr("今日不再显示 (次日自动恢复)"), Icon: icons.EyeOff, OnClick: func() {
-			c.mu.Lock()
-			c.cfg.HideUntilDate = time.Now().Format("2006-01-02")
-			nc := c.cfg
-			c.mu.Unlock()
-			c.Hide()
-			if c.cb.OnConfigChange != nil {
-				c.cb.OnConfigChange(nc)
-			}
-		}},
-		widget.MenuItem{Text: i18n.Tr("关闭悬浮球"), Icon: icons.Close, Danger: true, OnClick: func() {
-			c.mu.Lock()
-			c.cfg.PermanentlyClosed = true
-			c.cfg.Enabled = false
-			nc := c.cfg
-			c.mu.Unlock()
-			c.Hide()
-			if c.cb.OnConfigChange != nil {
-				c.cb.OnConfigChange(nc)
-			}
-		}},
-	)
-	if IsElevatedAdmin() {
-		items = append([]widget.MenuItem{{Text: i18n.Tr("提示: 管理员模式下无法接收文件拖放 (UIPI)"), Disabled: true}, {Separator: true}}, items...)
-	}
-	b := w.BoundsPx()
-	sc := float32(w.DPI()) / 96.0
-	_ = widget.ShowCaptureExcludedPopupMenu(image.Pt(b.Min.X+int(xDIP*sc), b.Min.Y+int(yDIP*sc)), items, nil)
-}
-
 func (c *Controller) render(cv *gfx.Canvas, _ time.Time) bool {
 	th := theme.Current()
 	pal := th.Palette
@@ -1182,4 +1291,9 @@ func (c *Controller) HandleDroppedFiles(paths []string) {
 	if len(paths) > 0 && c.cb.OnDropFiles != nil {
 		c.cb.OnDropFiles(paths, act)
 	}
+}
+
+// mix blends t of b into a, keeping a's alpha.
+func mix(a, b gfx.Color, t float32) gfx.Color {
+	return gfx.Color{R: a.R + (b.R-a.R)*t, G: a.G + (b.G-a.G)*t, B: a.B + (b.B-a.B)*t, A: a.A}
 }
