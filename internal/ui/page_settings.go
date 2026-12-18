@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"SnipGlyph/internal/ai"
+	"SnipGlyph/internal/capture/shotbar"
 	"SnipGlyph/internal/cliphist"
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/floatball"
@@ -176,6 +177,8 @@ type settingsPage struct {
 	fbCenterDD    *widget.Dropdown // what a click on the ball runs, or none: then it opens the wheel
 	fbTools       []fbToolRow      // in wheel and More menu order
 	fbResetBt     widget.Button
+	shotbarEd     *shotbarEditor // the screenshot toolbar's buttons, on a preview of it
+	shotbarReset  widget.Button
 	gmTog         *widget.Toggle
 	mixNumTog     *widget.Toggle
 	gamePauseTog  *widget.Toggle
@@ -740,6 +743,12 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 			down: widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronDown, OnClick: func() { p.moveFBTool(id, 1); soon() }},
 		})
 	}
+	p.shotbarEd = &shotbarEditor{items: shotbar.Default(), onChange: func() {
+		p.layoutControls()
+		soon()
+		ws.invalidate()
+	}}
+	p.shotbarReset = widget.Button{Kind: widget.ButtonLink, OnClick: func() { p.shotbarEd.apply(shotbar.Default()) }}
 	p.fbResetBt = widget.Button{Kind: widget.ButtonLink, OnClick: func() {
 		p.setFBTools(floatball.DefaultButtons(), theme.Current())
 		soon()
@@ -1201,6 +1210,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.fbTog.SetChecked(cfg.Suite.FloatBall.Enabled, instant)
 	p.fbDropDD.Selected = max(0, slices.Index(p.fbDropModes, cfg.Suite.FloatBall.EffectiveDropAction()))
 	p.fbCenterDD.Selected = max(0, slices.Index(p.fbCenterModes, cfg.Suite.FloatBall.QuickAction()))
+	p.shotbarEd.items = shotbar.Normalize(cfg.Suite.Capture.Toolbar)
 	p.setFBTools(floatball.NormalizeButtons(cfg.Suite.FloatBall.Buttons), instant)
 	p.gmTog.SetChecked(cfg.Suite.GlobalMouse.Enabled, instant)
 	p.mixNumTog.SetChecked(cfg.Suite.MixNumpad, instant)
@@ -1310,6 +1320,7 @@ func (p *settingsPage) reloadLabels() {
 		p.fbTools[i].down.Tooltip = i18n.Tr("下移")
 	}
 	p.fbResetBt.Text = i18n.Tr("恢复默认")
+	p.shotbarReset.Text = i18n.Tr("恢复默认")
 	p.lsEntrySeg.Items = []string{i18n.Tr("纵向滚动"), i18n.Tr("横向滚动"), i18n.Tr("手动拼接")}
 	p.pinOrderSeg.Items = []string{i18n.Tr("按最近关闭"), i18n.Tr("按创建时间")}
 	p.pinZoomSeg.Items = []string{i18n.Tr("鼠标指针"), i18n.Tr("窗口中心"), i18n.Tr("左上角")}
@@ -1467,6 +1478,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.FloatBall.PermanentlyClosed = !p.fbTog.Checked
 	cfg.Suite.FloatBall.DropAction = pickMode(p.fbDropModes, p.fbDropDD.Selected)
 	cfg.Suite.FloatBall.CenterAction = pickMode(p.fbCenterModes, p.fbCenterDD.Selected)
+	cfg.Suite.Capture.Toolbar = slices.Clone(p.shotbarEd.items)
 	cfg.Suite.FloatBall.Buttons = p.fbButtons()
 	cfg.Suite.GlobalMouse.Enabled = p.gmTog.Checked
 	cfg.Suite.GlobalMouse.PauseInFullscreenGame = p.gamePauseTog.Checked
@@ -2211,6 +2223,10 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 		add(settingRow{icon: icons.Mouse, title: i18n.Tr("禁用滚轮调整画笔粗细"), desc: i18n.Tr("防止标注时误滚滑轮改变线宽或字号"), tog: p.noWheelSzTog})
 		add(settingRow{icon: icons.Save, title: i18n.Tr("默认保存图像格式"), desc: i18n.Tr("用于快速保存与另存为默认格式"), dd: p.saveFmtDD})
 		add(settingRow{icon: icons.Keyboard, title: i18n.Tr("使用 PrintScreen 键截图"), desc: i18n.Tr("接管系统默认截图键"), tog: p.prtscTog})
+
+		add(settingRow{header: shotbarHeader(), btns: []*widget.Button{&p.shotbarReset}})
+		add(settingRow{plain: i18n.Tr("拖动按钮调整顺序，拖进“更多”菜单或下方隐藏区即移出工具栏；右键按钮可直接选位置。取消与完成固定在末尾。")})
+		add(settingRow{block: p.shotbarEd})
 
 		header(i18n.Tr("长截图"))
 		add(settingRow{icon: icons.LongShot, title: i18n.Tr("长截图入口方向"), desc: i18n.Tr("进入长截图时的默认滚动拼接模式"), seg: p.lsEntrySeg})

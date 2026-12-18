@@ -11,6 +11,7 @@ import (
 
 	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/bind"
+	"SnipGlyph/internal/capture/shotbar"
 	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/hook"
 )
@@ -60,6 +61,8 @@ type CaptureSettings struct {
 	DisableWheelToolResize bool   `json:"disable_wheel_tool_resize"`
 	ColorFormatIndex       int    `json:"color_format_index"`
 	WatermarkText          string `json:"watermark_text"`
+	// Toolbar places the screenshot toolbar's buttons: on it, in its More menu, or hidden.
+	Toolbar []shotbar.Item `json:"toolbar,omitempty"`
 }
 
 // PinSettings configures the 7-type Pin Window engine & SQLite groups.

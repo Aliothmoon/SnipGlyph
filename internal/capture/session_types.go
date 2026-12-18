@@ -12,6 +12,7 @@ import (
 
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/bind"
+	"SnipGlyph/internal/capture/shotbar"
 	"SnipGlyph/internal/colorpick"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/winapi"
@@ -83,6 +84,8 @@ type SessionOptions struct {
 	DisableWheelToolResize bool
 	ColorFormatIndex       int
 	InitialTool            annotate.ToolKind
+	Toolbar                []shotbar.Item // which buttons the toolbar shows and keeps in More; nil: the default
+	OnCustomizeToolbar     func()         // the toolbar's right-click menu was asked to customize it; the session has ended
 	OnToolChange           func(annotate.ToolKind)
 	QuickAnnotPaddingPx    int
 	Shortcuts              *bind.KeyTable

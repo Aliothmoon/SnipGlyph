@@ -403,6 +403,8 @@ func (a *App) defaultCaptureOptions() capture.SessionOptions {
 		DisableWheelToolResize: a.cfg.Suite.Capture.DisableWheelToolResize,
 		ColorFormatIndex:       a.cfg.Suite.Capture.ColorFormatIndex,
 		InitialTool:            initTool,
+		Toolbar:                a.cfg.Suite.Capture.Toolbar,
+		OnCustomizeToolbar:     func() { ui.Do(a.openCaptureToolbarSettings) },
 		OnToolChange: func(t annotate.ToolKind) {
 			a.lastAnnotTool = t
 		},
@@ -1767,6 +1769,16 @@ func (a *App) openFloatBallToolSettings() {
 		return
 	}
 	a.workspace.OpenFloatBallToolSettings()
+}
+
+// openCaptureToolbarSettings opens the settings section that places the screenshot toolbar's
+// buttons. UI thread.
+func (a *App) openCaptureToolbarSettings() {
+	if err := a.ensureWorkspace(); err != nil {
+		slog.Error("open unified workspace", "err", err)
+		return
+	}
+	a.workspace.OpenCaptureToolbarSettings()
 }
 
 func (a *App) routeFloatBallDrop(paths []string, act string) {

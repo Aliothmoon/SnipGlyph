@@ -18,8 +18,9 @@ import (
 // with an icon, a title, an optional description and its controls on the right. A tab is
 // a list of rows, so layout, drawing and hit-testing all read the same geometry.
 type settingRow struct {
-	header string // section header; may carry trailing link buttons in btns
-	plain  string // a muted note line without a card
+	header string       // section header; may carry trailing link buttons in btns
+	plain  string       // a muted note line without a card
+	block  settingBlock // a widget of its own filling the card
 
 	icon  icons.ID
 	title string
@@ -42,6 +43,14 @@ type settingRow struct {
 	descH   float32
 	textW   float32
 	stacked bool // the controls sit on their own line under the text
+}
+
+// settingBlock is a widget that fills a row's card, as tall as it needs for the width it gets.
+type settingBlock interface {
+	BlockHeight(w float32) float32
+	SetBounds(r gfx.Rect)
+	Draw(c *gfx.Canvas, th *theme.Theme, now time.Time) bool
+	HandleEvent(win *host.Window, ev host.Event, th *theme.Theme) (consumed, dirty bool)
 }
 
 const (
@@ -133,6 +142,11 @@ func placeSettingRows(rows []settingRow, x, y, w float32, dev *gfx.Device, th *t
 			_, h := dev.MeasureText(r.plain, gfx.TextStyle{Family: th.FontSans, Size: 12, Wrap: true}, w-4, 200)
 			r.rect = gfx.Rect{X: x, Y: y, W: w, H: ceilf(h) + 4}
 			y += r.rect.H + 6
+			continue
+		case r.block != nil:
+			r.rect = gfx.Rect{X: x, Y: y, W: w, H: r.block.BlockHeight(w)}
+			r.block.SetBounds(r.rect)
+			y += r.rect.H + theme.Gap1
 			continue
 		}
 
@@ -240,6 +254,10 @@ func drawSettingRows(c *gfx.Canvas, th *theme.Theme, rows []settingRow, clip gfx
 		case r.plain != "":
 			c.DrawText(r.plain, r.rect.Inset(2, 2), gfx.TextStyle{Family: th.FontSans, Size: 12, Wrap: true}, pal.Ink2)
 			continue
+		case r.block != nil:
+			c.DrawFluentSurface(r.rect, theme.RadiusCard, pal.Layer, pal.Stroke, pal.Bevel, th.Dark)
+			draw(r.block)
+			continue
 		}
 
 		stroke := pal.Stroke
@@ -340,6 +358,10 @@ func handleSettingRows(rows []settingRow, win *host.Window, ev host.Event, th *t
 	}
 	for i := range rows {
 		r := &rows[i]
+		if r.block != nil && try(r.block) {
+			clearRestHover(i+1, nil)
+			return true, true
+		}
 		for _, b := range r.btns {
 			if try(b) {
 				clearRestHover(i, any(b))

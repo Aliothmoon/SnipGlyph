@@ -21,6 +21,7 @@ import (
 
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/bind"
+	"SnipGlyph/internal/capture/shotbar"
 	"SnipGlyph/internal/colorpick"
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/motion"
@@ -183,8 +184,12 @@ type interactiveSession struct {
 
 	// Toolbar grouped slot selections & open popovers
 	slotTools    [7]annotate.ToolKind
-	openSlotMenu int // -1 when closed, 0..6 when a split-button submenu is open
+	toolbar      []shotbar.Item // the toolbar's buttons and their places
+	openSlotMenu int            // -1 when closed, 0..6 when a split-button submenu is open
 	moreMenuOpen bool
+	tbCtxMenu    bool // the toolbar's right-click menu is open at tbCtxX, tbCtxY
+	tbCtxX       int
+	tbCtxY       int
 	infoPanelR   Rect
 	tbPanelR     Rect
 	propPanelR   Rect
@@ -487,6 +492,7 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 	s.border = max(2, int(math.Round(float64(borderW)*float64(s.scale))))
 	s.initD2D()
 
+	s.toolbar = shotbar.Normalize(opts.Toolbar)
 	// Seed initial fixed rect if supplied (e.g. from Custom Screenshot / Alt+1).
 	if opts.InitialTool != annotate.ToolNone && !opts.SelectOnly {
 		s.activeTool = opts.InitialTool
@@ -852,6 +858,15 @@ func sessWndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 				return 0
 			}
 		}
+		// Right-clicking the rest of the toolbar offers to customize it.
+		if s.hudOpacityTarget() >= 0.5 && !s.tbPanelR.Empty() && s.tbPanelR.Contains(x, y) {
+			s.closePopovers()
+			s.tbCtxMenu = true
+			s.tbCtxX, s.tbCtxY = x, y
+			s.rPressed = false
+			s.invalidateAll()
+			return 0
+		}
 		// Idle right-click on an annotation while in a drawing tool selects & drags it without leaving the tool!
 		if s.stage == stageAnnotating && s.activeTool != annotate.ToolNone && !s.drawingAnn && !s.typingText && !s.typingWatermark && s.sel.Contains(x, y) {
 			lx, ly := float32(x-s.sel.Left), float32(y-s.sel.Top)
@@ -991,7 +1006,7 @@ func (s *interactiveSession) onLButtonDown(x, y int) {
 		}
 		// Session-ending buttons (Close '×', Copy '✓', Pin, Save, OCR, etc.) arm on LButtonDown
 		// and execute on LButtonUp so s.hwnd consumes WM_LBUTTONUP instead of leaking it to windows below!
-		if btn.action != ActionNone || btn.id == "op:cancel" || btn.id == "info:qr" || btn.id == "qr:copy" || btn.id == "qr:open" {
+		if btn.action != ActionNone || btn.id == "op:cancel" || btn.id == "tb:customize" || btn.id == "info:qr" || btn.id == "qr:copy" || btn.id == "qr:open" {
 			s.pendingExitBtn = btn.id
 			win.SetCapture(s.hwnd)
 			return
@@ -1000,9 +1015,8 @@ func (s *interactiveSession) onLButtonDown(x, y int) {
 		return
 	}
 	// Clicking outside an open popover closes the popover without starting a canvas action.
-	if s.openSlotMenu >= 0 || s.moreMenuOpen {
-		s.openSlotMenu = -1
-		s.moreMenuOpen = false
+	if s.popoverOpen() {
+		s.closePopovers()
 		s.invalidateAll()
 		return
 	}
@@ -1416,9 +1430,8 @@ func (s *interactiveSession) onLButtonDblClk(x, y int) {
 // 3. stageAdjusting (selection locked) -> cancel selection back to stagePreSelect live auto-highlight
 // 4. stagePreSelect (default auto-highlight) -> exit screenshot immediately
 func (s *interactiveSession) onRButtonUp(x, y int) {
-	if s.openSlotMenu >= 0 || s.moreMenuOpen {
-		s.openSlotMenu = -1
-		s.moreMenuOpen = false
+	if s.popoverOpen() {
+		s.closePopovers()
 		s.invalidateAll()
 		return
 	}
@@ -2086,9 +2099,8 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 
 	// Cancel / Escape (highest priority: closes popup menus -> color pick -> active stroke -> selection -> cancel)
 	if match("shared.cancel", win.VK_ESCAPE, false, false, false) {
-		if s.openSlotMenu >= 0 || s.moreMenuOpen {
-			s.openSlotMenu = -1
-			s.moreMenuOpen = false
+		if s.popoverOpen() {
+			s.closePopovers()
 			s.invalidateAll()
 			return true
 		}
@@ -2504,8 +2516,7 @@ func (s *interactiveSession) onKeyDown(vk uint32, isRepeat bool) bool {
 }
 
 func (s *interactiveSession) selectTool(tool annotate.ToolKind) {
-	s.openSlotMenu = -1
-	s.moreMenuOpen = false
+	s.closePopovers()
 	if s.typingText {
 		s.commitTextAnnotation()
 	}

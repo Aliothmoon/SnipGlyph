@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"SnipGlyph/internal/annotate"
+	"SnipGlyph/internal/capture/shotbar"
 	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/gfx"
@@ -103,36 +104,7 @@ func (s *interactiveSession) accent() gfx.Color {
 func (s *interactiveSession) hudAccent() gfx.Color { return theme.AccentOnDark(s.accent()) }
 
 func (s *interactiveSession) toolbarTheme(alpha float32) tbSurfaceTheme {
-	m := func(c gfx.Color) gfx.Color { return c.MulAlpha(alpha) }
-	acc := s.accent()
-	if s.th != nil && !s.th.Dark {
-		return tbSurfaceTheme{
-			cardBg:     m(gfx.RGBA(255, 255, 255, 0.97)),
-			cardBorder: m(gfx.RGBA(0, 0, 0, 0.12)),
-			divider:    m(gfx.RGBA(0, 0, 0, 0.10)),
-			fg:         m(gfx.Hex(0x18181B, 1)),
-			fgMuted:    m(gfx.Hex(0x71717A, 1)),
-			fgDisabled: m(gfx.Hex(0xC4C4CC, 1)),
-			hoverBg:    m(gfx.RGBA(0, 0, 0, 0.065)),
-			activeBg:   m(acc.WithAlpha(0.14)),
-			accent:     m(acc),
-			danger:     m(gfx.Hex(0xE53935, 1)),
-			success:    m(gfx.Hex(0x12A150, 1)),
-		}
-	}
-	return tbSurfaceTheme{
-		cardBg:     m(gfx.RGBA(33, 35, 40, 0.96)),
-		cardBorder: m(gfx.RGBA(255, 255, 255, 0.14)),
-		divider:    m(gfx.RGBA(255, 255, 255, 0.12)),
-		fg:         m(gfx.Hex(0xF8FAFC, 1)),
-		fgMuted:    m(gfx.Hex(0xA1A1AA, 1)),
-		fgDisabled: m(gfx.Hex(0x52525B, 1)),
-		hoverBg:    m(gfx.RGBA(255, 255, 255, 0.10)),
-		activeBg:   m(acc.WithAlpha(0.22)),
-		accent:     m(acc),
-		danger:     m(gfx.Hex(0xFF5252, 1)),
-		success:    m(gfx.Hex(0x22C55E, 1)),
-	}
+	return toolbarThemeFor(s.th, alpha)
 }
 
 // DragHUDOpacity is how opaque the toolbars over a region (the screenshot toolbar, the
@@ -165,56 +137,12 @@ func (s *interactiveSession) anyPanelContains(x, y int) bool {
 }
 
 func (s *interactiveSession) drawCard(cv *gfx.Canvas, r Rect, ox, oy int, rad float32, tt tbSurfaceTheme, shadowAlpha float32) {
-	fr := gfx.Rect{X: float32(r.Left + ox), Y: float32(r.Top + oy), W: float32(r.Dx()), H: float32(r.Dy())}
-	cv.DrawShadow(fr, rad, shadowAlpha)
-	cv.FillRoundedRect(fr, rad, tt.cardBg)
-	cv.StrokeRoundedRect(fr, rad, tt.cardBorder, 1)
+	paintCard(cv, gfx.Rect{X: float32(r.Left + ox), Y: float32(r.Top + oy), W: float32(r.Dx()), H: float32(r.Dy())}, rad, tt, shadowAlpha)
 }
 
 func (s *interactiveSession) drawIconCell(cv *gfx.Canvas, r Rect, ox, oy int, ic icons.ID, active, hovered, disabled, danger bool, fgOverride gfx.Color, tt tbSurfaceTheme) {
 	fr := gfx.Rect{X: float32(r.Left + ox), Y: float32(r.Top + oy), W: float32(r.Dx()), H: float32(r.Dy())}
-	rad := 5 * s.scale
-	switch {
-	case disabled:
-		// no background
-	case danger && hovered:
-		cv.FillRoundedRect(fr, rad, tt.danger.MulAlpha(0.16))
-	case active && hovered:
-		cv.FillRoundedRect(fr, rad, tt.accent.MulAlpha(0.26))
-	case active:
-		cv.FillRoundedRect(fr, rad, tt.activeBg)
-	case hovered:
-		cv.FillRoundedRect(fr, rad, tt.hoverBg)
-	}
-	col := tt.fg
-	switch {
-	case disabled:
-		col = tt.fgDisabled
-	case danger && hovered:
-		col = tt.danger
-	case active:
-		col = tt.accent
-	case fgOverride.A > 0:
-		col = fgOverride
-	}
-	iconSide := min(17.5*s.scale, min(fr.W, fr.H)-8*s.scale)
-	ir := gfx.Rect{
-		X: fr.X + (fr.W-iconSide)*0.5,
-		Y: fr.Y + (fr.H-iconSide)*0.5,
-		W: iconSide,
-		H: iconSide,
-	}
-	icons.Draw(cv, ic, ir, col)
-	if active && !disabled {
-		indW := min(12*s.scale, fr.W*0.45)
-		indH := max(2, 2.2*s.scale)
-		cv.FillRoundedRect(gfx.Rect{
-			X: fr.X + (fr.W-indW)*0.5,
-			Y: fr.Bottom() - indH - 1*s.scale,
-			W: indW,
-			H: indH,
-		}, indH*0.5, tt.accent)
-	}
+	paintIconCell(cv, fr, s.scale, ic, active, hovered, disabled, danger, fgOverride, tt)
 }
 
 // drawHUDStack lays out ShotInfoBar, single-row Icon Toolbar (Layer 0), contextual Property
@@ -239,28 +167,9 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 		return
 	}
 
-	// 2. Single-Row Primary Icon Toolbar (Layer 0)
-	barH := int(38 * sc)
-	btnSz := int(30 * sc)
-	chevW := int(12 * sc)
-	divW := int(11 * sc)
-	gripW := int(16 * sc)
-	padX := int(6 * sc)
-	itemGap := int(2 * sc)
-
-	// Compute exact width of Layer 0
-	totalW := padX*2 + gripW + divW
-	for i, grp := range toolbarSlotGroups {
-		_ = i
-		totalW += btnSz
-		if len(grp) > 1 {
-			totalW += chevW
-		}
-		totalW += itemGap
-	}
-	totalW += divW + 2*(btnSz+itemGap)           // Undo, Redo
-	totalW += divW + 5*(btnSz+itemGap)           // LongShot, Record, OCR, Translate, More
-	totalW += divW + 4*(btnSz+itemGap) - itemGap // Save, Pin, Cancel, Copy
+	// 2. Single-Row Primary Icon Toolbar (Layer 0): the buttons placed on it, then cancel and copy.
+	moreIDs := shotbar.IDs(s.toolbar, shotbar.InMore)
+	cells, totalW, barH := toolbarCells(shotbar.IDs(s.toolbar, shotbar.OnBar), len(moreIDs) > 0, sc)
 
 	hasPropBar := (s.stage == stageAnnotating && s.activeTool != annotate.ToolNone) || s.doc.Selected() != nil
 	propH := 0
@@ -312,93 +221,62 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 	s.tbPanelR = barR
 	s.drawCard(cv, barR, ox, oy, 8*sc, tt, 0.42*alpha)
 
-	cy := tbY + (barH-btnSz)/2
-	cx := tbX + padX
-
-	// Left Drag Grip (⋮⋮)
-	gripR := Rect{cx, cy, cx + gripW, cy + btnSz}
-	s.toolbarButtons = append(s.toolbarButtons, hitButton{
-		rect: gripR, id: "tb:grip", label: i18n.Tr("拖拽移动工具栏 (双击复位)"), icon: icons.GripDots,
-	})
-	icons.Draw(cv, icons.GripDots, gfx.Rect{X: float32(gripR.Left + ox), Y: float32(gripR.Top+oy) + 6*sc, W: float32(gripW), H: float32(btnSz) - 12*sc}, tt.fgMuted)
-	cx += gripW
-	s.drawVertDivider(cv, cx+divW/2, tbY, barH, ox, oy, tt.divider)
-	cx += divW
-
-	// Group 1: 7 Annotation Tool Split-Button Slots
-	var slotAnchors [7]Rect
-	for idx, grp := range toolbarSlotGroups {
-		curTool := s.slotTools[idx]
-		if curTool == annotate.ToolNone {
-			curTool = grp[0]
-		}
-		ic, lbl, hk := toolMeta(curTool, s.geoShape)
-		isActive := s.stage == stageAnnotating && s.activeTool == curTool
-		id := fmt.Sprintf("slot:%d", idx)
-		br := Rect{cx, cy, cx + btnSz, cy + btnSz}
-		slotAnchors[idx] = br
-		s.toolbarButtons = append(s.toolbarButtons, hitButton{
-			rect: br, id: id, label: lbl, shortcut: hk, icon: ic, active: isActive, tool: curTool,
-		})
-		s.drawIconCell(cv, br, ox, oy, ic, isActive, s.hoverBtnID == id, false, false, gfx.Color{}, tt)
-		cx += btnSz
-		if len(grp) > 1 {
-			cid := fmt.Sprintf("chev:%d", idx)
-			cr := Rect{cx, cy, cx + chevW, cy + btnSz}
+	var slotAnchors [len(toolbarSlotGroups)]Rect
+	var moreAnchor Rect
+	for _, c := range cells {
+		r := c.r.Add(tbX, tbY)
+		switch c.kind {
+		case cellGrip:
 			s.toolbarButtons = append(s.toolbarButtons, hitButton{
-				rect: cr, id: cid, label: i18n.Tr("展开更多此类工具"), icon: icons.ChevronDown, active: s.openSlotMenu == idx,
+				rect: r, id: "tb:grip", label: i18n.Tr("拖拽移动工具栏 (双击复位，右键自定义)"), icon: icons.GripDots,
 			})
-			cfr := gfx.Rect{X: float32(cr.Left + ox), Y: float32(cr.Top + oy), W: float32(cr.Dx()), H: float32(cr.Dy())}
-			if s.hoverBtnID == cid || s.openSlotMenu == idx {
-				cv.FillRoundedRect(cfr, 4*sc, tt.hoverBg)
+			icons.Draw(cv, icons.GripDots, gfx.Rect{X: float32(r.Left + ox), Y: float32(r.Top+oy) + 6*sc, W: float32(r.Dx()), H: float32(r.Dy()) - 12*sc}, tt.fgMuted)
+		case cellDivider:
+			s.drawVertDivider(cv, r.Left+r.Dx()/2, tbY, barH, ox, oy, tt.divider)
+		case cellSlot:
+			// Each drawing tool group shows the tool last picked from it.
+			curTool := s.slotTools[c.slot]
+			if curTool == annotate.ToolNone {
+				curTool = toolbarSlotGroups[c.slot][0]
 			}
-			chevSz := 8.5 * sc
-			icons.Draw(cv, icons.ChevronDown, gfx.Rect{
-				X: cfr.X + (cfr.W-chevSz)*0.5,
-				Y: cfr.Y + (cfr.H-chevSz)*0.5,
-				W: chevSz,
-				H: chevSz,
-			}, tt.fgMuted)
-			cx += chevW
+			ic, lbl, hk := toolMeta(curTool, s.geoShape)
+			isActive := s.stage == stageAnnotating && s.activeTool == curTool
+			id := fmt.Sprintf("slot:%d", c.slot)
+			slotAnchors[c.slot] = r
+			s.toolbarButtons = append(s.toolbarButtons, hitButton{
+				rect: r, id: id, label: lbl, shortcut: hk, icon: ic, active: isActive, tool: curTool,
+			})
+			s.drawIconCell(cv, r, ox, oy, ic, isActive, s.hoverBtnID == id, false, false, gfx.Color{}, tt)
+		case cellChevron:
+			cid := fmt.Sprintf("chev:%d", c.slot)
+			s.toolbarButtons = append(s.toolbarButtons, hitButton{
+				rect: r, id: cid, label: i18n.Tr("展开更多此类工具"), icon: icons.ChevronDown, active: s.openSlotMenu == c.slot,
+			})
+			cfr := gfx.Rect{X: float32(r.Left + ox), Y: float32(r.Top + oy), W: float32(r.Dx()), H: float32(r.Dy())}
+			paintChevron(cv, cfr, sc, s.hoverBtnID == cid || s.openSlotMenu == c.slot, tt)
+		case cellButton:
+			b := toolbarButton(c.item)
+			var active, disabled, danger bool
+			var fg gfx.Color
+			switch c.item {
+			case shotbar.Undo:
+				disabled = !s.doc.CanUndo()
+			case shotbar.Redo:
+				disabled = !s.doc.CanRedo()
+			case shotbar.More:
+				active = s.moreMenuOpen
+				moreAnchor = r
+			case tailCancel:
+				danger = true
+			case tailCopy:
+				fg = tt.success
+			}
+			s.toolbarButtons = append(s.toolbarButtons, hitButton{
+				rect: r, id: b.hitID, label: b.label, shortcut: b.hk, icon: b.icon, active: active, disabled: disabled, danger: danger, action: b.action,
+			})
+			s.drawIconCell(cv, r, ox, oy, b.icon, active, s.hoverBtnID == b.hitID, disabled, danger, fg, tt)
 		}
-		cx += itemGap
 	}
-
-	s.drawVertDivider(cv, cx+divW/2, tbY, barH, ox, oy, tt.divider)
-	cx += divW
-
-	// Group 2: Undo / Redo (with real disabled states!)
-	addActBtn := func(id, lbl, hk string, ic icons.ID, act PostAction, active, disabled, danger bool, fgOver gfx.Color) Rect {
-		br := Rect{cx, cy, cx + btnSz, cy + btnSz}
-		s.toolbarButtons = append(s.toolbarButtons, hitButton{
-			rect: br, id: id, label: lbl, shortcut: hk, icon: ic, active: active, disabled: disabled, danger: danger, action: act,
-		})
-		s.drawIconCell(cv, br, ox, oy, ic, active, s.hoverBtnID == id, disabled, danger, fgOver, tt)
-		cx += btnSz + itemGap
-		return br
-	}
-
-	addActBtn("op:undo", i18n.Tr("撤销"), "Ctrl+Z", icons.Undo, ActionNone, false, !s.doc.CanUndo(), false, gfx.Color{})
-	addActBtn("op:redo", i18n.Tr("重做"), "Ctrl+Y", icons.Redo, ActionNone, false, !s.doc.CanRedo(), false, gfx.Color{})
-
-	s.drawVertDivider(cv, cx+divW/2, tbY, barH, ox, oy, tt.divider)
-	cx += divW
-
-	// Group 3: Primary Capture & Recognition Actions + More (⋯)
-	addActBtn("a:long", i18n.Tr("滚动长截图"), "L", icons.LongShot, ActionLongShot, false, false, false, gfx.Color{})
-	addActBtn("a:rec", i18n.Tr("录屏 / GIF"), "G", icons.RecordVideo, ActionRecord, false, false, false, gfx.Color{})
-	addActBtn("a:ocr", i18n.Tr("识别文字"), "Shift+C", icons.OCR, ActionOCR, false, false, false, gfx.Color{})
-	addActBtn("a:tr", i18n.Tr("截图翻译"), "Ctrl+Q", icons.Translate, ActionTranslate, false, false, false, gfx.Color{})
-	moreAnchor := addActBtn("tb:more", i18n.Tr("更多识别与工具"), "", icons.More, ActionNone, s.moreMenuOpen, false, false, gfx.Color{})
-
-	s.drawVertDivider(cv, cx+divW/2, tbY, barH, ox, oy, tt.divider)
-	cx += divW
-
-	// Group 4: Commit / Exit (Save, Pin, Cancel ✕, Confirm/Copy ✓)
-	addActBtn("a:save", i18n.Tr("保存图像"), "Ctrl+S", icons.Save, ActionSave, false, false, false, gfx.Color{})
-	addActBtn("a:pin", i18n.Tr("贴到屏幕"), "F3", icons.Pin, ActionPin, false, false, false, gfx.Color{})
-	addActBtn("op:cancel", i18n.Tr("取消截图"), "Esc", icons.Close, ActionNone, false, false, true, gfx.Color{})
-	addActBtn("a:copy", i18n.Tr("复制并完成"), "Enter", icons.Check, ActionCopy, false, false, false, tt.success)
 
 	// 3. Context-Sensitive Secondary Property Sub-bar (Layer 1)
 	if hasPropBar {
@@ -410,10 +288,12 @@ func (s *interactiveSession) drawHUDStack(cv *gfx.Canvas, sel Rect, ox, oy int) 
 	}
 
 	// 4. Open Split-Button Sub-Tool Menu or More (⋯) Menu
-	if s.openSlotMenu >= 0 && s.openSlotMenu < len(toolbarSlotGroups) {
+	if s.openSlotMenu >= 0 && s.openSlotMenu < len(toolbarSlotGroups) && !slotAnchors[s.openSlotMenu].Empty() {
 		s.drawSlotSubMenu(cv, slotAnchors[s.openSlotMenu], toolbarSlotGroups[s.openSlotMenu], flippedAbove, mon, ox, oy, tt, alpha)
-	} else if s.moreMenuOpen {
-		s.drawMoreActionsMenu(cv, moreAnchor, flippedAbove, mon, ox, oy, tt, alpha)
+	} else if s.moreMenuOpen && !moreAnchor.Empty() {
+		s.drawMoreActionsMenu(cv, moreAnchor, moreIDs, flippedAbove, mon, ox, oy, tt, alpha)
+	} else if s.tbCtxMenu {
+		s.drawToolbarCtxMenu(cv, mon, ox, oy, tt, alpha)
 	}
 
 	// 5. Instant Hover Tooltip ("功能名称  [快捷键]") on top of everything!
@@ -947,29 +827,11 @@ func (s *interactiveSession) drawSlotSubMenu(cv *gfx.Canvas, anchor Rect, tools 
 	}
 }
 
-func (s *interactiveSession) drawMoreActionsMenu(cv *gfx.Canvas, anchor Rect, preferAbove bool, mon Rect, ox, oy int, tt tbSurfaceTheme, alpha float32) {
+func (s *interactiveSession) drawMoreActionsMenu(cv *gfx.Canvas, anchor Rect, more []string, preferAbove bool, mon Rect, ox, oy int, tt tbSurfaceTheme, alpha float32) {
 	sc := s.scale
-	type moreItem struct {
-		id     string
-		label  string
-		hk     string
-		icon   icons.ID
-		action PostAction
-	}
-	items := []moreItem{
-		{id: "m:tbl", label: i18n.Tr("表格识别"), hk: "Shift+Q", icon: icons.Table, action: ActionTableOCR},
-		{id: "m:fml", label: i18n.Tr("公式识别"), hk: "Shift+F", icon: icons.Formula, action: ActionFormulaOCR},
-		{id: "m:doc", label: i18n.Tr("文档识别"), hk: "Shift+E", icon: icons.Document, action: ActionDocOCR},
-		{id: "m:win", label: i18n.Tr("实时窗口贴图"), hk: "Alt+W", icon: icons.WindowPin, action: ActionWindowPin},
-		{id: "m:sti", label: i18n.Tr("拼图工作台"), hk: "Alt+D", icon: icons.Stitch, action: ActionStitch},
-		{id: "m:edt", label: i18n.Tr("独立标注编辑器"), hk: "E", icon: icons.ImageEditor, action: ActionEdit},
-		{id: "m:qsv", label: i18n.Tr("快速保存图像"), hk: "Ctrl+Shift+S", icon: icons.QuickSave, action: ActionQuickSave},
-		{id: "m:cld", label: i18n.Tr("上传云图床并复制链接"), hk: "", icon: icons.Globe, action: ActionCloudUpload},
-	}
-	rowH := int(32 * sc)
-	pad := int(5 * sc)
-	w := int(212 * sc)
-	h := pad*2 + len(items)*rowH
+	rows := moreMenuRows(more, s.geoShape)
+	w, rowH, pad := moreMenuSize(sc)
+	h := pad*2 + len(rows)*rowH
 	margin := int(8 * sc)
 
 	x := min(max(anchor.Right-w, mon.Left+margin), max(mon.Left+margin, mon.Right-w-margin))
@@ -988,21 +850,22 @@ func (s *interactiveSession) drawMoreActionsMenu(cv *gfx.Canvas, anchor Rect, pr
 	s.popPanelR = popR
 	s.drawCard(cv, popR, ox, oy, 8*sc, tt, 0.48*alpha)
 
+	text := func(txt string, mono bool, r gfx.Rect, col gfx.Color) {
+		if mono {
+			s.drawText(txt, s.tfMono, r, col)
+		} else {
+			s.drawText(txt, s.tfSmallLeft, r, col)
+		}
+	}
 	ry := y + pad
-	for _, it := range items {
+	for _, it := range rows {
 		rr := Rect{x + pad, ry, x + w - pad, ry + rowH}
 		s.popButtons = append(s.popButtons, hitButton{
-			rect: rr, id: it.id, icon: it.icon, action: it.action,
+			rect: rr, id: it.id, icon: it.icon, tool: it.tool, action: it.action, active: it.tool != annotate.ToolNone && s.activeTool == it.tool,
 		})
 		fr := gfx.Rect{X: float32(rr.Left + ox), Y: float32(rr.Top + oy), W: float32(rr.Dx()), H: float32(rr.Dy())}
-		if s.hoverBtnID == it.id {
-			cv.FillRoundedRect(fr, 5*sc, tt.hoverBg)
-		}
-		icons.Draw(cv, it.icon, gfx.Rect{X: fr.X + 8*sc, Y: fr.Y + (fr.H-16*sc)*0.5, W: 16 * sc, H: 16 * sc}, tt.fg)
-		s.drawText(it.label, s.tfSmallLeft, gfx.Rect{X: fr.X + 32*sc, Y: fr.Y, W: fr.W - 104*sc, H: fr.H}, tt.fg)
-		if it.hk != "" {
-			s.drawText(it.hk, s.tfMono, gfx.Rect{X: fr.Right() - 78*sc, Y: fr.Y, W: 72 * sc, H: fr.H}, tt.fgMuted)
-		}
+		active := it.tool != annotate.ToolNone && s.activeTool == it.tool
+		paintMenuRow(cv, fr, sc, it.icon, it.label, it.hk, active, s.hoverBtnID == it.id, tt, text)
 		ry += rowH
 	}
 }
@@ -1069,8 +932,44 @@ func (s *interactiveSession) drawHoverTooltip(cv *gfx.Canvas, hb hitButton, mon 
 	s.drawText(hb.shortcut, s.tfMono, capR, tt.fgMuted)
 }
 
+// popoverOpen reports whether a toolbar menu is open.
+func (s *interactiveSession) popoverOpen() bool {
+	return s.openSlotMenu >= 0 || s.moreMenuOpen || s.tbCtxMenu
+}
+
+// closePopovers closes the toolbar's menus.
+func (s *interactiveSession) closePopovers() {
+	s.openSlotMenu = -1
+	s.moreMenuOpen = false
+	s.tbCtxMenu = false
+}
+
+// drawToolbarCtxMenu draws the toolbar's right-click menu where it was clicked.
+func (s *interactiveSession) drawToolbarCtxMenu(cv *gfx.Canvas, mon Rect, ox, oy int, tt tbSurfaceTheme, alpha float32) {
+	sc := s.scale
+	w, rowH, pad := moreMenuSize(sc)
+	h := pad*2 + rowH
+	margin := int(8 * sc)
+	x := min(max(s.tbCtxX, mon.Left+margin), max(mon.Left+margin, mon.Right-w-margin))
+	y := s.tbCtxY + int(4*sc)
+	if y+h > mon.Bottom-margin {
+		y = s.tbCtxY - int(4*sc) - h
+	}
+	popR := Rect{x, y, x + w, y + h}
+	s.popPanelR = popR
+	s.drawCard(cv, popR, ox, oy, 8*sc, tt, 0.48*alpha)
+	rr := Rect{x + pad, y + pad, x + w - pad, y + pad + rowH}
+	const id = "tb:customize"
+	s.popButtons = append(s.popButtons, hitButton{rect: rr, id: id, icon: icons.Settings})
+	fr := gfx.Rect{X: float32(rr.Left + ox), Y: float32(rr.Top + oy), W: float32(rr.Dx()), H: float32(rr.Dy())}
+	paintMenuRow(cv, fr, sc, icons.Settings, i18n.Tr("自定义工具栏…"), "", false, s.hoverBtnID == id, tt, func(txt string, mono bool, r gfx.Rect, col gfx.Color) {
+		s.drawText(txt, s.tfSmallLeft, r, col)
+	})
+}
+
 func (s *interactiveSession) toggleSlotSubMenu(idx int) {
 	s.moreMenuOpen = false
+	s.tbCtxMenu = false
 	if s.openSlotMenu == idx {
 		s.openSlotMenu = -1
 	} else {
@@ -1287,8 +1186,7 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		return
 	}
 	if b.action != ActionNone {
-		s.openSlotMenu = -1
-		s.moreMenuOpen = false
+		s.closePopovers()
 		s.finishWith(b.action)
 		return
 	}
@@ -1300,8 +1198,16 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 	}
 	switch b.id {
 	case "tb:more":
-		s.openSlotMenu = -1
-		s.moreMenuOpen = !s.moreMenuOpen
+		open := !s.moreMenuOpen
+		s.closePopovers()
+		s.moreMenuOpen = open
+	case "tb:customize":
+		s.closePopovers()
+		s.cancel()
+		if s.opts.OnCustomizeToolbar != nil {
+			go s.opts.OnCustomizeToolbar()
+		}
+		return
 	case "op:cancel":
 		s.cancel()
 		return
