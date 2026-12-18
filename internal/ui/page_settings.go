@@ -1200,7 +1200,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.lsTrimTog.SetChecked(cfg.Suite.LongShot.AutoTrim, instant)
 	p.fbTog.SetChecked(cfg.Suite.FloatBall.Enabled, instant)
 	p.fbDropDD.Selected = max(0, slices.Index(p.fbDropModes, cfg.Suite.FloatBall.EffectiveDropAction()))
-	p.fbCenterDD.Selected = max(0, slices.Index(p.fbCenterModes, fbCenterMode(cfg.Suite.FloatBall)))
+	p.fbCenterDD.Selected = max(0, slices.Index(p.fbCenterModes, cfg.Suite.FloatBall.QuickAction()))
 	p.setFBTools(floatball.NormalizeButtons(cfg.Suite.FloatBall.Buttons), instant)
 	p.gmTog.SetChecked(cfg.Suite.GlobalMouse.Enabled, instant)
 	p.mixNumTog.SetChecked(cfg.Suite.MixNumpad, instant)
@@ -1784,7 +1784,7 @@ func (p *settingsPage) runTestIndex() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.histAutoClearDD, p.clipAutoClearDD, p.engineDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.aiProvDD, p.aiModelsDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
+	return []*widget.Dropdown{p.langDD, p.histAutoClearDD, p.clipAutoClearDD, p.engineDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.fbCenterDD, p.aiProvDD, p.aiModelsDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
 }
 
 // parseFolderList splits a `;`-separated folder list, dropping blanks and trailing

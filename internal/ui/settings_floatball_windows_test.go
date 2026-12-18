@@ -1,13 +1,16 @@
 package ui
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 	"time"
+	"unsafe"
 
 	"SnipGlyph/internal/config"
 	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/fluent/theme"
+	"SnipGlyph/internal/fluent/widget"
 )
 
 // TestSettingsFloatBallToolsGPU: the floating ball's "customize tools" entry opens settings at
@@ -115,22 +118,65 @@ func TestSettingsFloatBallToolsGPU(t *testing.T) {
 		t.Errorf("refusing a seventh wheel tool said nothing")
 	}
 
-	// The ball's click can run no tool at all, and so open the wheel.
+	// The ball's click runs nothing at first; picking a tool for it saves.
 	for len(saved) > 0 {
 		<-saved
 	}
+	var startsNone bool
 	Do(func() {
 		p := ws.setP
-		p.fbCenterDD.Selected = slices.Index(p.fbCenterModes, floatball.CenterNone)
+		startsNone = p.fbCenterModes[p.fbCenterDD.Selected] == floatball.CenterNone
+		p.fbCenterDD.Selected = slices.Index(p.fbCenterModes, floatball.ToolOCR)
 		p.fbCenterDD.OnChange(p.fbCenterDD.Selected)
 		p.flush()
 	})
+	if !startsNone {
+		t.Error("the ball's click action does not start as 无")
+	}
 	select {
 	case got = <-saved:
-		if a := got.Suite.FloatBall.QuickAction(); a != "" {
-			t.Errorf("choosing 无 saved the click running %q", a)
+		if a := got.Suite.FloatBall.QuickAction(); a != floatball.ToolOCR {
+			t.Errorf("choosing OCR saved the click running %q", a)
 		}
 	case <-time.After(2 * time.Second):
 		t.Error("choosing the ball's click action saved nothing")
+	}
+}
+
+// TestSettingsDropdownsAllOpen: the page draws and routes the open list of only the dropdowns
+// allDropdowns names, so any it leaves out opens invisibly and cannot be picked from.
+func TestSettingsDropdownsAllOpen(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	var missing []string
+	var wsErr error
+	Do(func() {
+		var ws *Workspace
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:     clipStore,
+			CurrentConfig: func() config.Config { return cfg },
+		})
+		if wsErr != nil {
+			return
+		}
+		defer ws.Dispose()
+		listed := map[uintptr]bool{}
+		for _, dd := range ws.setP.allDropdowns() {
+			listed[uintptr(unsafe.Pointer(dd))] = true
+		}
+		v := reflect.ValueOf(ws.setP).Elem()
+		ddType := reflect.TypeFor[*widget.Dropdown]()
+		for i := range v.NumField() {
+			if f := v.Field(i); f.Type() == ddType && !f.IsNil() && !listed[f.Pointer()] {
+				missing = append(missing, v.Type().Field(i).Name)
+			}
+		}
+	})
+	if wsErr != nil {
+		t.Fatalf("NewWorkspace: %v", wsErr)
+	}
+	if len(missing) > 0 {
+		t.Errorf("allDropdowns leaves out %v", missing)
 	}
 }

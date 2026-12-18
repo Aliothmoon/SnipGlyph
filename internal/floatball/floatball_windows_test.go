@@ -571,12 +571,10 @@ func TestRightClickOpensTheSettingsWheel(t *testing.T) {
 
 // A ball without a quick action opens the wheel both when the pointer rests on it and on a
 // click, which leaves an open wheel be and brings another level back to the tools; it runs no
-// tool. It looks like a plain touch button rather than an accent disc.
+// tool. It looks like a plain touch button rather than an accent disc. Balls start this way.
 func TestBallWithoutQuickActionOpensTheWheel(t *testing.T) {
 	requireUITests(t)
-	cfg := DefaultConfig()
-	cfg.CenterAction = CenterNone
-	c, ran := startBall(t, cfg)
+	c, ran := startBall(t, DefaultConfig())
 	host.Do(func() {
 		snapComposite(t, "floatball_ball_plain.png", c.win)
 		host.SetVirtualCursorPos(ballCenter(c))

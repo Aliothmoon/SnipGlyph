@@ -260,10 +260,9 @@ func TestWheelPicksBySliceDirection(t *testing.T) {
 
 func TestQuickAction(t *testing.T) {
 	for in, want := range map[string]string{
-		"":         ToolCapture, // the default
-		CenterNone: "",
-		ToolOCR:    ToolOCR,
-		"bogus":    ToolCapture,
+		"":      CenterNone, // the default
+		ToolOCR: ToolOCR,
+		"bogus": CenterNone,
 	} {
 		if got := (Config{CenterAction: in}).QuickAction(); got != want {
 			t.Errorf("QuickAction(%q) = %q, want %q", in, got, want)

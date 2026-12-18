@@ -159,11 +159,3 @@ func fbCenterLabels(modes []string) []string {
 	}
 	return out
 }
-
-// fbCenterMode is the choice cfg's click on the floating ball matches.
-func fbCenterMode(cfg floatball.Config) string {
-	if a := cfg.QuickAction(); a != "" {
-		return a
-	}
-	return floatball.CenterNone
-}
