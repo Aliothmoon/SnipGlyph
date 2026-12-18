@@ -259,7 +259,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 			rec.Height = p.frames[0].Bounds().Dy()
 		}
 	case KindText:
-		if !rec.IgnoreFmt && (strings.TrimSpace(rec.HTMLBody) != "" || looksLikeMarkdown(rec.TextBody)) && native.Available() {
+		if richTextPin(rec.TextBody, rec.HTMLBody, rec.IgnoreFmt) {
 			isMD := strings.TrimSpace(rec.HTMLBody) == ""
 			body := rec.HTMLBody
 			if isMD {
@@ -267,8 +267,10 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 			}
 			if sess, err := native.NewHTMLSession(body, isMD, 560, 1.0, th.Dark); err == nil {
 				p.htmlSess = sess
+				// As wide as its content and as tall, below the drag header (22) and up to
+				// 680 px; beyond it scrolls.
 				if mw, mh, err := sess.Measure(560, 1.0); err == nil {
-					rec.Width = min(800, max(180, mw))
+					rec.Width = min(800, max(richTextPinMinW, mw))
 					rec.Height = min(680, max(56, mh+24))
 				}
 				p.htmlDirty = true
@@ -300,10 +302,14 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		OwnedHidden: rec.TopMost || !m.opts.UnpinnedShowsTaskbar,
 		TopMost:     rec.TopMost,
 		Resizable:   !rec.Locked,
-		Backdrop:    backdrop,
-		Dark:        th.Dark,
-		Round:       host.RoundSmall,
-		OnDropFiles: func(paths []string) { _ = m.PinFiles(paths) },
+		// Below Windows' own minimum for resizable windows (about 136 DIP wide), which would
+		// pad a short text or a small capture out to it.
+		MinWidthDIP:  24,
+		MinHeightDIP: 24,
+		Backdrop:     backdrop,
+		Dark:         th.Dark,
+		Round:        host.RoundSmall,
+		OnDropFiles:  func(paths []string) { _ = m.PinFiles(paths) },
 		OnCloseRequest: func() bool {
 			p.CloseToHistory()
 			return false
@@ -3285,9 +3291,12 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 			if !p.textSelect {
 				modeHint = i18n.Tr("整窗拖拽模式 (按 E 恢复文本选择)")
 			}
-			c.DrawText(modeHint, gfx.Rect{X: 26, Y: 0, W: w - 34, H: 22}, gfx.TextStyle{
-				Family: th.FontSans, Size: 10.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
-			}, pal.Ink3)
+			// A pin fitted to a short text keeps just the grip: a hint cut to a word says nothing.
+			if w-34 >= 150 {
+				c.DrawText(modeHint, gfx.Rect{X: 26, Y: 0, W: w - 34, H: 22}, gfx.TextStyle{
+					Family: th.FontSans, Size: 10.5, VAlign: gfx.VAlignCenter, Ellipsis: true,
+				}, pal.Ink3)
+			}
 			bodyHPx := max(1, p.win.HeightPx()-pinScalePx(22, p.win.DPI()))
 			if p.htmlDirty || p.bmp == nil || p.cachedW != p.win.WidthPx() || p.cachedH != bodyHPx {
 				if ras, err := p.htmlSess.RenderBGRA(uint32(max(1, p.win.WidthPx())), uint32(bodyHPx), 0); err == nil && len(ras.Pix) > 0 {
@@ -3305,10 +3314,8 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 				c.DrawBitmap(p.bmp, gfx.Rect{X: 0, Y: topPad, W: w, H: max(1, h-topPad)}, 1.0, false)
 			}
 		} else {
-			c.PushClip(c.Bounds().Inset(10, 10))
-			c.DrawText(p.rec.TextBody, gfx.Rect{X: 10, Y: 10 - p.textScroll, W: max(20, w-20), H: 4000}, gfx.TextStyle{
-				Family: th.FontSans, Size: 14, Weight: 400, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear, Wrap: true,
-			}, pal.Ink)
+			c.PushClip(c.Bounds().Inset(textPinPad, textPinPad))
+			c.DrawText(p.rec.TextBody, gfx.Rect{X: textPinPad, Y: textPinPad - p.textScroll, W: max(20, w-2*textPinPad), H: 4000}, plainTextStyle(th), pal.Ink)
 			c.PopClip()
 		}
 
@@ -3528,6 +3535,40 @@ func loadImageFile(path string) (*image.NRGBA, error) {
 	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	draw.Draw(out, out.Bounds(), img, b.Min, draw.Src)
 	return out, nil
+}
+
+const (
+	textPinPad      = 10  // DIP round a plain text pin's text
+	textPinMaxW     = 560 // DIP: a plain text pin's wider text wraps
+	textPinMaxH     = 560 // DIP: a plain text pin's taller text scrolls
+	richTextPinMinW = 72  // px: room for the drag header's grip
+)
+
+// richTextPin reports whether a text pin of text and html shows it formatted: HTML or
+// Markdown, rendered by the native engine, unless formatting is ignored.
+func richTextPin(text, html string, ignoreFmt bool) bool {
+	return !ignoreFmt && (strings.TrimSpace(html) != "" || looksLikeMarkdown(text)) && native.Available()
+}
+
+// plainTextStyle is how a plain text pin draws its text.
+func plainTextStyle(th *theme.Theme) gfx.TextStyle {
+	return gfx.TextStyle{Family: th.FontSans, Size: 14, Weight: 400, Align: gfx.AlignLeading, VAlign: gfx.VAlignNear, Wrap: true}
+}
+
+// plainTextPinSize returns the size, in DIP, of a plain text pin fitting text: as wide as
+// its widest line and as tall as its lines, up to textPinMaxW by textPinMaxH. Call it on
+// the UI thread.
+func plainTextPinSize(text string) (w, h int) {
+	dev := host.Device()
+	if dev == nil {
+		return 420, 180
+	}
+	text = strings.TrimRight(text, " \t\r\n")
+	tw, th := dev.MeasureText(text, plainTextStyle(theme.Current()), textPinMaxW-2*textPinPad, 1e6)
+	// Two DIP to spare, so rounding the window to pixels never wraps the widest line.
+	w = int(math.Ceil(float64(tw))) + 2*textPinPad + 2
+	h = int(math.Ceil(float64(th))) + 2*textPinPad + 2
+	return min(textPinMaxW, max(48, w)), min(textPinMaxH, max(36, h))
 }
 
 func looksLikeMarkdown(s string) bool {

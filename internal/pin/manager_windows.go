@@ -337,7 +337,11 @@ func (m *Manager) PinImage(img *image.NRGBA, screenBounds capture.Rect, doc *ann
 
 // PinText creates a Text Pin (DirectWrite plain + Blitz 0.3 rich HTML/Markdown).
 func (m *Manager) PinText(plain, htmlStr string) error {
+	// A plain text pin opens the size of its text; a rich one is measured as it opens.
 	w, h := 420, 180
+	if !richTextPin(plain, htmlStr, false) {
+		host.Do(func() { w, h = plainTextPinSize(plain) })
+	}
 	x, y := m.defaultPos(w, h, capture.Rect{})
 	rec := &PinRecord{
 		GroupID:   m.ActiveGroupID(),

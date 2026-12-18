@@ -1,7 +1,8 @@
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use atomic_refcell::AtomicRefCell;
-use blitz_dom::{BaseDocument, Document, DocumentConfig};
+use blitz_dom::node::SpecialElementData;
+use blitz_dom::{BaseDocument, Document, DocumentConfig, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_traits::{
     events::{
@@ -26,6 +27,8 @@ struct HtmlSession {
     scale: f32,
     width_px: u32,
     height_px: u32,
+    /// The widest width and scale the last measure fitted the content into.
+    measured_for: Option<(u32, f32)>,
     dark_mode: bool,
     renderer: Option<VelloCpuImageRenderer>,
     rgba_scratch: Vec<u8>,
@@ -291,7 +294,8 @@ fn wrap_html_document(raw_html: &str, dark_mode: bool, is_markdown: bool) -> Str
     };
     let base_css = format!(
         r#"<style>
-html, body {{
+html {{ margin: 0; padding: 0; background: {bg}; }}
+body {{
   margin: 0;
   padding: 10px 12px;
   background: {bg};
@@ -441,6 +445,7 @@ fn create_local(
             scale,
             width_px,
             height_px: measured_h,
+            measured_for: None,
             dark_mode,
             renderer: None,
             rgba_scratch: Vec::new(),
@@ -460,8 +465,10 @@ fn measure_local(
         .ok_or_else(|| "invalid html handle".to_string())?;
     let scale = (dpi_scale_x100 as f32 / 100.0).clamp(0.5, 4.0);
     let w = max_width_px.clamp(80, 4096);
-    if w == sess.width_px && (scale - sess.scale).abs() < 1e-4 {
-        return Ok((sess.width_px, sess.height_px));
+    if let Some((mw, ms)) = sess.measured_for {
+        if mw == w && (ms - scale).abs() < 1e-4 {
+            return Ok((sess.width_px, sess.height_px));
+        }
     }
     let scheme = if sess.dark_mode {
         ColorScheme::Dark
@@ -469,14 +476,61 @@ fn measure_local(
         ColorScheme::Light
     };
     sess.scale = scale;
-    sess.width_px = w;
+    // Lay out at the widest allowed, then narrow to what the content takes, so a short text
+    // gets a small pin rather than the whole width.
     sess.doc.set_viewport(Viewport::new(w, 600, scale, scheme));
     sess.doc.resolve(0.0);
-    let h = measure_doc_height(&sess.doc, scale).clamp(32, 8192);
-    sess.height_px = h;
-    sess.doc.set_viewport(Viewport::new(w, h, scale, scheme));
+    let fit = content_width_px(&sess.doc, scale).clamp(1, w);
+    sess.doc.set_viewport(Viewport::new(fit, 600, scale, scheme));
     sess.doc.resolve(0.0);
-    Ok((w, h))
+    let h = measure_doc_height(&sess.doc, scale).clamp(32, 8192);
+    sess.width_px = fit;
+    sess.height_px = h;
+    sess.measured_for = Some((w, scale));
+    sess.doc.set_viewport(Viewport::new(fit, h, scale, scheme));
+    sess.doc.resolve(0.0);
+    Ok((fit, h))
+}
+
+/// The width, in device px, the document's content takes: its widest line of text or
+/// replaced element (image, SVG, control), with the margins, borders and paddings that
+/// stand right of it.
+fn content_width_px(doc: &BaseDocument, scale: f32) -> u32 {
+    let mut right = 0f32;
+    content_right(doc, doc.root_element().id, 0.0, 0.0, &mut right);
+    // A pixel to spare, so rounding never wraps the widest line.
+    ((right + 1.0) * scale).ceil() as u32
+}
+
+fn content_right(doc: &BaseDocument, id: NodeId, parent_x: f32, outer: f32, right: &mut f32) {
+    let node = &doc.tree()[id];
+    let l = node.final_layout();
+    let x = parent_x + l.location.x;
+    let after = outer + l.margin.right; // right of this box
+    let inner = after + l.border.right + l.padding.right; // right of its content
+    if let Some(el) = node.element_data() {
+        if node.flags.is_inline_root() {
+            if let Some(tl) = &el.inline_layout_data {
+                let x0 = x + l.border.left + l.padding.left;
+                *right = right.max(x0 + tl.layout.width() + inner);
+            }
+        }
+        if matches!(
+            el.special_data,
+            SpecialElementData::Image(_)
+                | SpecialElementData::Canvas(_)
+                | SpecialElementData::SubDocument(_)
+                | SpecialElementData::TextInput(_)
+                | SpecialElementData::CheckboxInput(_)
+        ) {
+            *right = right.max(x + l.size.width + after);
+        }
+    }
+    if let Some(children) = &*node.layout_children.borrow() {
+        for &c in children.iter() {
+            content_right(doc, c, x, inner, right);
+        }
+    }
 }
 
 fn render_bgra_local(
