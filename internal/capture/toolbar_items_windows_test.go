@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/capture/shotbar"
 )
 
@@ -68,5 +69,32 @@ func TestToolbarCellsFollowTheButtonsPlaces(t *testing.T) {
 	cells, _, _ = toolbarCells(shotbar.IDs(none, shotbar.OnBar), len(shotbar.IDs(none, shotbar.InMore)) > 0, 1)
 	if slices.ContainsFunc(cells, func(c tbCell) bool { return c.item == shotbar.More }) {
 		t.Error("the bar shows More with nothing in it")
+	}
+}
+
+// Undo and redo moved into the More menu still undo and redo, and close the menu.
+func TestMoreMenuUndoRedo(t *testing.T) {
+	s := &interactiveSession{doc: annotate.NewDocument(), openSlotMenu: -1}
+	s.doc.Add(&annotate.Item{})
+	if !s.doc.CanUndo() {
+		t.Fatal("adding an item left nothing to undo")
+	}
+
+	s.moreMenuOpen = true
+	s.onButtonClick(hitButton{id: toolbarButton(shotbar.Undo).menuID()})
+	if s.doc.CanUndo() || !s.doc.CanRedo() {
+		t.Fatalf("the More menu's undo row did not undo: canUndo=%v canRedo=%v", s.doc.CanUndo(), s.doc.CanRedo())
+	}
+	if s.moreMenuOpen {
+		t.Fatal("the More menu stayed open after undo")
+	}
+
+	s.moreMenuOpen = true
+	s.onButtonClick(hitButton{id: toolbarButton(shotbar.Redo).menuID()})
+	if !s.doc.CanUndo() || s.doc.CanRedo() {
+		t.Fatalf("the More menu's redo row did not redo: canUndo=%v canRedo=%v", s.doc.CanUndo(), s.doc.CanRedo())
+	}
+	if s.moreMenuOpen {
+		t.Fatal("the More menu stayed open after redo")
 	}
 }

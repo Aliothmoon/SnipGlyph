@@ -297,15 +297,20 @@ func paintDivider(cv *gfx.Canvas, x, top, h, sc float32, col gfx.Color) {
 // menuText draws a menu row's label (mono false) or shortcut (mono true) in r.
 type menuText func(txt string, mono bool, r gfx.Rect, col gfx.Color)
 
-// paintMenuRow draws a row of a toolbar menu in fr.
-func paintMenuRow(cv *gfx.Canvas, fr gfx.Rect, sc float32, ic icons.ID, label, hk string, active, hovered bool, tt tbSurfaceTheme, text menuText) {
-	if active {
+// paintMenuRow draws a row of a toolbar menu in fr; a disabled one greyed, without hover.
+func paintMenuRow(cv *gfx.Canvas, fr gfx.Rect, sc float32, ic icons.ID, label, hk string, active, hovered, disabled bool, tt tbSurfaceTheme, text menuText) {
+	switch {
+	case disabled:
+	case active:
 		cv.FillRoundedRect(fr, 5*sc, tt.activeBg)
-	} else if hovered {
+	case hovered:
 		cv.FillRoundedRect(fr, 5*sc, tt.hoverBg)
 	}
 	fg := tt.fg
-	if active {
+	switch {
+	case disabled:
+		fg = tt.fgDisabled
+	case active:
 		fg = tt.accent
 	}
 	icons.Draw(cv, ic, gfx.Rect{X: fr.X + 8*sc, Y: fr.Y + (fr.H-16*sc)*0.5, W: 16 * sc, H: 16 * sc}, fg)
@@ -436,7 +441,7 @@ func DrawToolbarPreview(cv *gfx.Canvas, th *theme.Theme, items []shotbar.Item, x
 	for _, r := range rows {
 		fr := gfx.Rect{X: mx + float32(pad), Y: ry, W: float32(mw - 2*pad), H: float32(rowH)}
 		rt := ghost(r.item)
-		paintMenuRow(cv, fr, sc, r.icon, r.label, r.hk, false, st.Hot == r.item, rt, text)
+		paintMenuRow(cv, fr, sc, r.icon, r.label, r.hk, false, st.Hot == r.item, false, rt, text)
 		pv.MenuRows = append(pv.MenuRows, PreviewButton{r.item, fr})
 		ry += float32(rowH)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/color"
 	"math"
+	"strings"
 
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/capture/shotbar"
@@ -860,12 +861,13 @@ func (s *interactiveSession) drawMoreActionsMenu(cv *gfx.Canvas, anchor Rect, mo
 	ry := y + pad
 	for _, it := range rows {
 		rr := Rect{x + pad, ry, x + w - pad, ry + rowH}
+		active := it.tool != annotate.ToolNone && s.activeTool == it.tool
+		disabled := (it.item == shotbar.Undo && !s.doc.CanUndo()) || (it.item == shotbar.Redo && !s.doc.CanRedo())
 		s.popButtons = append(s.popButtons, hitButton{
-			rect: rr, id: it.id, icon: it.icon, tool: it.tool, action: it.action, active: it.tool != annotate.ToolNone && s.activeTool == it.tool,
+			rect: rr, id: it.id, icon: it.icon, tool: it.tool, action: it.action, active: active, disabled: disabled,
 		})
 		fr := gfx.Rect{X: float32(rr.Left + ox), Y: float32(rr.Top + oy), W: float32(rr.Dx()), H: float32(rr.Dy())}
-		active := it.tool != annotate.ToolNone && s.activeTool == it.tool
-		paintMenuRow(cv, fr, sc, it.icon, it.label, it.hk, active, s.hoverBtnID == it.id, tt, text)
+		paintMenuRow(cv, fr, sc, it.icon, it.label, it.hk, active, s.hoverBtnID == it.id, disabled, tt, text)
 		ry += rowH
 	}
 }
@@ -962,7 +964,7 @@ func (s *interactiveSession) drawToolbarCtxMenu(cv *gfx.Canvas, mon Rect, ox, oy
 	const id = "tb:customize"
 	s.popButtons = append(s.popButtons, hitButton{rect: rr, id: id, icon: icons.Settings})
 	fr := gfx.Rect{X: float32(rr.Left + ox), Y: float32(rr.Top + oy), W: float32(rr.Dx()), H: float32(rr.Dy())}
-	paintMenuRow(cv, fr, sc, icons.Settings, i18n.Tr("自定义工具栏…"), "", false, s.hoverBtnID == id, tt, func(txt string, mono bool, r gfx.Rect, col gfx.Color) {
+	paintMenuRow(cv, fr, sc, icons.Settings, i18n.Tr("自定义工具栏…"), "", false, s.hoverBtnID == id, false, tt, func(txt string, mono bool, r gfx.Rect, col gfx.Color) {
 		s.drawText(txt, s.tfSmallLeft, r, col)
 	})
 }
@@ -1196,7 +1198,14 @@ func (s *interactiveSession) onButtonClick(b hitButton) {
 		s.toggleSlotSubMenu(slotIdx)
 		return
 	}
-	switch b.id {
+	// A More menu row of a button without an action of its own (undo, redo) does what the
+	// button does, and closes the menu.
+	id := b.id
+	if strings.HasPrefix(id, "m:") {
+		id = strings.TrimPrefix(id, "m:")
+		s.closePopovers()
+	}
+	switch id {
 	case "tb:more":
 		open := !s.moreMenuOpen
 		s.closePopovers()
