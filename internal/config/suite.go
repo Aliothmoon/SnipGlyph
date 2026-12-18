@@ -48,7 +48,6 @@ type PinMouseBinding struct {
 
 // CaptureSettings configures two-phase UIA interactive capture & color picker preferences.
 type CaptureSettings struct {
-	AutoDetectElements     bool   `json:"auto_detect_elements"`
 	ElementMarginPx        int    `json:"element_margin_px"`
 	DefaultRoundRadius     int    `json:"default_round_radius"`
 	DefaultEffect          string `json:"default_effect"` // "none", "shadow", "border"
@@ -270,7 +269,6 @@ type SuiteConfig struct {
 func DefaultSuiteConfig() SuiteConfig {
 	return SuiteConfig{
 		Capture: CaptureSettings{
-			AutoDetectElements:    true,
 			ElementMarginPx:       0,
 			DefaultRoundRadius:    0,
 			DefaultEffect:         "none",

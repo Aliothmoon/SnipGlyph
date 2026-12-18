@@ -376,10 +376,7 @@ func (a *App) closeSuite() {
 // ---------- Capture, Pin, LongShot, Recorder & Recognition Actions ----------
 
 func (a *App) defaultCaptureOptions() capture.SessionOptions {
-	det := capture.DetectElements
-	if !a.cfg.Suite.Capture.AutoDetectElements {
-		det = capture.DetectNone
-	}
+	det := capture.DetectElements // windows and controls under the pointer are always picked out
 	eff := capture.EffectNone
 	effInt := 0
 	switch strings.ToLower(strings.TrimSpace(a.cfg.Suite.Capture.DefaultEffect)) {

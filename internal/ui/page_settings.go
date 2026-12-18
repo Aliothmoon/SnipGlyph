@@ -160,7 +160,6 @@ type settingsPage struct {
 	openAISettingsBt widget.Button
 
 	// Capture, pin, long shot, desktop and recorder
-	uiaTog        *widget.Toggle
 	incCurTog     *widget.Toggle
 	clampAnnTog   *widget.Toggle
 	remToolTog    *widget.Toggle
@@ -712,7 +711,6 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	}}
 
 	// Capture, pin, long shot, desktop and recorder
-	p.uiaTog = newTog(true)
 	p.incCurTog = newTog(false)
 	p.clampAnnTog = newTog(true)
 	p.remToolTog = newTog(false)
@@ -1207,7 +1205,6 @@ func (p *settingsPage) reloadFromConfig() {
 	p.indexURL.SetText(cfg.Translate.Index.BaseURL)
 	p.indexModel.SetText(cfg.Translate.Index.Model)
 
-	p.uiaTog.SetChecked(cfg.Suite.Capture.AutoDetectElements, instant)
 	p.incCurTog.SetChecked(cfg.Suite.Capture.IncludeCursor, instant)
 	p.clampAnnTog.SetChecked(cfg.Suite.Capture.ClampAnnotToSelection, instant)
 	p.remToolTog.SetChecked(cfg.Suite.Capture.RememberAnnotTool, instant)
@@ -1461,7 +1458,6 @@ func (p *settingsPage) collect() (config.Config, []string) {
 		BaseURL: strings.TrimSpace(p.indexURL.Text()),
 		Model:   strings.TrimSpace(p.indexModel.Text()),
 	}
-	cfg.Suite.Capture.AutoDetectElements = p.uiaTog.Checked
 	cfg.Suite.Capture.IncludeCursor = p.incCurTog.Checked
 	cfg.Suite.Capture.ClampAnnotToSelection = p.clampAnnTog.Checked
 	cfg.Suite.Capture.RememberAnnotTool = p.remToolTog.Checked
@@ -2221,7 +2217,6 @@ func (p *settingsPage) buildRows(rows []settingRow) []settingRow {
 			add(settingRow{icon: icons.Warning, warn: true, title: i18n.Trf("检测到 %d 项快捷键冲突", n), desc: strings.Join(parts, "; ")})
 		}
 		header(i18n.Tr("截图"))
-		add(settingRow{icon: icons.BBox, title: i18n.Tr("自动识别窗口与控件"), desc: i18n.Tr("截图时自动高亮鼠标指向的窗口或控件"), tog: p.uiaTog})
 		add(settingRow{icon: icons.Cursor, title: i18n.Tr("截图默认包含鼠标光标"), desc: i18n.Tr("开启后在截图结果中保留鼠标指针"), tog: p.incCurTog})
 		add(settingRow{icon: icons.Crop, title: i18n.Tr("标注限制在选区内"), desc: i18n.Tr("关闭后点击选区外可自动扩展截图范围"), tog: p.clampAnnTog})
 		add(settingRow{icon: icons.Pencil, title: i18n.Tr("记住上次使用的标注工具"), desc: i18n.Tr("下次截图时默认选中上次使用的标注工具"), tog: p.remToolTog})
