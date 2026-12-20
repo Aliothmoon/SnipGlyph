@@ -7,6 +7,7 @@
 //! quads and confidences, so the Go side treats both engines alike.
 
 mod head;
+mod sgq;
 mod pipeline;
 
 use std::sync::Arc;
@@ -99,6 +100,12 @@ pub struct Engine {
     rec_min_w: usize,
 }
 
+/// The model as rten should load it: with the int8 weights build.py stores
+/// expanded to FP32 (see the sgq module).
+fn model_bytes(onnx: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(sgq::expand(onnx)?.unwrap_or_else(|| onnx.to_vec()))
+}
+
 impl Engine {
     /// Loads PP-OCRv6 ONNX models and newline-separated dictionary from raw bytes.
     /// `threads == 0` uses rten's default physical-core pool; `threads > 0` constructs
@@ -113,14 +120,14 @@ impl Engine {
         let (det_res, rec_res) = std::thread::scope(|s| {
             let det_handle = s.spawn(|| {
                 ModelOptions::with_ops(ppocr_ops())
-                    .load(det_onnx.to_vec())
+                    .load(model_bytes(det_onnx).map_err(|e| format!("detection model: {e}"))?)
                     .map_err(|e| format!("load detection model: {e}"))
             });
             let rec_res = (|| {
                 let mut rec_opts = ModelOptions::with_ops(ppocr_ops());
                 rec_opts.prepack_weights(true);
                 let rec = rec_opts
-                    .load(rec_onnx.to_vec())
+                    .load(model_bytes(rec_onnx).map_err(|e| format!("recognition model: {e}"))?)
                     .map_err(|e| format!("load recognition model: {e}"))?;
                 let head = LinearHead::try_extract(&rec);
                 Ok::<_, String>((rec, head))

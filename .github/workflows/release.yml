@@ -147,7 +147,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: internal/ocr/embedded
-          key: ocr-fp16-v1-${{ hashFiles('native/snipglyph_ocr/models.json') }}
+          key: ocr-q8mm-v2-${{ hashFiles('native/snipglyph_ocr/models.json') }}
 
       - name: Stage FP16 OCR models (on cache miss)
         if: steps.ocr-models-cache.outputs.cache-hit != 'true'

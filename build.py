@@ -30,12 +30,14 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent
 NATIVE_ROOT_REL = Path("native/snipglyph_native")
 # Built-in OCR (PP-OCRv6 on rten), a path dependency of the native engine whose
-# models build.py downloads into OCR_ROOT_REL/models, converts to FP16 ONNX, and
-# stages into EMBEDDED_OCR_DIR_REL for Go //go:embed.
+# models build.py downloads into OCR_ROOT_REL/models, converts to FP16 ONNX (the
+# recogniser's matrix weights to int8, see quantize_tensor_q8), and stages into
+# EMBEDDED_OCR_DIR_REL for Go //go:embed.
 OCR_ROOT_REL = Path("native/snipglyph_ocr")
 EMBEDDED_OCR_DIR_REL = Path("internal/ocr/embedded")
 NATIVE_STAMP_GO_REL = Path("internal/native/libstamp_gen.go")
-FP16_CONVERTER_VERSION = "fp16-v1"
+# Bump with any change to the staged model format; CI's model cache key carries it too.
+OCR_MODEL_FORMAT_VERSION = "q8mm-v2"
 NATIVE_TARGET = "x86_64-pc-windows-gnu"
 # The stripped copy of the Rust engine that cgo links (see internal/native/native_cgo_windows.go),
 # and beside it the Cargo profile it was built with. Release builds use the `release` profile
@@ -656,7 +658,34 @@ def _pb_wrap_varint(fnum: int, val: int) -> bytes:
     return _pb_encode_varint((fnum << 3) | 0) + _pb_encode_varint(val)
 
 
-def _convert_onnx_tensor_fp16(raw: bytes) -> bytes:
+def _quantize_tensor_q8(fields: list, dims: list[int], vals: tuple) -> bytes:
+    """Stores a [K, N] MatMul weight as int8 with one FP32 scale per output column
+    (symmetric, scale = max|w| / 127). The tensor is tagged INT8 with doc_string
+    "sgq8:1" and its scales in float_data; snipglyph_ocr's sgq module turns it back
+    into FP32 before rten loads the model. On the 16 benchmark screenshots the
+    recogniser's output matched FP16 character for character, where quantizing its
+    convolutions or the detector changed 1-2% of the characters of real screenshots."""
+    k, n = dims
+    scales = [0.0] * n
+    for i, v in enumerate(vals):
+        a = abs(v)
+        if a > scales[i % n]:
+            scales[i % n] = a
+    scales = [s / 127.0 if s > 0 else 1.0 for s in scales]
+    q = bytes((max(-127, min(127, round(v / scales[i % n]))) & 0xFF) for i, v in enumerate(vals))
+    out = bytearray()
+    for fnum, _, raw_f, _ in fields:
+        if fnum in (2, 4, 9, 12):
+            continue
+        out.extend(raw_f)
+    out.extend(_pb_wrap_varint(2, 3))  # TensorProto.INT8
+    out.extend(_pb_wrap_bytes(4, struct.pack(f"<{n}f", *scales)))  # packed float_data: the scales
+    out.extend(_pb_wrap_bytes(9, q))
+    out.extend(_pb_wrap_bytes(12, b"sgq8:1"))
+    return bytes(out)
+
+
+def _convert_onnx_tensor_fp16(raw: bytes, q8_matmul: bool = False) -> bytes:
     fields = list(_pb_iter_fields(raw))
     dims: list[int] = []
     dtype = None
@@ -687,6 +716,8 @@ def _convert_onnx_tensor_fp16(raw: bytes) -> bytes:
     if n_elems < 64 or len(src) % 4 != 0:
         return raw
     vals = struct.unpack(f"<{n_elems}f", src)
+    if q8_matmul and len(dims) == 2:
+        return _quantize_tensor_q8(fields, dims, vals)
     max_abs = max((abs(v) for v in vals), default=0.0)
     if not math.isfinite(max_abs) or max_abs > 65504.0:
         return raw
@@ -701,7 +732,7 @@ def _convert_onnx_tensor_fp16(raw: bytes) -> bytes:
     return bytes(out)
 
 
-def convert_onnx_to_fp16(src_path: Path, dst_path: Path) -> None:
+def convert_onnx_to_fp16(src_path: Path, dst_path: Path, q8_matmul: bool = False) -> None:
     """Converts multi-dimensional FP32 ONNX initializers to IEEE-754 FP16 using only stdlib.
     rten 0.28 natively upcasts FLOAT16 initializers with SIMD F16ToF32 at model load time."""
     raw = src_path.read_bytes()
@@ -711,7 +742,7 @@ def convert_onnx_to_fp16(src_path: Path, dst_path: Path) -> None:
             graph_out = bytearray()
             for gfnum, gwt, graw_f, gpayload in _pb_iter_fields(payload):
                 if gfnum == 5 and gwt == 2:
-                    graph_out.extend(_pb_wrap_bytes(5, _convert_onnx_tensor_fp16(gpayload)))
+                    graph_out.extend(_pb_wrap_bytes(5, _convert_onnx_tensor_fp16(gpayload, q8_matmul)))
                 else:
                     graph_out.extend(graw_f)
             model_out.extend(_pb_wrap_bytes(7, bytes(graph_out)))
@@ -771,7 +802,7 @@ def stage_embedded_ocr_models() -> Path:
     dict_dst = out_dir / "dict.txt"
     stamp_file = out_dir / ".stamp"
     expected_stamp = hashlib.sha256(
-        manifest_path.read_bytes() + FP16_CONVERTER_VERSION.encode("utf-8")
+        manifest_path.read_bytes() + OCR_MODEL_FORMAT_VERSION.encode("utf-8")
     ).hexdigest()
 
     if (
@@ -787,13 +818,13 @@ def stage_embedded_ocr_models() -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     log("Converting pinned PP-OCRv6 ONNX models to FP16 & staging internal/ocr/embedded/...")
     convert_onnx_to_fp16(models_dir / "det" / "inference.onnx", det_dst)
-    convert_onnx_to_fp16(models_dir / "rec" / "inference.onnx", rec_dst)
+    convert_onnx_to_fp16(models_dir / "rec" / "inference.onnx", rec_dst, q8_matmul=True)
     dict_text = extract_ocr_dict(models_dir / "rec" / "inference.yml")
     dict_dst.write_text(dict_text, encoding="utf-8", newline="\n")
     stamp_file.write_text(expected_stamp + "\n", encoding="utf-8", newline="\n")
     det_mb = det_dst.stat().st_size / (1024 * 1024)
     rec_mb = rec_dst.stat().st_size / (1024 * 1024)
-    log(f"Embedded FP16 OCR models ready: det={det_mb:.2f} MiB, rec={rec_mb:.2f} MiB, dict={len(dict_text.splitlines())} chars")
+    log(f"Embedded OCR models ready (FP16, recogniser matrices int8): det={det_mb:.2f} MiB, rec={rec_mb:.2f} MiB, dict={len(dict_text.splitlines())} chars")
     return out_dir
 
 
