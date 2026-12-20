@@ -3,9 +3,11 @@ package ocr
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -25,6 +27,10 @@ func TestMain(m *testing.M) {
 		os.Exit(3)
 	case "slow_hello":
 		time.Sleep(600 * time.Millisecond)
+		os.Exit(0)
+	case "hello_wait":
+		_ = writeJSON(os.Stdout, hello{Source: "mock", Version: "1.0"})
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
 	case "slow_serve":
 		_ = writeJSON(os.Stdout, hello{Source: "mock", Version: "1.0"})
@@ -173,4 +179,82 @@ func TestClientContextTimeoutCoversHandshakeAndQueue(t *testing.T) {
 		t.Fatalf("queued timeout took too long: %v (want <= 250ms, A holds worker for 400ms)", elapsedB)
 	}
 	<-doneA
+}
+
+// A request that wins the queue before CloseAsync's own stop must not run on
+// the worker started with the old settings.
+func TestClientCloseAsyncStalesRunningWorker(t *testing.T) {
+	var starts atomic.Int32
+	newCmd := workerCmd("hello_wait")
+	c := NewClient(func() *exec.Cmd { starts.Add(1); return newCmd() }, time.Minute)
+	defer c.Close()
+	ctx := context.Background()
+
+	if err := c.acquireReq(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ensure(ctx); err != nil {
+		c.releaseReq()
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	old := c.w
+	c.mu.Unlock()
+	c.CloseAsync() // its stop waits for the queue we hold
+	err := c.ensure(ctx)
+	c.mu.Lock()
+	cur := c.w
+	c.mu.Unlock()
+	c.releaseReq()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur == old || starts.Load() != 2 {
+		t.Fatalf("worker reused after CloseAsync (starts=%d)", starts.Load())
+	}
+	select {
+	case <-old.exited:
+	default:
+		t.Fatal("stale worker still running")
+	}
+	if c.Version() != "1.0" {
+		t.Errorf("Version = %q after the new worker started", c.Version())
+	}
+
+	// CloseAsync's deferred stop finds the worker replaced and leaves it.
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-cur.exited:
+		t.Fatal("CloseAsync stopped the replacement worker")
+	default:
+	}
+}
+
+// Settings that change while a worker starts make that worker stale at once.
+func TestClientCloseAsyncDuringStartRestarts(t *testing.T) {
+	var starts atomic.Int32
+	newCmd := workerCmd("hello_wait")
+	var c *Client
+	c = NewClient(func() *exec.Cmd {
+		if starts.Add(1) == 1 {
+			c.CloseAsync()
+		}
+		return newCmd()
+	}, time.Minute)
+	defer c.Close()
+	ctx := context.Background()
+	if err := c.acquireReq(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err := c.ensure(ctx)
+	c.mu.Lock()
+	fresh := c.w != nil && c.w.epoch == c.epoch
+	c.mu.Unlock()
+	c.releaseReq()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if starts.Load() != 2 || !fresh {
+		t.Fatalf("starts=%d fresh=%v, want a second worker from the new settings", starts.Load(), fresh)
+	}
 }

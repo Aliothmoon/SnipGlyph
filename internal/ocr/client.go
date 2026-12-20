@@ -36,6 +36,7 @@ type Client struct {
 	mu      sync.Mutex
 	w       *worker // nil when not running
 	gen     int     // bumps whenever w changes, to void stale idle timers
+	epoch   int     // bumps on CloseAsync: workers started before it are stale
 	timer   *time.Timer
 	version string
 	source  Source
@@ -47,7 +48,9 @@ type worker struct {
 	stdout *bufio.Reader
 	rawOut *os.File
 	job    windows.Handle
+	proc   windows.Handle // for duplicating frame sections into the worker; 0 sends frames inline
 	exited chan struct{}
+	epoch  int // Client.epoch when its command was built
 }
 
 // NewClient returns a client that starts workers with newCmd, a command
@@ -144,10 +147,12 @@ func (c *Client) Recognize(ctx context.Context, img Image) (Result, error) {
 	// For large valid frames (>= 256 KB, e.g. 1080p/4K), pass pixels over a
 	// pagefile-backed shared memory section instead of Windows' 4 KB anonymous pipe.
 	var shm *shmHandle
-	if len(img.Pix) >= shmThreshold && img.Width > 0 && img.Height > 0 && img.Width*img.Height*4 == len(img.Pix) {
-		if s, err := createFrameSHM(img.Pix); err == nil {
+	if w.proc != 0 && len(img.Pix) >= shmThreshold && img.Width > 0 && img.Height > 0 && img.Width*img.Height*4 == len(img.Pix) {
+		if s, err := createFrameSHM(img.Pix, w.proc); err == nil {
 			shm = s
 			defer shm.close()
+		} else {
+			slog.Warn("ocr frame section", "err", err)
 		}
 	}
 
@@ -155,7 +160,7 @@ func (c *Client) Recognize(ctx context.Context, img Image) (Result, error) {
 	go func() {
 		var r reply
 		if shm != nil {
-			r.err = writeSHMRequest(w.stdin, img.Width, img.Height, len(img.Pix), shm.name)
+			r.err = writeSHMRequest(w.stdin, img.Width, img.Height, len(img.Pix), shm.remote)
 		} else {
 			r.err = writeRequest(w.stdin, img)
 		}
@@ -194,31 +199,41 @@ func (c *Client) Close() {
 	c.mu.Unlock()
 }
 
-// CloseAsync forgets the current engine immediately without blocking the caller
-// (safe to call from the UI thread when OCR settings change) and stops the
-// running worker asynchronously.
+// CloseAsync forgets the current engine without blocking the caller (safe on
+// the UI thread when OCR settings change): the running worker, and one still
+// starting, become stale, so the next request starts a worker with the new
+// settings even if it gets in before the stale one is stopped here.
 func (c *Client) CloseAsync() {
 	c.mu.Lock()
+	c.epoch++
 	c.version, c.source = "", ""
 	c.gen++
 	if c.timer != nil {
 		c.timer.Stop()
 	}
+	w := c.w
 	c.mu.Unlock()
+	if w == nil {
+		return
+	}
 	go func() {
+		// Wait out a request still using w; ensure may have replaced it by then.
 		_ = c.acquireReq(context.Background())
 		defer c.releaseReq()
-		c.stop(true)
 		c.mu.Lock()
-		c.version, c.source = "", ""
+		same := c.w == w
 		c.mu.Unlock()
+		if same {
+			c.stop(true)
+		}
 	}()
 }
 
-// ensure starts a worker unless a live one exists. Caller must hold reqSem.
+// ensure starts a worker unless a live one from the current epoch exists.
+// Caller must hold reqSem.
 func (c *Client) ensure(ctx context.Context) error {
 	c.mu.Lock()
-	existing := c.w
+	existing, epoch := c.w, c.epoch
 	c.mu.Unlock()
 	if existing != nil {
 		select {
@@ -226,25 +241,38 @@ func (c *Client) ensure(ctx context.Context) error {
 			slog.Warn("ocr worker exited unexpectedly")
 			c.stop(false)
 		default:
-			return nil
+			if existing.epoch == epoch {
+				return nil
+			}
+			slog.Info("ocr settings changed, replacing worker")
+			c.stop(true)
 		}
 	}
-	w, h, err := c.start(ctx)
-	if err != nil {
-		return err
-	}
-	if err := h.err(); err != nil {
+	// A CloseAsync while the worker starts makes it stale at once; start one
+	// more, but do not chase settings that keep changing.
+	for attempt := 0; ; attempt++ {
+		w, h, err := c.start(ctx)
+		if err != nil {
+			return err
+		}
 		c.mu.Lock()
 		c.w = w
+		stale := w.epoch != c.epoch
 		c.mu.Unlock()
-		c.stop(true)
-		return err
+		if err := h.err(); err != nil {
+			c.stop(true)
+			return err
+		}
+		if stale && attempt == 0 {
+			c.stop(true)
+			continue
+		}
+		c.mu.Lock()
+		c.version, c.source = h.Version, h.Source
+		c.gen++
+		c.mu.Unlock()
+		return nil
 	}
-	c.mu.Lock()
-	c.w, c.version, c.source = w, h.Version, h.Source
-	c.gen++
-	c.mu.Unlock()
-	return nil
 }
 
 func (c *Client) start(ctx context.Context) (*worker, hello, error) {
@@ -252,6 +280,9 @@ func (c *Client) start(ctx context.Context) (*worker, hello, error) {
 		return nil, hello{}, err
 	}
 	began := time.Now()
+	c.mu.Lock()
+	epoch := c.epoch
+	c.mu.Unlock()
 	cmd := c.newCmd()
 	inR, inW, err := os.Pipe()
 	if err != nil {
@@ -289,13 +320,19 @@ func (c *Client) start(ctx context.Context) (*worker, hello, error) {
 		return nil, hello{}, wrapErr(ErrCodeWorkerStart, "", err)
 	}
 	job := attachKillOnCloseJob(cmd.Process.Pid)
+	proc, err := windows.OpenProcess(windows.PROCESS_DUP_HANDLE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		proc = 0
+	}
 	w := &worker{
 		cmd:    cmd,
 		stdin:  inW,
 		stdout: bufio.NewReaderSize(outR, 64*1024),
 		rawOut: outR,
 		job:    job,
+		proc:   proc,
 		exited: make(chan struct{}),
+		epoch:  epoch,
 	}
 	go forwardLog(errR, cmd.Process.Pid)
 	go func() {
@@ -397,6 +434,8 @@ func (w *worker) kill() {
 	w.rawOut.Close()
 	closeJobHandle(w.job)
 	w.job = 0
+	closeJobHandle(w.proc)
+	w.proc = 0
 }
 
 // forwardLog copies the worker's stderr (its slog output and any crash
