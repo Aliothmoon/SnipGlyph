@@ -71,15 +71,23 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [profile.release]
-opt-level = "z"
+# Keep the root profile at opt-level = 3 so LLVM's Thin/Fat-LTO post-link
+# pipeline does not downgrade hot crates (rten, vello_cpu, oxipng, etc.) to
+# -Oz cross-crate inlining and vectorization thresholds. All cold dependencies
+# still get opt-level = "z" (LLVM minsize/optsize attributes) via package."*"
+# below, keeping binary size small.
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
 debug = false
 panic = "unwind"
 
-# Keep opt-level = 3 strictly for hot SIMD/compression/raster kernels;
-# cold/one-shot crates inherit opt-level = "z" to save ~1.5-2.3 MB of .text.
+[profile.release.package."*"]
+opt-level = "z"
+
+# Keep opt-level = 3 strictly for hot SIMD/compression/raster/OCR kernels;
+# all other dependencies inherit opt-level = "z" from package."*" above.
 [profile.release.package.vello_cpu]
 opt-level = 3
 
@@ -139,16 +147,7 @@ opt-level = 3
 [profile.release.package.rten-gemm]
 opt-level = 3
 
-[profile.release.package.rten-imageproc]
-opt-level = 3
-
-[profile.release.package.rten-onnx]
-opt-level = 3
-
 [profile.release.package.rten-parallel]
-opt-level = 3
-
-[profile.release.package.rten-shape-inference]
 opt-level = 3
 
 [profile.release.package.rten-simd]

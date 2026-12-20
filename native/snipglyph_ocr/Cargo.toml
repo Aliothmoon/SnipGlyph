@@ -3,18 +3,16 @@ name = "snipglyph_ocr"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Built-in OCR fallback: PaddleOCR PP-OCRv6 (Apache-2.0) on the rten runtime, models embedded"
+description = "Built-in OCR fallback: PaddleOCR PP-OCRv6 (Apache-2.0) on the rten runtime"
 
 [dependencies]
-# Pure-Rust ONNX runtime (MIT / Apache-2.0)
-rten = "0.28"
+# Pure-Rust ONNX runtime (MIT / Apache-2.0); disable unused `contrib` ops to keep .text small.
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-gemm = "0.28"
 rten-tensor = "0.28"
-rten-imageproc = "0.28"
+fast_image_resize = { version = "6.2.0", default-features = false, features = ["std", "only_u8x4", "rayon"] }
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
-
-[build-dependencies]
-yaml-rust2 = "0.13"
 
 [dev-dependencies]
 png = "0.18"

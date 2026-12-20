@@ -10,14 +10,20 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // startTimeout bounds loading the engine in a fresh worker; it normally
 // takes well under a second.
 const startTimeout = 30 * time.Second
 
+// builtinMaxIdle caps idle residency for the built-in engine, which reloads in
+// ~45 ms (unlike OneOCR's ~850 ms), so post-4K RAM is returned promptly.
+const builtinMaxIdle = 2 * time.Minute
+
 // Client runs OCR in a worker process started on demand and stopped after
-// it has been idle for a while, so the ~150 MB engine is only resident while
+// it has been idle for a while, so the OCR engine is only resident while
 // in use. A crashed or misbehaving worker is replaced on the next request.
 // Requests are served one at a time. Safe for concurrent use.
 type Client struct {
@@ -40,6 +46,7 @@ type worker struct {
 	stdin  *os.File
 	stdout *bufio.Reader
 	rawOut *os.File
+	job    windows.Handle
 	exited chan struct{}
 }
 
@@ -134,10 +141,25 @@ func (c *Client) Recognize(ctx context.Context, img Image) (Result, error) {
 		return Result{}, &Error{Code: ErrCodeWorkerStart}
 	}
 
+	// For large valid frames (>= 256 KB, e.g. 1080p/4K), pass pixels over a
+	// pagefile-backed shared memory section instead of Windows' 4 KB anonymous pipe.
+	var shm *shmHandle
+	if len(img.Pix) >= shmThreshold && img.Width > 0 && img.Height > 0 && img.Width*img.Height*4 == len(img.Pix) {
+		if s, err := createFrameSHM(img.Pix); err == nil {
+			shm = s
+			defer shm.close()
+		}
+	}
+
 	ch := make(chan reply, 1)
 	go func() {
 		var r reply
-		if r.err = writeRequest(w.stdin, img); r.err == nil {
+		if shm != nil {
+			r.err = writeSHMRequest(w.stdin, img.Width, img.Height, len(img.Pix), shm.name)
+		} else {
+			r.err = writeRequest(w.stdin, img)
+		}
+		if r.err == nil {
 			r.err = readJSON(w.stdout, &r.resp)
 		}
 		ch <- r
@@ -157,11 +179,12 @@ func (c *Client) Recognize(ctx context.Context, img Image) (Result, error) {
 	if err := r.resp.err(); err != nil {
 		return Result{}, err
 	}
+	postprocess(&r.resp.Result)
 	return r.resp.Result, nil
 }
 
-// Close stops the worker and forgets its engine, as the next one may load
-// another. The client may still be used afterwards.
+// Close stops the worker synchronously and forgets its engine, as the next one
+// may load another. The client may still be used afterwards.
 func (c *Client) Close() {
 	_ = c.acquireReq(context.Background())
 	defer c.releaseReq()
@@ -169,6 +192,27 @@ func (c *Client) Close() {
 	c.mu.Lock()
 	c.version, c.source = "", ""
 	c.mu.Unlock()
+}
+
+// CloseAsync forgets the current engine immediately without blocking the caller
+// (safe to call from the UI thread when OCR settings change) and stops the
+// running worker asynchronously.
+func (c *Client) CloseAsync() {
+	c.mu.Lock()
+	c.version, c.source = "", ""
+	c.gen++
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+	c.mu.Unlock()
+	go func() {
+		_ = c.acquireReq(context.Background())
+		defer c.releaseReq()
+		c.stop(true)
+		c.mu.Lock()
+		c.version, c.source = "", ""
+		c.mu.Unlock()
+	}()
 }
 
 // ensure starts a worker unless a live one exists. Caller must hold reqSem.
@@ -244,7 +288,15 @@ func (c *Client) start(ctx context.Context) (*worker, hello, error) {
 		errR.Close()
 		return nil, hello{}, wrapErr(ErrCodeWorkerStart, "", err)
 	}
-	w := &worker{cmd: cmd, stdin: inW, stdout: bufio.NewReader(outR), rawOut: outR, exited: make(chan struct{})}
+	job := attachKillOnCloseJob(cmd.Process.Pid)
+	w := &worker{
+		cmd:    cmd,
+		stdin:  inW,
+		stdout: bufio.NewReaderSize(outR, 64*1024),
+		rawOut: outR,
+		job:    job,
+		exited: make(chan struct{}),
+	}
 	go forwardLog(errR, cmd.Process.Pid)
 	go func() {
 		_ = cmd.Wait()
@@ -318,8 +370,12 @@ func (c *Client) armTimer() {
 	if c.timer != nil {
 		c.timer.Stop()
 	}
+	wait := c.idle
+	if c.source == SourceBuiltin && wait > builtinMaxIdle {
+		wait = builtinMaxIdle
+	}
 	gen := c.gen
-	c.timer = time.AfterFunc(c.idle, func() {
+	c.timer = time.AfterFunc(wait, func() {
 		if err := c.acquireReq(context.Background()); err != nil {
 			return
 		}
@@ -334,28 +390,14 @@ func (c *Client) armTimer() {
 	})
 }
 
-// Warm starts the worker in the background if it is not running, so that a
-// following Recognize does not wait for the engine to load.
-
-// Version is the Snipping Tool version the last worker loaded, or "".
-
-// Recognize runs OCR on img. Cancelling ctx kills the worker.
-
-// Close stops the worker. The client may still be used afterwards.
-
-// ensure starts a worker unless a live one exists. c.mu must be held.
-
-// stop shuts the worker down: politely (close stdin, wait briefly) or not.
-// c.mu must be held.
-
 func (w *worker) kill() {
 	w.stdin.Close()
 	_ = w.cmd.Process.Kill()
 	<-w.exited
 	w.rawOut.Close()
+	closeJobHandle(w.job)
+	w.job = 0
 }
-
-// armTimer schedules an idle shutdown. c.mu must be held.
 
 // forwardLog copies the worker's stderr (its slog output and any crash
 // trace) into our log.

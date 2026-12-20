@@ -108,13 +108,13 @@ jobs:
             --local-cache-dir "${RUNNER_TEMP}/zig-local-cache" \
             --export-github-env
 
-      # Layer 3: Final stripped libsnipglyph_native.a static archive cache (shared with CI)
+      # Layer 3: Final stripped Fat-LTO libsnipglyph_native.a static archive cache
       - name: Restore prebuilt libsnipglyph_native.a
         id: native-lib-cache
         uses: actions/cache@v4
         with:
           path: native/snipglyph_native/target/link/libsnipglyph_native.a
-          key: native-staticlib-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**', 'native/snipglyph_ocr/Cargo.toml', 'native/snipglyph_ocr/build.rs', 'native/snipglyph_ocr/models.json', 'native/snipglyph_ocr/src/**') }}
+          key: native-staticlib-rel-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**', 'native/snipglyph_ocr/Cargo.toml', 'native/snipglyph_ocr/src/**') }}
 
       - name: Restore prebuilt snipglyph-idx.exe
         id: idx-bin-cache
@@ -141,18 +141,23 @@ jobs:
           cache-on-failure: true
           shared-key: rust-gnu-zig${{ env.ZIG_VERSION }}
 
-      # The OCR models build.py embeds in the engine, so a rebuild need not fetch them again
-      - name: Restore OCR models (on native cache miss)
-        if: steps.native-lib-cache.outputs.cache-hit != 'true'
+      # Staged FP16 OCR models (~11 MiB) embedded by Go //go:embed in internal/ocr
+      - name: Restore staged FP16 OCR models
+        id: ocr-models-cache
         uses: actions/cache@v4
         with:
-          path: native/snipglyph_ocr/models
-          key: ocr-models-${{ hashFiles('native/snipglyph_ocr/models.json') }}
+          path: internal/ocr/embedded
+          key: ocr-fp16-v1-${{ hashFiles('native/snipglyph_ocr/models.json') }}
 
-      - name: Build Rust static engine (libsnipglyph_native.a)
+      - name: Stage FP16 OCR models (on cache miss)
+        if: steps.ocr-models-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python build.py --stage-ocr-models
+
+      - name: Build Rust static engine (libsnipglyph_native.a, Fat-LTO)
         if: steps.native-lib-cache.outputs.cache-hit != 'true'
         shell: bash
-        run: python build.py --rebuild-native --native-only
+        run: python build.py --rebuild-native --release-native --native-only
 
       - name: Build & test Rust index service (snipglyph-idx.exe)
         if: steps.idx-bin-cache.outputs.cache-hit != 'true'

@@ -40,22 +40,28 @@ func BuiltinVersion() string { return native.OCRVersion() }
 type builtin struct{ e *native.OCREngine }
 
 func openBuiltin() (*builtin, error) {
-	if BuiltinVersion() == "" {
+	if BuiltinVersion() == "" || len(embeddedDetONNX) == 0 || len(embeddedRecONNX) == 0 || len(embeddedDictTxt) == 0 {
 		return nil, &Error{Code: ErrCodeBuiltinUnavailable}
 	}
-	e, err := native.OpenOCR(0)
+	e, err := native.OpenOCR(embeddedDetONNX, embeddedRecONNX, embeddedDictTxt, 0)
 	if err != nil {
 		return nil, wrapErr(ErrCodeBuiltin, "", err)
 	}
 	return &builtin{e: e}, nil
 }
 
+// RecognizeRaw runs OCR on img and returns the raw UTF-8 JSON for ocr.Result,
+// letting ServeWorkerWith forward it over IPC without an extra Unmarshal+Marshal.
+func (b *builtin) RecognizeRaw(img Image) ([]byte, error) {
+	if img.Width <= 0 || img.Height <= 0 || len(img.Pix) != img.Width*img.Height*4 {
+		return nil, fmt.Errorf("invalid image %dx%d with %d bytes", img.Width, img.Height, len(img.Pix))
+	}
+	return b.e.Recognize(img.Pix, img.Width, img.Height)
+}
+
 // Recognize runs OCR on img; boxes refer to img.
 func (b *builtin) Recognize(img Image) (Result, error) {
-	if img.Width <= 0 || img.Height <= 0 || len(img.Pix) != img.Width*img.Height*4 {
-		return Result{}, fmt.Errorf("invalid image %dx%d with %d bytes", img.Width, img.Height, len(img.Pix))
-	}
-	data, err := b.e.Recognize(img.Pix, img.Width, img.Height)
+	data, err := b.RecognizeRaw(img)
 	if err != nil {
 		return Result{}, err
 	}

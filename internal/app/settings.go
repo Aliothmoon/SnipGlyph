@@ -389,7 +389,7 @@ func (a *App) saveSettings(cfg config.Config, autostartOn bool) ([]string, error
 	ui.ApplyAppearance(cfg.Appearance)
 	a.ocrCfg.Store(cfg.OCR)
 	if cfg.OCR.Dir != prevOCR.Dir || ocr.NormalizeEngine(cfg.OCR.Engine) != ocr.NormalizeEngine(prevOCR.Engine) {
-		a.ocr.Close() // the next request starts a worker with the new choice
+		a.ocr.CloseAsync() // non-blocking on UI thread; next request starts a worker with the new choice
 	}
 
 	// Re-register hotkeys so inline hotkey conflict indicators stay fresh,

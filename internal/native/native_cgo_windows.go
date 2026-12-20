@@ -159,7 +159,11 @@ extern int32_t sg_apply_icc_bgra(
     const uint8_t* dst_icc_ptr, size_t dst_icc_len,
     uint8_t** out_ptr, size_t* out_len);
 
-extern int32_t sg_ocr_open(uint32_t threads, uint64_t* out_handle);
+extern int32_t sg_ocr_open(
+    const uint8_t* det_ptr, size_t det_len,
+    const uint8_t* rec_ptr, size_t rec_len,
+    const uint8_t* dict_ptr, size_t dict_len,
+    uint32_t threads, uint64_t* out_handle);
 extern int32_t sg_ocr_recognize(
     uint64_t handle,
     const uint8_t* bgra_ptr, size_t bgra_len,
@@ -1162,16 +1166,25 @@ type OCREngine struct {
 	handle uint64
 }
 
-// OpenOCR loads the built-in OCR models (about 40 ms). threads sizes the
-// inference pool the first time an engine opens in the process; 0 means one
-// thread per physical core.
-func OpenOCR(threads int) (*OCREngine, error) {
+// OpenOCR loads the built-in OCR models from caller-supplied ONNX & dictionary bytes.
+// threads sizes the inference pool; 0 means rten's default physical-core pool.
+func OpenOCR(detONNX, recONNX, dictTxt []byte, threads int) (*OCREngine, error) {
 	if err := checkABI(); err != nil {
 		return nil, err
 	}
+	if len(detONNX) == 0 || len(recONNX) == 0 || len(dictTxt) == 0 {
+		return nil, errors.New("native ocr: empty model or dictionary bytes")
+	}
+	dp, dn := cSlicePtrLen(detONNX)
+	rp, rn := cSlicePtrLen(recONNX)
+	cp, cn := cSlicePtrLen(dictTxt)
 	var handle C.uint64_t
 	if err := callFFI("ocr_open", func() C.int32_t {
-		return C.sg_ocr_open(C.uint32_t(max(threads, 0)), &handle)
+		r := C.sg_ocr_open(dp, dn, rp, rn, cp, cn, C.uint32_t(max(threads, 0)), &handle)
+		runtime.KeepAlive(detONNX)
+		runtime.KeepAlive(recONNX)
+		runtime.KeepAlive(dictTxt)
+		return r
 	}); err != nil {
 		return nil, err
 	}
@@ -1211,9 +1224,7 @@ func (e *OCREngine) Close() error {
 	return callFFI("ocr_close", func() C.int32_t { return C.sg_ocr_close(C.uint64_t(h)) })
 }
 
-// OCRVersion names the built-in OCR models, e.g. "PP-OCRv6", or "" when the
-// native engine is unavailable.
-func OCRVersion() string {
+var cachedOCRVersion = sync.OnceValue(func() string {
 	if checkABI() != nil {
 		return ""
 	}
@@ -1223,4 +1234,10 @@ func OCRVersion() string {
 		return ""
 	}
 	return string(takeBytes(outPtr, outLen))
+})
+
+// OCRVersion names the built-in OCR models, e.g. "PP-OCRv6", or "" when the
+// native engine is unavailable.
+func OCRVersion() string {
+	return cachedOCRVersion()
 }

@@ -110,7 +110,7 @@ func DominantPaletteRGBA([]byte, int, int, uint8) ([][3]uint8, error) {
 
 type OCREngine struct{}
 
-func OpenOCR(int) (*OCREngine, error)                         { return nil, ErrUnavailable }
+func OpenOCR([]byte, []byte, []byte, int) (*OCREngine, error) { return nil, ErrUnavailable }
 func (*OCREngine) Recognize([]byte, int, int) ([]byte, error) { return nil, ErrUnavailable }
 func (*OCREngine) Close() error                               { return nil }
 func OCRVersion() string                                      { return "" }

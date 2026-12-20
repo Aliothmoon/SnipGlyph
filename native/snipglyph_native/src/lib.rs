@@ -928,15 +928,30 @@ pub unsafe extern "C" fn sg_dominant_palette_rgba(
     })
 }
 
-/// Loads the built-in OCR models; `threads` sizes the inference pool the first
-/// time (0: one thread per physical core).
+/// Loads the built-in OCR models from caller-supplied bytes (FP16/FP32 ONNX
+/// + newline-separated dictionary); `threads` sizes the inference pool (0:
+/// rten's default physical-core pool).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sg_ocr_open(threads: u32, out_handle: *mut u64) -> i32 {
+pub unsafe extern "C" fn sg_ocr_open(
+    det_ptr: *const u8,
+    det_len: usize,
+    rec_ptr: *const u8,
+    rec_len: usize,
+    dict_ptr: *const u8,
+    dict_len: usize,
+    threads: u32,
+    out_handle: *mut u64,
+) -> i32 {
     run_ffi(|| unsafe {
         if out_handle.is_null() {
             return Err("null out_handle".to_string());
         }
-        *out_handle = ocr::open(threads)?;
+        let det = read_bytes(det_ptr, det_len)?;
+        let rec = read_bytes(rec_ptr, rec_len)?;
+        let dict_bytes = read_bytes(dict_ptr, dict_len)?;
+        let dict = std::str::from_utf8(dict_bytes)
+            .map_err(|e| format!("invalid utf-8 ocr dict: {e}"))?;
+        *out_handle = ocr::open(det, rec, dict, threads)?;
         Ok(())
     })
 }

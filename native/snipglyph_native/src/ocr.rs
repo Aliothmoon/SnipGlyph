@@ -11,8 +11,8 @@ static OCR_NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static OCR_ENGINES: LazyLock<Mutex<HashMap<u64, Arc<Engine>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub fn open(threads: u32) -> Result<u64, String> {
-    let engine = Engine::open(threads as usize)?;
+pub fn open(det_onnx: &[u8], rec_onnx: &[u8], dict_txt: &str, threads: u32) -> Result<u64, String> {
+    let engine = Engine::open_from_bytes(det_onnx, rec_onnx, dict_txt, threads as usize)?;
     let id = OCR_NEXT_ID.fetch_add(1, Ordering::Relaxed);
     OCR_ENGINES.lock().unwrap().insert(id, Arc::new(engine));
     Ok(id)

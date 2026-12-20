@@ -1,9 +1,11 @@
 package ocr
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 var testBuiltin = sync.OnceValues(func() (*builtin, error) { return openBuiltin() })
@@ -104,4 +106,53 @@ func TestNormalizeEngine(t *testing.T) {
 			t.Errorf("NormalizeEngine(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestSHMFrameRoundTrip(t *testing.T) {
+	// Verify shared-memory create/map/unmap round-trip for a >= shmThreshold buffer.
+	pix := make([]byte, shmThreshold+4096)
+	for i := range pix {
+		pix[i] = byte(i*31 + 7)
+	}
+	shm, err := createFrameSHM(pix)
+	if err != nil {
+		t.Fatalf("createFrameSHM: %v", err)
+	}
+	defer shm.close()
+
+	got, cleanup, err := mapFrameSHM(shm.name, len(pix))
+	if err != nil {
+		t.Fatalf("mapFrameSHM: %v", err)
+	}
+	defer cleanup()
+	if len(got) != len(pix) {
+		t.Fatalf("mapped len = %d, want %d", len(got), len(pix))
+	}
+	for i := range pix {
+		if got[i] != pix[i] {
+			t.Fatalf("byte %d = %d, want %d", i, got[i], pix[i])
+		}
+	}
+}
+
+func TestClientCloseAsyncNonBlocking(t *testing.T) {
+	c := NewClient(workerCmd("slow_serve"), time.Minute)
+	defer c.Close()
+
+	// Start a slow request so reqSem is held; CloseAsync must return immediately without blocking UI thread.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		_, _ = c.Recognize(ctx, Image{Width: 1, Height: 1, Pix: make([]byte, 4)})
+	}()
+	time.Sleep(40 * time.Millisecond)
+
+	t0 := time.Now()
+	c.CloseAsync()
+	if elapsed := time.Since(t0); elapsed > 50*time.Millisecond {
+		t.Fatalf("CloseAsync blocked for %v (must be non-blocking for UI thread)", elapsed)
+	}
+	<-done
 }

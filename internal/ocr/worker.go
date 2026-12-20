@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"io"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 )
 
@@ -18,12 +19,17 @@ import (
 // little-endian uint32 payload length followed by the payload.
 //
 //	worker -> client  hello      JSON, once, after the engine is ready
-//	client -> worker  request    uint32 width, uint32 height, BGRA pixels
+//	client -> worker  request    inline: [uint32 w][uint32 h][BGRA pixels]
+//	                             or SHM: [0xFFFFFFFF][uint32 w][uint32 h][uint32 byteLen][UTF-8 name]
 //	worker -> client  response   JSON
 //
 // The worker exits when its stdin closes.
 
-const maxFrame = 1 << 30
+const (
+	maxFrame         = 1 << 30
+	maxReuseFrameBuf = 4 << 20 // release large inline buffers (e.g. 4K / long capture) right after use
+	freeOSMemThresh  = 8 << 20 // nudge Go's scavenger back to OS after large frames
+)
 
 // WorkerOptions configures ServeWorkerWith.
 type WorkerOptions struct {
@@ -38,6 +44,12 @@ type WorkerOptions struct {
 type recognizer interface {
 	Recognize(Image) (Result, error)
 	Close()
+}
+
+// rawRecognizer is an optional fast path for engines that already produce JSON
+// shaped like ocr.Result, avoiding a redundant Unmarshal + Marshal in the worker.
+type rawRecognizer interface {
+	RecognizeRaw(Image) ([]byte, error)
 }
 
 type wireError struct {
@@ -85,28 +97,35 @@ type response struct {
 	wireError
 }
 
+type rawResponse struct {
+	Result json.RawMessage `json:"result,omitempty"`
+	wireError
+}
+
 //go:embed testdata/selftest.png
 var selfTestPNG []byte
 
 // ServeWorker loads OneOCR (staging its DLLs under cacheDir when needed),
-// or the built-in engine when OneOCR is unavailable, checks it on a built-in
-// image and then answers requests from r on w until r is closed.
+// or the built-in engine when OneOCR is unavailable, and answers requests
+// from r on w until r is closed.
 func ServeWorker(r io.Reader, w io.Writer, cacheDir string) error {
 	return ServeWorkerWith(r, w, WorkerOptions{CacheDir: cacheDir})
 }
 
 // ServeWorkerWith is ServeWorker with explicit options.
 func ServeWorkerWith(r io.Reader, w io.Writer, opts WorkerOptions) error {
+	bw := bufio.NewWriterSize(w, 64*1024)
 	e, h, err := openRecognizer(opts)
 	if err != nil {
-		_ = writeJSON(w, hello{wireError: makeWireError(err)})
+		_ = writeJSONBuffered(bw, hello{wireError: makeWireError(err)})
 		return err
 	}
 	defer e.Close()
-	if err := writeJSON(w, h); err != nil {
+	if err := writeJSONBuffered(bw, h); err != nil {
 		return err
 	}
 
+	rawEng, hasRaw := e.(rawRecognizer)
 	br := bufio.NewReaderSize(r, 64*1024)
 	var frameBuf []byte
 	for {
@@ -119,16 +138,49 @@ func ServeWorkerWith(r io.Reader, w io.Writer, opts WorkerOptions) error {
 		if err != nil {
 			return err
 		}
-		var resp response
-		img, err := decodeRequest(frame)
-		if err == nil {
-			resp.Result, err = e.Recognize(img)
+
+		img, cleanup, err := decodeRequest(frame)
+		pixBytes := len(img.Pix)
+		if hasRaw {
+			var resp rawResponse
+			if err == nil {
+				var raw []byte
+				raw, err = rawEng.RecognizeRaw(img)
+				if err == nil {
+					resp.Result = json.RawMessage(raw)
+				}
+			}
+			if cleanup != nil {
+				cleanup()
+			}
+			if err != nil {
+				resp.wireError = makeWireError(err)
+			}
+			if err := writeJSONBuffered(bw, resp); err != nil {
+				return err
+			}
+		} else {
+			var resp response
+			if err == nil {
+				resp.Result, err = e.Recognize(img)
+			}
+			if cleanup != nil {
+				cleanup()
+			}
+			if err != nil {
+				resp.wireError = makeWireError(err)
+			}
+			if err := writeJSONBuffered(bw, resp); err != nil {
+				return err
+			}
 		}
-		if err != nil {
-			resp.wireError = makeWireError(err)
+
+		// Never pin 32+ MiB inline frames across the idle lifetime.
+		if cap(frameBuf) > maxReuseFrameBuf {
+			frameBuf = nil
 		}
-		if err := writeJSON(w, resp); err != nil {
-			return err
+		if pixBytes >= freeOSMemThresh {
+			debug.FreeOSMemory()
 		}
 	}
 }
@@ -148,17 +200,12 @@ func openRecognizer(opts WorkerOptions) (recognizer, hello, error) {
 		}
 		slog.Info("OneOCR unavailable, using the built-in OCR engine", "err", err)
 	}
+	// The built-in engine is statically linked with SHA-256-verified models;
+	// skipping selfTest saves ~35-45 ms on cold start and avoids spinning up
+	// Rayon threads when Warm() is cancelled before capture.
 	b, err := openBuiltin()
 	if err != nil {
 		return nil, hello{}, err
-	}
-	if err := selfTest(b); err != nil {
-		b.Close()
-		detail := err.Error()
-		if oe := (*Error)(nil); errors.As(err, &oe) && oe.Code == ErrCodeSelfTest {
-			detail = "self-test: " + oe.Detail // without OneOCR's name in it
-		}
-		return nil, hello{}, &Error{Code: ErrCodeBuiltin, Detail: detail}
 	}
 	return b, hello{Version: BuiltinVersion(), Source: SourceBuiltin}, nil
 }
@@ -211,19 +258,66 @@ func writeRequest(w io.Writer, img Image) error {
 	return err
 }
 
-func decodeRequest(p []byte) (Image, error) {
+func writeSHMRequest(w io.Writer, width, height, byteLen int, shmName string) error {
+	payloadLen := 16 + len(shmName)
+	buf := make([]byte, 4+payloadLen)
+	binary.LittleEndian.PutUint32(buf[0:], uint32(payloadLen))
+	binary.LittleEndian.PutUint32(buf[4:], shmMagicWidth)
+	binary.LittleEndian.PutUint32(buf[8:], uint32(width))
+	binary.LittleEndian.PutUint32(buf[12:], uint32(height))
+	binary.LittleEndian.PutUint32(buf[16:], uint32(byteLen))
+	copy(buf[20:], shmName)
+	_, err := w.Write(buf)
+	return err
+}
+
+func decodeRequest(p []byte) (Image, func(), error) {
 	if len(p) < 8 {
-		return Image{}, errors.New("short request")
+		return Image{}, nil, errors.New("short request")
+	}
+	w0 := binary.LittleEndian.Uint32(p[0:])
+	if w0 == shmMagicWidth {
+		if len(p) < 17 {
+			return Image{}, nil, errors.New("short shm request")
+		}
+		w := int(binary.LittleEndian.Uint32(p[4:]))
+		h := int(binary.LittleEndian.Uint32(p[8:]))
+		byteLen := int(binary.LittleEndian.Uint32(p[12:]))
+		if w <= 0 || h <= 0 || w*h*4 != byteLen {
+			return Image{}, nil, fmt.Errorf("shm request %dx%d carries %d bytes", w, h, byteLen)
+		}
+		name := string(p[16:])
+		pix, cleanup, err := mapFrameSHM(name, byteLen)
+		if err != nil {
+			return Image{}, nil, err
+		}
+		return Image{Width: w, Height: h, Pix: pix}, cleanup, nil
 	}
 	img := Image{
-		Width:  int(binary.LittleEndian.Uint32(p[0:])),
+		Width:  int(w0),
 		Height: int(binary.LittleEndian.Uint32(p[4:])),
 		Pix:    p[8:],
 	}
-	if img.Width*img.Height*4 != len(img.Pix) {
-		return Image{}, fmt.Errorf("request %dx%d carries %d bytes", img.Width, img.Height, len(img.Pix))
+	if img.Width <= 0 || img.Height <= 0 || img.Width*img.Height*4 != len(img.Pix) {
+		return Image{}, nil, fmt.Errorf("request %dx%d carries %d bytes", img.Width, img.Height, len(img.Pix))
 	}
-	return img, nil
+	return img, nil, nil
+}
+
+func writeJSONBuffered(bw *bufio.Writer, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	var hdr [4]byte
+	binary.LittleEndian.PutUint32(hdr[:], uint32(len(data)))
+	if _, err := bw.Write(hdr[:]); err != nil {
+		return err
+	}
+	if _, err := bw.Write(data); err != nil {
+		return err
+	}
+	return bw.Flush()
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -231,10 +325,12 @@ func writeJSON(w io.Writer, v any) error {
 	if err != nil {
 		return err
 	}
-	buf := make([]byte, 4+len(data))
-	binary.LittleEndian.PutUint32(buf, uint32(len(data)))
-	copy(buf[4:], data)
-	_, err = w.Write(buf)
+	var hdr [4]byte
+	binary.LittleEndian.PutUint32(hdr[:], uint32(len(data)))
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err = w.Write(data)
 	return err
 }
 

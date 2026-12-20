@@ -11,3 +11,5 @@ __pycache__/
 
 native/snipglyph_idx/target/
 internal/filesearch/embedded/
+internal/ocr/embedded/
+internal/native/libstamp_gen.go
