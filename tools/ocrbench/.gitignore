@@ -1,0 +1,8 @@
+# Downloads, generated inputs and build output; scripts/ recreates all of it.
+/models/
+/data/
+/out/
+/third_party/
+/native/target/
+/native/tools-shim/*.exe
+/native/tools-shim/*.pdb
