@@ -65,6 +65,8 @@ func (p *settingsPage) selectCat(cat int) {
 	switch cat {
 	case catSearch:
 		p.refreshIndexStatusAsync()
+	case catCapture:
+		p.refreshOCRStatusAsync()
 	case catViewer:
 		p.refreshViewerAssoc()
 	}

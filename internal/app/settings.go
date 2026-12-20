@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"log/slog"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -100,6 +101,8 @@ func (a *App) ensureWorkspace() error {
 		OCREngine: func() (builtin bool, version string) {
 			return a.ocr.Source() == ocr.SourceBuiltin, a.ocr.Version()
 		},
+		ProbeOCR: a.probeOCRStatus,
+		TestOCR:  a.testOCREngine,
 		AutostartStatus: func() bool {
 			on, _, err := autostart.Status(runName)
 			if err != nil {
@@ -582,6 +585,60 @@ func testIndexTranslate(ctx context.Context, idx config.IndexTranslate, proxy st
 	eng := &translate.IndexTranslate{BaseURL: idx.BaseURL, Model: idx.Model, HTTP: hc}
 	res, err := eng.Translate(ctx, translate.Request{Text: "hello", From: translate.English, To: to}, nil)
 	return res.Text, err
+}
+
+// probeOCRStatus inspects OneOCR and built-in PP-OCRv6 availability plus any
+// currently loaded OCR worker without spawning a process.
+func (a *App) probeOCRStatus(customDir string) ui.OCRStatusSummary {
+	av := ocr.Probe(ocr.LocateOptions{CustomDir: strings.TrimSpace(customDir)})
+	sum := ui.OCRStatusSummary{
+		OneOCRAvailable:  av.OneOCRAvailable,
+		OneOCRSource:     string(av.OneOCRSource),
+		OneOCRVersion:    av.OneOCRVersion,
+		OneOCRDir:        av.OneOCRDir,
+		BuiltinAvailable: av.BuiltinAvailable,
+		BuiltinVersion:   av.BuiltinVersion,
+	}
+	if av.OneOCRError != nil {
+		sum.OneOCRErr = formatOCRError(av.OneOCRError)
+	}
+	if a.ocr != nil {
+		sum.RunningBuiltin = a.ocr.Source() == ocr.SourceBuiltin
+		sum.RunningVersion = a.ocr.Version()
+	}
+	return sum
+}
+
+// testOCREngine starts a one-shot OCR worker for (engine, customDir) and runs
+// the embedded self-test image to verify DLL loading, model init, and output.
+func (a *App) testOCREngine(ctx context.Context, engine, customDir string) (bool, string, time.Duration, error) {
+	if a.opts.OCRWorker == nil {
+		return false, "", 0, fmt.Errorf("%s", formatOCRError(&ocr.Error{Code: ocr.ErrCodeWorkerStart}))
+	}
+	img, err := ocr.SelfTestImage()
+	if err != nil {
+		return false, "", 0, err
+	}
+	eng := ocr.NormalizeEngine(engine)
+	dir := strings.TrimSpace(customDir)
+	client := ocr.NewClient(func() *exec.Cmd {
+		return a.opts.OCRWorker(dir, eng)
+	}, 2*time.Second)
+	defer client.CloseAsync()
+
+	start := time.Now()
+	res, err := client.Recognize(ctx, img)
+	elapsed := time.Since(start)
+	if err != nil {
+		return false, "", elapsed, fmt.Errorf("%s", formatOCRError(err))
+	}
+	if !strings.Contains(res.Text(), "SnipGlyph") {
+		return false, "", elapsed, fmt.Errorf("%s", formatOCRError(&ocr.Error{
+			Code:   ocr.ErrCodeSelfTest,
+			Detail: fmt.Sprintf("got %q", res.Text()),
+		}))
+	}
+	return client.Source() == ocr.SourceBuiltin, client.Version(), elapsed, nil
 }
 
 // openHistoryWindow switches the unified workspace to the History page. UI thread.

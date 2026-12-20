@@ -191,8 +191,18 @@ type settingsPage struct {
 	expMenuTog    *widget.Toggle
 	saveFmtModes  []string
 	saveFmtDD     *widget.Dropdown
-	ocrModes      []string // config ocr.engine values, "" for auto
-	ocrDD         *widget.Dropdown
+	ocrModes        []string // config ocr.engine values, "" for auto
+	ocrDD           *widget.Dropdown
+	ocrDirEd        *text.Editor
+	ocrDirBrowseBt  widget.Button
+	ocrTestBt       widget.Button
+	ocrStatus       OCRStatusSummary
+	ocrStatusLoaded bool
+	ocrProbeSeq     int
+	ocrTesting      bool
+	ocrTestOK       bool
+	ocrTestErr      bool
+	ocrTestMsg      string
 	lsEntryModes  []string
 	lsEntrySeg    *widget.SegmentedControl
 	pinOrderModes []string
@@ -733,6 +743,45 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.saveFmtDD = newDD(nil, 0)
 	p.ocrModes = []string{"", "oneocr", "builtin"}
 	p.ocrDD = newDD(nil, 0)
+	p.ocrDD.OnChange = func(int) {
+		p.clearOCRTestState()
+		p.layoutControls()
+		soon()
+		p.refreshOCRStatusAsync()
+		ws.invalidate()
+	}
+	p.ocrDirEd = text.New(text.Config{
+		Placeholder: i18n.Tr("留空则自动检测 Windows 截图工具"),
+		OnChange: func(string) {
+			p.clearOCRTestState()
+			p.scheduleSave(settingsSaveTyped)
+		},
+		OnSubmit: func(string) {
+			p.flush()
+			p.refreshOCRStatusAsync()
+		},
+	})
+	p.ocrDirBrowseBt = widget.Button{Kind: widget.ButtonStandard, OnClick: func() {
+		var owner uintptr
+		if ws.win != nil {
+			owner = ws.win.HWND()
+		}
+		dir, ok, err := save.ShowFolderPickerDialog(owner, strings.TrimSpace(p.ocrDirEd.Text()), i18n.Tr("选择 OneOCR 目录"))
+		if err != nil {
+			p.setStatus(err.Error(), true)
+			return
+		}
+		if !ok || strings.TrimSpace(dir) == "" {
+			return
+		}
+		p.clearOCRTestState()
+		p.ocrDirEd.SetText(dir)
+		p.layoutControls()
+		soon()
+		p.refreshOCRStatusAsync()
+		ws.invalidate()
+	}}
+	p.ocrTestBt = widget.Button{Kind: widget.ButtonStandard, OnClick: p.runTestOCR}
 	p.lsEntryModes = []string{"vertical", "horizontal", "manual"}
 	p.lsEntrySeg = newSeg(nil)
 	p.pinOrderModes = []string{"closed", "created"}
@@ -1081,6 +1130,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.statusText = ""
 	p.statusErr = false
 	p.refreshCachedStats(cfg)
+	p.refreshOCRStatusAsync()
 
 	instant := &theme.Theme{ReducedMotion: true}
 	pickSeg := func(s *widget.SegmentedControl, modes []string, v string) {
@@ -1186,6 +1236,9 @@ func (p *settingsPage) reloadFromConfig() {
 	p.expMenuTog.SetChecked(cfg.Suite.ExplorerContextMenu, instant)
 	p.saveFmtDD.Selected = max(0, slices.Index(p.saveFmtModes, strings.ToLower(cfg.Suite.Save.DefaultFormat)))
 	p.ocrDD.Selected = max(0, slices.Index(p.ocrModes, strings.ToLower(strings.TrimSpace(cfg.OCR.Engine))))
+	p.ocrDirEd.SetText(cfg.OCR.Dir)
+	p.clearOCRTestState()
+	p.refreshOCRStatusAsync()
 	pickSeg(p.lsEntrySeg, p.lsEntryModes, cfg.Suite.LongShot.EntryBehavior)
 	pickSeg(p.pinOrderSeg, p.pinOrderModes, cfg.Suite.Pin.RestoreOrder)
 	pickSeg(p.pinZoomSeg, p.pinZoomModes, cfg.Suite.Pin.ZoomAnchor)
@@ -1273,7 +1326,10 @@ func (p *settingsPage) reloadLabels() {
 	p.googleTestBt.Text = tr.SettingsTest
 	p.indexTestBt.Text = tr.SettingsTest
 	p.saveFmtDD.Items = []string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}
-	p.ocrDD.Items = []string{i18n.Tr("自动"), "OneOCR", i18n.Tr("内置引擎")}
+	p.syncOCRDropdownItems()
+	p.ocrDirEd.SetPlaceholder(i18n.Tr("留空则自动检测 Windows 截图工具"))
+	p.ocrDirBrowseBt.Text = i18n.Tr("浏览…")
+	p.ocrTestBt.Text = i18n.Tr("立即检测")
 	p.fbDropDD.Items = []string{i18n.Tr("贴到屏幕"), i18n.Tr("标注编辑"), i18n.Tr("图片工作台"), i18n.Tr("图片压缩")}
 	p.fbCenterDD.Items = fbCenterLabels(p.fbCenterModes)
 	p.fbResetBt.Text = i18n.Tr("恢复默认")
@@ -1320,24 +1376,240 @@ func (p *settingsPage) reloadLabels() {
 	p.shortcutRegBt.Text = i18n.Tr("注册 / 管理快捷项")
 }
 
-// ocrEngineDesc names the engine the OCR worker is running, or before one
-// has started with the chosen engine, what that choice means.
+func (p *settingsPage) clearOCRTestState() {
+	p.ocrTestMsg = ""
+	p.ocrTestOK = false
+	p.ocrTestErr = false
+}
+
+func (p *settingsPage) syncOCRDropdownItems() {
+	if !p.ocrStatusLoaded {
+		p.ocrDD.Items = []string{i18n.Tr("自动"), "OneOCR", i18n.Tr("内置引擎")}
+		return
+	}
+	s := p.ocrStatus
+	autoLabel := i18n.Tr("自动 (不可用)")
+	switch {
+	case s.OneOCRAvailable:
+		autoLabel = i18n.Tr("自动 (OneOCR)")
+	case s.BuiltinAvailable:
+		autoLabel = i18n.Tr("自动 (内置引擎)")
+	}
+	oneLabel := i18n.Tr("OneOCR (未检测到)")
+	if s.OneOCRAvailable {
+		oneLabel = i18n.Tr("OneOCR (可用)")
+	}
+	builtinLabel := i18n.Tr("内置引擎 (不可用)")
+	if s.BuiltinAvailable {
+		builtinLabel = i18n.Tr("内置引擎 (可用)")
+	}
+	p.ocrDD.Items = []string{autoLabel, oneLabel, builtinLabel}
+}
+
+func (p *settingsPage) refreshOCRStatusAsync() {
+	if p.ws == nil || p.ws.opts.ProbeOCR == nil {
+		return
+	}
+	fn := p.ws.opts.ProbeOCR
+	dir := strings.TrimSpace(p.ocrDirEd.Text())
+	p.ocrProbeSeq++
+	seq := p.ocrProbeSeq
+	go func() {
+		sum := fn(dir)
+		Post(func() {
+			if p.ws == nil || p.ws.disposed || seq != p.ocrProbeSeq {
+				return
+			}
+			p.ocrStatus = sum
+			p.ocrStatusLoaded = true
+			p.syncOCRDropdownItems()
+			p.layoutControls()
+			p.ws.invalidate()
+		})
+	}()
+}
+
+func (p *settingsPage) runTestOCR() {
+	if p.ocrTesting {
+		return
+	}
+	if p.ws == nil || p.ws.opts.TestOCR == nil {
+		p.refreshOCRStatusAsync()
+		return
+	}
+	mode := pickMode(p.ocrModes, p.ocrDD.Selected)
+	dir := strings.TrimSpace(p.ocrDirEd.Text())
+	testFn := p.ws.opts.TestOCR
+	p.ocrTesting = true
+	p.ocrTestBt.Disabled = true
+	p.ocrTestOK = false
+	p.ocrTestErr = false
+	p.ocrTestMsg = i18n.Tr("正在检测所选 OCR 引擎…")
+	p.ws.invalidate()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		builtin, ver, elapsed, err := testFn(ctx, mode, dir)
+		Post(func() {
+			if p.ws == nil || p.ws.disposed {
+				return
+			}
+			p.ocrTesting = false
+			p.ocrTestBt.Disabled = false
+			if err != nil {
+				p.ocrTestOK = false
+				p.ocrTestErr = true
+				p.ocrTestMsg = i18n.Trf("检测失败：%s", err.Error())
+			} else {
+				p.ocrTestOK = true
+				p.ocrTestErr = false
+				if builtin {
+					p.ocrTestMsg = i18n.Trf("检测通过：内置引擎 %s (%d ms)", ver, elapsed.Milliseconds())
+				} else {
+					p.ocrTestMsg = i18n.Trf("检测通过：OneOCR %s (%d ms)", ver, elapsed.Milliseconds())
+				}
+			}
+			p.refreshOCRStatusAsync()
+			p.layoutControls()
+			p.ws.invalidate()
+		})
+	}()
+}
+
+func oneOCRSourceLabel(s OCRStatusSummary) string {
+	switch s.OneOCRSource {
+	case "local":
+		return i18n.Tr("程序目录")
+	case "custom":
+		return i18n.Tr("自定义目录")
+	default:
+		if s.OneOCRVersion != "" {
+			return i18n.Tr("Windows 截图工具") + " " + s.OneOCRVersion
+		}
+		return i18n.Tr("Windows 截图工具")
+	}
+}
+
+func oneOCRDisplayVersion(s OCRStatusSummary) string {
+	switch s.OneOCRSource {
+	case "local":
+		return i18n.Tr("程序目录")
+	case "custom":
+		return i18n.Tr("自定义目录")
+	}
+	if s.OneOCRVersion != "" {
+		return s.OneOCRVersion
+	}
+	return i18n.Tr("Windows 截图工具")
+}
+
+// ocrEngineDesc names the engine the OCR worker is running, the auto-probed
+// availability of the selected mode, or a static explanation before probing.
 func (p *settingsPage) ocrEngineDesc() string {
+	desc, _, _ := p.ocrEngineStatus(theme.Current().Palette)
+	return desc
+}
+
+func (p *settingsPage) ocrEngineStatus(pal theme.Palette) (desc string, dot gfx.Color, warn bool) {
+	if p.ocrTestMsg != "" {
+		switch {
+		case p.ocrTesting:
+			return p.ocrTestMsg, pal.Ink3, false
+		case p.ocrTestErr:
+			return p.ocrTestMsg, pal.Danger, true
+		default:
+			return p.ocrTestMsg, pal.Success, false
+		}
+	}
 	if p.ws != nil && p.ws.opts.OCREngine != nil {
 		if builtin, ver := p.ws.opts.OCREngine(); ver != "" {
 			if builtin {
-				return i18n.Trf("正在使用内置引擎 %s", ver)
+				return i18n.Trf("正在使用内置引擎 %s", ver), pal.Success, false
 			}
-			return i18n.Trf("正在使用 Windows 截图工具的 OneOCR %s", ver)
+			return i18n.Trf("正在使用 Windows 截图工具的 OneOCR %s", ver), pal.Success, false
 		}
 	}
-	switch pickMode(p.ocrModes, p.ocrDD.Selected) {
-	case "oneocr":
-		return i18n.Tr("只用 Windows 截图工具的 OneOCR，找不到时报错")
-	case "builtin":
-		return i18n.Tr("内置 PP-OCRv6，无需额外文件；比 OneOCR 慢，不识别韩文等")
+	mode := pickMode(p.ocrModes, p.ocrDD.Selected)
+	if p.ocrStatusLoaded {
+		s := p.ocrStatus
+		if s.RunningVersion != "" {
+			if s.RunningBuiltin {
+				return i18n.Trf("正在使用内置引擎 %s", s.RunningVersion), pal.Success, false
+			}
+			return i18n.Trf("正在使用 Windows 截图工具的 OneOCR %s", s.RunningVersion), pal.Success, false
+		}
+		oneVer := oneOCRDisplayVersion(s)
+		switch mode {
+		case "oneocr":
+			if s.OneOCRAvailable {
+				return i18n.Trf("已检测到 OneOCR %s（可用）", oneVer), pal.Success, false
+			}
+			if s.OneOCRErr != "" {
+				return s.OneOCRErr, pal.Danger, true
+			}
+			return i18n.Tr("未检测到 OneOCR；可切换为“自动”或“内置引擎”"), pal.Danger, true
+		case "builtin":
+			if s.BuiltinAvailable {
+				return i18n.Trf("内置引擎 %s 可用，无需额外文件；比 OneOCR 慢，不识别韩文等", s.BuiltinVersion), pal.Success, false
+			}
+			return i18n.Tr("当前构建未包含内置 OCR 引擎"), pal.Danger, true
+		default: // auto
+			switch {
+			case s.OneOCRAvailable && s.BuiltinAvailable:
+				return i18n.Trf("已检测到 OneOCR %s 与内置引擎 %s，将优先使用 OneOCR", oneVer, s.BuiltinVersion), pal.Success, false
+			case s.OneOCRAvailable:
+				return i18n.Trf("已检测到 OneOCR %s（可用）", oneVer), pal.Success, false
+			case s.BuiltinAvailable && strings.TrimSpace(p.ocrDirEd.Text()) != "":
+				return i18n.Trf("自定义目录中的 OneOCR 不可用，已自动回退内置引擎 %s", s.BuiltinVersion), theme.Current().Hue(3), false
+			case s.BuiltinAvailable:
+				return i18n.Trf("未检测到 OneOCR，将自动使用内置引擎 %s", s.BuiltinVersion), pal.Success, false
+			default:
+				return i18n.Tr("未检测到可用 OCR 引擎，请安装 Windows 截图工具或指定 OneOCR 目录"), pal.Danger, true
+			}
+		}
 	}
-	return i18n.Tr("优先使用 Windows 截图工具的 OneOCR，找不到时改用内置引擎")
+	switch mode {
+	case "oneocr":
+		return i18n.Tr("只用 Windows 截图工具的 OneOCR，找不到时报错"), gfx.Color{}, false
+	case "builtin":
+		return i18n.Tr("内置 PP-OCRv6，无需额外文件；比 OneOCR 慢，不识别韩文等"), gfx.Color{}, false
+	}
+	return i18n.Tr("优先使用 Windows 截图工具的 OneOCR，找不到时改用内置引擎"), gfx.Color{}, false
+}
+
+func (p *settingsPage) ocrDirRow(pal theme.Palette) settingRow {
+	row := settingRow{
+		icon:  icons.Folder,
+		title: i18n.Tr("OneOCR 目录"),
+		ed:    p.ocrDirEd,
+		ctrlW: 240,
+		btns:  []*widget.Button{&p.ocrDirBrowseBt},
+	}
+	dir := strings.TrimSpace(p.ocrDirEd.Text())
+	if dir != "" {
+		switch {
+		case p.ocrStatusLoaded && !p.ocrStatus.OneOCRAvailable && p.ocrStatus.OneOCRErr != "":
+			row.desc = p.ocrStatus.OneOCRErr
+			row.dot = pal.Danger
+			row.warn = true
+		case p.ocrStatusLoaded && p.ocrStatus.OneOCRAvailable:
+			row.desc = i18n.Tr("已从自定义目录检测到 OneOCR")
+			row.dot = pal.Success
+		default:
+			row.desc = i18n.Tr("指定包含 oneocr.dll、onnxruntime.dll 与 oneocr.onemodel 的目录")
+		}
+		return row
+	}
+	switch {
+	case p.ocrStatusLoaded && p.ocrStatus.OneOCRAvailable:
+		row.desc = i18n.Trf("留空自动检测；当前已找到 OneOCR (%s)", oneOCRSourceLabel(p.ocrStatus))
+		row.dot = pal.Success
+	case p.ocrStatusLoaded:
+		row.desc = i18n.Tr("留空则自动查找；未检测到系统 OneOCR，可手动指定目录")
+	default:
+		row.desc = i18n.Tr("可选：留空则自动查找 Windows 截图工具或程序目录下的 OneOCR")
+	}
+	return row
 }
 
 func pickMode(modes []string, i int) string {
@@ -1451,6 +1723,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.LongShot.EntryBehavior = pickMode(p.lsEntryModes, p.lsEntrySeg.Selected)
 	cfg.Suite.Save.DefaultFormat = pickMode(p.saveFmtModes, p.saveFmtDD.Selected)
 	cfg.OCR.Engine = pickMode(p.ocrModes, p.ocrDD.Selected)
+	cfg.OCR.Dir = strings.TrimSpace(p.ocrDirEd.Text())
 	cfg.Suite.FloatBall.Enabled = p.fbTog.Checked
 	cfg.Suite.FloatBall.PermanentlyClosed = !p.fbTog.Checked
 	cfg.Suite.FloatBall.DropAction = pickMode(p.fbDropModes, p.fbDropDD.Selected)
@@ -1579,6 +1852,7 @@ func (p *settingsPage) save() {
 		p.ws.transP.syncEngines()
 	}
 	p.refreshCachedStats(cfg)
+	p.refreshOCRStatusAsync()
 	switch {
 	case len(problems) > 0:
 		p.setStatus(problems[0], true)
@@ -1795,7 +2069,7 @@ func parseFolderList(s string) []string {
 
 func (p *settingsPage) allEditors() []*text.Editor {
 	return []*text.Editor{
-		p.clipLimitEd, p.fsExcludeEd, p.customTargetEd, p.baiduID, p.baiduKey, p.proxyURL, p.googleURL, p.indexURL, p.indexModel, p.ignoreProcEd,
+		p.clipLimitEd, p.fsExcludeEd, p.customTargetEd, p.baiduID, p.baiduKey, p.proxyURL, p.googleURL, p.indexURL, p.indexModel, p.ignoreProcEd, p.ocrDirEd,
 		p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret,
 		p.s3NameEd, p.s3EndpointEd, p.s3RegionEd, p.s3BucketEd, p.s3AKEd, p.s3SKEd, p.s3PrefixEd, p.s3CDNEd,
 		p.searchEd,
@@ -2128,7 +2402,20 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 		add(hwRow)
 
 		header(i18n.Tr("文字识别"))
-		add(settingRow{icon: icons.OCR, title: i18n.Tr("OCR 引擎"), desc: p.ocrEngineDesc(), dd: p.ocrDD})
+		ocrDesc, ocrDot, ocrWarn := p.ocrEngineStatus(pal)
+		ocrRow := settingRow{
+			icon:  icons.OCR,
+			title: i18n.Tr("OCR 引擎"),
+			desc:  ocrDesc,
+			dot:   ocrDot,
+			warn:  ocrWarn,
+			dd:    p.ocrDD,
+			btns:  btns(&p.ocrTestBt),
+		}
+		add(ocrRow)
+		if pickMode(p.ocrModes, p.ocrDD.Selected) != "builtin" {
+			add(p.ocrDirRow(pal))
+		}
 
 	case catPin:
 		header(i18n.Tr("贴图"))

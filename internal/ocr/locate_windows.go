@@ -66,6 +66,68 @@ type Install struct {
 	NeedsStage bool   // true for MSIX packages whose ACL blocks direct LoadLibrary
 }
 
+// Availability summarises which OCR engines are present on this machine without
+// starting a worker process.
+type Availability struct {
+	OneOCRAvailable  bool
+	OneOCRSource     Source
+	OneOCRVersion    string
+	OneOCRDir        string
+	OneOCRError      error
+	BuiltinAvailable bool
+	BuiltinVersion   string
+}
+
+// Probe checks both OneOCR (via LocateWith) and the statically linked built-in
+// engine without launching a worker process.
+func Probe(opts LocateOptions) Availability {
+	var av Availability
+	if inst, err := LocateWith(opts); err == nil {
+		av.OneOCRAvailable = true
+		av.OneOCRSource = inst.Source
+		av.OneOCRVersion = inst.Version
+		av.OneOCRDir = inst.Dir
+	} else {
+		av.OneOCRError = err
+	}
+	if ver := BuiltinVersion(); ver != "" {
+		av.BuiltinAvailable = true
+		av.BuiltinVersion = ver
+	}
+	return av
+}
+
+// Effective reports which engine will be used for the configured mode ("auto",
+// "oneocr", or "builtin"), or an error when no usable engine matches.
+func (a Availability) Effective(mode string) (Source, string, error) {
+	switch NormalizeEngine(mode) {
+	case EngineBuiltin:
+		if a.BuiltinAvailable {
+			return SourceBuiltin, a.BuiltinVersion, nil
+		}
+		return "", "", &Error{Code: ErrCodeBuiltinUnavailable}
+	case EngineOneOCR:
+		if a.OneOCRAvailable {
+			return a.OneOCRSource, a.OneOCRVersion, nil
+		}
+		if a.OneOCRError != nil {
+			return "", "", a.OneOCRError
+		}
+		return "", "", &Error{Code: ErrCodeNotInstalled}
+	default: // EngineAuto
+		if a.OneOCRAvailable {
+			return a.OneOCRSource, a.OneOCRVersion, nil
+		}
+		if a.BuiltinAvailable {
+			return SourceBuiltin, a.BuiltinVersion, nil
+		}
+		if a.OneOCRError != nil {
+			return "", "", a.OneOCRError
+		}
+		return "", "", &Error{Code: ErrCodeNotInstalled}
+	}
+}
+
 // Locate finds OneOCR files using default options: custom env dir, local
 // folders beside the executable, and finally the installed Snipping Tool.
 func Locate() (Install, error) {

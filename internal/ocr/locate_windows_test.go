@@ -132,3 +132,42 @@ func TestANSIPathASCII(t *testing.T) {
 		t.Fatalf("not NUL-terminated: %v", got)
 	}
 }
+
+func TestProbeAndEffective(t *testing.T) {
+	t.Setenv(EnvDir, "")
+	exeDir := t.TempDir()
+	// Neither custom nor local OneOCR present (skip MSIX).
+	av := Probe(LocateOptions{ExeDir: exeDir, SkipSnippingTool: true})
+	if av.OneOCRAvailable {
+		t.Fatalf("expected OneOCR unavailable, got %+v", av)
+	}
+	if BuiltinVersion() != "" {
+		if !av.BuiltinAvailable || av.BuiltinVersion != BuiltinVersion() {
+			t.Fatalf("expected builtin %q available, got %+v", BuiltinVersion(), av)
+		}
+		src, ver, err := av.Effective(EngineAuto)
+		if err != nil || src != SourceBuiltin || ver != BuiltinVersion() {
+			t.Fatalf("auto fallback = (%q, %q, %v), want builtin", src, ver, err)
+		}
+		if _, _, err := av.Effective(EngineOneOCR); err == nil {
+			t.Fatalf("oneocr mode with missing OneOCR: want error")
+		}
+	}
+
+	// Add local OneOCR files: auto should now prefer OneOCR.
+	touchOneOCR(t, filepath.Join(exeDir, "oneocr"))
+	av2 := Probe(LocateOptions{ExeDir: exeDir, SkipSnippingTool: true})
+	if !av2.OneOCRAvailable || av2.OneOCRSource != SourceLocal {
+		t.Fatalf("expected local OneOCR available, got %+v", av2)
+	}
+	src, _, err := av2.Effective(EngineAuto)
+	if err != nil || src != SourceLocal {
+		t.Fatalf("auto with local OneOCR = (%q, %v), want SourceLocal", src, err)
+	}
+	if BuiltinVersion() != "" {
+		src, _, err = av2.Effective(EngineBuiltin)
+		if err != nil || src != SourceBuiltin {
+			t.Fatalf("explicit builtin = (%q, %v), want SourceBuiltin", src, err)
+		}
+	}
+}

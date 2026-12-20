@@ -96,6 +96,10 @@ type WorkspaceOptions struct {
 	// OCREngine reports the engine the OCR worker loaded, version "" when
 	// none has loaded since the last settings change.
 	OCREngine func() (builtin bool, version string)
+	// ProbeOCR checks OneOCR and built-in OCR availability (fast, no worker spawn).
+	ProbeOCR func(customDir string) OCRStatusSummary
+	// TestOCR runs a real end-to-end self-test on the chosen engine and custom OneOCR dir.
+	TestOCR func(ctx context.Context, engine, customDir string) (builtin bool, version string, elapsed time.Duration, err error)
 
 	// Stitching & Extended Settings hooks
 	StitchRecoveryDir       string
@@ -143,6 +147,19 @@ type WorkspaceOptions struct {
 	OnOpenLauncherRegister  func()
 	// FileSearch wires the file search page (its OnReturnToLauncher is not used).
 	FileSearch FileSearchWindowOptions
+}
+
+// OCRStatusSummary reports live OCR engine availability for Settings.
+type OCRStatusSummary struct {
+	OneOCRAvailable  bool
+	OneOCRSource     string // "snipping_tool", "local", "custom", or ""
+	OneOCRVersion    string
+	OneOCRDir        string
+	OneOCRErr        string
+	BuiltinAvailable bool
+	BuiltinVersion   string
+	RunningBuiltin   bool
+	RunningVersion   string
 }
 
 // LauncherIndexSummary reports live NTFS index service or portable fallback health for Settings.

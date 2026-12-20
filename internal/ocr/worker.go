@@ -229,14 +229,24 @@ func openOneOCR(opts WorkerOptions) (*Engine, Install, error) {
 	return e, inst, nil
 }
 
+// SelfTestImage returns the small embedded test bitmap used to verify that an
+// OCR engine loads and recognises text end to end.
+func SelfTestImage() (Image, error) {
+	src, err := png.Decode(bytes.NewReader(selfTestPNG))
+	if err != nil {
+		return Image{}, err
+	}
+	return FromImage(src), nil
+}
+
 // selfTest catches an engine that loads fine but no longer reads text the
 // way this package expects, such as after a Snipping Tool update.
 func selfTest(e recognizer) error {
-	src, err := png.Decode(bytes.NewReader(selfTestPNG))
+	img, err := SelfTestImage()
 	if err != nil {
 		return err
 	}
-	res, err := e.Recognize(FromImage(src))
+	res, err := e.Recognize(img)
 	if err != nil {
 		return wrapErr(ErrCodeSelfTest, "", err)
 	}
