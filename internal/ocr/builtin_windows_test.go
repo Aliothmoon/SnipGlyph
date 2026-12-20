@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 var testBuiltin = sync.OnceValues(func() (*builtin, error) { return openBuiltin() })
@@ -114,13 +116,13 @@ func TestSHMFrameRoundTrip(t *testing.T) {
 	for i := range pix {
 		pix[i] = byte(i*31 + 7)
 	}
-	shm, err := createFrameSHM(pix)
+	shm, err := createFrameSHM(pix, windows.CurrentProcess())
 	if err != nil {
 		t.Fatalf("createFrameSHM: %v", err)
 	}
 	defer shm.close()
 
-	got, cleanup, err := mapFrameSHM(shm.name, len(pix))
+	got, cleanup, err := mapFrameSHM(windows.Handle(shm.remote), len(pix))
 	if err != nil {
 		t.Fatalf("mapFrameSHM: %v", err)
 	}

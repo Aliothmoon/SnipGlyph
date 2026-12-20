@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
+
+	"golang.org/x/sys/windows"
 )
 
 // Worker protocol, over the worker's stdin/stdout. Every frame is a
@@ -20,7 +22,7 @@ import (
 //
 //	worker -> client  hello      JSON, once, after the engine is ready
 //	client -> worker  request    inline: [uint32 w][uint32 h][BGRA pixels]
-//	                             or SHM: [0xFFFFFFFF][uint32 w][uint32 h][uint32 byteLen][UTF-8 name]
+//	                             or SHM: [0xFFFFFFFF][uint32 w][uint32 h][uint32 byteLen][uint64 section handle in the worker]
 //	worker -> client  response   JSON
 //
 // The worker exits when its stdin closes.
@@ -268,16 +270,16 @@ func writeRequest(w io.Writer, img Image) error {
 	return err
 }
 
-func writeSHMRequest(w io.Writer, width, height, byteLen int, shmName string) error {
-	payloadLen := 16 + len(shmName)
-	buf := make([]byte, 4+payloadLen)
-	binary.LittleEndian.PutUint32(buf[0:], uint32(payloadLen))
+func writeSHMRequest(w io.Writer, width, height, byteLen int, remote uint64) error {
+	const payloadLen = 24
+	var buf [4 + payloadLen]byte
+	binary.LittleEndian.PutUint32(buf[0:], payloadLen)
 	binary.LittleEndian.PutUint32(buf[4:], shmMagicWidth)
 	binary.LittleEndian.PutUint32(buf[8:], uint32(width))
 	binary.LittleEndian.PutUint32(buf[12:], uint32(height))
 	binary.LittleEndian.PutUint32(buf[16:], uint32(byteLen))
-	copy(buf[20:], shmName)
-	_, err := w.Write(buf)
+	binary.LittleEndian.PutUint64(buf[20:], remote)
+	_, err := w.Write(buf[:])
 	return err
 }
 
@@ -287,17 +289,18 @@ func decodeRequest(p []byte) (Image, func(), error) {
 	}
 	w0 := binary.LittleEndian.Uint32(p[0:])
 	if w0 == shmMagicWidth {
-		if len(p) < 17 {
-			return Image{}, nil, errors.New("short shm request")
+		if len(p) != 24 {
+			return Image{}, nil, errors.New("bad shm request")
 		}
 		w := int(binary.LittleEndian.Uint32(p[4:]))
 		h := int(binary.LittleEndian.Uint32(p[8:]))
 		byteLen := int(binary.LittleEndian.Uint32(p[12:]))
+		section := windows.Handle(binary.LittleEndian.Uint64(p[16:]))
 		if w <= 0 || h <= 0 || w*h*4 != byteLen {
+			_ = windows.CloseHandle(section)
 			return Image{}, nil, fmt.Errorf("shm request %dx%d carries %d bytes", w, h, byteLen)
 		}
-		name := string(p[16:])
-		pix, cleanup, err := mapFrameSHM(name, byteLen)
+		pix, cleanup, err := mapFrameSHM(section, byteLen)
 		if err != nil {
 			return Image{}, nil, err
 		}

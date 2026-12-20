@@ -2,8 +2,6 @@ package ocr
 
 import (
 	"fmt"
-	"os"
-	"sync/atomic"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -18,38 +16,25 @@ const shmThreshold = 256 * 1024
 // signal that the frame carries a shared-memory descriptor rather than inline pixels.
 const shmMagicWidth = 0xFFFFFFFF
 
-var (
-	shmSeq               atomic.Uint64
-	kernel32DLL          = windows.NewLazySystemDLL("kernel32.dll")
-	procOpenFileMappingW = kernel32DLL.NewProc("OpenFileMappingW")
-)
-
 type shmHandle struct {
-	h    windows.Handle
-	name string
+	h      windows.Handle // ours, closed by close()
+	remote uint64         // the read-only duplicate in the worker, closed there
 }
 
-// createFrameSHM allocates a pagefile-backed named section, copies pix into it,
-// and unmaps the client view while keeping the handle alive until close() is called.
-func createFrameSHM(pix []byte) (*shmHandle, error) {
+// createFrameSHM copies pix into an unnamed pagefile-backed section and
+// duplicates a read-only handle to it into the worker process target, so no
+// other process can find the screenshot by name. The worker closes its handle
+// once it has read the frame.
+func createFrameSHM(pix []byte, target windows.Handle) (*shmHandle, error) {
 	n := uint64(len(pix))
 	if n == 0 || n > maxFrame {
 		return nil, fmt.Errorf("invalid shm size %d", n)
 	}
-	name := fmt.Sprintf(`Local\SnipGlyphOCR_%d_%d`, os.Getpid(), shmSeq.Add(1))
-	namePtr, err := windows.UTF16PtrFromString(name)
+	h, err := windows.CreateFileMapping(windows.InvalidHandle, nil, windows.PAGE_READWRITE, uint32(n>>32), uint32(n), nil)
 	if err != nil {
-		return nil, err
-	}
-	h, err := windows.CreateFileMapping(
-		windows.InvalidHandle,
-		nil,
-		windows.PAGE_READWRITE,
-		uint32(n>>32),
-		uint32(n),
-		namePtr,
-	)
-	if err != nil {
+		if h != 0 {
+			_ = windows.CloseHandle(h)
+		}
 		return nil, err
 	}
 	addr, err := windows.MapViewOfFile(h, windows.FILE_MAP_WRITE, 0, 0, uintptr(n))
@@ -57,10 +42,14 @@ func createFrameSHM(pix []byte) (*shmHandle, error) {
 		_ = windows.CloseHandle(h)
 		return nil, err
 	}
-	dst := mappedBytes(addr, int(n))
-	copy(dst, pix)
+	copy(mappedBytes(addr, int(n)), pix)
 	_ = windows.UnmapViewOfFile(addr)
-	return &shmHandle{h: h, name: name}, nil
+	var remote windows.Handle
+	if err := windows.DuplicateHandle(windows.CurrentProcess(), h, target, &remote, windows.FILE_MAP_READ, false, 0); err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, fmt.Errorf("DuplicateHandle: %w", err)
+	}
+	return &shmHandle{h: h, remote: uint64(remote)}, nil
 }
 
 func (s *shmHandle) close() {
@@ -70,30 +59,18 @@ func (s *shmHandle) close() {
 	}
 }
 
-// mapFrameSHM opens a client-created shared-memory section read-only and returns
-// a zero-copy byte slice over the mapped view plus a cleanup function that unmaps
-// and closes the handle immediately after recognition.
-func mapFrameSHM(name string, size int) ([]byte, func(), error) {
+// mapFrameSHM maps the section handle the client duplicated into this
+// process read-only and returns a zero-copy view of it plus a cleanup that
+// unmaps it and closes the handle. The handle is closed on failure too.
+func mapFrameSHM(h windows.Handle, size int) ([]byte, func(), error) {
 	if size <= 0 || uint32(size) > maxFrame {
+		_ = windows.CloseHandle(h)
 		return nil, nil, fmt.Errorf("invalid shm frame size %d", size)
 	}
-	namePtr, err := windows.UTF16PtrFromString(name)
-	if err != nil {
-		return nil, nil, err
-	}
-	r1, _, callErr := procOpenFileMappingW.Call(
-		uintptr(windows.FILE_MAP_READ),
-		0,
-		uintptr(unsafe.Pointer(namePtr)),
-	)
-	if r1 == 0 {
-		return nil, nil, fmt.Errorf("OpenFileMappingW(%s): %w", name, callErr)
-	}
-	h := windows.Handle(r1)
 	addr, err := windows.MapViewOfFile(h, windows.FILE_MAP_READ, 0, 0, uintptr(size))
 	if err != nil {
 		_ = windows.CloseHandle(h)
-		return nil, nil, fmt.Errorf("MapViewOfFile(%s): %w", name, err)
+		return nil, nil, fmt.Errorf("MapViewOfFile: %w", err)
 	}
 	buf := mappedBytes(addr, size)
 	cleanup := func() {
