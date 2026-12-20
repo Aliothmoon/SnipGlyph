@@ -191,6 +191,8 @@ type settingsPage struct {
 	expMenuTog    *widget.Toggle
 	saveFmtModes  []string
 	saveFmtDD     *widget.Dropdown
+	ocrModes      []string // config ocr.engine values, "" for auto
+	ocrDD         *widget.Dropdown
 	lsEntryModes  []string
 	lsEntrySeg    *widget.SegmentedControl
 	pinOrderModes []string
@@ -729,6 +731,8 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 	p.gamePauseTog = newTog(true)
 	p.saveFmtModes = []string{"png", "jpg", "webp", "bmp", "tiff"}
 	p.saveFmtDD = newDD(nil, 0)
+	p.ocrModes = []string{"", "oneocr", "builtin"}
+	p.ocrDD = newDD(nil, 0)
 	p.lsEntryModes = []string{"vertical", "horizontal", "manual"}
 	p.lsEntrySeg = newSeg(nil)
 	p.pinOrderModes = []string{"closed", "created"}
@@ -1181,6 +1185,7 @@ func (p *settingsPage) reloadFromConfig() {
 	p.prtscTog.SetChecked(cfg.Suite.PrtScTakeover, instant)
 	p.expMenuTog.SetChecked(cfg.Suite.ExplorerContextMenu, instant)
 	p.saveFmtDD.Selected = max(0, slices.Index(p.saveFmtModes, strings.ToLower(cfg.Suite.Save.DefaultFormat)))
+	p.ocrDD.Selected = max(0, slices.Index(p.ocrModes, strings.ToLower(strings.TrimSpace(cfg.OCR.Engine))))
 	pickSeg(p.lsEntrySeg, p.lsEntryModes, cfg.Suite.LongShot.EntryBehavior)
 	pickSeg(p.pinOrderSeg, p.pinOrderModes, cfg.Suite.Pin.RestoreOrder)
 	pickSeg(p.pinZoomSeg, p.pinZoomModes, cfg.Suite.Pin.ZoomAnchor)
@@ -1268,6 +1273,7 @@ func (p *settingsPage) reloadLabels() {
 	p.googleTestBt.Text = tr.SettingsTest
 	p.indexTestBt.Text = tr.SettingsTest
 	p.saveFmtDD.Items = []string{i18n.Tr("PNG (无损)"), "JPG", "WebP", "BMP", "TIFF"}
+	p.ocrDD.Items = []string{i18n.Tr("自动"), "OneOCR", i18n.Tr("内置引擎")}
 	p.fbDropDD.Items = []string{i18n.Tr("贴到屏幕"), i18n.Tr("标注编辑"), i18n.Tr("图片工作台"), i18n.Tr("图片压缩")}
 	p.fbCenterDD.Items = fbCenterLabels(p.fbCenterModes)
 	p.fbResetBt.Text = i18n.Tr("恢复默认")
@@ -1312,6 +1318,26 @@ func (p *settingsPage) reloadLabels() {
 	p.idxUninstallBt.Text = i18n.Tr("卸载服务")
 	p.idxRefreshBt.Text = i18n.Tr("刷新状态")
 	p.shortcutRegBt.Text = i18n.Tr("注册 / 管理快捷项")
+}
+
+// ocrEngineDesc names the engine the OCR worker is running, or before one
+// has started with the chosen engine, what that choice means.
+func (p *settingsPage) ocrEngineDesc() string {
+	if p.ws != nil && p.ws.opts.OCREngine != nil {
+		if builtin, ver := p.ws.opts.OCREngine(); ver != "" {
+			if builtin {
+				return i18n.Trf("正在使用内置引擎 %s", ver)
+			}
+			return i18n.Trf("正在使用 Windows 截图工具的 OneOCR %s", ver)
+		}
+	}
+	switch pickMode(p.ocrModes, p.ocrDD.Selected) {
+	case "oneocr":
+		return i18n.Tr("只用 Windows 截图工具的 OneOCR，找不到时报错")
+	case "builtin":
+		return i18n.Tr("内置 PP-OCRv6，无需额外文件；比 OneOCR 慢，不识别韩文等")
+	}
+	return i18n.Tr("优先使用 Windows 截图工具的 OneOCR，找不到时改用内置引擎")
 }
 
 func pickMode(modes []string, i int) string {
@@ -1424,6 +1450,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.LongShot.AutoTrim = p.lsTrimTog.Checked
 	cfg.Suite.LongShot.EntryBehavior = pickMode(p.lsEntryModes, p.lsEntrySeg.Selected)
 	cfg.Suite.Save.DefaultFormat = pickMode(p.saveFmtModes, p.saveFmtDD.Selected)
+	cfg.OCR.Engine = pickMode(p.ocrModes, p.ocrDD.Selected)
 	cfg.Suite.FloatBall.Enabled = p.fbTog.Checked
 	cfg.Suite.FloatBall.PermanentlyClosed = !p.fbTog.Checked
 	cfg.Suite.FloatBall.DropAction = pickMode(p.fbDropModes, p.fbDropDD.Selected)
@@ -1747,7 +1774,7 @@ func (p *settingsPage) runTestIndex() {
 }
 
 func (p *settingsPage) allDropdowns() []*widget.Dropdown {
-	return []*widget.Dropdown{p.langDD, p.histAutoClearDD, p.clipAutoClearDD, p.engineDD, p.targetDD, p.saveFmtDD, p.fbDropDD, p.fbCenterDD, p.aiProvDD, p.aiModelsDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
+	return []*widget.Dropdown{p.langDD, p.histAutoClearDD, p.clipAutoClearDD, p.engineDD, p.targetDD, p.saveFmtDD, p.ocrDD, p.fbDropDD, p.fbCenterDD, p.aiProvDD, p.aiModelsDD, p.s3ProfDD, p.viewerZoomDD, p.viewerCacheDD}
 }
 
 // parseFolderList splits a `;`-separated folder list, dropping blanks and trailing
@@ -2099,6 +2126,9 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 			}
 		}
 		add(hwRow)
+
+		header(i18n.Tr("文字识别"))
+		add(settingRow{icon: icons.OCR, title: i18n.Tr("OCR 引擎"), desc: p.ocrEngineDesc(), dd: p.ocrDD})
 
 	case catPin:
 		header(i18n.Tr("贴图"))

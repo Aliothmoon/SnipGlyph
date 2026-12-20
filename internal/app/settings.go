@@ -97,6 +97,9 @@ func (a *App) ensureWorkspace() error {
 		},
 
 		CurrentConfig: func() config.Config { return a.cfg },
+		OCREngine: func() (builtin bool, version string) {
+			return a.ocr.Source() == ocr.SourceBuiltin, a.ocr.Version()
+		},
 		AutostartStatus: func() bool {
 			on, _, err := autostart.Status(runName)
 			if err != nil {

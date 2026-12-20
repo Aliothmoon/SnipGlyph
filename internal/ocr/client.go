@@ -94,16 +94,17 @@ func (c *Client) Warm() {
 	}()
 }
 
-// Version is the version of the engine the last worker loaded: the Snipping
-// Tool version for OneOCR, the model name for the built-in engine, or "".
+// Version is the version of the engine the last worker since Close loaded:
+// the Snipping Tool version for OneOCR, the model name for the built-in
+// engine, or "".
 func (c *Client) Version() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.version
 }
 
-// Source is where the last worker's engine came from (SourceBuiltin for the
-// built-in engine), or "" before any worker has started.
+// Source is where the engine of the last worker since Close came from
+// (SourceBuiltin for the built-in engine), or "".
 func (c *Client) Source() Source {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -159,11 +160,15 @@ func (c *Client) Recognize(ctx context.Context, img Image) (Result, error) {
 	return r.resp.Result, nil
 }
 
-// Close stops the worker. The client may still be used afterwards.
+// Close stops the worker and forgets its engine, as the next one may load
+// another. The client may still be used afterwards.
 func (c *Client) Close() {
 	_ = c.acquireReq(context.Background())
 	defer c.releaseReq()
 	c.stop(true)
+	c.mu.Lock()
+	c.version, c.source = "", ""
+	c.mu.Unlock()
 }
 
 // ensure starts a worker unless a live one exists. Caller must hold reqSem.

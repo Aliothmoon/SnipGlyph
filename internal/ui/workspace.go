@@ -93,6 +93,9 @@ type WorkspaceOptions struct {
 	TestBaidu       func(ctx context.Context, b config.Baidu) (string, error)
 	TestGoogle      func(ctx context.Context, g config.GoogleTranslate, proxy string, target translate.Lang) (string, error)
 	TestIndex       func(ctx context.Context, idx config.IndexTranslate, proxy string, target translate.Lang) (string, error)
+	// OCREngine reports the engine the OCR worker loaded, version "" when
+	// none has loaded since the last settings change.
+	OCREngine func() (builtin bool, version string)
 
 	// Stitching & Extended Settings hooks
 	StitchRecoveryDir       string
