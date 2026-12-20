@@ -637,8 +637,15 @@ func (s *ImageSurface) drawBitmapWithEffects(c *gfx.Canvas, surf *gfx.Surface, b
 	if src != nil {
 		srcRect = *src
 	}
-	sx := dst.W / max(1, srcRect.W)
-	sy := dst.H / max(1, srcRect.H)
+	// Effects work in pixels, so their output is one context pixel, not one DIP,
+	// per bitmap pixel: at 150% it spans two thirds of the bitmap's DIP size.
+	pxDIP := float32(1)
+	if dpi := c.DPI(); dpi > 0 {
+		pxDIP = 96 / dpi
+	}
+	sx := dst.W / (max(1, srcRect.W) * pxDIP)
+	sy := dst.H / (max(1, srcRect.H) * pxDIP)
+	srcRect = gfx.Rect{X: srcRect.X * pxDIP, Y: srcRect.Y * pxDIP, W: srcRect.W * pxDIP, H: srcRect.H * pxDIP}
 	c.PushTransform(com.D2D1_MATRIX_3X2_F{
 		M11: sx,
 		M22: sy,
