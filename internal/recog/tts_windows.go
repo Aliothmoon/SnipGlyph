@@ -3,16 +3,17 @@
 package recog
 
 import (
-	"SnipGlyph/internal/gfx/com"
-	"SnipGlyph/internal/winapi"
-	"runtime"
-	"sync"
+	"errors"
+	"strings"
 	"syscall"
 	"unsafe"
+
+	"SnipGlyph/internal/gfx/com"
+	"SnipGlyph/internal/winapi"
 )
 
-// Pure-Go Windows SAPI 5 COM TTS (`ISpVoice::Speak`) for instant zero-dependency read-aloud
-// in Translation and OCR windows.
+// Read-aloud through the Windows SAPI 5 voice (ISpVoice), which is in-process COM: no helper
+// process, nothing to install.
 
 type ttsGUID struct {
 	Data1 uint32
@@ -26,69 +27,86 @@ var (
 	iidISpVoice  = ttsGUID{0x6C44DF74, 0x72B9, 0x4992, [8]byte{0xA1, 0xEC, 0xEF, 0x99, 0x6E, 0x04, 0x22, 0xD4}}
 )
 
+// SPEAKFLAGS from sapi53.h.
 const (
-	spfDefault        = 0
 	spfAsync          = 1 << 0
 	spfPurgeBeforeSpk = 1 << 1
+	spfIsNotXML       = 1 << 4
 )
 
-var (
-	ttsMu       sync.Mutex
-	ttsCancelCh chan struct{}
+// ISpVoice vtable slots, checked against ISpVoiceVtbl in the Windows SDK's sapi53.h:
+// IUnknown 0-2, ISpNotifySource 3-9, ISpEventSource 10-12, then ISpVoice.
+const (
+	slotVoiceRelease       = 2
+	slotVoicePause         = 16
+	slotVoiceResume        = 17
+	slotVoiceSpeak         = 20
+	slotVoiceSetVolume     = 30
+	slotVoiceWaitUntilDone = 32
 )
 
-// SpeakAsync speaks `text` aloud asynchronously via Windows SAPI 5 ISpVoice, interrupting any prior utterance.
-func SpeakAsync(text string) {
-	if text == "" {
-		return
-	}
-	StopSpeaking()
-	ttsMu.Lock()
-	cancel := make(chan struct{})
-	ttsCancelCh = cancel
-	ttsMu.Unlock()
-
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		hr, _, _ := winapi.CoInitializeEx.Call(0, 0)
-		if hr == 0 || hr == 1 {
-			defer winapi.CoUninitialize.Call()
-		}
-		var voice unsafe.Pointer
-		hr, _, _ = winapi.CoCreateInstance.Call(
-			uintptr(unsafe.Pointer(&clsidSpVoice)),
-			0,
-			0x17, // CLSCTX_ALL
-			uintptr(unsafe.Pointer(&iidISpVoice)),
-			uintptr(unsafe.Pointer(&voice)),
-		)
-		if int32(hr) < 0 || voice == nil {
-			return
-		}
-		defer com.Call(voice, 2) // Release
-
-		u16, err := syscall.UTF16PtrFromString(text)
-		if err != nil {
-			return
-		}
-		// ISpVoice::Speak is vtbl slot 20 (after IUnknown 0..2, ISpEventSource 3..12, ISpVoice methods 13..19).
-		// Using SPF_PURGEBEFORESPEAK synchronously inside this background goroutine avoids COM lifetime hazards!
-		select {
-		case <-cancel:
-			return
-		default:
-		}
-		com.Call(voice, 20, uintptr(unsafe.Pointer(u16)), spfPurgeBeforeSpk, 0)
-	}()
+// sapiVoice is one ISpVoice. All of its methods must run on the OS thread that created it.
+type sapiVoice struct {
+	p      unsafe.Pointer
+	coInit bool
+	text   []uint16 // the utterance being spoken, kept alive while SAPI may still read it
 }
 
-// StopSpeaking cancels pending queued TTS playback.
-func StopSpeaking() {
-	ttsMu.Lock()
-	if ttsCancelCh != nil {
-		close(ttsCancelCh)
-		ttsCancelCh = nil
+// newSAPIVoice creates a voice on the calling thread, which must be locked to its goroutine.
+func newSAPIVoice() (voice, error) {
+	hr, _, _ := winapi.CoInitializeEx.Call(0, 0) // COINIT_MULTITHREADED
+	v := &sapiVoice{coInit: hr == 0 || hr == 1}
+	hr, _, _ = winapi.CoCreateInstance.Call(
+		uintptr(unsafe.Pointer(&clsidSpVoice)),
+		0,
+		0x17, // CLSCTX_ALL
+		uintptr(unsafe.Pointer(&iidISpVoice)),
+		uintptr(unsafe.Pointer(&v.p)),
+	)
+	if err := com.HRESULT(hr).Err("CoCreateInstance(SpVoice)"); err != nil || v.p == nil {
+		v.close()
+		if err == nil {
+			err = errors.New("CoCreateInstance(SpVoice): no voice")
+		}
+		return nil, err
 	}
-	ttsMu.Unlock()
+	return v, nil
+}
+
+// speak drops whatever the voice is reading and starts text, returning at once. The text is
+// read literally, never as SAPI XML, so recognised text that starts with "<" is still spoken.
+func (v *sapiVoice) speak(text string) error {
+	u16, err := syscall.UTF16FromString(strings.ReplaceAll(text, "\x00", ""))
+	if err != nil {
+		return err
+	}
+	hr := com.CallHR(v.p, slotVoiceSpeak, uintptr(unsafe.Pointer(&u16[0])), spfAsync|spfPurgeBeforeSpk|spfIsNotXML, 0)
+	v.text = u16
+	return hr.Err("ISpVoice::Speak")
+}
+
+func (v *sapiVoice) pause()  { com.Call(v.p, slotVoicePause) }
+func (v *sapiVoice) resume() { com.Call(v.p, slotVoiceResume) }
+
+// purge stops the voice and empties its queue: Speak with no text and SPF_PURGEBEFORESPEAK.
+// Async, so it cannot wait on a paused voice.
+func (v *sapiVoice) purge() {
+	com.Call(v.p, slotVoiceSpeak, 0, spfAsync|spfPurgeBeforeSpk, 0)
+}
+
+// done reports whether the voice has finished everything it was given.
+func (v *sapiVoice) done() bool {
+	return com.CallHR(v.p, slotVoiceWaitUntilDone, 0) == com.S_OK
+}
+
+func (v *sapiVoice) close() {
+	if v.p != nil {
+		com.Call(v.p, slotVoiceRelease)
+		v.p = nil
+	}
+	v.text = nil
+	if v.coInit {
+		winapi.CoUninitialize.Call()
+		v.coInit = false
+	}
 }

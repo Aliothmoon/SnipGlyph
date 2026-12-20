@@ -107,6 +107,39 @@ func newRecogTitleBar(title string, icon icons.ID, winPtr **host.Window, topMost
 	return tb
 }
 
+// newWindowSpeaker returns a Speaker that repaints *winPtr whenever its reading starts,
+// pauses, resumes or ends.
+func newWindowSpeaker(winPtr **host.Window) *Speaker {
+	return NewSpeaker(func() {
+		host.Post(func() {
+			if w := *winPtr; w != nil && !w.Closed() {
+				w.Invalidate()
+			}
+		})
+	})
+}
+
+// speechButtonLabel is the read-aloud button's label: it starts reading, then pauses and
+// resumes it.
+func speechButtonLabel(st SpeechState) string {
+	switch st {
+	case SpeechSpeaking:
+		return i18n.Tr("暂停")
+	case SpeechPaused:
+		return i18n.Tr("继续")
+	}
+	return i18n.Tr("朗读")
+}
+
+// toggleSpeech starts reading text aloud, or pauses or resumes the reading under way.
+func toggleSpeech(s *Speaker, text string) {
+	if s.State() == SpeechIdle {
+		s.Speak(text)
+	} else {
+		s.TogglePause()
+	}
+}
+
 func clampScroll(cur, delta, maxVal float32) float32 {
 	if maxVal <= 0 {
 		return 0
@@ -163,6 +196,7 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 		hits      []hitBtn
 		hot       string
 	)
+	speaker := newWindowSpeaker(&win)
 	reformat := func() {
 		formatted, spans = FormatOCR(res, opts)
 		if selected >= len(spans) {
@@ -219,7 +253,11 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 			x += 88
 			addBtn("wm", 0, gfx.Rect{X: x, Y: barY, W: 64, H: 28}, i18n.Tr("去水印"), opts.FilterWatermarks, false)
 			x += 70
-			addBtn("tts", 0, gfx.Rect{X: x, Y: barY, W: 52, H: 28}, i18n.Tr("朗读"), false, false)
+			ttsSt := speaker.State()
+			addBtn("tts", 0, gfx.Rect{X: x, Y: barY, W: 58, H: 28}, speechButtonLabel(ttsSt), ttsSt != SpeechIdle, false)
+			if ttsSt != SpeechIdle {
+				addBtn("tts_stop", 0, gfx.Rect{X: x + 64, Y: barY, W: 58, H: 28}, i18n.Tr("停止"), false, false)
+			}
 
 			addBtn("handoff", 0, gfx.Rect{X: w - 188, Y: barY, W: 86, H: 28}, i18n.Tr("切入工作台"), false, false)
 			addBtn("copy", 0, gfx.Rect{X: w - 96, Y: barY, W: 84, H: 28}, i18n.Tr("复制全部"), false, true)
@@ -385,7 +423,9 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 							opts.FilterWatermarks = !opts.FilterWatermarks
 							reformat()
 						case "tts":
-							SpeakAsync(formatted)
+							toggleSpeech(speaker, formatted)
+						case "tts_stop":
+							speaker.Stop()
 						case "copy":
 							txt := formatted
 							winclip.SetTextAsync(txt, winclip.WriteOptions{}, func(err error) {
@@ -437,6 +477,7 @@ func OpenOCRWindow(img *image.NRGBA, res ocr.Result, cb CommonCallbacks) (*host.
 			}
 		},
 		OnDestroy: func() {
+			speaker.Stop()
 			saveWindowSize("ocr", win)
 			com.Release(&imgBmp)
 		},
@@ -690,6 +731,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 		hits             []hitBtn
 		hot              string
 	)
+	speaker := newWindowSpeaker(&win)
 	if img == nil {
 		viewMode = ViewTextOnly
 	} else {
@@ -956,11 +998,16 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 
 			_, langLabel := currentTarget(li)
 			viewNames := [4]string{i18n.Tr("仅文本"), i18n.Tr("文本与图像"), i18n.Tr("仅图像"), i18n.Tr("原图译图")}
-			viewW, mergeW, ttsW, btnGap := float32(76), float32(76), float32(54), float32(6)
+			ttsSt := speaker.State()
+			ttsN := float32(1) // the read-aloud button, plus a stop button while reading
+			if ttsSt != SpeechIdle {
+				ttsN = 2
+			}
+			viewW, mergeW, ttsW, btnGap := float32(76), float32(76), float32(58), float32(6)
 			midAvail := (w - 196) - vx
-			if need := 4*viewW + mergeW + ttsW + 5*btnGap; midAvail < need && midAvail > 0 {
+			if need := 4*viewW + mergeW + ttsN*ttsW + (4+ttsN)*btnGap; midAvail < need && midAvail > 0 {
 				btnGap = 4
-				scale := max(0.68, (midAvail-5*btnGap)/(4*viewW+mergeW+ttsW))
+				scale := max(0.68, (midAvail-(4+ttsN)*btnGap)/(4*viewW+mergeW+ttsN*ttsW))
 				viewW = float32(int(viewW * scale))
 				mergeW = float32(int(mergeW * scale))
 				ttsW = float32(int(ttsW * scale))
@@ -970,7 +1017,11 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 				vx += viewW + btnGap
 			}
 			addBtn("merge", 0, gfx.Rect{X: vx + 2, Y: barY, W: mergeW, H: 28}, i18n.Tr("智能合并"), smartMerge, false)
-			addBtn("tts", 0, gfx.Rect{X: vx + mergeW + btnGap + 2, Y: barY, W: ttsW, H: 28}, i18n.Tr("朗读"), false, false)
+			ttsX := vx + mergeW + btnGap + 2
+			addBtn("tts", 0, gfx.Rect{X: ttsX, Y: barY, W: ttsW, H: 28}, speechButtonLabel(ttsSt), ttsSt != SpeechIdle, false)
+			if ttsSt != SpeechIdle {
+				addBtn("tts_stop", 0, gfx.Rect{X: ttsX + ttsW + btnGap, Y: barY, W: ttsW, H: 28}, i18n.Tr("停止"), false, false)
+			}
 			addBtn("handoff", 0, gfx.Rect{X: w - 188, Y: barY, W: 86, H: 28}, i18n.Tr("切入工作台"), false, false)
 			addBtn("copy", 0, gfx.Rect{X: w - 96, Y: barY, W: 84, H: 28}, i18n.Tr("复制译文"), false, true)
 
@@ -1239,7 +1290,9 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 								mu.Lock()
 								t := translatedText
 								mu.Unlock()
-								SpeakAsync(t)
+								toggleSpeech(speaker, t)
+							case "tts_stop":
+								speaker.Stop()
 							case "copy":
 								mu.Lock()
 								t := translatedText
@@ -1277,6 +1330,7 @@ func OpenTranslateWindow(img *image.NRGBA, ocrRes ocr.Result, rawText string, cl
 			}
 		},
 		OnDestroy: func() {
+			speaker.Stop()
 			mu.Lock()
 			transGen++
 			editGen++
