@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/winapi"
 )
 
 // TestMain runs the GPU window tests (SNIPGLYPH_UI_TESTS=1) on one UI thread on a hidden
@@ -63,4 +64,24 @@ func snapWindow(t *testing.T, w *host.Window, name string) {
 	}
 	defer f.Close()
 	_ = png.Encode(f, img)
+}
+
+// postMouse posts a mouse message at (x, y) DIP in w's client area; no real cursor moves.
+func postMouse(w *host.Window, msg uint32, x, y float32) {
+	var hwnd uintptr
+	var dpi int
+	host.Do(func() { hwnd, dpi = w.HWND(), w.DPI() })
+	px, py := int32(x*float32(dpi)/96), int32(y*float32(dpi)/96)
+	lp := uintptr(uint16(px)) | uintptr(uint16(py))<<16
+	wp := uintptr(0)
+	if msg == 0x0201 {
+		wp = 1 // MK_LBUTTON
+	}
+	winapi.PostMessageW.Call(hwnd, uintptr(msg), wp, lp)
+}
+
+// clickDIP posts a left click at (x, y) DIP in w's client area.
+func clickDIP(w *host.Window, x, y float32) {
+	postMouse(w, 0x0201, x, y) // WM_LBUTTONDOWN
+	postMouse(w, 0x0202, x, y) // WM_LBUTTONUP
 }

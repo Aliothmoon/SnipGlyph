@@ -183,6 +183,11 @@ func (w *Window) FadeClose(reducedMotion bool, onDone func()) {
 	w.startLeaveFade(fadeClose, reducedMotion, defaultFadeHideDur, nil, onDone)
 }
 
+// Leaving reports whether the window is fading out to hide or close.
+func (w *Window) Leaving() bool {
+	return w != nil && w.fade.active && (w.fade.goal == fadeHide || w.fade.goal == fadeClose)
+}
+
 func (w *Window) startLeaveFade(goal fadeGoal, reducedMotion bool, fullDur time.Duration, onStep func(progress float32, entering bool), onDone func()) {
 	if w == nil || w.closed {
 		if onDone != nil {

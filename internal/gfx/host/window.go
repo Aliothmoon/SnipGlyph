@@ -1124,7 +1124,9 @@ func hostWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 
 	case wmMouseMove:
-		if !w.tracking {
+		// A private desktop has no cursor, so Windows would answer every move with a mouse
+		// leave at once; there tests post WM_MOUSELEAVE themselves.
+		if !w.tracking && !privDesk.on.Load() {
 			tme := trackMouseEventStruct{
 				Size:      uint32(unsafe.Sizeof(trackMouseEventStruct{})),
 				Flags:     0x00000002, // TME_LEAVE

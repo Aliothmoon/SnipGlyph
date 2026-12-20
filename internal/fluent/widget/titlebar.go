@@ -36,7 +36,8 @@ type TitleBar struct {
 	maxBtn   Button
 	closeBtn Button
 	bounds   gfx.Rect
-	tipOn    bool // a tooltip of ours is up
+	tipOn    bool    // a tooltip of ours is up
+	tipMuted *Button // clicked, so left unnamed until the pointer leaves it
 }
 
 func NewTitleBar(title string, icon icons.ID) *TitleBar {
@@ -149,11 +150,18 @@ func (tb *TitleBar) HandleEvent(win *host.Window, ev host.Event, th *theme.Theme
 }
 
 // updateTip names the button under the pointer, and takes the name down again once the
-// pointer moves off, leaves, clicks, scrolls or types.
+// pointer moves off, leaves, clicks, scrolls or types. As with Windows' own tooltips, a
+// clicked button stays unnamed until the pointer leaves it, and a window fading out names
+// nothing: a click on close must not bring the floating tooltip back for a window about to
+// be gone, as nothing would take it down again.
 func (tb *TitleBar) updateTip(win *host.Window, ev host.Event) {
 	switch ev.Kind {
 	case host.EventMouseMove:
-		if b := tb.buttonAt(ev.X, ev.Y); b != nil {
+		b := tb.buttonAt(ev.X, ev.Y)
+		if b != tb.tipMuted {
+			tb.tipMuted = nil
+		}
+		if b != nil && b != tb.tipMuted && !win.Leaving() {
 			tb.tipOn = true
 			if tb.Tip != nil {
 				tb.Tip.SetTargetWithShortcut(b.Tooltip, b.Shortcut, b.Bounds, time.Now())
@@ -162,8 +170,11 @@ func (tb *TitleBar) updateTip(win *host.Window, ev host.Event) {
 			}
 			return
 		}
-	case host.EventMouseLeave, host.EventMouseDown, host.EventMouseDoubleClick, host.EventMouseWheel,
-		host.EventKeyDown, host.EventDeactivate, host.EventBlur, host.EventResize:
+	case host.EventMouseDown, host.EventMouseDoubleClick:
+		tb.tipMuted = tb.buttonAt(ev.X, ev.Y)
+	case host.EventMouseLeave:
+		tb.tipMuted = nil
+	case host.EventMouseWheel, host.EventKeyDown, host.EventDeactivate, host.EventBlur, host.EventResize:
 	default:
 		return
 	}

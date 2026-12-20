@@ -22,7 +22,8 @@ import (
 // That desktop has no foreground window, no cursor and no input, so host stands in for them:
 // the UI thread's active window is the foreground window (for every thread, including ones
 // still on the user's desktop), the cursor is a virtual one that tests move with
-// SetVirtualCursorPos, and no mouse button is ever down.
+// SetVirtualCursorPos, no mouse button is ever down, and the pointer leaves a window only
+// when a test posts WM_MOUSELEAVE.
 
 var (
 	procCreateDesktopW    = winapi.User32.NewProc("CreateDesktopW")

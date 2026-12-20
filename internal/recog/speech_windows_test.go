@@ -17,7 +17,6 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/ocr"
-	"SnipGlyph/internal/winapi"
 )
 
 // fakeVoice logs what the speech worker asks of it.
@@ -307,17 +306,6 @@ func speechState() SpeechState {
 	speech.mu.Lock()
 	defer speech.mu.Unlock()
 	return speech.state
-}
-
-// clickDIP posts a left click at (x, y) DIP in w's client area; no real cursor moves.
-func clickDIP(w *host.Window, x, y float32) {
-	var hwnd uintptr
-	var dpi int
-	host.Do(func() { hwnd, dpi = w.HWND(), w.DPI() })
-	px, py := int32(x*float32(dpi)/96), int32(y*float32(dpi)/96)
-	lp := uintptr(uint16(px)) | uintptr(uint16(py))<<16
-	winapi.PostMessageW.Call(hwnd, 0x0201, 1, lp) // WM_LBUTTONDOWN, MK_LBUTTON
-	winapi.PostMessageW.Call(hwnd, 0x0202, 0, lp) // WM_LBUTTONUP
 }
 
 func TestOCRWindowReadAloudControls(t *testing.T) {

@@ -45,3 +45,48 @@ func TestTitleBarButtonsNameThemselves(t *testing.T) {
 		t.Fatalf("off the buttons the tooltip stayed: %q", tip.Text())
 	}
 }
+
+// A clicked title-bar button stays unnamed while the pointer stays on it, as with Windows'
+// own tooltips: clicking close and stirring the pointer as the window fades out must not
+// bring the tooltip back.
+func TestTitleBarTipStaysDownOnAClickedButton(t *testing.T) {
+	th := theme.Resolve(theme.DefaultSettings())
+	tb := NewTitleBar("t", icons.None)
+	tb.ShowMin, tb.ShowMax = true, true
+	var tip Tooltip
+	tb.Tip = &tip
+	tb.OnClose = func() {}
+	tb.Layout(480, false)
+	mid := func(r gfx.Rect) (float32, float32) { return r.X + r.W/2, r.Y + r.H/2 }
+	send := func(kind host.EventKind, x, y float32) {
+		tb.HandleEvent(nil, host.Event{Kind: kind, Button: host.ButtonLeft, X: x, Y: y}, th)
+	}
+	want := func(step, name string) {
+		t.Helper()
+		if got := tip.Text(); got != name {
+			t.Fatalf("%s: tooltip %q, want %q", step, got, name)
+		}
+	}
+	cx, cy := mid(tb.closeBtn.Bounds)
+	mx, my := mid(tb.maxBtn.Bounds)
+
+	send(host.EventMouseMove, cx, cy)
+	want("hover close", tb.closeBtn.Tooltip)
+	send(host.EventMouseDown, cx, cy)
+	want("press close", "")
+	send(host.EventMouseMove, cx+1, cy)
+	want("stir while pressed", "")
+	send(host.EventMouseUp, cx+1, cy)
+	send(host.EventMouseMove, cx+2, cy)
+	want("stir after the click", "")
+
+	send(host.EventMouseMove, mx, my)
+	want("move on to maximize", tb.maxBtn.Tooltip)
+	send(host.EventMouseMove, cx, cy)
+	want("back on close", tb.closeBtn.Tooltip)
+
+	send(host.EventMouseDown, cx, cy)
+	send(host.EventMouseLeave, 0, 0)
+	send(host.EventMouseMove, cx, cy)
+	want("back on close after leaving the window", tb.closeBtn.Tooltip)
+}
