@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"log/slog"
 	"strings"
 )
 
@@ -29,6 +30,14 @@ type WorkerOptions struct {
 	CacheDir  string
 	CustomDir string
 	ExeDir    string
+	// Engine is EngineAuto (default), EngineOneOCR or EngineBuiltin.
+	Engine string
+}
+
+// recognizer is an OCR engine the worker serves: OneOCR or the built-in one.
+type recognizer interface {
+	Recognize(Image) (Result, error)
+	Close()
 }
 
 type wireError struct {
@@ -80,33 +89,21 @@ type response struct {
 var selfTestPNG []byte
 
 // ServeWorker loads OneOCR (staging its DLLs under cacheDir when needed),
-// checks it on a built-in image and then answers requests from r on w until
-// r is closed.
+// or the built-in engine when OneOCR is unavailable, checks it on a built-in
+// image and then answers requests from r on w until r is closed.
 func ServeWorker(r io.Reader, w io.Writer, cacheDir string) error {
 	return ServeWorkerWith(r, w, WorkerOptions{CacheDir: cacheDir})
 }
 
-// ServeWorkerWith is ServeWorker with explicit LocateOptions.
+// ServeWorkerWith is ServeWorker with explicit options.
 func ServeWorkerWith(r io.Reader, w io.Writer, opts WorkerOptions) error {
-	inst, err := LocateWith(LocateOptions{
-		ExeDir:    opts.ExeDir,
-		CustomDir: opts.CustomDir,
-	})
-	var e *Engine
-	if err == nil {
-		e, err = OpenEngine(inst, opts.CacheDir)
-	}
-	if err == nil {
-		if err = selfTest(e); err != nil {
-			e.Close()
-		}
-	}
+	e, h, err := openRecognizer(opts)
 	if err != nil {
 		_ = writeJSON(w, hello{wireError: makeWireError(err)})
 		return err
 	}
 	defer e.Close()
-	if err := writeJSON(w, hello{Version: inst.Version, Source: inst.Source, Dir: inst.Dir}); err != nil {
+	if err := writeJSON(w, h); err != nil {
 		return err
 	}
 
@@ -136,9 +133,58 @@ func ServeWorkerWith(r io.Reader, w io.Writer, opts WorkerOptions) error {
 	}
 }
 
-// selfTest catches a Snipping Tool update that loads fine but no longer
-// behaves the way this package expects.
-func selfTest(e *Engine) error {
+// openRecognizer opens the engine opts.Engine asks for. In auto mode a
+// OneOCR that is missing, fails to load or fails its self-test gives way to
+// the built-in engine; the OneOCR error is then only logged.
+func openRecognizer(opts WorkerOptions) (recognizer, hello, error) {
+	engine := NormalizeEngine(opts.Engine)
+	if engine != EngineBuiltin {
+		e, inst, err := openOneOCR(opts)
+		if err == nil {
+			return e, hello{Version: inst.Version, Source: inst.Source, Dir: inst.Dir}, nil
+		}
+		if engine == EngineOneOCR || BuiltinVersion() == "" {
+			return nil, hello{}, err
+		}
+		slog.Info("OneOCR unavailable, using the built-in OCR engine", "err", err)
+	}
+	b, err := openBuiltin()
+	if err != nil {
+		return nil, hello{}, err
+	}
+	if err := selfTest(b); err != nil {
+		b.Close()
+		detail := err.Error()
+		if oe := (*Error)(nil); errors.As(err, &oe) && oe.Code == ErrCodeSelfTest {
+			detail = "self-test: " + oe.Detail // without OneOCR's name in it
+		}
+		return nil, hello{}, &Error{Code: ErrCodeBuiltin, Detail: detail}
+	}
+	return b, hello{Version: BuiltinVersion(), Source: SourceBuiltin}, nil
+}
+
+func openOneOCR(opts WorkerOptions) (*Engine, Install, error) {
+	inst, err := LocateWith(LocateOptions{
+		ExeDir:    opts.ExeDir,
+		CustomDir: opts.CustomDir,
+	})
+	if err != nil {
+		return nil, Install{}, err
+	}
+	e, err := OpenEngine(inst, opts.CacheDir)
+	if err != nil {
+		return nil, Install{}, err
+	}
+	if err := selfTest(e); err != nil {
+		e.Close()
+		return nil, Install{}, err
+	}
+	return e, inst, nil
+}
+
+// selfTest catches an engine that loads fine but no longer reads text the
+// way this package expects, such as after a Snipping Tool update.
+func selfTest(e recognizer) error {
 	src, err := png.Decode(bytes.NewReader(selfTestPNG))
 	if err != nil {
 		return err

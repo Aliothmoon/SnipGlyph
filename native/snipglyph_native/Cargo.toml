@@ -62,6 +62,10 @@ jpeg-encoder = { version = "0.7.1", features = ["std", "simd"] }
 fast_image_resize = { version = "6.2.0", default-features = false, features = ["std", "only_u8x4", "rayon"] }
 rayon = "1"
 
+# Built-in OCR fallback: PaddleOCR PP-OCRv6 on the pure-Rust rten runtime (MIT / Apache-2.0;
+# models Apache-2.0, downloaded by build.py and embedded)
+snipglyph_ocr = { path = "../snipglyph_ocr" }
+
 # Utilities
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -101,6 +105,59 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.fast_image_resize]
+opt-level = 3
+
+# OCR runs neural networks and per-pixel loops: at opt-level "z" it is several times slower,
+# and rten schedules its many small operator tasks on rayon, whose "z" build costs another 15%.
+[profile.release.package.snipglyph_ocr]
+opt-level = 3
+
+[profile.release.package.rayon]
+opt-level = 3
+
+[profile.release.package.rayon-core]
+opt-level = 3
+
+[profile.release.package.crossbeam-deque]
+opt-level = 3
+
+[profile.release.package.crossbeam-epoch]
+opt-level = 3
+
+[profile.release.package.crossbeam-utils]
+opt-level = 3
+
+[profile.release.package.smallvec]
+opt-level = 3
+
+[profile.release.package.rten]
+opt-level = 3
+
+[profile.release.package.rten-base]
+opt-level = 3
+
+[profile.release.package.rten-gemm]
+opt-level = 3
+
+[profile.release.package.rten-imageproc]
+opt-level = 3
+
+[profile.release.package.rten-onnx]
+opt-level = 3
+
+[profile.release.package.rten-parallel]
+opt-level = 3
+
+[profile.release.package.rten-shape-inference]
+opt-level = 3
+
+[profile.release.package.rten-simd]
+opt-level = 3
+
+[profile.release.package.rten-tensor]
+opt-level = 3
+
+[profile.release.package.rten-vecmath]
 opt-level = 3
 
 # Local builds: thin LTO over 16 codegen units, so the whole machine works on a rebuild instead

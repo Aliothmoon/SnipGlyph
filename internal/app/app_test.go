@@ -35,6 +35,8 @@ func TestFormatOCRErrorBothLanguages(t *testing.T) {
 		{Code: ocr.ErrCodeWorkerStart, Detail: "eof"},
 		{Code: ocr.ErrCodeWorkerTimeout},
 		{Code: ocr.ErrCodeWorkerIO, Detail: "broken pipe"},
+		{Code: ocr.ErrCodeBuiltin, Detail: "self-test: no text"},
+		{Code: ocr.ErrCodeBuiltinUnavailable},
 	}
 
 	for _, lang := range []i18n.Lang{i18n.ZhCN, i18n.En} {

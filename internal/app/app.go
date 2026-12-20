@@ -142,8 +142,9 @@ type Options struct {
 	// AutostartArgs are extra flags preserved in the Windows Run command.
 	AutostartArgs []string
 	// OCRWorker returns the command for an OCR worker process: one that
-	// calls ocr.ServeWorkerWith on its stdin/stdout.
-	OCRWorker func(customDir string) *exec.Cmd
+	// calls ocr.ServeWorkerWith on its stdin/stdout with this OneOCR folder
+	// and engine choice (config "ocr.dir" and "ocr.engine").
+	OCRWorker func(customDir, engine string) *exec.Cmd
 }
 
 // ocrIdle is how long an unused OCR worker (~150 MB) stays alive.
@@ -166,7 +167,7 @@ type App struct {
 	hkRetryGen      uint64
 	hkRetryAttempts int
 	ocr             *ocr.Client
-	ocrDir          atomic.Value // string; custom OneOCR dir read off UI thread
+	ocrCfg          atomic.Value // config.OCR, read off the UI thread when a worker starts
 	busy            atomic.Bool  // a screenshot flow is running
 
 	grabbing atomic.Bool  // a selection is being read
@@ -204,11 +205,9 @@ type App struct {
 	suiteState
 }
 
-func (a *App) currentOCRDir() string {
-	if s, ok := a.ocrDir.Load().(string); ok {
-		return s
-	}
-	return ""
+func (a *App) currentOCRConfig() config.OCR {
+	c, _ := a.ocrCfg.Load().(config.OCR)
+	return c
 }
 
 // Run starts the tray app and blocks until the user exits. It must be called
@@ -220,8 +219,11 @@ func Run(opts Options) error {
 	defer ui.Shutdown()
 
 	a := &App{opts: opts, ready: make(chan struct{})}
-	a.ocrDir.Store("")
-	a.ocr = ocr.NewClient(func() *exec.Cmd { return opts.OCRWorker(a.currentOCRDir()) }, ocrIdle)
+	a.ocrCfg.Store(config.OCR{})
+	a.ocr = ocr.NewClient(func() *exec.Cmd {
+		c := a.currentOCRConfig()
+		return opts.OCRWorker(c.Dir, ocr.NormalizeEngine(c.Engine))
+	}, ocrIdle)
 	defer a.ocr.Close()
 	var problems []string
 	if err := a.loadConfig(); err != nil {
@@ -286,13 +288,8 @@ func Run(opts Options) error {
 		}
 	}()
 
-	if inst, err := ocr.LocateWith(ocr.LocateOptions{
-		ExeDir:    filepath.Dir(opts.Exe),
-		CustomDir: a.cfg.OCR.Dir,
-	}); err != nil {
+	if err := a.checkOCR(filepath.Dir(opts.Exe)); err != nil {
 		problems = append(problems, fmt.Sprintf(i18n.Current().TrayOCRUnavailable, formatOCRError(err)))
-	} else {
-		slog.Info("oneocr located", "source", inst.Source, "version", inst.Version, "dir", inst.Dir)
 	}
 	if len(problems) > 0 {
 		a.tray.Warn(i18n.Current().TrayStartupProblemsTitle, strings.Join(problems, "\n"))
@@ -365,7 +362,7 @@ func (a *App) loadConfig() error {
 	a.mutateConfig(func(c *config.Config) { *c = cfg })
 	i18n.Set(i18n.Parse(cfg.Language))
 	ui.ApplyAppearance(cfg.Appearance)
-	a.ocrDir.Store(cfg.OCR.Dir)
+	a.ocrCfg.Store(cfg.OCR)
 
 	if errors.Is(err, config.ErrSecretUnreadable) {
 		// Saving would replace the stored secret with nothing. Leave the
@@ -594,6 +591,31 @@ func (a *App) trigger(act Action) {
 	}
 }
 
+// checkOCR reports, without starting the worker, why OCR will not work
+// under the configured engine. A missing OneOCR is no problem when the
+// built-in engine can stand in for it.
+func (a *App) checkOCR(exeDir string) error {
+	engine := ocr.NormalizeEngine(a.cfg.OCR.Engine)
+	builtin := ocr.BuiltinVersion()
+	if engine == ocr.EngineBuiltin {
+		if builtin == "" {
+			return &ocr.Error{Code: ocr.ErrCodeBuiltinUnavailable}
+		}
+		slog.Info("ocr engine", "engine", engine, "version", builtin)
+		return nil
+	}
+	inst, err := ocr.LocateWith(ocr.LocateOptions{ExeDir: exeDir, CustomDir: a.cfg.OCR.Dir})
+	if err == nil {
+		slog.Info("oneocr located", "source", inst.Source, "version", inst.Version, "dir", inst.Dir)
+		return nil
+	}
+	if engine == ocr.EngineAuto && builtin != "" {
+		slog.Info("oneocr not found, OCR will use the built-in engine", "version", builtin, "err", err)
+		return nil
+	}
+	return err
+}
+
 func formatOCRError(err error) string {
 	var oe *ocr.Error
 	if !errors.As(err, &oe) {
@@ -629,6 +651,10 @@ func formatOCRError(err error) string {
 		return tr.OCRWorkerTimeout
 	case ocr.ErrCodeWorkerIO:
 		return fmt.Sprintf(tr.OCRWorkerIO, oe.Detail)
+	case ocr.ErrCodeBuiltin:
+		return fmt.Sprintf(tr.OCRBuiltin, oe.Detail)
+	case ocr.ErrCodeBuiltinUnavailable:
+		return tr.OCRBuiltinMissing
 	}
 	return oe.Error()
 }

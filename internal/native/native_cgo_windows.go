@@ -158,6 +158,15 @@ extern int32_t sg_apply_icc_bgra(
     const uint8_t* src_icc_ptr, size_t src_icc_len,
     const uint8_t* dst_icc_ptr, size_t dst_icc_len,
     uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_ocr_open(uint32_t threads, uint64_t* out_handle);
+extern int32_t sg_ocr_recognize(
+    uint64_t handle,
+    const uint8_t* bgra_ptr, size_t bgra_len,
+    uint32_t width, uint32_t height, uint32_t stride,
+    uint8_t** out_ptr, size_t* out_len);
+extern int32_t sg_ocr_close(uint64_t handle);
+extern int32_t sg_ocr_version(uint8_t** out_ptr, size_t* out_len);
 */
 import "C"
 
@@ -1145,4 +1154,73 @@ func DominantPaletteRGBA(rgba []byte, width, height int, maxColors uint8) ([][3]
 		out[i] = [3]uint8{raw[i*3], raw[i*3+1], raw[i*3+2]}
 	}
 	return out, nil
+}
+
+// OCREngine is the built-in OCR engine (PaddleOCR PP-OCRv6 on rten) linked
+// into the binary, with its models embedded.
+type OCREngine struct {
+	handle uint64
+}
+
+// OpenOCR loads the built-in OCR models (about 40 ms). threads sizes the
+// inference pool the first time an engine opens in the process; 0 means one
+// thread per physical core.
+func OpenOCR(threads int) (*OCREngine, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	var handle C.uint64_t
+	if err := callFFI("ocr_open", func() C.int32_t {
+		return C.sg_ocr_open(C.uint32_t(max(threads, 0)), &handle)
+	}); err != nil {
+		return nil, err
+	}
+	return &OCREngine{handle: uint64(handle)}, nil
+}
+
+// Recognize runs OCR on a top-down BGRA bitmap without row padding and
+// returns the result as JSON shaped like ocr.Result.
+func (e *OCREngine) Recognize(bgra []byte, width, height int) ([]byte, error) {
+	if e == nil || e.handle == 0 {
+		return nil, errors.New("native ocr: engine closed")
+	}
+	if !validPixelBuf(bgra, width, height) {
+		return nil, fmt.Errorf("native ocr: invalid image %dx%d with %d bytes", width, height, len(bgra))
+	}
+	p, n := cSlicePtrLen(bgra)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	if err := callFFI("ocr_recognize", func() C.int32_t {
+		r := C.sg_ocr_recognize(C.uint64_t(e.handle), p, n, C.uint32_t(width), C.uint32_t(height),
+			C.uint32_t(width*4), &outPtr, &outLen)
+		runtime.KeepAlive(bgra)
+		return r
+	}); err != nil {
+		return nil, err
+	}
+	return takeBytes(outPtr, outLen), nil
+}
+
+// Close releases the engine's models.
+func (e *OCREngine) Close() error {
+	if e == nil || e.handle == 0 {
+		return nil
+	}
+	h := e.handle
+	e.handle = 0
+	return callFFI("ocr_close", func() C.int32_t { return C.sg_ocr_close(C.uint64_t(h)) })
+}
+
+// OCRVersion names the built-in OCR models, e.g. "PP-OCRv6", or "" when the
+// native engine is unavailable.
+func OCRVersion() string {
+	if checkABI() != nil {
+		return ""
+	}
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	if err := callFFI("ocr_version", func() C.int32_t { return C.sg_ocr_version(&outPtr, &outLen) }); err != nil {
+		return ""
+	}
+	return string(takeBytes(outPtr, outLen))
 }

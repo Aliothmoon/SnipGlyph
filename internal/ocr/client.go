@@ -32,6 +32,7 @@ type Client struct {
 	gen     int     // bumps whenever w changes, to void stale idle timers
 	timer   *time.Timer
 	version string
+	source  Source
 }
 
 type worker struct {
@@ -93,11 +94,20 @@ func (c *Client) Warm() {
 	}()
 }
 
-// Version is the Snipping Tool version the last worker loaded, or "".
+// Version is the version of the engine the last worker loaded: the Snipping
+// Tool version for OneOCR, the model name for the built-in engine, or "".
 func (c *Client) Version() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.version
+}
+
+// Source is where the last worker's engine came from (SourceBuiltin for the
+// built-in engine), or "" before any worker has started.
+func (c *Client) Source() Source {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.source
 }
 
 // Recognize runs OCR on img. Cancelling ctx aborts queue wait, startup handshake, or active I/O.
@@ -182,7 +192,7 @@ func (c *Client) ensure(ctx context.Context) error {
 		return err
 	}
 	c.mu.Lock()
-	c.w, c.version = w, h.Version
+	c.w, c.version, c.source = w, h.Version, h.Source
 	c.gen++
 	c.mu.Unlock()
 	return nil

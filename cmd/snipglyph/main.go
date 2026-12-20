@@ -54,11 +54,15 @@ func main() {
 		os.Exit(runMCPServer())
 	}
 	if len(os.Args) >= 3 && os.Args[1] == workerFlag {
-		var customDir string
+		// --ocr-worker <cache dir> [<OneOCR dir> [<engine>]]
+		var customDir, engine string
 		if len(os.Args) >= 4 {
 			customDir = os.Args[3]
 		}
-		os.Exit(runWorker(os.Args[2], customDir))
+		if len(os.Args) >= 5 {
+			engine = os.Args[4]
+		}
+		os.Exit(runWorker(os.Args[2], customDir, engine))
 	}
 	var cli cliArgs
 	for i := 1; i < len(os.Args); i++ {
@@ -127,11 +131,12 @@ func runMCPServer() int {
 	return 0
 }
 
-func runWorker(cacheDir, customDir string) int {
+func runWorker(cacheDir, customDir, engine string) int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if err := ocr.ServeWorkerWith(os.Stdin, os.Stdout, ocr.WorkerOptions{
 		CacheDir:  cacheDir,
 		CustomDir: customDir,
+		Engine:    engine,
 	}); err != nil {
 		slog.Error("ocr worker", "err", err)
 		return 1
@@ -246,11 +251,8 @@ func run(cli cliArgs) int {
 		ClipboardPath:         filepath.Join(paths.DataDir, cliphist.FileName),
 		Exe:                   exe,
 		AutostartArgs:         autostartArgs,
-		OCRWorker: func(customDir string) *exec.Cmd {
-			if customDir != "" {
-				return exec.Command(exe, workerFlag, paths.OCRCacheDir, customDir)
-			}
-			return exec.Command(exe, workerFlag, paths.OCRCacheDir)
+		OCRWorker: func(customDir, engine string) *exec.Cmd {
+			return exec.Command(exe, workerFlag, paths.OCRCacheDir, customDir, engine)
 		},
 	})
 	if err != nil {

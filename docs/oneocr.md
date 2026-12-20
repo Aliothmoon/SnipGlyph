@@ -102,3 +102,18 @@ type bbox struct{ X1, Y1, X2, Y2, X3, Y3, X4, Y4 float32 }
 
 Windows.Media.Ocr 在同样测试图上：中文字间插空格，繁体和小字乱码，日韩俄基本不可用，竖排失败；
 速度更快（约 16–45ms）。不作为备选。Windows AI TextRecognizer 仅限 Copilot+ PC 的 NPU。
+
+## 内置引擎（PP-OCRv6）
+
+找不到或加载不了 OneOCR 时，worker 改用编进 exe 的 PaddleOCR PP-OCRv6（tiny 检测 + small 识别，
+Apache-2.0），由纯 Rust 推理库 rten 在 `native/snipglyph_ocr` 里运行。`ocr.engine` 选引擎：
+`auto`（默认，OneOCR 优先）、`oneocr`、`builtin`。各运行时与模型的对比见 `tools/ocrbench`。
+
+- 模型由 `build.py` 按 `native/snipglyph_ocr/models.json` 从 Hugging Face 固定版本下载并校验 SHA-256，
+  `include_bytes!` 进静态库；exe 增大约 25.5MB（模型 22.9MB）。
+- 合成截图 CER 0.31%（OneOCR 0.26%）。Ryzen 9 7845HX、12 线程：900x360 约 130ms，1080p 约 0.8s，
+  3840x2160/150 行约 2.0s；4K 峰值工作集约 440MB。加载加自检约 90ms。
+- 检测最长边 2048，过高的长截图按 2048 高的带重叠分块；各行在 rten 线程池里并行识别。
+- 模型在中文与拉丁字母/数字之间常不输出空格，`add_gap_spaces` 按裁剪图中两字之间空白列的宽度
+  （相对行墨迹高度）补回：合成集空格与真值不符的行 48 → 12。日文小假名与竖排留白大，不补。
+- 竖排、繁体可识别；韩文、俄文等 PP-OCRv6 small 字典外的文字不支持，需要 OneOCR。

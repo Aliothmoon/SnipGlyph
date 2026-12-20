@@ -276,6 +276,8 @@ type Catalog struct {
 	OCRWorkerStart       string
 	OCRWorkerTimeout     string
 	OCRWorkerIO          string
+	OCRBuiltin           string
+	OCRBuiltinMissing    string
 }
 
 var zhCN = Catalog{
@@ -596,6 +598,8 @@ var zhCN = Catalog{
 	OCRWorkerStart:       "启动 OCR 进程失败：%s",
 	OCRWorkerTimeout:     "OCR 进程启动超时",
 	OCRWorkerIO:          "OCR 进程通信失败：%s",
+	OCRBuiltin:           "内置 OCR 引擎出错：%s",
+	OCRBuiltinMissing:    "此版本未包含内置 OCR 引擎",
 }
 
 var enUS = Catalog{
@@ -916,4 +920,6 @@ var enUS = Catalog{
 	OCRWorkerStart:       "Failed to start OCR worker: %s",
 	OCRWorkerTimeout:     "OCR worker timed out while starting",
 	OCRWorkerIO:          "OCR worker communication failed: %s",
+	OCRBuiltin:           "Built-in OCR engine failed: %s",
+	OCRBuiltinMissing:    "This build does not include the built-in OCR engine",
 }

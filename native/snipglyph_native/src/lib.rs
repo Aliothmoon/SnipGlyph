@@ -4,6 +4,7 @@ mod export;
 mod html;
 mod imgcodec;
 mod math;
+mod ocr;
 mod svg;
 
 use std::any::Any;
@@ -922,6 +923,57 @@ pub unsafe extern "C" fn sg_dominant_palette_rgba(
         }
         if write_out_bytes(flat, out_ptr, out_len) != SG_OK {
             return Err("failed to write palette bytes".to_string());
+        }
+        Ok(())
+    })
+}
+
+/// Loads the built-in OCR models; `threads` sizes the inference pool the first
+/// time (0: one thread per physical core).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_ocr_open(threads: u32, out_handle: *mut u64) -> i32 {
+    run_ffi(|| unsafe {
+        if out_handle.is_null() {
+            return Err("null out_handle".to_string());
+        }
+        *out_handle = ocr::open(threads)?;
+        Ok(())
+    })
+}
+
+/// Recognises a top-down BGRA bitmap; writes JSON shaped like Go's ocr.Result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_ocr_recognize(
+    handle: u64,
+    bgra_ptr: *const u8,
+    bgra_len: usize,
+    width: u32,
+    height: u32,
+    stride: u32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        let bgra = read_bytes(bgra_ptr, bgra_len)?;
+        let json = ocr::recognize(handle, bgra, width, height, stride)?;
+        if write_out_bytes(json, out_ptr, out_len) != SG_OK {
+            return Err("failed to write ocr result".to_string());
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sg_ocr_close(handle: u64) -> i32 {
+    run_ffi(|| ocr::close(handle))
+}
+
+/// Writes the name of the embedded OCR models, e.g. "PP-OCRv6".
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_ocr_version(out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
+    run_ffi(|| unsafe {
+        if write_out_bytes(ocr::version().as_bytes().to_vec(), out_ptr, out_len) != SG_OK {
+            return Err("failed to write ocr version".to_string());
         }
         Ok(())
     })

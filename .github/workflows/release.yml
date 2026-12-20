@@ -114,7 +114,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/snipglyph_native/target/link/libsnipglyph_native.a
-          key: native-staticlib-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**') }}
+          key: native-staticlib-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**', 'native/snipglyph_ocr/Cargo.toml', 'native/snipglyph_ocr/build.rs', 'native/snipglyph_ocr/models.json', 'native/snipglyph_ocr/src/**') }}
 
       - name: Restore prebuilt snipglyph-idx.exe
         id: idx-bin-cache
@@ -140,6 +140,14 @@ jobs:
             native/snipglyph_idx -> target
           cache-on-failure: true
           shared-key: rust-gnu-zig${{ env.ZIG_VERSION }}
+
+      # The OCR models build.py embeds in the engine, so a rebuild need not fetch them again
+      - name: Restore OCR models (on native cache miss)
+        if: steps.native-lib-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: native/snipglyph_ocr/models
+          key: ocr-models-${{ hashFiles('native/snipglyph_ocr/models.json') }}
 
       - name: Build Rust static engine (libsnipglyph_native.a)
         if: steps.native-lib-cache.outputs.cache-hit != 'true'

@@ -63,7 +63,7 @@
 - **原生单文件** — Go + Rust 静态链接，自研 Direct3D 11 / Direct2D Fluent 界面，零 Electron、零外部运行库。
 - **快捷启动与全盘高速搜索（`Alt+Space`）** — 内置 NTFS 索引，毫秒级搜文件并支持内容实时预览。
 - **截图、贴图、长截图与 60fps 录屏（`Ctrl+F1` / `F3`）** — 窗口吸附、标注与智能打码、桌面悬浮贴图（支持图内 OCR 划词）、纵/横向长截图、60fps 跟鼠 MP4/GIF 录屏，以及图片工作台（拼图、切图、转 PDF、批量压缩）。
-- **离线 OCR、表格编辑、公式与翻译** — 离线 OneOCR；截图表格直接改单元格并导出 `XLSX / CSV`；复杂公式转 **LaTeX / Word OMML / Typst / MathML**；内置免费翻译与 OpenAI 兼容流式 AI 翻译（默认预填 DeepSeek，支持 Ollama / LM Studio、百度、有道）。
+- **离线 OCR、表格编辑、公式与翻译** — 离线 OneOCR，没有时自动改用内置 PP-OCRv6 引擎；截图表格直接改单元格并导出 `XLSX / CSV`；复杂公式转 **LaTeX / Word OMML / Typst / MathML**；内置免费翻译与 OpenAI 兼容流式 AI 翻译（默认预填 DeepSeek，支持 Ollama / LM Studio、百度、有道）。
 - **剪贴板历史（`Alt+V`）与托盘收纳（`Win+Shift+Z`）** — 20,000 条 SQLite FTS5 历史，后台自动为截图建 OCR 索引；任意窗口一键收纳到系统托盘并支持 DWM 实时预览。
 - **零端口本地 MCP 与便携模式** — 内置 stdio MCP（`snipglyph.exe --mcp-server`，不占 TCP 端口）、内置检查更新、中英文切换与 `--portable` 便携模式。
 
@@ -116,6 +116,7 @@
 <summary><b>OneOCR 与便携模式</b></summary>
 
 - **OneOCR 查找顺序**：`ocr.dir` / `SNIPGLYPH_ONEOCR_DIR` → 程序同目录 `oneocr\`（放置 `oneocr.dll`、`oneocr.onemodel`、`onnxruntime.dll`）→ 系统已安装的 Windows 11 截图工具。建议放在纯 ASCII 路径下。
+- **内置引擎**：都找不到时改用编进 exe 的 PaddleOCR PP-OCRv6（中、日、英，含繁体与竖排），无需任何文件；比 OneOCR 慢一些，不支持韩文等。配置 `ocr.engine` 可固定为 `oneocr` 或 `builtin`，默认 `auto`。
 - **便携模式**：传参 `--portable`、设置 `SNIPGLYPH_PORTABLE=1`，或在 `snipglyph.exe` 同目录放一个名为 `portable` 的空文件，所有数据保存在 `data\`（API 密钥采用 Windows DPAPI 绑定用户/机器加密）。
 
 </details>
@@ -134,4 +135,4 @@ go test -count=1 ./internal/...
 
 ---
 
-> 本仓库不包含也不会再分发微软 OneOCR 文件，仅在运行时加载用户本地或系统已有组件。基于 [MIT 许可证](LICENSE) 开源。
+> 本仓库不包含也不会再分发微软 OneOCR 文件，仅在运行时加载用户本地或系统已有组件。内置 OCR 引擎使用 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) PP-OCRv6 模型（[Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)，© PaddlePaddle Authors）与 [rten](https://github.com/robertknight/rten)（MIT / Apache-2.0）。基于 [MIT 许可证](LICENSE) 开源。

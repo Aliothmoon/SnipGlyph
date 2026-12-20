@@ -63,7 +63,7 @@ Capture & Pin · Instant File Search · Tables & Formulas · AI Translate · Cli
 - **Native single binary** — Go + Rust static core with Direct3D 11 / Direct2D Fluent UI, zero Electron and zero runtime DLLs.
 - **Quick Launcher & File Search (`Alt+Space`)** — Local NTFS index for instant file search and live preview.
 - **Capture, Pin & Record (`Ctrl+F1`, `F3`)** — Window snapping, annotations, smart blur, scrolling longshots, desktop pins with OCR text selection, 60fps cursor-follow MP4/GIF recording, and Image Workbench (stitch, split, PDF, batch compression).
-- **Offline OCR, Tables, Formulas & Translation** — Offline OneOCR, editable table export (`XLSX`/`CSV`), formulas to **LaTeX / Word OMML / Typst / MathML**, plus built-in free translation and OpenAI-compatible streaming AI (DeepSeek prefilled by default, Ollama/LM Studio, Baidu, Youdao).
+- **Offline OCR, Tables, Formulas & Translation** — Offline OneOCR, falling back to a built-in PP-OCRv6 engine, editable table export (`XLSX`/`CSV`), formulas to **LaTeX / Word OMML / Typst / MathML**, plus built-in free translation and OpenAI-compatible streaming AI (DeepSeek prefilled by default, Ollama/LM Studio, Baidu, Youdao).
 - **Clipboard OCR History (`Alt+V`) & Tray Windows (`Win+Shift+Z`)** — 20,000-item SQLite FTS5 clipboard with background screenshot OCR indexing, plus minimize-any-window-to-tray with live DWM preview.
 - **Zero-Port Local MCP & Portable Mode** — Built-in stdio MCP (`snipglyph.exe --mcp-server`, no TCP port), built-in update check, bilingual UI, and portable mode (`--portable`).
 
@@ -116,6 +116,7 @@ Built-in tools: `capture_region`, `capture_window`, `ocr_image`, `clipboard_sear
 <summary><b>OneOCR &amp; Portable Mode</b></summary>
 
 - **OneOCR lookup order**: `ocr.dir` / `SNIPGLYPH_ONEOCR_DIR` → local `oneocr\` folder (`oneocr.dll`, `oneocr.onemodel`, `onnxruntime.dll`) next to `snipglyph.exe` → installed Windows 11 Snipping Tool. Keeping files in an ASCII path is recommended.
+- **Built-in engine**: when none of these is found, OCR uses PaddleOCR PP-OCRv6 built into the exe (Chinese, Japanese and English, including Traditional Chinese and vertical text), with no files needed; it is somewhat slower than OneOCR and does not read Korean and some other scripts. Set `ocr.engine` to `oneocr` or `builtin` to pin one; the default is `auto`.
 - **Portable mode**: pass `--portable`, set `SNIPGLYPH_PORTABLE=1`, or place an empty `portable` file next to `snipglyph.exe`. All data is stored under `data\` (API keys are Windows DPAPI-encrypted per user/machine).
 
 </details>
@@ -134,4 +135,4 @@ go test -count=1 ./internal/...
 
 ---
 
-> OneOCR belongs to Microsoft and is not bundled or redistributed by this repository. Released under the [MIT License](LICENSE).
+> OneOCR belongs to Microsoft and is not bundled or redistributed by this repository. The built-in OCR engine uses [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) PP-OCRv6 models ([Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0), © PaddlePaddle Authors) run by [rten](https://github.com/robertknight/rten) (MIT / Apache-2.0). Released under the [MIT License](LICENSE).

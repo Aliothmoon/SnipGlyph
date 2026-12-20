@@ -49,6 +49,9 @@ type OCR struct {
 	// oneocr.onemodel) are loaded from. Relative paths resolve against
 	// the executable's directory.
 	Dir string `json:"dir"`
+	// Engine picks the OCR engine: "auto" (default: OneOCR when it loads,
+	// else the built-in PP-OCRv6 engine), "oneocr" or "builtin".
+	Engine string `json:"engine,omitempty"`
 }
 
 // Auto-clear policy values for Clipboard.AutoClear and History.AutoClear.

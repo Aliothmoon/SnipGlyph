@@ -22,11 +22,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
 NATIVE_ROOT_REL = Path("native/snipglyph_native")
+# Built-in OCR (PP-OCRv6 on rten), a path dependency of the native engine whose
+# models build.py downloads into OCR_ROOT_REL/models before Cargo embeds them.
+OCR_ROOT_REL = Path("native/snipglyph_ocr")
 NATIVE_TARGET = "x86_64-pc-windows-gnu"
 # The stripped copy of the Rust engine that cgo links (see internal/native/native_cgo_windows.go),
 # and beside it the Cargo profile it was built with. Release builds use the `release` profile
@@ -514,10 +518,15 @@ def is_native_archive_stale(static_lib: Path, profile: str) -> bool:
         return True
     lib_mtime = static_lib.stat().st_mtime
     native_root = REPO_ROOT / "native" / "snipglyph_native"
+    ocr_root = REPO_ROOT / OCR_ROOT_REL
     watch_files = [
         native_root / "Cargo.toml",
         native_root / "Cargo.lock",
         *list((native_root / "src").rglob("*.rs")),
+        ocr_root / "Cargo.toml",
+        ocr_root / "build.rs",
+        ocr_root / "models.json",
+        *list((ocr_root / "src").rglob("*.rs")),
     ]
     return any(p.is_file() and p.stat().st_mtime > lib_mtime for p in watch_files)
 
@@ -539,12 +548,93 @@ def find_llvm_objcopy() -> Path | None:
     return Path(which_obj) if which_obj else None
 
 
+def ensure_ocr_models() -> Path:
+    """Downloads the built-in OCR models listed in native/snipglyph_ocr/models.json into
+    native/snipglyph_ocr/models/<name>/, checking each file's SHA-256, and returns that folder.
+    Files already present with the right hash are kept."""
+    root = REPO_ROOT / OCR_ROOT_REL
+    manifest = json.loads((root / "models.json").read_text(encoding="utf-8"))
+    out = root / "models"
+    for name, model in manifest["models"].items():
+        folder = out / name
+        folder.mkdir(parents=True, exist_ok=True)
+        for file_name, want in model["files"].items():
+            dst = folder / file_name
+            if dst.is_file() and sha256_file(dst) == want:
+                continue
+            url = f"https://huggingface.co/{model['repo']}/resolve/{model['rev']}/{file_name}"
+            log(f"Downloading OCR model {model['repo']}/{file_name}...")
+            part = dst.with_name(dst.name + ".part")
+            with urllib.request.urlopen(url, timeout=120) as resp, open(part, "wb") as f:
+                shutil.copyfileobj(resp, f, 1024 * 1024)
+            got = sha256_file(part)
+            if got != want:
+                part.unlink(missing_ok=True)
+                raise RuntimeError(f"OCR model {url} has SHA-256 {got}, models.json expects {want}")
+            os.replace(part, dst)
+    return out
+
+
+NOLINK_C_SOURCE = r"""/* Stand-in linker for the x86_64-pc-windows-gnu target. rten lists cdylib among its
+ * crate types, so Cargo links an rten.dll even though the engine only uses rten's rlib
+ * inside a staticlib; zig cc rejects rustc's .def argument and an msvc-hosted Rust has
+ * no libgcc. Nothing uses that DLL, so write empty -o and --out-implib files. */
+#include <stdio.h>
+#include <string.h>
+static void touch(const char *p) { FILE *f = fopen(p, "wb"); if (f) fclose(f); }
+int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) touch(argv[++i]);
+        else if (strncmp(argv[i], "-Wl,--out-implib=", 17) == 0) touch(argv[i] + 17);
+    }
+    return 0;
+}
+"""
+
+NOLINK_SH_SOURCE = """#!/usr/bin/env sh
+# Stand-in linker for the cdylib Cargo links for rten; see NOLINK_C_SOURCE in build.py.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) shift; : > "$1" ;;
+    -Wl,--out-implib=*) : > "${1#-Wl,--out-implib=}" ;;
+  esac
+  shift
+done
+"""
+
+
+def ensure_nolink_linker(toolchain: dict[str, str]) -> Path:
+    """Builds (once per source change) the stand-in linker Cargo uses for the gnu target."""
+    shim_dir = Path(toolchain["SHIM_DIR"])
+    src = NOLINK_C_SOURCE if os.name == "nt" else NOLINK_SH_SOURCE
+    out = shim_dir / ("nolink.exe" if os.name == "nt" else "nolink")
+    stamp = shim_dir / "nolink.stamp"
+    digest = hashlib.sha256(src.encode("utf-8")).hexdigest()
+    if out.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == digest:
+        return out
+    if os.name == "nt":
+        with tempfile.TemporaryDirectory(dir=str(resolve_temp_base()), prefix="sg_nolink_") as tmp:
+            c_file = Path(tmp) / "nolink.c"
+            c_file.write_text(src, encoding="utf-8")
+            staged = Path(tmp) / "nolink.exe"
+            run_cmd([toolchain["ZIG_EXE"], "cc", "-target", "x86_64-windows-gnu", "-s", "-o", str(staged), str(c_file)])
+            os.replace(staged, out)
+    else:
+        out.write_text(src, encoding="utf-8", newline="\n")
+        out.chmod(out.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    stamp.write_text(digest + "\n", encoding="utf-8", newline="\n")
+    return out
+
+
 def build_native_archive(toolchain: dict[str, str], profile: str) -> Path:
     static_lib = REPO_ROOT / STATIC_LIB_REL
     kind = "Fat-LTO" if profile == NATIVE_RELEASE_PROFILE else "Thin-LTO 16-CGU, all cores"
     log(f"Building Rust static archive libsnipglyph_native.a ({NATIVE_TARGET}, {kind}, profile {profile})...")
     native_root = REPO_ROOT / NATIVE_ROOT_REL
-    run_cmd(["cargo", "build", "--profile", profile, "--target", NATIVE_TARGET], cwd=native_root)
+    ensure_ocr_models()
+    env = os.environ.copy()
+    env["CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER"] = str(ensure_nolink_linker(toolchain))
+    run_cmd(["cargo", "build", "--profile", profile, "--target", NATIVE_TARGET], cwd=native_root, env=env)
     cargo_lib = native_root / "target" / NATIVE_TARGET / profile / "libsnipglyph_native.a"
     if not cargo_lib.is_file():
         raise FileNotFoundError(f"Expected Rust static library not produced: {cargo_lib}")

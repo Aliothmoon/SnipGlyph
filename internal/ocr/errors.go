@@ -24,6 +24,10 @@ const (
 	ErrCodeWorkerStart       ErrCode = "worker_start"
 	ErrCodeWorkerTimeout     ErrCode = "worker_timeout"
 	ErrCodeWorkerIO          ErrCode = "worker_io"
+	// ErrCodeBuiltin: the built-in engine failed to load or pass its self-test.
+	ErrCodeBuiltin ErrCode = "builtin"
+	// ErrCodeBuiltinUnavailable: this build carries no built-in engine (CGO_ENABLED=0).
+	ErrCodeBuiltinUnavailable ErrCode = "builtin_unavailable"
 )
 
 // Error is a structured OCR failure that survives serialization across the
@@ -68,6 +72,10 @@ func (e *Error) Error() string {
 		return "OCR worker timed out while starting"
 	case ErrCodeWorkerIO:
 		return fmt.Sprintf("OCR worker communication failed: %s", e.Detail)
+	case ErrCodeBuiltin:
+		return fmt.Sprintf("built-in OCR engine failed: %s", e.Detail)
+	case ErrCodeBuiltinUnavailable:
+		return "this build has no built-in OCR engine"
 	}
 	if e.Detail != "" {
 		return e.Detail

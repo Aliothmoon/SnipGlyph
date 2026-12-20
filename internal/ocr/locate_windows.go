@@ -41,6 +41,8 @@ const (
 	SourceCustom       Source = "custom"
 	SourceLocal        Source = "local"
 	SourceSnippingTool Source = "snipping_tool"
+	// SourceBuiltin is the PP-OCRv6 engine linked into SnipGlyph itself.
+	SourceBuiltin Source = "builtin"
 )
 
 // LocateOptions controls where LocateWith looks for OneOCR files.
