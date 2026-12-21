@@ -2145,6 +2145,11 @@ var enDict = map[string]string{
 
 	// Selection toolbar & mioclip.rules/v1 offline rules
 	"划词工具条":         "Selection toolbar",
+	"搜索":            "Search",
+	"邮件":            "Mail",
+	"总结":            "Summarize",
+	"润色":            "Polish",
+	"解释":            "Explain",
 	"打开路径":          "Open path",
 	"发送邮件":          "Send email",
 	"网页搜索":          "Web search",

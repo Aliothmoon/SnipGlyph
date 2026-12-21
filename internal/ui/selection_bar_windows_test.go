@@ -63,13 +63,21 @@ func TestSelectionBarGPUShowClickFlashHide(t *testing.T) {
 
 	time.Sleep(180 * time.Millisecond)
 
-	// Hover and click the first button (Copy).
+	// Hover the Translate button (index 3) so the sliding Fluent hover pill and colored icons show in the capture,
+	// then click the first button (Copy).
 	Do(func() {
+		if len(bar.buttons) > 3 {
+			trBtn := bar.buttons[3]
+			bar.handleEvent(host.Event{Kind: host.EventMouseMove, X: trBtn.Bounds.X + trBtn.Bounds.W*0.5, Y: trBtn.Bounds.Y + trBtn.Bounds.H*0.5})
+		}
+	})
+	time.Sleep(150 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, bar.win, "selection_bar.png")
 		btn := bar.buttons[0]
 		cx := btn.Bounds.X + btn.Bounds.W*0.5
 		cy := btn.Bounds.Y + btn.Bounds.H*0.5
 		bar.handleEvent(host.Event{Kind: host.EventMouseMove, X: cx, Y: cy})
-		snapWindowIfRequested(t, bar.win, "selection_bar.png")
 		bar.handleEvent(host.Event{Kind: host.EventMouseDown, Button: host.ButtonLeft, X: cx, Y: cy})
 		bar.handleEvent(host.Event{Kind: host.EventMouseUp, Button: host.ButtonLeft, X: cx, Y: cy})
 	})
@@ -97,6 +105,27 @@ func TestSelectionBarGPUShowClickFlashHide(t *testing.T) {
 	if stillVis {
 		t.Errorf("SelectionBar should auto-hide after ShowFlash duration")
 	}
+
+	// Verify Hold single-button pill renders "图标 + 粘贴" cleanly.
+	holdSel := selbar.Selection{
+		TriggerKind: selbar.TriggerHold,
+		IsEditable:  true,
+		PosLevel:    selbar.PosMouseSingle,
+		MouseStart:  selbar.Point{X: 400, Y: 400},
+		MouseEnd:    selbar.Point{X: 400, Y: 400},
+	}
+	holdOffers := selbar.MatchOffers(cfg, selbar.OfferContext{
+		Selection:   holdSel,
+		ClipboardOK: true,
+	})
+	Do(func() {
+		bar.Show(holdSel, holdOffers, 0)
+	})
+	time.Sleep(160 * time.Millisecond)
+	Do(func() {
+		snapWindowIfRequested(t, bar.win, "selection_bar_hold.png")
+		bar.Hide()
+	})
 }
 
 func TestAIQuickPopupGPUStreaming(t *testing.T) {
