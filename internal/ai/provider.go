@@ -436,6 +436,22 @@ func (c *Client) TranslateText(ctx context.Context, text, from, to string) (stri
 	return c.TranslateTextStream(ctx, text, from, to, nil)
 }
 
+// PromptStream sends a free-form text prompt to an OpenAI-compatible endpoint and invokes
+// partial with accumulated output chunks when streaming.
+func (c *Client) PromptStream(ctx context.Context, prompt string, partial func(string)) (string, error) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return "", nil
+	}
+	if c.cfg.Provider != "" && c.cfg.Provider != ProviderOpenAI {
+		return "", fmt.Errorf("AI 快捷操作需要配置 OpenAI 兼容模型接口（当前：%s）", c.cfg.Provider)
+	}
+	if partial != nil {
+		return c.chatCompletionStream(ctx, prompt, partial)
+	}
+	return c.chatCompletion(ctx, prompt, nil)
+}
+
 // TranslateTextStream translates plain text and invokes partial with accumulated output
 // when using an OpenAI-compatible endpoint with SSE streaming.
 func (c *Client) TranslateTextStream(ctx context.Context, text, from, to string, partial func(string)) (string, error) {

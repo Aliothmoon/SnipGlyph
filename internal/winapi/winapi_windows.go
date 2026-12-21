@@ -33,8 +33,13 @@ var (
 	GetAncestor                  = User32.NewProc("GetAncestor")
 	GetAsyncKeyState             = User32.NewProc("GetAsyncKeyState")
 	GetClassNameW                = User32.NewProc("GetClassNameW")
+	GetClientRect                = User32.NewProc("GetClientRect")
+	GetCursorInfo                = User32.NewProc("GetCursorInfo")
 	GetCursorPos                 = User32.NewProc("GetCursorPos")
+	GetDoubleClickTime           = User32.NewProc("GetDoubleClickTime")
+	GetDpiForWindow              = User32.NewProc("GetDpiForWindow")
 	GetForegroundWindow          = User32.NewProc("GetForegroundWindow")
+	GetGUIThreadInfo             = User32.NewProc("GetGUIThreadInfo")
 	GetIconInfo                  = User32.NewProc("GetIconInfo")
 	GetKeyState                  = User32.NewProc("GetKeyState")
 	GetMessageW                  = User32.NewProc("GetMessageW")
@@ -58,7 +63,9 @@ var (
 	RegisterClassExW             = User32.NewProc("RegisterClassExW")
 	ReleaseCapture               = User32.NewProc("ReleaseCapture")
 	ScreenToClient               = User32.NewProc("ScreenToClient")
+	ClientToScreen               = User32.NewProc("ClientToScreen")
 	SendInput                    = User32.NewProc("SendInput")
+	SendMessageTimeoutW          = User32.NewProc("SendMessageTimeoutW")
 	SetCursor                    = User32.NewProc("SetCursor")
 	SetCursorPos                 = User32.NewProc("SetCursorPos")
 	SetForegroundWindow          = User32.NewProc("SetForegroundWindow")
@@ -80,6 +87,7 @@ var (
 var (
 	GetCurrentThreadId   = Kernel32.NewProc("GetCurrentThreadId")
 	GetModuleHandleW     = Kernel32.NewProc("GetModuleHandleW")
+	GetTickCount64       = Kernel32.NewProc("GetTickCount64")
 	GlobalMemoryStatusEx = Kernel32.NewProc("GlobalMemoryStatusEx")
 )
 
@@ -109,6 +117,15 @@ var (
 	CoCreateInstance = Ole32.NewProc("CoCreateInstance")
 	CoInitializeEx   = Ole32.NewProc("CoInitializeEx")
 	CoUninitialize   = Ole32.NewProc("CoUninitialize")
+	OleInitialize    = Ole32.NewProc("OleInitialize")
+	OleUninitialize  = Ole32.NewProc("OleUninitialize")
+	OleGetClipboard  = Ole32.NewProc("OleGetClipboard")
+	ReleaseStgMedium = Ole32.NewProc("ReleaseStgMedium")
+)
+
+// Shared shcore.dll procedures.
+var (
+	GetDpiForMonitor = Shcore.NewProc("GetDpiForMonitor")
 )
 
 // Shared dwmapi.dll procedures.

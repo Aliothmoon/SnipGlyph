@@ -99,6 +99,174 @@ func Ctrl(key uint16) error {
 	)
 }
 
+const (
+	vkInsert   = 0x2D
+	vkLShift   = 0xA0
+	vkRShift   = 0xA1
+	vkLControl = 0xA2
+	vkLMenu    = 0xA4
+	vkRMenu    = 0xA5
+	vkLWin     = 0x5B
+	vkRWin     = 0x5C
+)
+
+type heldMods struct {
+	lctrl, rctrl   bool
+	lalt, ralt     bool
+	lshift, rshift bool
+	lwin, rwin     bool
+}
+
+func sampleHeldMods() heldMods {
+	down := func(vk uintptr) bool {
+		st, _, _ := winapi.GetAsyncKeyState.Call(vk)
+		return st&0x8000 != 0
+	}
+	return heldMods{
+		lctrl:  down(vkLControl),
+		rctrl:  down(vkRControl),
+		lalt:   down(vkLMenu),
+		ralt:   down(vkRMenu),
+		lshift: down(vkLShift),
+		rshift: down(vkRShift),
+		lwin:   down(vkLWin),
+		rwin:   down(vkRWin),
+	}
+}
+
+func (m heldMods) anyDown() bool {
+	return m.lctrl || m.rctrl || m.lalt || m.ralt || m.lshift || m.rshift || m.lwin || m.rwin
+}
+
+func makeKey(vk uint16, up bool) keyInput {
+	var flags uint32
+	if up {
+		flags |= keyUp
+	}
+	switch vk {
+	case vkInsert, vkRControl, vkRMenu, vkRShift, vkLWin, vkRWin:
+		flags |= keyExtended
+	}
+	return keyInput{Vk: vk, Flags: flags}
+}
+
+// buildChordInputs builds a safe sequence for a Ctrl/Shift chord, releasing any conflicting
+// physical modifiers first. Ctrl is pressed before Alt is released so Windows does not treat
+// Alt-up as SC_KEYMENU focus activation.
+func buildChordInputs(targetVK uint16, needCtrl, needShift bool, held heldMods) []keyInput {
+	ctrlHeld := held.lctrl || held.rctrl
+	shiftHeld := held.lshift || held.rshift
+	keys := make([]keyInput, 0, 14)
+
+	if needCtrl && !ctrlHeld {
+		keys = append(keys, makeKey(vkRControl, false))
+	}
+	if !needCtrl {
+		if held.lctrl {
+			keys = append(keys, makeKey(vkLControl, true))
+		}
+		if held.rctrl {
+			keys = append(keys, makeKey(vkRControl, true))
+		}
+	}
+	if held.lalt {
+		keys = append(keys, makeKey(vkLMenu, true))
+	}
+	if held.ralt {
+		keys = append(keys, makeKey(vkRMenu, true))
+	}
+	if held.lwin {
+		keys = append(keys, makeKey(vkLWin, true))
+	}
+	if held.rwin {
+		keys = append(keys, makeKey(vkRWin, true))
+	}
+	if !needShift {
+		if held.lshift {
+			keys = append(keys, makeKey(vkLShift, true))
+		}
+		if held.rshift {
+			keys = append(keys, makeKey(vkRShift, true))
+		}
+	}
+	if needShift && !shiftHeld {
+		keys = append(keys, makeKey(vkLShift, false))
+	}
+	keys = append(keys, makeKey(targetVK, false))
+	keys = append(keys, makeKey(targetVK, true))
+	if needShift && !shiftHeld {
+		keys = append(keys, makeKey(vkLShift, true))
+	}
+	if needCtrl && !ctrlHeld {
+		keys = append(keys, makeKey(vkRControl, true))
+	}
+	return keys
+}
+
+// SendCopyShortcut synthesizes "ctrl+c", "ctrl+insert", or "ctrl+shift+c" cleanly.
+func SendCopyShortcut(shortcut string) error {
+	held := sampleHeldMods()
+	var keys []keyInput
+	switch shortcut {
+	case "none":
+		return nil
+	case "ctrl+insert", "ctrl_insert":
+		keys = buildChordInputs(vkInsert, true, false, held)
+	case "ctrl+shift+c", "ctrl_shift_c":
+		keys = buildChordInputs('C', true, true, held)
+	default:
+		keys = buildChordInputs('C', true, false, held)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return sendKeys(keys...)
+}
+
+// SendPasteShortcut synthesizes "ctrl+v", "shift+insert", or "ctrl+shift+v" cleanly.
+func SendPasteShortcut(shortcut string) error {
+	held := sampleHeldMods()
+	var keys []keyInput
+	switch shortcut {
+	case "shift+insert", "shift_insert":
+		keys = buildChordInputs(vkInsert, false, true, held)
+	case "ctrl+shift+v", "ctrl_shift_v":
+		keys = buildChordInputs('V', true, true, held)
+	default:
+		keys = buildChordInputs('V', true, false, held)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return sendKeys(keys...)
+}
+
+// SendCut synthesizes Ctrl+X safely while clearing stray held modifiers.
+func SendCut() error {
+	keys := buildChordInputs('X', true, false, sampleHeldMods())
+	if len(keys) == 0 {
+		return nil
+	}
+	return sendKeys(keys...)
+}
+
+// WaitModifiersBrief waits briefly (typically 150ms) for physical modifier keys to release
+// after a global hotkey fires, returning true if all modifiers were released in time.
+func WaitModifiersBrief(timeout time.Duration) bool {
+	if !sampleHeldMods().anyDown() {
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		if !sampleHeldMods().anyDown() {
+			time.Sleep(5 * time.Millisecond)
+			return true
+		}
+	}
+	return !sampleHeldMods().anyDown()
+}
+
 // WaitReleased waits until the user lets go of Win, Alt, Ctrl and Shift,
 // so a shortcut sent next is not combined with them. It gives up with
 // ErrKeysHeld after timeout.
