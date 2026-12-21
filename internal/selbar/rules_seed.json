@@ -1,0 +1,557 @@
+{
+  "$schema": "../schema/mioclip.rules.v1.schema.json",
+  "schema": "mioclip.rules/v1",
+  "id": "mioclip-official",
+  "name": {
+    "zh": "MioClip 官方规则集",
+    "en": "MioClip Official Rules"
+  },
+  "description": {
+    "zh": "官方维护的应用取词策略、深度输入区适配与系统工具防误触规则。",
+    "en": "Official capture strategies, deep input-area adapters, and false-trigger prevention rules."
+  },
+  "author": "MioClip Team",
+  "homepage": "https://github.com/mioclip/mioclip-rules",
+  "version": "1.2.3",
+  "updatedAt": "2026-12-21T11:45:00Z",
+  "minAppVersion": "0.1.0",
+  "ttlSec": 43200,
+  "rules": [
+    {
+      "id": "image-viewers",
+      "name": {
+        "zh": "图片与媒体查看器（禁止误触粘贴）",
+        "en": "Image & Media Viewers (Read-Only)"
+      },
+      "description": {
+        "zh": "将独立看图软件与聊天媒体预览窗标记为只读区域，防止长按或双击误触发粘贴工具条。",
+        "en": "Marks dedicated image viewers and media preview popups read-only so hold/double-click never trigger paste."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": [
+        {
+          "process": [
+            "microsoft.photos.exe",
+            "photos.exe",
+            "honeyview.exe",
+            "imageglass.exe",
+            "irfanview.exe",
+            "i_view64.exe",
+            "i_view32.exe",
+            "xnview.exe",
+            "xnviewmp.exe",
+            "fsviewer.exe",
+            "nomacs.exe",
+            "jpegview.exe",
+            "qview.exe",
+            "massigra.exe"
+          ]
+        },
+        {
+          "windowClass": [
+            "imagepreviewwnd",
+            "wechatimagepreviewwnd",
+            "mmui::imagepreviewwindow",
+            "photo_lightweight_viewer",
+            "photos_photoviewer",
+            "qimageview",
+            "imagepreview"
+          ]
+        },
+        {
+          "windowTitle": [
+            "图片查看器",
+            "图片预览",
+            "查看图片",
+            "图片查看",
+            "媒体查看器",
+            "image viewer",
+            "image preview",
+            "media viewer",
+            "photo viewer"
+          ]
+        }
+      ],
+      "adapter": {
+        "editable": "never"
+      }
+    },
+    {
+      "id": "file-managers",
+      "name": {
+        "zh": "文件管理器防误触",
+        "en": "File Managers Guard"
+      },
+      "description": {
+        "zh": "非文本光标拖拽文件夹或列表项时不弹出工具条，仅在重命名或路径输入框提供粘贴。",
+        "en": "Suppresses non-IBeam drag gestures over file lists while preserving paste inside Win32 Edit controls."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "explorer.exe",
+          "totalcmd.exe",
+          "totalcmd64.exe",
+          "dopus.exe",
+          "directoryopus.exe",
+          "onecommander.exe",
+          "files.exe",
+          "xyplorer.exe",
+          "q-dir.exe",
+          "tablacus.exe",
+          "freecommander.exe",
+          "clover.exe",
+          "xplorer2.exe",
+          "xplorer2_64.exe",
+          "xplorer2_uc.exe",
+          "doublecmd.exe",
+          "speedcommander.exe",
+          "altap.exe"
+        ]
+      },
+      "adapter": {
+        "suppressNonIbeam": true,
+        "editable": "win32_edit_only"
+      }
+    },
+    {
+      "id": "remote-control-apps",
+      "name": {
+        "zh": "远程控制与串流软件（完全静默）",
+        "en": "Remote Desktop & Streaming Apps (Disabled)"
+      },
+      "description": {
+        "zh": "在 UU 远程等远程桌面与串流窗口内完全静默，避免宿主端工具条抢占远端鼠标拖拽与长按操作。",
+        "en": "Silences MioClip inside remote control windows like UU Remote so local popups never intercept remote mouse gestures."
+      },
+      "kind": "app",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "gameviewer.exe",
+          "gameviewerserver.exe"
+        ]
+      },
+      "mode": "disabled"
+    },
+    {
+      "id": "office-docs-slides",
+      "name": {
+        "zh": "Microsoft Word 与 PowerPoint 深度适配",
+        "en": "Microsoft Word & PowerPoint Deep Adapter"
+      },
+      "description": {
+        "zh": "采用纯 UIA 无感取词并将工具条置于选区下方以避开原生浮动格式栏，支持文档正文与文本框内的长按/双击粘贴。",
+        "en": "Uses non-invasive Pure UIA capture, anchors below selections to avoid native mini-toolbars, and enables paste inside pages and slides."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "winword.exe",
+          "powerpnt.exe"
+        ]
+      },
+      "adapter": {
+        "mode": "pure_uia",
+        "preferPlace": "below",
+        "editable": "client_cursors",
+        "editableCursors": [
+          "ibeam"
+        ],
+        "clientAreaOnly": true
+      }
+    },
+    {
+      "id": "wps-docs-slides",
+      "name": {
+        "zh": "WPS 文字与演示深度适配",
+        "en": "WPS Writer & Presentation Deep Adapter"
+      },
+      "description": {
+        "zh": "兼容 WPS 自绘文本光标与分阶段剪贴板，支持纯 UIA 取词及文本编辑区长按/双击粘贴。",
+        "en": "Supports WPS custom text cursors, Pure UIA capture, below-selection placement, and staged clipboard compatibility."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "wps.exe",
+          "wpp.exe"
+        ]
+      },
+      "adapter": {
+        "mode": "pure_uia",
+        "cursorExempt": true,
+        "stagedWriteMs": 135,
+        "preferPlace": "below",
+        "editable": "client_cursors",
+        "editableCursors": [
+          "ibeam",
+          "custom"
+        ],
+        "clientAreaOnly": true
+      }
+    },
+    {
+      "id": "office-spreadsheets",
+      "name": {
+        "zh": "Excel 与 WPS 表格深度适配",
+        "en": "Excel & WPS Spreadsheets Deep Adapter"
+      },
+      "description": {
+        "zh": "框选单元格与拖拽行列时自动静默（不触发蚂蚁线），双击进入单元格或公式栏出现文本光标时支持取词与长按/双击粘贴。",
+        "en": "Silences non-IBeam cell range drags (no marching ants) while enabling selection capture and paste inside active cells and the formula bar."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "excel.exe",
+          "et.exe"
+        ]
+      },
+      "adapter": {
+        "mode": "pure_uia",
+        "suppressNonIbeam": true,
+        "preferPlace": "below",
+        "editable": "client_cursors",
+        "editableCursors": [
+          "ibeam"
+        ],
+        "clientAreaOnly": true
+      }
+    },
+    {
+      "id": "pdf-caj-readers",
+      "name": {
+        "zh": "PDF 与 CAJ 阅读器剪贴板兼容",
+        "en": "PDF & CAJ Readers Clipboard Compatibility"
+      },
+      "description": {
+        "zh": "允许自绘光标下的剪贴板取词，并等待多阶段剪贴板写入完成再读取结果。",
+        "en": "Bypasses cursor-shape gating for custom-drawn cursors and waits for staged clipboard writes to settle."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "acrobat.exe",
+          "wps.exe",
+          "wpspdf.exe",
+          "cajviewer.exe",
+          "foxitphantom.exe"
+        ]
+      },
+      "adapter": {
+        "cursorExempt": true,
+        "stagedWriteMs": 135
+      }
+    },
+    {
+      "id": "fork-git-client",
+      "name": {
+        "zh": "Fork Git 客户端延迟取词适配",
+        "en": "Fork Git Client Deferred Capture"
+      },
+      "description": {
+        "zh": "Fork 的部分文本面板不提供 UIA 选区且采用剪贴板延迟渲染，在存在剪贴板同步工具时立即复制易卡顿 1 秒；改用无感/延迟取词以秒弹工具条，点击动作时再读取选区。",
+        "en": "Fork uses delayed clipboard rendering that can stall ~1s when clipboard-syncing tools contend for the lock; uses Pure UIA with deferred click-time capture so the bar appears instantly."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "fork.exe"
+        ]
+      },
+      "adapter": {
+        "mode": "pure_uia",
+        "allowDeferred": true
+      }
+    },
+    {
+      "id": "herdr-terminal",
+      "name": {
+        "zh": "Herdr 终端与 Agent 输入区适配",
+        "en": "Herdr Terminal & Agent Input Adapter"
+      },
+      "description": {
+        "zh": "适配 Herdr GPUI 终端自动复制选区与多编码智能体输入区，禁止发送 Ctrl+C 以防中断前台进程。",
+        "en": "Enables terminal auto-copy capture and agent TUI paste gestures in Herdr without injecting Ctrl+C."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "herdr-app.exe"
+        ]
+      },
+      "adapter": {
+        "uia": "skip",
+        "autoCopyMs": 160,
+        "allowCtrlC": false,
+        "allowDeferred": false,
+        "editable": "client_cursors",
+        "editableCursors": [
+          "ibeam",
+          "arrow",
+          "hidden"
+        ],
+        "clientAreaOnly": true,
+        "clientInsets": {
+          "top": 40
+        }
+      }
+    },
+    {
+      "id": "windows-terminal",
+      "name": {
+        "zh": "Windows Terminal 终端与 TUI Agent 适配",
+        "en": "Windows Terminal & TUI Agent Adapter"
+      },
+      "description": {
+        "zh": "适配 Windows Terminal 划词自动复制与 TUI Agent（如 pi、Claude Code），改用 Ctrl+Shift+C 复制避免发送 Ctrl+C 中断终端进程。",
+        "en": "Captures selection auto-copy and TUI agent OSC 52 copies in Windows Terminal while using Ctrl+Shift+C instead of Ctrl+C."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "priority": 5,
+      "match": {
+        "process": [
+          "windowsterminal.exe"
+        ]
+      },
+      "adapter": {
+        "autoCopyMs": 160,
+        "copyShortcut": "ctrl+shift+c",
+        "editable": "client_cursors",
+        "editableCursors": [
+          "ibeam",
+          "arrow",
+          "hidden"
+        ],
+        "clientAreaOnly": true,
+        "clientInsets": {
+          "top": 40
+        }
+      }
+    },
+    {
+      "id": "ssh-posix-terminals",
+      "name": {
+        "zh": "SSH 与 POSIX 终端快捷方式适配",
+        "en": "SSH & POSIX Terminals Adapter"
+      },
+      "description": {
+        "zh": "在 Git Bash、PuTTY、Xshell、MobaXterm 等传统终端中改用 Ctrl+Insert / Shift+Insert 复制粘贴并读取划词自动复制，避免发送 Ctrl+C 中断会话。",
+        "en": "Uses Ctrl+Insert / Shift+Insert and selection auto-copy in terminals such as Git Bash, PuTTY, Xshell, and MobaXterm instead of Ctrl+C."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "mintty.exe",
+          "putty.exe",
+          "kitty.exe",
+          "xshell.exe",
+          "mobaxterm.exe",
+          "mobaxterm_personal*.exe",
+          "securecrt.exe",
+          "alacritty.exe",
+          "wezterm-gui.exe"
+        ]
+      },
+      "adapter": {
+        "autoCopyMs": 100,
+        "copyShortcut": "ctrl+insert",
+        "pasteShortcut": "shift+insert",
+        "editable": "client_cursors",
+        "editableCursors": [
+          "ibeam",
+          "arrow"
+        ],
+        "clientAreaOnly": true
+      }
+    },
+    {
+      "id": "code-editors-terminals",
+      "name": {
+        "zh": "代码编辑器、IDE 与终端输入区识别",
+        "en": "Code Editors, IDEs & Terminals"
+      },
+      "description": {
+        "zh": "在常见纯文本/代码编辑器、IDE 和终端窗口内直接识别为可编辑输入区，加速长按与双击粘贴。",
+        "en": "Recognizes editors, IDEs, and terminals as editable surfaces for instant hold/double-click paste support."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "notepad.exe",
+          "notepad++.exe",
+          "notepad--.exe",
+          "notepad2.exe",
+          "notepad3.exe",
+          "notepad4.exe",
+          "notepadnext.exe",
+          "emeditor.exe",
+          "emed64.exe",
+          "emed32.exe",
+          "editplus.exe",
+          "ultraedit.exe",
+          "uex.exe",
+          "uex64.exe",
+          "sublime_text.exe",
+          "textpad.exe",
+          "geany.exe",
+          "kate.exe",
+          "scite.exe",
+          "cudatext.exe",
+          "bowpad.exe",
+          "hbuilderx.exe",
+          "hx.exe",
+          "code.exe",
+          "vscodium.exe",
+          "cursor.exe",
+          "windsurf.exe",
+          "zed.exe",
+          "neovide.exe",
+          "gvim.exe",
+          "nvim.exe",
+          "emacs.exe",
+          "devenv.exe",
+          "clion.exe",
+          "clion64.exe",
+          "idea.exe",
+          "idea64.exe",
+          "pycharm.exe",
+          "pycharm64.exe",
+          "webstorm.exe",
+          "webstorm64.exe",
+          "goland.exe",
+          "goland64.exe",
+          "rider.exe",
+          "rider64.exe",
+          "rustrover.exe",
+          "rustrover64.exe",
+          "datagrip.exe",
+          "datagrip64.exe",
+          "rubymine.exe",
+          "rubymine64.exe",
+          "studio64.exe",
+          "fleet.exe"
+        ]
+      },
+      "adapter": {
+        "editable": "always",
+        "clientInsets": {
+          "top": 40
+        }
+      }
+    },
+    {
+      "id": "web-browsers",
+      "name": {
+        "zh": "主流浏览器识别与网址规则联动",
+        "en": "Web Browsers & URL Rule Integration"
+      },
+      "description": {
+        "zh": "识别主流浏览器窗口、地址栏控件及标题后缀，用于按网址精准过滤划词触发。",
+        "en": "Identifies web browsers, address bar AutomationIds, and title suffixes for website exclusion rules."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "chrome.exe",
+          "msedge.exe",
+          "brave.exe",
+          "firefox.exe",
+          "arc.exe",
+          "vivaldi.exe",
+          "opera.exe",
+          "operagx.exe",
+          "zen.exe",
+          "waterfox.exe",
+          "librewolf.exe",
+          "floorp.exe",
+          "tor.exe",
+          "icecat.exe",
+          "palemoon.exe",
+          "mullvadbrowser.exe",
+          "chromium.exe",
+          "thorium.exe",
+          "360se.exe",
+          "360chrome.exe",
+          "360chrome_x64.exe",
+          "qqbrowser.exe",
+          "sogouexplorer.exe",
+          "2345explorer.exe",
+          "maxthon.exe",
+          "centbrowser.exe",
+          "yandex.exe",
+          "whale.exe",
+          "coccoc.exe",
+          "catsxp.exe",
+          "slimjet.exe",
+          "quark.exe",
+          "ucbrowser.exe",
+          "duckduckgo.exe",
+          "sidekick.exe",
+          "googlechrome.exe",
+          "google-chrome.exe",
+          "iexplore.exe",
+          "*browser.exe"
+        ]
+      },
+      "adapter": {
+        "isBrowser": true,
+        "addressBarIds": [
+          "addressEditBox",
+          "urlbar-input",
+          "view_1020"
+        ],
+        "titleSuffixes": [
+          "Google Chrome",
+          "Google Chrome (Incognito)",
+          "Google Chrome (无痕模式)",
+          "Microsoft Edge",
+          "Microsoft\u200B Edge",
+          "InPrivate",
+          "Mozilla Firefox",
+          "Brave",
+          "Opera",
+          "Opera GX",
+          "Vivaldi",
+          "360安全浏览器",
+          "360极速浏览器",
+          "360极速浏览器X",
+          "QQ浏览器",
+          "搜狗高速浏览器",
+          "2345加速浏览器",
+          "Cent Browser",
+          "Arc",
+          "Thorium",
+          "Floorp",
+          "Zen"
+        ]
+      }
+    }
+  ]
+}
