@@ -136,6 +136,10 @@ const (
 	Note       // sticky note: a clipboard item's memo
 	PinRestore // a pin with a turning arrow for its needle: bring back a closed pin
 	Apps       // four tiles: every tool at a glance
+	Cut        // scissors for Cut action
+	Link       // diagonal chain link for Open URL action
+	Mail       // envelope for Send Mail action
+	BookOpen   // open book for AI Explain action
 )
 
 // Draw paints icon id centered inside dst with color col at standard 1.38 DIP stroke.
@@ -783,6 +787,31 @@ func DrawWeighted(c *gfx.Canvas, id ID, dst gfx.Rect, col gfx.Color, strokeScale
 		rrect(2.0, 2.8, 12.0, 8.4, 1.4, false)
 		line(8.0, 11.2, 8.0, 13.4)
 		line(5.2, 13.4, 10.8, 13.4)
+	case Cut:
+		circle(4.6, 11.4, 2.1, false)
+		circle(11.4, 11.4, 2.1, false)
+		line(5.8, 9.6, 12.2, 2.8)
+		line(10.2, 9.6, 3.8, 2.8)
+	case Link:
+		line(6.0, 10.0, 10.0, 6.0)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{7.2, 4.4}, {9.4, 2.4}, {11.8, 2.4}, {13.6, 4.2}, {13.6, 6.6}, {11.6, 8.8},
+		}, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{8.8, 11.6}, {6.6, 13.6}, {4.2, 13.6}, {2.4, 11.8}, {2.4, 9.4}, {4.4, 7.2},
+		}, false)
+	case Mail:
+		rrect(2.0, 3.4, 12.0, 9.2, 1.5, false)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{2.6, 4.4}, {8.0, 8.8}, {13.4, 4.4},
+		}, false)
+	case BookOpen:
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{8.0, 4.2}, {5.4, 3.0}, {2.2, 3.4}, {2.2, 12.2}, {5.4, 11.8}, {8.0, 13.0},
+		}, true)
+		drawPolyline(c, ox, oy, scale, sw, col, false, [][2]float32{
+			{8.0, 4.2}, {10.6, 3.0}, {13.8, 3.4}, {13.8, 12.2}, {10.6, 11.8}, {8.0, 13.0},
+		}, true)
 	}
 }
 
