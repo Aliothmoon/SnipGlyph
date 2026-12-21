@@ -12,7 +12,6 @@ import (
 	"SnipGlyph/internal/fluent/theme"
 	"SnipGlyph/internal/fluent/widget"
 	"SnipGlyph/internal/gfx"
-	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/selbar"
@@ -20,13 +19,12 @@ import (
 
 const (
 	selBarPadX        float32 = 6
-	selBarPadY        float32 = 5
-	selBarBtnH        float32 = 32
-	selBarIconBtnW    float32 = 32
+	selBarPadY        float32 = 4
+	selBarBtnSize     float32 = 32
 	selBarBtnGap      float32 = 2
-	selBarDividerW    float32 = 11
-	selBarHeightDIP   float32 = selBarBtnH + selBarPadY*2 // 42 DIP
-	selBarIconSize    float32 = 15.5
+	selBarDividerW    float32 = 10
+	selBarHeightDIP   float32 = selBarBtnSize + selBarPadY*2 // 40 DIP
+	selBarIconSize    float32 = 16
 	selBarPillRadius  float32 = 6
 	selBarMarginPx    int32   = 8
 	selBarAwayDistDIP float64 = 160
@@ -65,49 +63,8 @@ func SelectionBarActionMeta(id selbar.ActionID) (icons.ID, string) {
 	}
 }
 
-// selectionBarShortLabel returns a concise inline label for semantic/AI actions so the bar
-// is immediately scannable at a glance. When compactOnly is false (e.g. Hold paste pill with
-// <= 3 buttons), even basic edit actions display their short label.
-func selectionBarShortLabel(id selbar.ActionID, compactOnly bool) string {
-	switch id {
-	case selbar.ActionCopy:
-		if compactOnly {
-			return ""
-		}
-		return i18n.Tr("复制")
-	case selbar.ActionCut:
-		if compactOnly {
-			return ""
-		}
-		return i18n.Tr("剪切")
-	case selbar.ActionPaste:
-		if compactOnly {
-			return ""
-		}
-		return i18n.Tr("粘贴")
-	case selbar.ActionTranslate:
-		return i18n.Tr("翻译")
-	case selbar.ActionWebSearch:
-		return i18n.Tr("搜索")
-	case selbar.ActionOpenURL:
-		return i18n.Tr("链接")
-	case selbar.ActionOpenPath:
-		return i18n.Tr("路径")
-	case selbar.ActionSendMail:
-		return i18n.Tr("邮件")
-	case selbar.ActionAISummarize:
-		return i18n.Tr("总结")
-	case selbar.ActionAIPolish:
-		return i18n.Tr("润色")
-	case selbar.ActionAIExplain:
-		return i18n.Tr("解释")
-	default:
-		return ""
-	}
-}
-
 // selectionBarIconColor gives each action group a restrained, theme-aware Fluent 2 accent hue
-// so users can visually distinguish Edit / Translate / Search / Open / AI groups effortlessly.
+// so pure-icon buttons stay effortless to distinguish at a glance.
 func selectionBarIconColor(id selbar.ActionID, th *theme.Theme, hot bool) gfx.Color {
 	pal := th.Palette
 	switch id {
@@ -125,27 +82,6 @@ func selectionBarIconColor(id selbar.ActionID, th *theme.Theme, hot bool) gfx.Co
 		}
 		return pal.Ink.MulAlpha(0.88)
 	}
-}
-
-func selBarButtonWidth(dev *gfx.Device, th *theme.Theme, label string) float32 {
-	if label == "" {
-		return selBarIconBtnW
-	}
-	var tw float32
-	if dev != nil {
-		st := gfx.TextStyle{Family: th.FontSans, Size: 12.5, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter}
-		tw, _ = dev.MeasureText(label, st, 140, selBarBtnH)
-	} else {
-		for _, r := range label {
-			if r > 127 {
-				tw += 13
-			} else {
-				tw += 7.5
-			}
-		}
-	}
-	// Left pad 9 + icon 15 + gap 5 + text + right pad 10.
-	return float32(math.Ceil(float64(9 + 15 + 5 + tw + 10)))
 }
 
 // SelectionBarPreviewButton maps an action ID to its preview rect inside DrawSelectionBarPreview.
@@ -166,9 +102,9 @@ func SelectionBarPreviewSize(items []selbar.ActionItem, sc float32) (w, h float3
 		}
 	}
 	if n == 0 {
-		return (selBarPadX*2 + selBarIconBtnW) * sc, selBarHeightDIP * sc
+		return (selBarPadX*2 + selBarBtnSize) * sc, selBarHeightDIP * sc
 	}
-	w = selBarPadX*2 + float32(n)*selBarIconBtnW + float32(n-1)*selBarBtnGap
+	w = selBarPadX*2 + float32(n)*selBarBtnSize + float32(n-1)*selBarBtnGap
 	return w * sc, selBarHeightDIP * sc
 }
 
@@ -191,7 +127,7 @@ func DrawSelectionBarPreview(
 
 	cx := x + selBarPadX*sc
 	cy := y + selBarPadY*sc
-	sz := selBarIconBtnW * sc
+	sz := selBarBtnSize * sc
 	for _, it := range items {
 		if !it.Enabled {
 			continue
@@ -199,7 +135,7 @@ func DrawSelectionBarPreview(
 		r := gfx.Rect{X: cx, Y: cy, W: sz, H: sz}
 		DrawSelectionBarChip(c, th, r, it.ID, sc, hotID == it.ID, false, ghostID == it.ID)
 		buttons = append(buttons, SelectionBarPreviewButton{ID: it.ID, Rect: r})
-		cx += (selBarIconBtnW + selBarBtnGap) * sc
+		cx += (selBarBtnSize + selBarBtnGap) * sc
 	}
 	return barRect, buttons
 }
@@ -222,19 +158,18 @@ func DrawSelectionBarChip(c *gfx.Canvas, th *theme.Theme, r gfx.Rect, id selbar.
 	fg := selectionBarIconColor(id, th, hot)
 	is := selBarIconSize * sc
 	ir := gfx.Rect{X: r.X + (r.W-is)*0.5, Y: r.Y + (r.H-is)*0.5, W: is, H: is}
-	icons.Draw(c, ic, ir, fg.MulAlpha(alpha))
+	icons.DrawWeighted(c, ic, ir, fg.MulAlpha(alpha), 1.08)
 }
 
 type selBarButton struct {
 	id      selbar.ActionID
 	icon    icons.ID
-	label   string // short inline label (empty for icon-only edit buttons in multi-action mode)
 	tooltip string
 	Bounds  gfx.Rect
 }
 
-// SelectionBar is a reusable, non-activating Fluent 2 Acrylic floating action toolbar anchored
-// near selected text or an editable input field. All methods must be called on the UI thread.
+// SelectionBar is a reusable, non-activating Fluent 2 Acrylic pure-icon floating action toolbar
+// anchored near selected text or an editable input field. All methods run on the UI thread.
 type SelectionBar struct {
 	win      *host.Window
 	unsub    func()
@@ -255,7 +190,7 @@ type SelectionBar struct {
 	scale     float64
 	gen       uint64
 
-	// Smooth sliding Fluent hover pill + press transition
+	// Smooth sliding Fluent hover pill + press feedback
 	pillX     motion.FloatTween
 	pillW     motion.FloatTween
 	pillAlpha motion.FloatTween
@@ -301,12 +236,10 @@ func selectionBarBackdrop(th *theme.Theme) host.BackdropMode {
 	if th.HostBackdrop == host.BackdropOpaque {
 		return host.BackdropOpaque
 	}
-	// Win11 Transient Acrylic (DWMSBT_TRANSIENTWINDOW) is specifically designed for floating
-	// command bars and flyouts, giving crisp frosted glass depth instead of flat Mica grey.
 	return host.BackdropAcrylic
 }
 
-// Show displays or repositions the toolbar for sel and offers. UI thread only.
+// Show displays or repositions the pure-icon toolbar for sel and offers. UI thread only.
 func (b *SelectionBar) Show(sel selbar.Selection, offers []selbar.Offer, offsetYDip int) bool {
 	if b == nil || b.disposed || len(offers) == 0 {
 		b.Hide()
@@ -329,8 +262,6 @@ func (b *SelectionBar) Show(sel selbar.Selection, offers []selbar.Offer, offsetY
 	b.pressAnim.SetImmediate(0)
 
 	th := theme.Current()
-	dev := host.Device()
-	compactEdit := len(offers) > 3
 
 	b.buttons = make([]*selBarButton, len(offers))
 	b.dividersX = b.dividersX[:0]
@@ -344,16 +275,13 @@ func (b *SelectionBar) Show(sel selbar.Selection, offers []selbar.Offer, offsetY
 		if of.Title != "" {
 			fullLabel = i18n.Tr(of.Title)
 		}
-		shortLbl := selectionBarShortLabel(of.ID, compactEdit)
-		btnW := selBarButtonWidth(dev, th, shortLbl)
 		b.buttons[i] = &selBarButton{
 			id:      of.ID,
 			icon:    ic,
-			label:   shortLbl,
 			tooltip: fullLabel,
-			Bounds:  gfx.Rect{X: x, Y: selBarPadY, W: btnW, H: selBarBtnH},
+			Bounds:  gfx.Rect{X: x, Y: selBarPadY, W: selBarBtnSize, H: selBarBtnSize},
 		}
-		x += btnW
+		x += selBarBtnSize
 		if i+1 < len(offers) && !offers[i+1].Separator {
 			x += selBarBtnGap
 		}
@@ -383,7 +311,7 @@ func (b *SelectionBar) Show(sel selbar.Selection, offers []selbar.Offer, offsetY
 	if !ok {
 		anchor = selbar.AnchorAt(sel.MouseEnd, selbar.PlaceBelow)
 	}
-	wPx := max(44, int32(math.Round(float64(barWDIP)*scale)))
+	wPx := max(40, int32(math.Round(float64(barWDIP)*scale)))
 	hPx := max(32, int32(math.Round(float64(barHDIP)*scale)))
 	pxX, pxY, finalPlace := selbar.FitBarRect(anchor, wPx, hPx, work, selBarMarginPx)
 	b.place = finalPlace
@@ -446,10 +374,10 @@ func (b *SelectionBar) ShowFlash(message string, dur time.Duration) {
 
 	dev := host.Device()
 	th := theme.Current()
-	wDIP := float32(106)
+	wDIP := float32(102)
 	if dev != nil {
 		tw, _ := dev.MeasureText(message, gfx.TextStyle{Family: th.FontSans, Size: 12.5, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter}, 260, 32)
-		wDIP = max(92, tw+46)
+		wDIP = max(90, tw+46)
 	}
 	scale := max(1.0, b.scale)
 	wPx := int(math.Round(float64(wDIP) * scale))
@@ -710,11 +638,6 @@ func (b *SelectionBar) showButtonTooltip(btn *selBarButton) {
 		widget.HidePopupTooltip()
 		return
 	}
-	// If the button already displays its exact full label inline, skip redundant tooltip clutter.
-	if btn.label != "" && btn.label == btn.tooltip {
-		widget.HidePopupTooltip()
-		return
-	}
 	sc := max(1.0, b.scale)
 	ax0 := b.boundsPx.Min.X + int(math.Round(float64(btn.Bounds.X)*sc))
 	ay0 := b.boundsPx.Min.Y + int(math.Round(float64(btn.Bounds.Y)*sc))
@@ -733,7 +656,7 @@ func (b *SelectionBar) render(c *gfx.Canvas, now time.Time) bool {
 	bounds := c.Bounds()
 	keep := false
 
-	// Native Win11 Acrylic flyout backing (matching PopupMenu's frosted glass finish).
+	// Native Win11 Acrylic flyout backing with hairline border & subtle top/bottom bevel highlight.
 	bg := pal.Flyout
 	if th.Transparent && b.win != nil && b.win.Transparent() {
 		if th.Dark {
@@ -753,10 +676,10 @@ func (b *SelectionBar) render(c *gfx.Canvas, now time.Time) bool {
 	}
 
 	if b.flashText != "" {
-		badgeR := gfx.Rect{X: 11, Y: (bounds.H - 20) * 0.5, W: 20, H: 20}
+		badgeR := gfx.Rect{X: 10, Y: (bounds.H - 20) * 0.5, W: 20, H: 20}
 		c.FillCircle(badgeR.X+10, badgeR.Y+10, 10, pal.Success.WithAlpha(0.18))
 		icons.DrawWeighted(c, icons.Check, badgeR.Inset(4, 4), pal.Success, 1.2)
-		txtR := gfx.Rect{X: badgeR.Right() + 7, Y: 0, W: max(1, bounds.W-badgeR.Right()-16), H: bounds.H}
+		txtR := gfx.Rect{X: badgeR.Right() + 7, Y: 0, W: max(1, bounds.W-badgeR.Right()-14), H: bounds.H}
 		c.DrawText(b.flashText, txtR, gfx.TextStyle{
 			Family: th.FontSans, Size: 12.5, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink)
@@ -772,7 +695,7 @@ func (b *SelectionBar) render(c *gfx.Canvas, now time.Time) bool {
 		keep = true
 	}
 	if pa > 0.01 && pw > 1 {
-		pillRect := gfx.Rect{X: px, Y: selBarPadY, W: pw, H: selBarBtnH}
+		pillRect := gfx.Rect{X: px, Y: selBarPadY, W: pw, H: selBarBtnSize}
 		if pr > 0.01 {
 			inset := pr * 0.8
 			pillRect = pillRect.Inset(inset, inset)
@@ -784,16 +707,10 @@ func (b *SelectionBar) render(c *gfx.Canvas, now time.Time) bool {
 
 	// Subtle vertical dividers separating logical groups.
 	for _, dx := range b.dividersX {
-		c.Line(dx, 11, dx, bounds.H-11, pal.Stroke, 1, false)
+		c.Line(dx, 10, dx, bounds.H-10, pal.Stroke, 1, false)
 	}
 
-	// Draw action icons and concise inline labels.
-	lblStyle := gfx.TextStyle{
-		Family: th.FontSans,
-		Size:   12.5,
-		Weight: theme.LabelWeight,
-		VAlign: gfx.VAlignCenter,
-	}
+	// Crisp pure-icon buttons with restrained semantic hues.
 	for i, btn := range b.buttons {
 		hot := i == b.hoverIdx
 		pressed := i == b.pressIdx
@@ -802,41 +719,14 @@ func (b *SelectionBar) render(c *gfx.Canvas, now time.Time) bool {
 			r.Y += 0.5
 		}
 		icCol := selectionBarIconColor(btn.id, th, hot)
-		if btn.label == "" {
-			ir := gfx.Rect{
-				X: r.X + (r.W-selBarIconSize)*0.5,
-				Y: r.Y + (r.H-selBarIconSize)*0.5,
-				W: selBarIconSize,
-				H: selBarIconSize,
-			}
-			icons.DrawWeighted(c, btn.icon, ir, icCol, 1.05)
-			continue
-		}
-
-		// Icon + concise label chip.
-		const iconSz float32 = 15
 		ir := gfx.Rect{
-			X: r.X + 9,
-			Y: r.Y + (r.H-iconSz)*0.5,
-			W: iconSz,
-			H: iconSz,
+			X: r.X + (r.W-selBarIconSize)*0.5,
+			Y: r.Y + (r.H-selBarIconSize)*0.5,
+			W: selBarIconSize,
+			H: selBarIconSize,
 		}
-		icons.DrawWeighted(c, btn.icon, ir, icCol, 1.05)
-
-		txtCol := pal.Ink2
-		if hot {
-			txtCol = pal.Ink
-		}
-		tr := gfx.Rect{
-			X: ir.Right() + 5,
-			Y: r.Y,
-			W: max(1, r.Right()-ir.Right()-8),
-			H: r.H,
-		}
-		c.DrawText(btn.label, tr, lblStyle, txtCol)
+		icons.DrawWeighted(c, btn.icon, ir, icCol, 1.08)
 	}
 
 	return keep
 }
-
-var _ = com.DWRITE_FONT_WEIGHT_MEDIUM
