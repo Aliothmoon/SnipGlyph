@@ -206,7 +206,28 @@ func TestAnalyzeTextAndActionMatching(t *testing.T) {
 		t.Fatalf("expected Hold to offer only Paste, got %+v", holdOffers)
 	}
 
-	// Read-only selection hides Cut and Paste.
+	// Default config hides AI Summarize and AI Polish while keeping AI Explain enabled.
+	aiOffers := MatchOffers(cfg, OfferContext{
+		Selection:   Selection{Text: "hello world", IsEditable: false, TriggerKind: TriggerDrag},
+		Facts:       AnalyzeText("hello world"),
+		ClipboardOK: true,
+		AIConfigOK:  true,
+		TranslateOK: true,
+	})
+	hasExplain := false
+	for _, o := range aiOffers {
+		if o.ID == ActionAISummarize || o.ID == ActionAIPolish {
+			t.Errorf("default config should keep %s in hidden tray", o.ID)
+		}
+		if o.ID == ActionAIExplain {
+			hasExplain = true
+		}
+	}
+	if !hasExplain {
+		t.Errorf("default config with AIConfigOK should still offer %s", ActionAIExplain)
+	}
+
+	// Read-only selection hides Cut and Paste, and no-AI hides AI Explain as well.
 	roOffers := MatchOffers(cfg, OfferContext{
 		Selection:   Selection{Text: "hello world", IsEditable: false, TriggerKind: TriggerDrag},
 		Facts:       AnalyzeText("hello world"),
@@ -215,7 +236,7 @@ func TestAnalyzeTextAndActionMatching(t *testing.T) {
 		TranslateOK: true,
 	})
 	for _, o := range roOffers {
-		if o.ID == ActionCut || o.ID == ActionPaste || o.ID == ActionAISummarize {
+		if o.ID == ActionCut || o.ID == ActionPaste || o.ID == ActionAISummarize || o.ID == ActionAIPolish || o.ID == ActionAIExplain {
 			t.Errorf("read-only / no-AI selection should not offer %s", o.ID)
 		}
 	}

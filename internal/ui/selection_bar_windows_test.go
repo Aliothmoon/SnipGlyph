@@ -240,9 +240,11 @@ func TestSettingsSelectionBarCategoryGPU(t *testing.T) {
 	time.Sleep(220 * time.Millisecond)
 
 	// Drag the last enabled action into the hidden tray and verify config saves.
+	var initialHidden int
 	Do(func() {
 		snapWindowIfRequested(t, ws.win, "settings_selbar_editor.png")
 		e := ws.setP.selbarEd
+		initialHidden = len(e.hidden)
 		if len(e.btns) > 0 {
 			from := e.btns[len(e.btns)-1].Rect
 			to := gfx.Point{X: e.tray.rect.X + e.tray.rect.W*0.5, Y: e.tray.rect.Y + e.tray.rect.H*0.5}
@@ -250,6 +252,9 @@ func TestSettingsSelectionBarCategoryGPU(t *testing.T) {
 		}
 		ws.setP.flush()
 	})
+	if initialHidden != 2 {
+		t.Errorf("expected 2 default hidden actions (AI Summarize & AI Polish), got %d", initialHidden)
+	}
 
 	select {
 	case got := <-saved:
@@ -259,8 +264,8 @@ func TestSettingsSelectionBarCategoryGPU(t *testing.T) {
 				hiddenN++
 			}
 		}
-		if hiddenN != 1 {
-			t.Errorf("expected 1 hidden action after dragging into tray, got %d", hiddenN)
+		if hiddenN != initialHidden+1 {
+			t.Errorf("expected %d hidden actions after dragging into tray, got %d", initialHidden+1, hiddenN)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("dragging button in selbarEditor did not save settings")

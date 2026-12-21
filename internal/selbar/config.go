@@ -118,8 +118,8 @@ func DefaultActions() []ActionItem {
 		{ID: ActionOpenURL, Enabled: true},
 		{ID: ActionOpenPath, Enabled: true},
 		{ID: ActionSendMail, Enabled: true},
-		{ID: ActionAISummarize, Enabled: true},
-		{ID: ActionAIPolish, Enabled: true},
+		{ID: ActionAISummarize, Enabled: false},
+		{ID: ActionAIPolish, Enabled: false},
 		{ID: ActionAIExplain, Enabled: true},
 	}
 }
