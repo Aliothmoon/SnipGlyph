@@ -18,14 +18,14 @@ import (
 )
 
 const (
-	selBarPadX        float32 = 6
-	selBarPadY        float32 = 4
-	selBarBtnSize     float32 = 32
-	selBarBtnGap      float32 = 2
-	selBarDividerW    float32 = 10
-	selBarHeightDIP   float32 = selBarBtnSize + selBarPadY*2 // 40 DIP
-	selBarIconSize    float32 = 16
-	selBarPillRadius  float32 = 6
+	selBarPadX        float32 = 4
+	selBarPadY        float32 = 3
+	selBarBtnSize     float32 = 28
+	selBarBtnGap      float32 = 1
+	selBarDividerW    float32 = 6
+	selBarHeightDIP   float32 = selBarBtnSize + selBarPadY*2 // 34 DIP
+	selBarIconSize    float32 = 15
+	selBarPillRadius  float32 = 5
 	selBarMarginPx    int32   = 8
 	selBarAwayDistDIP float64 = 160
 	selBarAwayDelay           = 500 * time.Millisecond
@@ -676,12 +676,12 @@ func (b *SelectionBar) render(c *gfx.Canvas, now time.Time) bool {
 	}
 
 	if b.flashText != "" {
-		badgeR := gfx.Rect{X: 10, Y: (bounds.H - 20) * 0.5, W: 20, H: 20}
-		c.FillCircle(badgeR.X+10, badgeR.Y+10, 10, pal.Success.WithAlpha(0.18))
-		icons.DrawWeighted(c, icons.Check, badgeR.Inset(4, 4), pal.Success, 1.2)
-		txtR := gfx.Rect{X: badgeR.Right() + 7, Y: 0, W: max(1, bounds.W-badgeR.Right()-14), H: bounds.H}
+		badgeR := gfx.Rect{X: 9, Y: (bounds.H - 18) * 0.5, W: 18, H: 18}
+		c.FillCircle(badgeR.X+9, badgeR.Y+9, 9, pal.Success.WithAlpha(0.18))
+		icons.DrawWeighted(c, icons.Check, badgeR.Inset(3.5, 3.5), pal.Success, 1.2)
+		txtR := gfx.Rect{X: badgeR.Right() + 6, Y: 0, W: max(1, bounds.W-badgeR.Right()-12), H: bounds.H}
 		c.DrawText(b.flashText, txtR, gfx.TextStyle{
-			Family: th.FontSans, Size: 12.5, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter, Ellipsis: true,
+			Family: th.FontSans, Size: 12, Weight: theme.LabelWeight, VAlign: gfx.VAlignCenter, Ellipsis: true,
 		}, pal.Ink)
 		return false
 	}
@@ -707,7 +707,7 @@ func (b *SelectionBar) render(c *gfx.Canvas, now time.Time) bool {
 
 	// Subtle vertical dividers separating logical groups.
 	for _, dx := range b.dividersX {
-		c.Line(dx, 10, dx, bounds.H-10, pal.Stroke, 1, false)
+		c.Line(dx, 8, dx, bounds.H-8, pal.Stroke, 1, false)
 	}
 
 	// Crisp pure-icon buttons with restrained semantic hues.
