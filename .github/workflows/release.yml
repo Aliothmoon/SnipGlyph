@@ -28,7 +28,9 @@ jobs:
   release:
     name: Build & Publish Windows x64 Release
     runs-on: windows-latest
-    timeout-minutes: 35
+    # The fat-LTO engine has no CI-warmed cache (CI builds thin-LTO `release-dev`), so a release
+    # after any Rust change recompiles every crate and runs single-CGU LTO from scratch.
+    timeout-minutes: 60
 
     steps:
       - name: Checkout tag

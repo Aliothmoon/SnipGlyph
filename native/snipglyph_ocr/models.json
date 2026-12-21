@@ -1,5 +1,5 @@
 {
-  "comment": "PaddleOCR PP-OCRv6 ONNX models (Apache-2.0) embedded by build.rs. build.py downloads each file from huggingface.co/<repo>/resolve/<rev>/<file> into models/<name>/ and checks its SHA-256. Changing an entry invalidates the cached native archive.",
+  "comment": "PaddleOCR PP-OCRv6 ONNX models (Apache-2.0). build.py downloads each file from huggingface.co/<repo>/resolve/<rev>/<file> into models/<name>/, checks its SHA-256, converts it and stages it into internal/ocr/embedded/ for Go //go:embed. Changing an entry re-stages the models and invalidates CI's staged-model cache.",
   "models": {
     "det": {
       "repo": "PaddlePaddle/PP-OCRv6_tiny_det_onnx",
