@@ -281,6 +281,28 @@ type settingsPage struct {
 	viewerAssocCount   int // formats SnipGlyph is registered for
 	viewerAssocDefault int // formats SnipGlyph opens now
 
+	// Selection toolbar & mioclip.rules/v1 compatible offline rules
+	selEnableTog        *widget.Toggle
+	selAutoTog          *widget.Toggle
+	selHoldTog          *widget.Toggle
+	selHoldVals         []int
+	selHoldSeg          *widget.SegmentedControl
+	selClipFbTog        *widget.Toggle
+	selOffsetVals       []int
+	selOffsetSeg        *widget.SegmentedControl
+	selBuiltinRulesTog  *widget.Toggle
+	selSearchEd         *text.Editor
+	selDisabledAppsEd   *text.Editor
+	selPureUIAAppsEd    *text.Editor
+	selWebsitesEd       *text.Editor
+	selbarEd            *selbarEditor
+	selResetBt          widget.Button
+	selImportPackBt     widget.Button
+	selGotoAIBt         widget.Button
+	selBuiltinRuleCount int
+	selPackViews        []SelectionRulePackView
+	selPackDelBts       []widget.Button
+
 	// Autosave and status (shown in the workspace status bar)
 	pending           bool // a change waits for its autosave
 	saveGen           int  // bumped to cancel a queued autosave
@@ -1060,6 +1082,14 @@ func newSettingsPage(ws *Workspace) *settingsPage {
 		}
 	}}
 
+	p.initSelBarControls(newTog, newDD, newSeg, func(ph string) *text.Editor {
+		ed := text.New(text.Config{
+			Placeholder: ph,
+			OnChange:    func(string) { p.scheduleSave(settingsSaveTyped) },
+		})
+		return ed
+	})
+
 	p.reloadLabels()
 	p.reloadFromConfig()
 	return p
@@ -1294,6 +1324,7 @@ func (p *settingsPage) reloadFromConfig() {
 		cacheIdx = 1
 	}
 	p.viewerCacheDD.Selected = cacheIdx
+	p.loadSelBarFromConfig(cfg, instant)
 }
 
 func (p *settingsPage) reloadLabels() {
@@ -1374,6 +1405,7 @@ func (p *settingsPage) reloadLabels() {
 	p.idxUninstallBt.Text = i18n.Tr("卸载服务")
 	p.idxRefreshBt.Text = i18n.Tr("刷新状态")
 	p.shortcutRegBt.Text = i18n.Tr("注册 / 管理快捷项")
+	p.reloadSelBarLabels()
 }
 
 func (p *settingsPage) clearOCRTestState() {
@@ -1777,6 +1809,7 @@ func (p *settingsPage) collect() (config.Config, []string) {
 	cfg.Suite.Viewer.DefaultZoomMode = pickMode(p.viewerZoomModes, p.viewerZoomDD.Selected)
 	cfg.Suite.Viewer.WheelAction = pickMode(p.viewerWheelModes, p.viewerWheelSeg.Selected)
 	cfg.Suite.Viewer.CacheMemoryMB = p.viewerCacheVals[max(0, min(p.viewerCacheDD.Selected, len(p.viewerCacheVals)-1))]
+	p.collectSelBarConfig(&cfg)
 	return cfg, problems
 }
 
@@ -2072,6 +2105,7 @@ func (p *settingsPage) allEditors() []*text.Editor {
 		p.clipLimitEd, p.fsExcludeEd, p.customTargetEd, p.baiduID, p.baiduKey, p.proxyURL, p.googleURL, p.indexURL, p.indexModel, p.ignoreProcEd, p.ocrDirEd,
 		p.aiBaseURL, p.aiModel, p.aiKey, p.aiAppID, p.aiAppSecret,
 		p.s3NameEd, p.s3EndpointEd, p.s3RegionEd, p.s3BucketEd, p.s3AKEd, p.s3SKEd, p.s3PrefixEd, p.s3CDNEd,
+		p.selSearchEd, p.selDisabledAppsEd, p.selPureUIAAppsEd, p.selWebsitesEd,
 		p.searchEd,
 	}
 }
@@ -2102,7 +2136,7 @@ func (p *settingsPage) stopAllHotkeyRec() {
 
 // dragEditors lists the page's editors whose items are dragged about.
 func (p *settingsPage) dragEditors() []dragEditor {
-	return []dragEditor{p.shotbarEd, p.fbWheelEd}
+	return []dragEditor{p.shotbarEd, p.fbWheelEd, p.selbarEd}
 }
 
 // resetDrags drops any drag or hover in the drag editors.
@@ -2439,6 +2473,9 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 			add(settingRow{icon: icons.Cursor, title: i18n.Tr("悬浮球中心快捷操作"), desc: i18n.Tr("单击悬浮球直接执行；选“无”时单击和悬停都会展开轮盘"), dd: p.fbCenterDD})
 			p.fbToolRows(add)
 		}
+
+	case catSelectionBar:
+		p.selBarRows(add)
 
 	case catClipboard:
 		header(i18n.Tr("历史与剪贴板"))

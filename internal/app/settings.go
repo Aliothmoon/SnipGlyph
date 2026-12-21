@@ -304,8 +304,11 @@ func (a *App) ensureWorkspace() error {
 		LauncherIndexStatus:     a.launcherIndexSummary,
 		OnInstallIndexService:   a.installIndexService,
 		OnUninstallIndexService: a.uninstallIndexService,
-		OnOpenLauncher:          func() { ui.Post(a.toggleLauncher) },
-		OnOpenLauncherRegister:  func() { ui.Post(a.openLauncherRegister) },
+		OnOpenLauncher:            func() { ui.Post(a.toggleLauncher) },
+		OnOpenLauncherRegister:    func() { ui.Post(a.openLauncherRegister) },
+		SelectionRulePacks:        a.selectionRulePackSummary,
+		OnImportSelectionRulePack: a.importSelectionRulePack,
+		OnRemoveSelectionRulePack: a.removeSelectionRulePack,
 	})
 	if err != nil {
 		return err

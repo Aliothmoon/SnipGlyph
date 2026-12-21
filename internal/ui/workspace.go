@@ -54,6 +54,16 @@ const (
 )
 
 // WorkspaceOptions wires all SnipGlyph capabilities into the unified window.
+// SelectionRulePackView summarizes one offline imported mioclip.rules/v1 pack for Settings.
+type SelectionRulePackView struct {
+	FileName  string
+	Name      string
+	Version   string
+	RuleCount int
+	Enabled   bool
+	Err       string
+}
+
 type WorkspaceOptions struct {
 	// Clipboard
 	ClipStore     *cliphist.Store
@@ -147,6 +157,11 @@ type WorkspaceOptions struct {
 	OnOpenLauncherRegister  func()
 	// FileSearch wires the file search page (its OnReturnToLauncher is not used).
 	FileSearch FileSearchWindowOptions
+
+	// Selection toolbar offline rule pack management (mioclip.rules/v1 compatible).
+	SelectionRulePacks        func() (builtinCount int, packs []SelectionRulePackView)
+	OnImportSelectionRulePack func(path string) (string, error)
+	OnRemoveSelectionRulePack func(fileName string) error
 }
 
 // OCRStatusSummary reports live OCR engine availability for Settings.

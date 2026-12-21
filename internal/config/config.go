@@ -350,6 +350,7 @@ func Load(path string) (Config, error) {
 	if err := json.Unmarshal(data, &c); err != nil {
 		return Default(), fmt.Errorf("parse %s: %w", path, err)
 	}
+	c.Suite.SelectionBar.Normalize()
 	err = nil
 	for _, s := range c.secrets() {
 		if s.sealed() {

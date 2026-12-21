@@ -23,6 +23,7 @@ const (
 	catCapture
 	catPin
 	catFloatBall
+	catSelectionBar
 	catClipboard
 	catTranslate
 	catSearch
@@ -40,6 +41,7 @@ func settingsNavItems() []widget.NavItem {
 		{Icon: icons.Camera, Label: i18n.Tr("截图与录屏")},
 		{Icon: icons.Pin, Label: i18n.Tr("贴图")},
 		{Icon: icons.RecordDot, Label: i18n.Tr("悬浮球")},
+		{Icon: icons.Text, Label: i18n.Tr("划词工具条")},
 		{Icon: icons.Clipboard, Label: i18n.Tr("剪贴板与历史")},
 		{Icon: icons.Translate, Label: i18n.Tr("翻译与 AI")},
 		{Icon: icons.Search, Label: i18n.Tr("启动器与文件搜索")},
@@ -69,6 +71,8 @@ func (p *settingsPage) selectCat(cat int) {
 		p.refreshOCRStatusAsync()
 	case catViewer:
 		p.refreshViewerAssoc()
+	case catSelectionBar:
+		p.refreshSelRulePacks()
 	}
 	p.leaveView()
 	p.tabSlide.SetImmediate(14)

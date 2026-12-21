@@ -14,6 +14,7 @@ import (
 	"SnipGlyph/internal/capture/shotbar"
 	"SnipGlyph/internal/floatball"
 	"SnipGlyph/internal/hook"
+	"SnipGlyph/internal/selbar"
 )
 
 // CustomAction defines a user-authored JS action bindable to a global hotkey and/or tray menu.
@@ -248,6 +249,7 @@ type SuiteConfig struct {
 	LongShot              LongShotSettings  `json:"longshot"`
 	Recorder              RecorderSettings  `json:"recorder"`
 	FloatBall             floatball.Config  `json:"floatball"`
+	SelectionBar          selbar.Config     `json:"selection_bar"`
 	GlobalMouse           hook.Config       `json:"global_mouse"`
 	AI                    AISettings        `json:"ai"`
 	MCP                   MCPSettings       `json:"mcp"`
@@ -308,8 +310,9 @@ func DefaultSuiteConfig() SuiteConfig {
 			UseHardwareAccel:  false,
 			ToolbarOverlap:    "always_hide",
 		},
-		FloatBall:   floatball.DefaultConfig(),
-		GlobalMouse: hook.DefaultConfig(),
+		FloatBall:    floatball.DefaultConfig(),
+		SelectionBar: selbar.DefaultConfig(),
+		GlobalMouse:  hook.DefaultConfig(),
 		AI: AISettings{
 			Provider:     string(ai.ProviderOpenAI),
 			BaseURL:      ai.DefaultBaseURL,

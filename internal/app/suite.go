@@ -28,6 +28,7 @@ import (
 	"SnipGlyph/internal/recorder"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/script"
+	"SnipGlyph/internal/selbar"
 	"github.com/tailscale/win"
 
 	"SnipGlyph/internal/i18n"
@@ -44,6 +45,9 @@ type suiteState struct {
 	viewerMgr      *viewer.Manager
 	trayMin        *traymin.Manager
 	floatBall      *floatball.Controller
+	selSvc         *selbar.Service
+	selBarUI       *ui.SelectionBar
+	selRules       *selbar.CompiledRules
 	globalHook     *hook.GlobalManager
 	scriptEng      *script.Engine
 	stopIPC        func()
@@ -314,6 +318,8 @@ func (a *App) onStartupReady() {
 			}
 		}
 	}
+
+	a.initSelectionBar()
 }
 
 func (a *App) applySuiteConfig() {
@@ -348,9 +354,11 @@ func (a *App) applySuiteConfig() {
 		}
 		a.globalHook.UpdateConfig(gmCfg)
 	}
+	a.applySelectionBarConfig()
 }
 
 func (a *App) closeSuite() {
+	a.closeSelectionBar()
 	if a.viewerMgr != nil {
 		a.viewerMgr.CloseAll()
 	}
@@ -458,6 +466,10 @@ func (a *App) acquireCaptureBusy() (func(), bool) {
 	if a.globalHook != nil {
 		a.globalHook.SetCaptureBusy(true)
 	}
+	selbar.SetHookSuspended(true)
+	if a.selBarUI != nil {
+		ui.Post(a.selBarUI.Hide)
+	}
 	if a.gestureOverlay != nil {
 		a.gestureOverlay.HideImmediate()
 	}
@@ -468,6 +480,7 @@ func (a *App) acquireCaptureBusy() (func(), bool) {
 		if a.floatBall != nil {
 			a.floatBall.SetCaptureActive(false)
 		}
+		selbar.SetHookSuspended(false)
 		if a.globalHook != nil {
 			a.globalHook.SetCaptureBusy(false)
 		}
