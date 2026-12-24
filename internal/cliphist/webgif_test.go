@@ -74,18 +74,19 @@ func TestExtractWebGIFCandidateURL(t *testing.T) {
 			wantURL: "https://github.com/user-attachments/assets/abc-123",
 		},
 		{
-			name:   "static png skipped without network",
-			html:   "<!--StartFragment--><img src=\"https://cdn.example.com/photo.png?w=800\"><!--EndFragment-->",
+			name:    "tieba jpg url allowed for 32-byte range sniff",
+			html:    "<!--StartFragment--><img src=\"https://tiebapic.baidu.com/forum/pic/item/abc.jpg?tbpicau=1\"/><!--EndFragment-->",
+			wantOK:  true,
+			wantURL: "https://tiebapic.baidu.com/forum/pic/item/abc.jpg?tbpicau=1",
+		},
+		{
+			name:   "svg skipped without network",
+			html:   "<!--StartFragment--><img src=\"https://cdn.example.com/icon.svg\"><!--EndFragment-->",
 			wantOK: false,
 		},
 		{
-			name:   "static jpeg skipped without network",
-			html:   "<!--StartFragment--><img src=\"https://cdn.example.com/photo.jpg\"><!--EndFragment-->",
-			wantOK: false,
-		},
-		{
-			name:   "static webp without gif hint skipped",
-			html:   "<!--StartFragment--><img src=\"https://cdn.example.com/photo.webp\"><!--EndFragment-->",
+			name:   "ico skipped without network",
+			html:   "<!--StartFragment--><img src=\"https://cdn.example.com/favicon.ico\"><!--EndFragment-->",
 			wantOK: false,
 		},
 		{
@@ -120,6 +121,8 @@ func TestFetchAnimatedGIF(t *testing.T) {
 	animGIF := sampleAnimatedGIF(t)
 	staticGIF := sampleSingleFrameGIF(t)
 	var seenReferer string
+	var jpgProbeRanges []string
+	var pngBodyRequests int
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenReferer = r.Header.Get("Referer")
@@ -127,6 +130,26 @@ func TestFetchAnimatedGIF(t *testing.T) {
 		case "/anim.gif":
 			w.Header().Set("Content-Type", "image/gif")
 			_, _ = w.Write(animGIF)
+		case "/tieba-disguised.jpg":
+			jpgProbeRanges = append(jpgProbeRanges, r.Header.Get("Range"))
+			w.Header().Set("Content-Type", "image/gif")
+			if r.Header.Get("Range") == "bytes=0-31" {
+				w.Header().Set("Content-Range", "bytes 0-31/2048")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(animGIF[:min(32, len(animGIF))])
+				return
+			}
+			_, _ = w.Write(animGIF)
+		case "/real-photo.png":
+			pngBodyRequests++
+			w.Header().Set("Content-Type", "image/png")
+			if r.Header.Get("Range") == "bytes=0-31" {
+				w.Header().Set("Content-Range", "bytes 0-31/5000000")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n012345678901234567890123"))
+				return
+			}
+			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nfull-body-should-not-be-fetched"))
 		case "/anim.gif@300w.webp":
 			w.Header().Set("Content-Type", "image/webp")
 			_, _ = w.Write([]byte("RIFF\x00\x00\x00\x00WEBP"))
@@ -157,18 +180,35 @@ func TestFetchAnimatedGIF(t *testing.T) {
 		t.Fatalf("Referer = %q, want https://example.com/post", seenReferer)
 	}
 
-	// 2. CDN webp transform falls back cleanly to original .gif URL.
+	// 2. Tieba-style .jpg URL serving GIF89a probes 32 bytes via Range then fetches full GIF.
+	gotTieba, err := FetchAnimatedGIF(ctx, srv.Client(), srv.URL+"/tieba-disguised.jpg", "", "")
+	if err != nil || !bytes.Equal(gotTieba, animGIF) {
+		t.Fatalf("disguised .jpg GIF failed: err=%v len=%d", err, len(gotTieba))
+	}
+	if len(jpgProbeRanges) != 2 || jpgProbeRanges[0] != "bytes=0-31" || jpgProbeRanges[1] != "" {
+		t.Fatalf("unexpected Range sequence for .jpg GIF: %v", jpgProbeRanges)
+	}
+
+	// 3. Static .png stops after 1 32-byte Range probe (never fetches full body).
+	if _, err := FetchAnimatedGIF(ctx, srv.Client(), srv.URL+"/real-photo.png", "", ""); err == nil {
+		t.Fatalf("expected static .png to be rejected")
+	}
+	if pngBodyRequests != 1 {
+		t.Fatalf("static .png issued %d requests, want 1 (probe only)", pngBodyRequests)
+	}
+
+	// 4. CDN webp transform falls back cleanly to original .gif URL.
 	got2, err := FetchAnimatedGIF(ctx, srv.Client(), srv.URL+"/anim.gif@300w.webp", srv.URL+"/anim.gif", "")
 	if err != nil || !bytes.Equal(got2, animGIF) {
 		t.Fatalf("CDN fallback failed: err=%v len=%d", err, len(got2))
 	}
 
-	// 3. Single-frame static GIF is rejected (no false animation upgrade).
+	// 5. Single-frame static GIF is rejected (no false animation upgrade).
 	if _, err := FetchAnimatedGIF(ctx, srv.Client(), srv.URL+"/static.gif", "", ""); err == nil {
 		t.Fatalf("expected single-frame GIF to be rejected")
 	}
 
-	// 4. Non-GIF magic bytes rejected after 6-byte peek.
+	// 6. Non-GIF magic bytes rejected after 6-byte peek.
 	if _, err := FetchAnimatedGIF(ctx, srv.Client(), srv.URL+"/actually-png", "", ""); err == nil {
 		t.Fatalf("expected non-GIF payload to be rejected")
 	}

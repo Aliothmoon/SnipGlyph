@@ -336,7 +336,7 @@ func (a *App) runClipWebGIF(parent context.Context, job clipWebGIFJob) {
 		slog.Debug("clip web GIF http client failed", "err", err)
 		return
 	}
-	fetchCtx, fetchCancel := context.WithTimeout(parent, 10*time.Second)
+	fetchCtx, fetchCancel := context.WithTimeout(parent, 20*time.Second)
 	raw, err := cliphist.FetchAnimatedGIF(fetchCtx, client, job.imgURL, job.fallbackURL, job.referer)
 	fetchCancel()
 	if err != nil {
@@ -371,7 +371,7 @@ func (a *App) runClipWebGIF(parent context.Context, job clipWebGIFJob) {
 	}
 	a.clipWriteMu.Unlock()
 
-	slog.Debug("clip web GIF upgraded", "id", job.id, "finalID", finalID, "bytes", len(raw))
+	slog.Info("clip web GIF upgraded", "id", job.id, "finalID", finalID, "bytes", len(raw))
 	ui.Post(func() {
 		if a.workspace != nil {
 			a.workspace.RefreshClipboard()
@@ -394,7 +394,7 @@ func (a *App) waitInFlightWebGIF(ctx context.Context, seq uint32) (gif []byte, m
 		return active.gif, true
 	default:
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	tipTimer := time.AfterFunc(300*time.Millisecond, func() {
 		toast.Show(i18n.Tr("正在获取动图…"), cursorAnchor())
@@ -423,7 +423,7 @@ func (a *App) resolveWebGIFForPin(ctx context.Context, rawHTML []byte) []byte {
 	if err != nil {
 		return nil
 	}
-	fetchCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	tipTimer := time.AfterFunc(300*time.Millisecond, func() {
 		toast.Show(i18n.Tr("正在获取动图…"), cursorAnchor())

@@ -676,7 +676,7 @@ func (a *App) runPinClipboard() {
 		slog.Warn("pin manager not initialized")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	if gifRaw, matched := a.waitInFlightWebGIF(ctx, winclip.Sequence()); matched && len(gifRaw) > 0 {
 		if err := a.pinMgr.PinDynamicBytes(".gif", i18n.Tr("GIF 动图"), gifRaw); err != nil {

@@ -20,10 +20,10 @@ const webGIFUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/5
 // (Chrome, Edge, Firefox, Electron) on "Copy image" and returns the remote image URL and Referer
 // when the fragment holds a single <img> that could serve an animated GIF.
 //
-// Static-extension URLs (.png/.jpg/.jpeg/.webp/.svg/...) that do not reference GIF are rejected
-// immediately so ordinary web photos never trigger network requests. When a CDN image-processing
-// suffix transforms a .gif source (e.g. ".../foo.gif@300w.webp"), fallbackURL holds the stripped
-// original .gif URL.
+// URL extensions such as .jpg/.png are NOT blindly trusted because many CDNs (e.g. Baidu Tieba,
+// Weibo, QQ) serve real GIF89a streams under .jpg URLs; FetchAnimatedGIF uses a 32-byte Range
+// probe for non-.gif URLs so static photos cost only 32 bytes. When a CDN image-processing suffix
+// transforms a .gif source (e.g. ".../foo.gif@300w.webp"), fallbackURL holds the stripped .gif URL.
 func ExtractWebGIFCandidateURL(htmlBytes []byte) (imgURL, fallbackURL, referer string, ok bool) {
 	if len(htmlBytes) == 0 {
 		return "", "", "", false
@@ -215,24 +215,30 @@ func extractImgAttr(attrs, name string) string {
 }
 
 func isWebGIFCandidateURL(u *url.URL) bool {
+	switch strings.ToLower(path.Ext(strings.ToLower(u.Path))) {
+	case ".svg", ".ico":
+		return false
+	default:
+		return true
+	}
+}
+
+func looksLikeDirectGIFURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
 	lowerPath := strings.ToLower(u.Path)
 	if strings.HasSuffix(lowerPath, ".gif") {
 		return true
 	}
 	lowerURI := strings.ToLower(u.RequestURI())
-	for _, hint := range []string{".gif", "fmt=gif", "format=gif", "type=gif", "mmbiz_gif", "image/gif"} {
+	for _, hint := range []string{"fmt=gif", "format=gif", "type=gif", "mmbiz_gif", "image/gif"} {
 		if strings.Contains(lowerURI, hint) {
 			return true
 		}
 	}
-	switch strings.ToLower(path.Ext(lowerPath)) {
-	case ".jpg", ".jpeg", ".png", ".webp", ".svg", ".ico", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".heif", ".jfif":
-		return false
-	default:
-		// Extensionless endpoints (CDNs, attachment proxies) may serve GIF89a;
-		// FetchAnimatedGIF checks Content-Type and peeks only the first 6 bytes.
-		return true
-	}
+	return false
 }
 
 // stripCDNTransformAfterGIF recovers the raw .gif URL when a CDN appends a resize/transcode
@@ -257,9 +263,10 @@ func stripCDNTransformAfterGIF(u *url.URL) string {
 	return cp.String()
 }
 
-// FetchAnimatedGIF downloads a remote GIF candidate URL, aborting immediately if the server
-// returns a non-GIF Content-Type or if the first 6 bytes are not GIF87a/GIF89a, and returns the
-// raw GIF bytes only when the stream is a valid multi-frame animation within maxGIFFileBytes.
+// FetchAnimatedGIF downloads a remote image URL and returns raw GIF bytes only when the server
+// serves a valid multi-frame GIF87a/GIF89a animation within maxGIFFileBytes. For URLs that do not
+// look directly like .gif endpoints (e.g. Tieba .jpg URLs that actually serve GIF89a), it first
+// sends a 32-byte Range probe so static photos abort after 32 bytes.
 func FetchAnimatedGIF(ctx context.Context, client *http.Client, imgURL, fallbackURL, referer string) ([]byte, error) {
 	if client == nil {
 		return nil, errors.New("nil http client")
@@ -277,14 +284,55 @@ func FetchAnimatedGIF(ctx context.Context, client *http.Client, imgURL, fallback
 }
 
 func fetchOneAnimatedGIF(ctx context.Context, client *http.Client, rawURL, referer string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if looksLikeDirectGIFURL(rawURL) {
+		return fetchFullAnimatedGIF(ctx, client, rawURL, referer)
+	}
+	// Probe with a 32-byte Range GET first so static .jpg/.png/.webp images cost only 32 bytes,
+	// while still catching CDNs (like Baidu Tieba) that serve real GIF89a bytes at .jpg URLs.
+	req, err := newWebGIFRequest(ctx, rawURL, referer, true)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", webGIFUserAgent)
-	req.Header.Set("Accept", "image/gif,image/*;q=0.8,*/*;q=0.5")
-	if referer != "" {
-		req.Header.Set("Referer", referer)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+		if total := parseContentRangeTotal(resp.Header.Get("Content-Range")); total > maxGIFFileBytes {
+			resp.Body.Close()
+			return nil, errors.New("gif exceeds size limit")
+		}
+		if isNonBinaryTextContentType(resp.Header.Get("Content-Type")) {
+			resp.Body.Close()
+			return nil, errors.New("non-gif content type")
+		}
+		var hdr [6]byte
+		_, err := io.ReadFull(resp.Body, hdr[:])
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if !winclip.IsGIFBytes(hdr[:]) {
+			return nil, errors.New("not a gif stream")
+		}
+		return fetchFullAnimatedGIF(ctx, client, rawURL, referer)
+	case http.StatusOK:
+		defer resp.Body.Close()
+		return readAnimatedGIFResponse(resp)
+	case http.StatusRequestedRangeNotSatisfiable:
+		resp.Body.Close()
+		return fetchFullAnimatedGIF(ctx, client, rawURL, referer)
+	default:
+		resp.Body.Close()
+		return nil, errors.New("unexpected http status")
+	}
+}
+
+func fetchFullAnimatedGIF(ctx context.Context, client *http.Client, rawURL, referer string) ([]byte, error) {
+	req, err := newWebGIFRequest(ctx, rawURL, referer, false)
+	if err != nil {
+		return nil, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -294,13 +342,56 @@ func fetchOneAnimatedGIF(ctx context.Context, client *http.Client, rawURL, refer
 	if resp.StatusCode != http.StatusOK {
 		return nil, errors.New("unexpected http status")
 	}
-	if ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))); ct != "" {
-		if idx := strings.IndexByte(ct, ';'); idx >= 0 {
-			ct = strings.TrimSpace(ct[:idx])
+	return readAnimatedGIFResponse(resp)
+}
+
+func newWebGIFRequest(ctx context.Context, rawURL, referer string, rangeProbe bool) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", webGIFUserAgent)
+	req.Header.Set("Accept", "image/gif,image/*;q=0.8,*/*;q=0.5")
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+	if rangeProbe {
+		req.Header.Set("Range", "bytes=0-31")
+	}
+	return req, nil
+}
+
+func isNonBinaryTextContentType(ct string) bool {
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	if idx := strings.IndexByte(ct, ';'); idx >= 0 {
+		ct = strings.TrimSpace(ct[:idx])
+	}
+	return strings.HasPrefix(ct, "text/") || ct == "application/json" || ct == "application/xml" || ct == "application/xhtml+xml"
+}
+
+func parseContentRangeTotal(cr string) int64 {
+	idx := strings.LastIndexByte(cr, '/')
+	if idx < 0 || idx+1 >= len(cr) {
+		return -1
+	}
+	s := strings.TrimSpace(cr[idx+1:])
+	if s == "" || s == "*" {
+		return -1
+	}
+	var total int64
+	for i := range len(s) {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return -1
 		}
-		if ct != "image/gif" && ct != "application/octet-stream" && ct != "binary/octet-stream" {
-			return nil, errors.New("non-gif content type")
-		}
+		total = total*10 + int64(c-'0')
+	}
+	return total
+}
+
+func readAnimatedGIFResponse(resp *http.Response) ([]byte, error) {
+	if isNonBinaryTextContentType(resp.Header.Get("Content-Type")) {
+		return nil, errors.New("non-gif content type")
 	}
 	if resp.ContentLength > maxGIFFileBytes {
 		return nil, errors.New("gif exceeds size limit")
