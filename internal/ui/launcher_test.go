@@ -3,15 +3,21 @@
 package ui
 
 import (
+	"context"
 	"image"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"SnipGlyph/internal/config"
+	"SnipGlyph/internal/filesearch"
+	"SnipGlyph/internal/fluent/icons"
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
+	"SnipGlyph/internal/history"
 	"SnipGlyph/internal/launcher"
 )
 
@@ -435,5 +441,251 @@ func TestLauncherDoubleClickConfirmsArmedRow(t *testing.T) {
 	l.handleEvent(dbl)
 	if ran != 1 {
 		t.Fatalf("double-click on the armed row ran it %d times, want 1", ran)
+	}
+}
+
+func TestFileSearchWindowPinAndPreserveState(t *testing.T) {
+	explicitClosed := 0
+	w := NewFileSearchWindow(FileSearchWindowOptions{
+		OnExplicitClose: func() { explicitClosed++ },
+	})
+	defer func() {
+		// Release non-GPU resources safely.
+		w.disposed = true
+		if w.unsubGPU != nil {
+			w.unsubGPU()
+		}
+		if w.unsubTheme != nil {
+			w.unsubTheme()
+		}
+		if w.unregIcons != nil {
+			w.unregIcons()
+		}
+	}()
+
+	if w.Pinned() || w.pinBt.Icon != icons.Pin || w.pinBt.Active {
+		t.Fatalf("expected unpinned initial state, got pinned=%v active=%v icon=%v", w.Pinned(), w.pinBt.Active, w.pinBt.Icon)
+	}
+	w.SetPinned(true)
+	if !w.Pinned() || !w.pinBt.Active || w.pinBt.Icon != icons.PinFilled {
+		t.Fatalf("expected pinned state, got pinned=%v active=%v icon=%v", w.Pinned(), w.pinBt.Active, w.pinBt.Icon)
+	}
+	w.SetPinned(false)
+	if w.Pinned() || w.pinBt.Active || w.pinBt.Icon != icons.Pin {
+		t.Fatalf("expected unpinned state after toggle, got pinned=%v active=%v icon=%v", w.Pinned(), w.pinBt.Active, w.pinBt.Icon)
+	}
+
+	// Simulate active search state before blur auto-hide.
+	w.fromLauncher = true
+	w.returnQuery = "docs"
+	w.ed.SetText("invoice")
+	w.activeFilter = 3
+	w.sortField = filesearch.SortMtime
+	w.sortAsc = false
+	w.selected = 2
+	w.scroller.SetBounds(2000, 300)
+	w.scroller.SetImmediate(120)
+	w.pages = map[int]*fsPage{0: {items: []launcher.Item{
+		{Key: "f:0", Title: "a.pdf"},
+		{Key: "f:1", Title: "b.pdf"},
+		{Key: "f:2", Title: "invoice.pdf"},
+	}}}
+	w.rowsTotal = 3
+
+	// Preserving hide keeps full query, filter, sort, selection, scroll, and launcher origin.
+	w.suspended = true
+	w.hideInternal(false, true)
+	if !w.Suspended() {
+		t.Fatalf("expected Suspended() == true after preserving hide")
+	}
+	if w.ed.Text() != "invoice" || w.activeFilter != 3 || w.sortField != filesearch.SortMtime || w.selected != 2 || w.scroller.Offset() != 120 {
+		t.Fatalf("state altered by preserving hide: q=%q filter=%d sort=%v sel=%d scroll=%.1f",
+			w.ed.Text(), w.activeFilter, w.sortField, w.selected, w.scroller.Offset())
+	}
+	if !w.fromLauncher || w.returnQuery != "docs" || len(w.pages) != 1 {
+		t.Fatalf("launcher origin or pages lost: fromLauncher=%v returnQuery=%q pages=%d",
+			w.fromLauncher, w.returnQuery, len(w.pages))
+	}
+
+	// Explicit Hide clears suspended state and launcher return origin and notifies callback.
+	w.Hide()
+	if w.Suspended() || w.fromLauncher || w.returnQuery != "" {
+		t.Fatalf("explicit Hide did not clear session: suspended=%v fromLauncher=%v returnQuery=%q",
+			w.Suspended(), w.fromLauncher, w.returnQuery)
+	}
+	if explicitClosed != 1 {
+		t.Fatalf("OnExplicitClose called %d times, want 1", explicitClosed)
+	}
+}
+
+func TestFileSearchWindowPinAutoHideResumeGPU(t *testing.T) {
+	requireUITests(t)
+	var autoHidden, explicitClosed int
+	var w *FileSearchWindow
+	Do(func() {
+		w = NewFileSearchWindow(FileSearchWindowOptions{
+			OnAutoHide:      func() { autoHidden++ },
+			OnExplicitClose: func() { explicitClosed++ },
+		})
+		w.OpenFromLauncher("", "prev", image.Rectangle{})
+	})
+	defer Do(func() {
+		if w != nil {
+			w.Dispose()
+		}
+	})
+
+	var pinBoundsEmpty bool
+	Do(func() {
+		w.win.RenderNow()
+		pinBoundsEmpty = w.pinBt.Bounds.Empty()
+		w.ed.SetText("budget")
+		w.activeFilter = 2
+		w.sortField = filesearch.SortSize
+		w.sortAsc = true
+		w.pages = map[int]*fsPage{0: {items: []launcher.Item{
+			{Key: "k0", Title: "budget-1.png"},
+			{Key: "k1", Title: "budget-2.png"},
+			{Key: "k2", Title: "budget-3.png"},
+		}, disp: make([]fsRowDisplay, 3)}}
+		w.rowsTotal = 3
+		w.selected = 2
+		w.scroller.SetBounds(2000, 260)
+		w.scroller.SetImmediate(76)
+		w.shownAt = time.Now().Add(-time.Second)
+
+		// Unpinned external blur auto-hides while preserving state.
+		w.autoHide()
+	})
+	if pinBoundsEmpty {
+		t.Fatalf("expected pinBt.Bounds to be laid out in FileSearchWindow title bar")
+	}
+
+	var visAfterAutoHide, suspAfterAutoHide bool
+	Do(func() {
+		visAfterAutoHide = w.Visible()
+		suspAfterAutoHide = w.Suspended()
+	})
+	if visAfterAutoHide || !suspAfterAutoHide || autoHidden != 1 {
+		t.Fatalf("after autoHide: visible=%v suspended=%v autoHidden=%d", visAfterAutoHide, suspAfterAutoHide, autoHidden)
+	}
+
+	// Resume brings the window back with exact query, filter, sort, selection, and scroll.
+	var resumed bool
+	var gotQ string
+	var gotFilter, gotSel int
+	var gotSort filesearch.SortField
+	var gotScroll float32
+	Do(func() {
+		resumed = w.Resume()
+		gotQ = w.ed.Text()
+		gotFilter = w.activeFilter
+		gotSort = w.sortField
+		gotSel = w.selected
+		gotScroll = w.scroller.Offset()
+	})
+	if !resumed || gotQ != "budget" || gotFilter != 2 || gotSort != filesearch.SortSize || gotSel != 2 || gotScroll != 76 {
+		t.Fatalf("resume state mismatch: resumed=%v q=%q filter=%d sort=%v sel=%d scroll=%.1f",
+			resumed, gotQ, gotFilter, gotSort, gotSel, gotScroll)
+	}
+
+	// When pinned, external blur does not hide the window.
+	var visWhilePinned bool
+	Do(func() {
+		w.SetPinned(true)
+		w.shownAt = time.Now().Add(-time.Second)
+		w.onExternalBlur()
+		visWhilePinned = w.Visible()
+	})
+	if !visWhilePinned || autoHidden != 1 {
+		t.Fatalf("pinned window should stay visible on external blur: visible=%v autoHidden=%d", visWhilePinned, autoHidden)
+	}
+
+	// Explicit Hide clears suspended state so the next empty Open starts fresh.
+	var freshQ string
+	var freshFilter, freshSel int
+	Do(func() {
+		w.SetPinned(false)
+		w.Hide()
+		w.Open("")
+		freshQ = w.ed.Text()
+		freshFilter = w.activeFilter
+		freshSel = w.selected
+	})
+	if explicitClosed != 1 {
+		t.Fatalf("OnExplicitClose = %d, want 1", explicitClosed)
+	}
+	if freshQ != "" || freshFilter != 0 || freshSel != 0 {
+		t.Fatalf("after explicit Hide, expected fresh state, got q=%q filter=%d sel=%d", freshQ, freshFilter, freshSel)
+	}
+}
+
+func TestWorkspaceLauncherAutoHideResumeGPU(t *testing.T) {
+	requireUITests(t)
+	clipStore, _ := clipFixture(t)
+	cfg := config.Default()
+	var autoHidden, explicitHidden int
+	var ws *Workspace
+	var wsErr error
+	Do(func() {
+		ws, wsErr = NewWorkspace(WorkspaceOptions{
+			ClipStore:          clipStore,
+			SearchHistory:      func(context.Context, string, int) ([]history.Entry, int, error) { return nil, 0, nil },
+			Engines:            func() ([]string, int) { return []string{"百度翻译"}, 0 },
+			CurrentConfig:      func() config.Config { return cfg },
+			OnLauncherAutoHide: func() { autoHidden++ },
+			OnExplicitHide:     func() { explicitHidden++ },
+		})
+		if wsErr == nil {
+			ws.OpenPageFromLauncher(PageFormula)
+		}
+	})
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
+	defer Do(func() { ws.Dispose() })
+
+	var savedBounds image.Rectangle
+	Do(func() {
+		ws.formulaP.latexEd.SetText(`E = mc^2`)
+		ws.win.SetPosition(140, 110)
+		savedBounds = ws.win.BoundsPx()
+		ws.shownAt = time.Now().Add(-time.Second)
+
+		// Unpinned external blur in launcherMode hides while keeping page and editor state.
+		ws.autoHideFromLauncher()
+	})
+
+	var susp, lmode, resumed bool
+	var gotPage Page
+	var gotLatex string
+	var gotBounds image.Rectangle
+	Do(func() {
+		susp = ws.Suspended()
+		lmode = ws.LauncherMode()
+		resumed = ws.ResumeFromLauncher()
+		gotPage = ws.ActivePage()
+		gotLatex = ws.formulaP.latexEd.Text()
+		gotBounds = ws.win.BoundsPx()
+	})
+	if !susp || !lmode || !resumed || autoHidden != 1 {
+		t.Fatalf("expected launcher auto-hide + resume, got susp=%v lmode=%v resumed=%v autoHidden=%d", susp, lmode, resumed, autoHidden)
+	}
+	if gotPage != PageFormula || gotLatex != `E = mc^2` {
+		t.Fatalf("state lost across resume: page=%v latex=%q", gotPage, gotLatex)
+	}
+	if gotBounds != savedBounds {
+		t.Fatalf("bounds changed across resume: got %v, want %v", gotBounds, savedBounds)
+	}
+
+	// Explicit Hide exits launcherMode and notifies OnExplicitHide.
+	var lmodeAfterHide, suspAfterHide bool
+	Do(func() {
+		ws.Hide()
+		lmodeAfterHide = ws.LauncherMode()
+		suspAfterHide = ws.Suspended()
+	})
+	if lmodeAfterHide || suspAfterHide || explicitHidden != 1 {
+		t.Fatalf("explicit Hide: lmode=%v susp=%v explicitHidden=%d", lmodeAfterHide, suspAfterHide, explicitHidden)
 	}
 }

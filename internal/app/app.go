@@ -150,6 +150,14 @@ type Options struct {
 // ocrIdle is how long an unused OCR worker (~150 MB) stays alive.
 const ocrIdle = 10 * time.Minute
 
+type launcherResumeKind uint8
+
+const (
+	launcherResumeNone launcherResumeKind = iota
+	launcherResumeFileSearch
+	launcherResumeWorkspace
+)
+
 type App struct {
 	opts            Options
 	cfgMu           sync.RWMutex
@@ -186,11 +194,13 @@ type App struct {
 	workspace *ui.Workspace
 
 	// Native Quick Launcher + Everything-style file search engine.
-	fileSearch   *filesearch.Engine
-	launcherEng  *launcher.Engine
-	launcherUI   *ui.Launcher
-	fileSearchUI *ui.FileSearchWindow
-	launcherPrev win.HWND
+	fileSearch       *filesearch.Engine
+	launcherEng      *launcher.Engine
+	launcherUI       *ui.Launcher
+	fileSearchUI     *ui.FileSearchWindow
+	launcherPrev     win.HWND
+	launcherResume   launcherResumeKind
+	launcherResumeAt time.Time
 
 	whiteboard *whiteboard.Overlay
 	updateMu   sync.Mutex

@@ -98,6 +98,8 @@ func (a *App) closeLauncher() {
 	}
 }
 
+const launcherResumeTTL = 3 * time.Minute
+
 func (a *App) ensureLauncherUI() *ui.Launcher {
 	if a.launcherUI != nil {
 		return a.launcherUI
@@ -107,7 +109,7 @@ func (a *App) ensureLauncherUI() *ui.Launcher {
 		OnActionResult:   a.handleLauncherResult,
 		OnSaveShortcut:   a.saveLauncherShortcut,
 		OnDeleteShortcut: a.deleteLauncherShortcut,
-		OnOpenMainPanel:  a.openMainPanel,
+		OnOpenMainPanel:  a.openMainPanelFromLauncher,
 		OnWillShow: func() {
 			fg := win.GetForegroundWindow()
 			if fg != 0 &&
@@ -120,13 +122,41 @@ func (a *App) ensureLauncherUI() *ui.Launcher {
 	return a.launcherUI
 }
 
-// toggleLauncher shows or hides the native GPU quick launcher window. UI thread.
+// toggleLauncher shows or hides the native GPU quick launcher window, resuming a recently
+// auto-hidden launcher page (e.g. File Search or Workspace) with its state intact when present. UI thread.
 func (a *App) toggleLauncher() {
 	if !a.cfg.Launcher.Enabled || a.launcherEng == nil {
 		return
 	}
+	if a.launcherUI != nil && a.launcherUI.Visible() {
+		a.launcherUI.Hide()
+		return
+	}
+	if a.resumeLauncherTarget() {
+		return
+	}
 	l := a.ensureLauncherUI()
 	l.Toggle()
+}
+
+func (a *App) resumeLauncherTarget() bool {
+	if a.launcherResume == launcherResumeNone || time.Since(a.launcherResumeAt) > launcherResumeTTL {
+		a.launcherResume = launcherResumeNone
+		return false
+	}
+	switch a.launcherResume {
+	case launcherResumeFileSearch:
+		a.launcherResume = launcherResumeNone
+		if a.fileSearchUI != nil && a.fileSearchUI.Suspended() && !a.fileSearchUI.Visible() && !a.fileSearchUI.Pinned() {
+			return a.fileSearchUI.Resume()
+		}
+	case launcherResumeWorkspace:
+		a.launcherResume = launcherResumeNone
+		if a.workspace != nil && a.workspace.Suspended() && !a.workspace.Visible() && !a.workspace.Pinned() {
+			return a.workspace.ResumeFromLauncher()
+		}
+	}
+	return false
 }
 
 // openLauncherRegister opens the launcher directly into the inline custom shortcut registration form. UI thread.
@@ -134,6 +164,7 @@ func (a *App) openLauncherRegister() {
 	if a.launcherEng == nil {
 		return
 	}
+	a.launcherResume = launcherResumeNone
 	l := a.ensureLauncherUI()
 	l.ShowRegisterShortcut(nil)
 }
@@ -149,6 +180,15 @@ func (a *App) ensureFileSearchUI() *ui.FileSearchWindow {
 		}
 		l := a.ensureLauncherUI()
 		l.ShowFrom(returnQuery, from)
+	}
+	opts.OnAutoHide = func() {
+		a.launcherResume = launcherResumeFileSearch
+		a.launcherResumeAt = time.Now()
+	}
+	opts.OnExplicitClose = func() {
+		if a.launcherResume == launcherResumeFileSearch {
+			a.launcherResume = launcherResumeNone
+		}
 	}
 	a.fileSearchUI = ui.NewFileSearchWindow(opts)
 	return a.fileSearchUI
@@ -200,6 +240,9 @@ func (a *App) fileSearchUIOptions() ui.FileSearchWindowOptions {
 func (a *App) openFileSearchWindow(initialQuery string, fromLauncher bool, returnQuery string) {
 	if a.launcherEng == nil {
 		return
+	}
+	if a.launcherResume == launcherResumeFileSearch {
+		a.launcherResume = launcherResumeNone
 	}
 	w := a.ensureFileSearchUI()
 	if fromLauncher {
@@ -502,7 +545,7 @@ func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 		{
 			ID: "clipboard_history", Title: ClipboardHistory.String(), Icon: launcher.IconClipboard,
 			Aliases: []string{"clip", "clipboard", "jianqieban", "jqb"},
-			Run:     func() { a.openWorkspacePage(ui.PageClipboard) },
+			Run:     func() { a.openWorkspacePageFromLauncher(ui.PageClipboard) },
 		},
 		{
 			ID: "whiteboard", Title: tools.Label(tools.Whiteboard), Icon: launcher.IconSnip,
@@ -517,22 +560,22 @@ func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 		{
 			ID: "compress", Title: tools.Label(tools.Compress), Icon: launcher.IconImage,
 			Aliases: []string{"compress", "yasuo", "ys", "png", "webp"},
-			Run:     func() { a.openWorkspacePage(ui.PageCompress) },
+			Run:     func() { a.openWorkspacePageFromLauncher(ui.PageCompress) },
 		},
 		{
 			ID: "stitch", Title: tools.Label(tools.Stitch), Icon: launcher.IconImage,
 			Aliases: []string{"stitch", "pinjie", "changjietu", "pj"},
-			Run:     func() { a.openWorkspacePage(ui.PageStitch) },
+			Run:     func() { a.openWorkspacePageFromLauncher(ui.PageStitch) },
 		},
 		{
 			ID: "formula", Title: i18n.Tr("公式识别"), Icon: launcher.IconCalc,
 			Aliases: []string{"formula", "latex", "gongshi", "gs"},
-			Run:     func() { a.openWorkspacePage(ui.PageFormula) },
+			Run:     func() { a.openWorkspacePageFromLauncher(ui.PageFormula) },
 		},
 		{
 			ID: "bbox", Title: i18n.Tr("坐标标注 (BBox)"), Icon: launcher.IconImage,
 			Aliases: []string{"bbox", "biaozhu", "zuobiao"},
-			Run:     func() { a.openWorkspaceCoords(nil, "") },
+			Run:     func() { a.openWorkspaceCoordsFromLauncher(nil, "") },
 		},
 		{
 			ID: "minimize_to_tray", Title: MinimizeToTray.String(), Icon: launcher.IconWindow,
@@ -547,17 +590,17 @@ func (a *App) buildLauncherSnipCmds() []launcher.SnipGlyphCmd {
 		{
 			ID: "main_panel", Title: i18n.Tr("打开主面板"), Icon: launcher.IconSnip,
 			Aliases: []string{"主窗口", "主界面", "main", "panel", "home", "workspace", "snipglyph", "zhumianban", "mianban", "zhuchuangkou", "zck"},
-			Run:     func() { a.openMainPanel() },
+			Run:     func() { a.openMainPanelFromLauncher() },
 		},
 		{
 			ID: "history", Title: i18n.Tr("打开历史记录"), Icon: launcher.IconClock,
 			Aliases: []string{"history", "lishi", "ls"},
-			Run:     func() { a.openWorkspacePage(ui.PageHistory) },
+			Run:     func() { a.openWorkspacePageFromLauncher(ui.PageHistory) },
 		},
 		{
 			ID: "settings", Title: i18n.Tr("打开设置"), Icon: launcher.IconSystem,
 			Aliases: []string{"settings", "config", "shezhi", "sz", "pref"},
-			Run:     func() { a.openSettings() },
+			Run:     func() { a.openWorkspacePageFromLauncher(ui.PageSettings) },
 		},
 	}
 }

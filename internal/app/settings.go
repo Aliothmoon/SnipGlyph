@@ -61,8 +61,17 @@ func (a *App) ensureWorkspace() error {
 	}
 
 	ws, err := ui.NewWorkspace(ui.WorkspaceOptions{
-		FileSearch:    a.fileSearchUIOptions(),
-		ClipStore:     a.clip,
+		FileSearch: a.fileSearchUIOptions(),
+		OnLauncherAutoHide: func() {
+			a.launcherResume = launcherResumeWorkspace
+			a.launcherResumeAt = time.Now()
+		},
+		OnExplicitHide: func() {
+			if a.launcherResume == launcherResumeWorkspace {
+				a.launcherResume = launcherResumeNone
+			}
+		},
+		ClipStore: a.clip,
 		ClipRecording: a.cfg.Clipboard.Enabled,
 		PasteClip:     a.pasteClip,
 		CopyClip:      func(id int64) { a.putClip(id, false, nil) },
@@ -340,6 +349,9 @@ func (a *App) openMainPanel() {
 
 // openWorkspacePage opens the unified workspace switched to page p. UI thread.
 func (a *App) openWorkspacePage(p ui.Page) {
+	if a.launcherResume == launcherResumeWorkspace {
+		a.launcherResume = launcherResumeNone
+	}
 	if err := a.ensureWorkspace(); err != nil {
 		slog.Error("open unified workspace", "err", err)
 		tr := i18n.Current()
@@ -349,14 +361,53 @@ func (a *App) openWorkspacePage(p ui.Page) {
 	a.workspace.OpenPage(p)
 }
 
+// openMainPanelFromLauncher opens the unified workspace from Quick Launcher on its last active page
+// so that clicking outside while unpinned auto-hides it with state preserved. UI thread.
+func (a *App) openMainPanelFromLauncher() {
+	page := ui.PageClipboard
+	if a.workspace != nil {
+		page = a.workspace.ActivePage()
+	}
+	a.openWorkspacePageFromLauncher(page)
+}
+
+// openWorkspacePageFromLauncher opens page p in launcher auto-hide mode. UI thread.
+func (a *App) openWorkspacePageFromLauncher(p ui.Page) {
+	if a.launcherResume == launcherResumeWorkspace {
+		a.launcherResume = launcherResumeNone
+	}
+	if err := a.ensureWorkspace(); err != nil {
+		slog.Error("open unified workspace from launcher", "err", err)
+		tr := i18n.Current()
+		a.tray.Warn(tr.TrayOpenMain, fmt.Sprintf(tr.OpenWindowFailed, err.Error()))
+		return
+	}
+	a.workspace.OpenPageFromLauncher(p)
+}
+
 // openWorkspaceCoords opens the Image Workbench in coordinate mode, measuring img when it is
 // non-nil. UI thread.
 func (a *App) openWorkspaceCoords(img *image.NRGBA, name string) {
+	if a.launcherResume == launcherResumeWorkspace {
+		a.launcherResume = launcherResumeNone
+	}
 	if err := a.ensureWorkspace(); err != nil {
 		slog.Error("open unified workspace", "err", err)
 		return
 	}
 	a.workspace.OpenInBBox(img, name)
+}
+
+// openWorkspaceCoordsFromLauncher opens the Image Workbench in coordinate mode from Quick Launcher. UI thread.
+func (a *App) openWorkspaceCoordsFromLauncher(img *image.NRGBA, name string) {
+	if a.launcherResume == launcherResumeWorkspace {
+		a.launcherResume = launcherResumeNone
+	}
+	if err := a.ensureWorkspace(); err != nil {
+		slog.Error("open unified workspace from launcher", "err", err)
+		return
+	}
+	a.workspace.OpenBBoxFromLauncher(img, name)
 }
 
 // openWorkspaceTranslate opens the built-in Translate Workbench prefilled with text. UI thread.

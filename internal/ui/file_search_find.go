@@ -71,6 +71,7 @@ func (w *FileSearchWindow) initPreviewFind() {
 		OnEscape: func() {
 			w.closeFind()
 		},
+		OnMenuClose: w.menuClosed,
 	})
 	f.prevBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronUp, OnClick: func() { w.stepFind(-1) }}
 	f.nextBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.ChevronDown, OnClick: func() { w.stepFind(1) }}

@@ -25,7 +25,7 @@ func newFileSearchPage(ws *Workspace) *fileSearchPage {
 // ensureView makes the search the first time the page shows.
 func (p *fileSearchPage) ensureView() *FileSearchWindow {
 	if p.view == nil && p.ws.win != nil {
-		p.view = NewFileSearchPane(p.ws.opts.FileSearch, p.ws.win, &p.ws.tooltip, p.ws.Hide)
+		p.view = NewFileSearchPane(p.ws.opts.FileSearch, p.ws.win, &p.ws.tooltip, p.ws.Hide, p.ws.menuClosed)
 		p.view.embed.rect = p.bounds
 	}
 	return p.view
@@ -35,6 +35,16 @@ func (p *fileSearchPage) activate() {
 	if v := p.ensureView(); v != nil {
 		v.activate()
 	}
+}
+
+func (p *fileSearchPage) resume() {
+	if v := p.ensureView(); v != nil {
+		v.resumeEmbedded()
+	}
+}
+
+func (p *fileSearchPage) imeComposing() bool {
+	return p.view != nil && p.view.imeComposing()
 }
 
 func (p *fileSearchPage) deactivate() {

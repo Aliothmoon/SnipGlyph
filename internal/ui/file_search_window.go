@@ -103,7 +103,13 @@ type FileSearchWindowOptions struct {
 	// OnReturnToLauncher reopens the launcher in place of the window at `from` (screen
 	// pixels; empty when maximized).
 	OnReturnToLauncher func(returnQuery string, from image.Rectangle)
-	OnViewImage        func(path string)
+	// OnAutoHide runs when an unpinned standalone File Search window auto-hides on external
+	// blur while preserving its state for fast resume.
+	OnAutoHide func()
+	// OnExplicitClose runs when the user explicitly closes or backs out of the standalone
+	// File Search window.
+	OnExplicitClose   func()
+	OnViewImage       func(path string)
 	OnPinImage         func(path string)
 	OnInstallService   func()
 	CanInstallService  func() bool
@@ -128,13 +134,20 @@ type FileSearchWindow struct {
 	// Window chrome buttons
 	backBt    widget.Button
 	prevTogBt widget.Button
+	pinBt     widget.Button
 	minBt     widget.Button
 	maxBt     widget.Button
 	closeBt   widget.Button
 
-	// Navigation origin (when opened from the built-in Quick Launcher)
-	fromLauncher bool
-	returnQuery  string
+	// Navigation origin (when opened from the built-in Quick Launcher) & pin/auto-hide state
+	fromLauncher   bool
+	returnQuery    string
+	pinned         bool
+	suspended      bool // hidden on external blur with full query/scroll/preview state preserved
+	shownAt        time.Time
+	lastAutoHideAt time.Time
+	suppressHide   bool
+	oleDragging    bool
 
 	// Search, filter & sort state
 	activeFilter int
@@ -233,19 +246,20 @@ type FileSearchWindow struct {
 
 // fsEmbed places a file search inside a host window (the workspace).
 type fsEmbed struct {
-	rect     gfx.Rect        // in the host window's DIPs
-	active   bool            // the page is showing
-	onEscape func()          // Esc with nothing left to clear or close
-	tooltip  *widget.Tooltip // host window's shared tooltip so page & host tooltips never overlap
+	rect        gfx.Rect        // in the host window's DIPs
+	active      bool            // the page is showing
+	onEscape    func()          // Esc with nothing left to clear or close
+	onMenuClose func()          // popup/editor menu closed; lets host check blur auto-hide
+	tooltip     *widget.Tooltip // host window's shared tooltip so page & host tooltips never overlap
 }
 
 // NewFileSearchPane makes a file search drawn as a page of hostWin. The host draws it with
 // drawEmbedded, routes events through handleEmbeddedEvent and calls activate / deactivate as
 // the page shows and hides; Esc with nothing left to clear calls onEscape.
-func NewFileSearchPane(opts FileSearchWindowOptions, hostWin *host.Window, hostTip *widget.Tooltip, onEscape func()) *FileSearchWindow {
+func NewFileSearchPane(opts FileSearchWindowOptions, hostWin *host.Window, hostTip *widget.Tooltip, onEscape, onMenuClose func()) *FileSearchWindow {
 	w := NewFileSearchWindow(opts)
 	w.win = hostWin
-	w.embed = &fsEmbed{onEscape: onEscape, tooltip: hostTip}
+	w.embed = &fsEmbed{onEscape: onEscape, onMenuClose: onMenuClose, tooltip: hostTip}
 	return w
 }
 
@@ -313,6 +327,7 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 		OnEscape: func() {
 			w.handleEscape()
 		},
+		OnMenuClose: w.menuClosed,
 	})
 	w.previewEd = text.New(text.Config{
 		Multiline: true,
@@ -323,6 +338,7 @@ func NewFileSearchWindow(opts FileSearchWindowOptions) *FileSearchWindow {
 				w.opts.OnActionResult(launcher.ActionResult{Toast: i18n.Tr("已复制选中文本")})
 			}
 		},
+		OnMenuClose: w.menuClosed,
 	})
 	w.initPreviewFind()
 	w.tooltip.OnWake = func() {
@@ -370,6 +386,13 @@ func (w *FileSearchWindow) initButtons() {
 		Icon: icons.PanelLeft,
 		OnClick: func() {
 			w.togglePreview()
+		},
+	}
+	w.pinBt = widget.Button{
+		Kind: widget.ButtonIcon,
+		Icon: icons.Pin,
+		OnClick: func() {
+			w.togglePin()
 		},
 	}
 	w.minBt = widget.Button{
@@ -458,7 +481,7 @@ func (w *FileSearchWindow) ensureWindow() error {
 
 func (w *FileSearchWindow) hitTest(x, y float32) host.HitResult {
 	if y >= 0 && y < fsTitleBarH {
-		for _, r := range []gfx.Rect{w.backBt.Bounds, w.prevTogBt.Bounds, w.minBt.Bounds, w.maxBt.Bounds, w.closeBt.Bounds, w.installR} {
+		for _, r := range []gfx.Rect{w.backBt.Bounds, w.prevTogBt.Bounds, w.pinBt.Bounds, w.minBt.Bounds, w.maxBt.Bounds, w.closeBt.Bounds, w.installR} {
 			if !r.Empty() && r.Contains(x, y) {
 				return host.HitClient
 			}
@@ -474,6 +497,59 @@ func (w *FileSearchWindow) HWND() win.HWND {
 		return 0
 	}
 	return win.HWND(w.win.HWND())
+}
+
+// Visible reports whether the standalone File Search window is currently shown.
+func (w *FileSearchWindow) Visible() bool {
+	return w != nil && w.embed == nil && w.win != nil && !w.win.Closed() && w.win.Visible()
+}
+
+// Pinned reports whether the standalone File Search window is pinned on top.
+func (w *FileSearchWindow) Pinned() bool {
+	return w != nil && w.pinned
+}
+
+// SetPinned toggles always-on-top pinning (pinned windows stay visible on external blur).
+func (w *FileSearchWindow) SetPinned(on bool) {
+	if w == nil || w.disposed {
+		return
+	}
+	w.pinned = on
+	w.pinBt.Active = on
+	if on {
+		w.pinBt.Icon = icons.PinFilled
+		w.suspended = false
+	} else {
+		w.pinBt.Icon = icons.Pin
+	}
+	if w.win != nil && !w.win.Closed() && w.embed == nil {
+		w.win.SetTopMost(on)
+		w.win.Invalidate()
+	}
+}
+
+func (w *FileSearchWindow) togglePin() {
+	w.SetPinned(!w.pinned)
+}
+
+// Suspended reports whether the standalone window was auto-hidden on blur with its state preserved.
+func (w *FileSearchWindow) Suspended() bool {
+	return w != nil && w.embed == nil && w.suspended
+}
+
+// RecentlyAutoHidden reports whether the window auto-hid within the given window.
+func (w *FileSearchWindow) RecentlyAutoHidden(d time.Duration) bool {
+	return w != nil && !w.lastAutoHideAt.IsZero() && time.Since(w.lastAutoHideAt) < d
+}
+
+// Resume restores a standalone File Search window that was auto-hidden on external blur,
+// preserving its query, filter, sort, selection, scroll position, preview, and geometry.
+func (w *FileSearchWindow) Resume() bool {
+	if w == nil || w.disposed || w.embed != nil || !w.suspended {
+		return false
+	}
+	w.openInternal("", w.fromLauncher, w.returnQuery, image.Rectangle{})
+	return true
 }
 
 // Open shows the dedicated secondary File Search window standalone (e.g. from the system tray).
@@ -494,15 +570,21 @@ func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, 
 		return
 	}
 	shown := w.win != nil && !w.win.Closed() && w.win.Visible()
+	q := strings.TrimSpace(initialQuery)
+	resuming := !shown && w.suspended && q == ""
 
 	w.fromLauncher = fromLauncher
-	w.returnQuery = returnQuery
+	if !fromLauncher {
+		w.returnQuery = ""
+	} else if !resuming || returnQuery != "" {
+		w.returnQuery = returnQuery
+	}
+	w.suspended = false
 	w.ed.SetPlaceholder(i18n.Tr("搜索文件名或路径…"))
 	w.refreshLabels()
 	w.loadColumns()
 
-	q := strings.TrimSpace(initialQuery)
-	if q != "" || !shown {
+	if !resuming && (q != "" || !shown) {
 		w.ed.SetText(q)
 		if q != "" {
 			w.ed.SelectAll()
@@ -515,20 +597,33 @@ func (w *FileSearchWindow) openInternal(initialQuery string, fromLauncher bool, 
 
 	// Start the search and status check before window creation/show so the index query
 	// overlaps with HWND setup and the handoff fade instead of running sequentially after it.
-	w.runSearch()
+	if !resuming || (w.rowCount() == 0 && len(w.pages) == 0) {
+		w.runSearch()
+	}
 	w.refreshIndexStatusAsync()
 
 	if err := w.ensureWindow(); err != nil {
 		return
 	}
-	if fromLauncher && !shown && !from.Empty() && !w.win.Maximized() {
+	w.win.SetTopMost(w.pinned)
+	w.suppressHide = true
+	w.shownAt = time.Now()
+	if !resuming && fromLauncher && !shown && !from.Empty() && !w.win.Maximized() {
 		w.placeOver(from)
 		w.win.FadeShowCustom(true, theme.Current().ReducedMotion, handoffFadeInDur, nil)
+	} else if resuming {
+		w.win.FadeShow(true, theme.Current().ReducedMotion)
 	} else {
 		w.win.Show(true)
 	}
 	host.ForceForeground(w.win.HWND())
 	w.focusSearchBox(theme.Current())
+	w.suppressHide = false
+	if resuming {
+		w.startWatch()
+		w.restorePreviewIfCleared()
+		w.win.Invalidate()
+	}
 }
 
 // placeOver centers the window on the launcher rect `from` with the search boxes on one line.
@@ -564,6 +659,7 @@ func (w *FileSearchWindow) closeOrReturn() {
 		}
 		return
 	}
+	w.suspended = false
 	shouldReturn, retQ := w.takeReturnToLauncher()
 	if !shouldReturn {
 		w.Hide()
@@ -573,7 +669,10 @@ func (w *FileSearchWindow) closeOrReturn() {
 	if w.win != nil && !w.win.Closed() && !w.win.Maximized() && !w.win.Minimized() {
 		from = w.win.BoundsPx()
 	}
-	w.hide(true)
+	w.hideInternal(true, false)
+	if w.opts.OnExplicitClose != nil {
+		w.opts.OnExplicitClose()
+	}
 	cb := w.opts.OnReturnToLauncher
 	Post(func() {
 		cb(retQ, from)
@@ -582,14 +681,101 @@ func (w *FileSearchWindow) closeOrReturn() {
 
 // Hide hides the secondary window while keeping resources warm for fast re-open.
 func (w *FileSearchWindow) Hide() {
-	w.hide(false)
+	w.suspended = false
+	w.hideInternal(false, false)
+	if w.embed == nil && w.opts.OnExplicitClose != nil {
+		w.opts.OnExplicitClose()
+	}
 }
 
-// hide hides the window, fading it out when the launcher takes its place.
-func (w *FileSearchWindow) hide(fade bool) {
+// autoHide hides an unpinned standalone window on external blur while keeping all search,
+// filter, scroll, preview, and geometry state intact for the next resume.
+func (w *FileSearchWindow) autoHide() {
+	if w.disposed || w.embed != nil || w.win == nil || w.win.Closed() || !w.win.Visible() {
+		return
+	}
+	w.suspended = true
+	w.lastAutoHideAt = time.Now()
+	w.hideInternal(true, true)
+	if w.opts.OnAutoHide != nil {
+		w.opts.OnAutoHide()
+	}
+}
+
+func (w *FileSearchWindow) onExternalBlur() {
+	if w.disposed || w.embed != nil || w.win == nil || w.win.Closed() || !w.win.Visible() {
+		return
+	}
+	if w.pinned || w.suppressHide || w.oleDragging || widget.IsMenuOpen() {
+		return
+	}
+	if time.Since(w.shownAt) < 120*time.Millisecond {
+		return
+	}
+	if (w.ed != nil && w.ed.IMEComposing()) || (w.find.ed != nil && w.find.ed.IMEComposing()) {
+		return
+	}
+	fg := host.ForegroundWindow()
+	if fg != 0 && host.IsCurrentProcessWindow(fg) {
+		return
+	}
+	// Launcher-opened sessions auto-hide on any external blur (desktop, taskbar, or another app);
+	// standalone tray sessions auto-hide when clicking empty desktop wallpaper.
+	if !w.fromLauncher && !host.IsDesktopShellWindow(fg) {
+		return
+	}
+	w.autoHide()
+}
+
+func (w *FileSearchWindow) menuClosed() {
+	if w.disposed {
+		return
+	}
+	if w.embed != nil {
+		if w.embed.onMenuClose != nil {
+			w.embed.onMenuClose()
+		}
+		return
+	}
+	if w.win == nil || w.win.Closed() || !w.win.Visible() {
+		return
+	}
+	if widget.IsMenuOpen() {
+		return
+	}
+	if widget.MenuBlurDismissedWithin(time.Second) && !host.IsCurrentProcessWindow(host.ForegroundWindow()) {
+		w.onExternalBlur()
+		return
+	}
+	w.win.Activate()
+	w.win.Invalidate()
+}
+
+func (w *FileSearchWindow) imeComposing() bool {
+	return (w.ed != nil && w.ed.IMEComposing()) || (w.find.ed != nil && w.find.ed.IMEComposing())
+}
+
+func (w *FileSearchWindow) restorePreviewIfCleared() {
+	if !w.showPreview {
+		return
+	}
+	if w.preview == nil {
+		w.refreshPreview()
+		return
+	}
+	if w.preview.Kind == launcher.PreviewImage && w.previewImg.Empty() {
+		w.refreshPreviewNow(true)
+	}
+}
+
+// hideInternal hides the window, optionally fading out and/or preserving session state.
+func (w *FileSearchWindow) hideInternal(fade, preserveState bool) {
 	w.stopWatch()
-	w.fromLauncher = false
-	w.returnQuery = ""
+	if !preserveState {
+		w.fromLauncher = false
+		w.returnQuery = ""
+		w.suspended = false
+	}
 	if w.searchTimer != nil {
 		w.searchTimer.Stop()
 		w.searchTimer = nil
@@ -621,12 +807,17 @@ func (w *FileSearchWindow) hide(fade bool) {
 	w.ed.Focus(w.win, false, rm)
 	if w.previewEd != nil {
 		w.previewEd.Focus(w.win, false, rm)
-		w.previewEd.ClearSelection()
+		if !preserveState {
+			w.previewEd.ClearSelection()
+		}
 	}
 	if w.find.ed != nil {
 		w.find.ed.Focus(w.win, false, rm)
 	}
 	release := func() {
+		if w.disposed || w.shown() {
+			return
+		}
 		w.clearPreviewBitmap()
 		if dev := host.Device(); dev != nil {
 			dev.Trim()
@@ -637,7 +828,11 @@ func (w *FileSearchWindow) hide(fade bool) {
 		return
 	}
 	if fade {
-		w.win.FadeHideCustom(rm, handoffFadeOutDur, nil, release)
+		dur := handoffFadeOutDur
+		if preserveState {
+			dur = 120 * time.Millisecond
+		}
+		w.win.FadeHideCustom(rm, dur, nil, release)
 		return
 	}
 	w.win.Hide()
@@ -1507,6 +1702,10 @@ func (w *FileSearchWindow) openContextMenu(idx int, anchorPx image.Point) {
 	}
 	_ = widget.ShowPopupMenu(anchorPx, items, func() {
 		Post(func() {
+			if w.embed == nil || w.embed.onMenuClose != nil {
+				w.menuClosed()
+				return
+			}
 			if w.shown() {
 				w.win.Activate()
 				w.win.Invalidate()
@@ -1548,7 +1747,11 @@ func (w *FileSearchWindow) openPreviewContextMenu(anchorPx image.Point) {
 			OnClick: func() { w.openFind() },
 		})
 	}
-	showPreviewTextContextMenu(w.win, w.previewEd, anchorPx, extra...)
+	var onClose func()
+	if w.embed == nil || w.embed.onMenuClose != nil {
+		onClose = w.menuClosed
+	}
+	showPreviewTextContextMenu(w.win, w.previewEd, anchorPx, onClose, extra...)
 }
 
 func (w *FileSearchWindow) handleEvent(ev host.Event) {
@@ -1556,6 +1759,10 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 	now := time.Now()
 
 	switch ev.Kind {
+	case host.EventDeactivate:
+		w.onExternalBlur()
+		return
+
 	case host.EventResize, host.EventDPIChange:
 		w.win.Invalidate()
 		return
@@ -1579,6 +1786,11 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 		}
 		if ev.Mods.Ctrl && !ev.Mods.Alt {
 			switch ev.VK {
+			case 'T':
+				if w.embed == nil {
+					w.togglePin()
+					return
+				}
 			case 'P':
 				w.togglePreview()
 				return
@@ -1872,7 +2084,9 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 				w.dragRowActive = false
 				w.dragRowIdx = -1
 				if p != "" {
+					w.oleDragging = true
 					viewer.StartOLEFileDragOut([]string{p})
+					w.oleDragging = false
 				}
 				return
 			}
@@ -2126,7 +2340,7 @@ func (w *FileSearchWindow) handleEvent(ev host.Event) {
 
 func (w *FileSearchWindow) allButtons() []*widget.Button {
 	return append([]*widget.Button{
-		&w.backBt, &w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt,
+		&w.backBt, &w.prevTogBt, &w.pinBt, &w.minBt, &w.maxBt, &w.closeBt,
 		&w.previewViewBt, &w.previewPinBt,
 	}, w.findButtons()...)
 }
@@ -2170,6 +2384,12 @@ func (w *FileSearchWindow) updateChromeTooltip(x, y float32, now time.Time) {
 		w.setTipWithShortcut(i18n.Tr("返回启动器"), "Alt+←", w.backBt.Bounds, now)
 	case !w.prevTogBt.Bounds.Empty() && w.prevTogBt.Bounds.Contains(x, y):
 		w.setTipWithShortcut(i18n.Tr("切换预览"), "Ctrl+P", w.prevTogBt.Bounds, now)
+	case !w.pinBt.Bounds.Empty() && w.pinBt.Bounds.Contains(x, y):
+		lbl := i18n.Tr("固定窗口（未固定时点击外部自动隐藏）")
+		if w.pinned {
+			lbl = i18n.Tr("取消固定置顶")
+		}
+		w.setTipWithShortcut(lbl, "Ctrl+T", w.pinBt.Bounds, now)
 	case !w.minBt.Bounds.Empty() && w.minBt.Bounds.Contains(x, y):
 		w.setTip(i18n.Tr("最小化"), w.minBt.Bounds, now)
 	case !w.maxBt.Bounds.Empty() && w.maxBt.Bounds.Contains(x, y):
@@ -2305,7 +2525,30 @@ func (w *FileSearchWindow) deactivate() {
 		return
 	}
 	w.embed.active = false
-	w.hide(false)
+	w.hideInternal(false, true)
+}
+
+// resumeEmbedded brings back an embedded file search page after its host window auto-hid,
+// keeping the loaded results, selection, scroll offset, and preview intact.
+func (w *FileSearchWindow) resumeEmbedded() {
+	if w.disposed || w.embed == nil {
+		return
+	}
+	th := theme.Current()
+	w.embed.active = true
+	w.refreshLabels()
+	w.loadColumns()
+	w.refreshIndexStatusAsync()
+	w.focusSearchBox(th)
+	if w.rowCount() == 0 && len(w.pages) == 0 {
+		w.runSearch()
+	} else {
+		w.startWatch()
+		w.restorePreviewIfCleared()
+	}
+	if w.win != nil {
+		w.win.Invalidate()
+	}
 }
 
 // renderView draws the search into a width x height area at the canvas origin: on its own,
@@ -2457,9 +2700,16 @@ func (w *FileSearchWindow) drawWindowChrome(c *gfx.Canvas, th *theme.Theme, widt
 	w.maxBt.Bounds = gfx.Rect{X: width - 80, Y: 6, W: 36, H: 30}
 	w.minBt.Bounds = gfx.Rect{X: width - 118, Y: 6, W: 36, H: 30}
 	c.Line(width-124, 12, width-124, 30, pal.Stroke, 1, false)
+	w.pinBt.Active = w.pinned
+	if w.pinned {
+		w.pinBt.Icon = icons.PinFilled
+	} else {
+		w.pinBt.Icon = icons.Pin
+	}
+	w.pinBt.Bounds = gfx.Rect{X: width - 166, Y: 6, W: 36, H: 30}
 	w.prevTogBt.Active = w.showPreview
-	w.prevTogBt.Bounds = gfx.Rect{X: width - 166, Y: 6, W: 36, H: 30}
-	for _, bt := range []*widget.Button{&w.prevTogBt, &w.minBt, &w.maxBt, &w.closeBt} {
+	w.prevTogBt.Bounds = gfx.Rect{X: width - 204, Y: 6, W: 36, H: 30}
+	for _, bt := range []*widget.Button{&w.prevTogBt, &w.pinBt, &w.minBt, &w.maxBt, &w.closeBt} {
 		if bt.Draw(c, th, now) {
 			keepAnim = true
 		}

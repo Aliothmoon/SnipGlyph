@@ -57,6 +57,11 @@ func (s *previewImageSurface) Close() {
 	s.checker.Close()
 }
 
+// Empty reports whether neither a GPU bitmap nor a pending CPU image is loaded.
+func (s *previewImageSurface) Empty() bool {
+	return s.bmp == nil && s.cpu == nil
+}
+
 // NeedsHigherRes reports whether the image was decoded at a lower resolution than wantDim
 // and the source image has additional pixels available.
 func (s *previewImageSurface) NeedsHigherRes(wantDim int) bool {
@@ -121,8 +126,9 @@ func (s *previewImageSurface) DrawBox(
 }
 
 // showPreviewTextContextMenu opens the native Copy / Select All popup menu for a read-only
-// preview editor; extra items are appended after a separator.
-func showPreviewTextContextMenu(winHost *host.Window, ed *text.Editor, anchorPx image.Point, extra ...widget.MenuItem) {
+// preview editor; extra items are appended after a separator. If onClose is non-nil, it runs on
+// the UI thread when the menu dismisses instead of unconditionally reactivating winHost.
+func showPreviewTextContextMenu(winHost *host.Window, ed *text.Editor, anchorPx image.Point, onClose func(), extra ...widget.MenuItem) {
 	if ed == nil {
 		return
 	}
@@ -153,6 +159,10 @@ func showPreviewTextContextMenu(winHost *host.Window, ed *text.Editor, anchorPx 
 	}
 	_ = widget.ShowPopupMenu(anchorPx, items, func() {
 		Post(func() {
+			if onClose != nil {
+				onClose()
+				return
+			}
 			if winHost != nil && winHost.Visible() {
 				winHost.Activate()
 				winHost.Invalidate()

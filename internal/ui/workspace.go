@@ -157,6 +157,11 @@ type WorkspaceOptions struct {
 	OnOpenLauncherRegister  func()
 	// FileSearch wires the file search page (its OnReturnToLauncher is not used).
 	FileSearch FileSearchWindowOptions
+	// OnLauncherAutoHide runs when an unpinned Workspace opened from Quick Launcher auto-hides
+	// on external blur while preserving its active page and state.
+	OnLauncherAutoHide func()
+	// OnExplicitHide runs when the user explicitly closes or hides Workspace.
+	OnExplicitHide func()
 
 	// Selection toolbar offline rule pack management (mioclip.rules/v1 compatible).
 	SelectionRulePacks        func() (builtinCount int, packs []SelectionRulePackView)
@@ -231,6 +236,9 @@ type Workspace struct {
 	navCollapsed   bool
 	pinned         bool
 	quickMode      bool // true when summoned by Alt+V quick paste
+	launcherMode   bool // true when opened from Quick Launcher (unpinned auto-hides on blur keeping state)
+	suspended      bool // true when auto-hidden on blur with active page state & bounds preserved
+	shownAt        time.Time
 	captureActive  bool // true while a SnipGlyph screen capture overlay is active
 	holdOpen       bool // test helper to prevent blur auto-hide
 	lastBlurHideAt time.Time
@@ -277,15 +285,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		Icon:    icons.Pin,
 		Tooltip: tr.PopupPinTip,
 		OnClick: func() {
-			ws.pinned = !ws.pinned
-			ws.pinBt.Active = ws.pinned
-			if ws.pinned {
-				ws.pinBt.Icon = icons.PinFilled
-			} else {
-				ws.pinBt.Icon = icons.Pin
-			}
-			ws.win.SetTopMost(ws.pinned)
-			ws.invalidate()
+			ws.SetPinned(!ws.pinned)
 		},
 	}
 	ws.minBt = widget.Button{Kind: widget.ButtonIcon, Icon: icons.Minimize, OnClick: func() {
@@ -316,6 +316,7 @@ func NewWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 				ws.trayP.onSearchChanged(s)
 			}
 		},
+		OnMenuClose: func() { ws.menuClosed() },
 	})
 
 	ws.nav = widget.NewNavRail(workspaceNavItems(tr))
@@ -611,6 +612,9 @@ func (ws *Workspace) OpenQuickClip() {
 	}
 	th := theme.Current()
 	ws.quickMode = true
+	ws.launcherMode = false
+	ws.suspended = false
+	ws.shownAt = time.Now()
 	ws.win.SetTheme(th.Dark, th.HostBackdrop, th.Palette.WindowBg)
 	ws.win.SetTopMost(ws.pinned)
 
@@ -645,18 +649,94 @@ func (ws *Workspace) OpenQuickClip() {
 	}
 }
 
+// Pinned reports whether Workspace is currently pinned always-on-top.
+func (ws *Workspace) Pinned() bool {
+	return ws != nil && ws.pinned
+}
+
+// SetPinned toggles always-on-top pinning on Workspace.
+func (ws *Workspace) SetPinned(on bool) {
+	if ws == nil || ws.disposed {
+		return
+	}
+	ws.pinned = on
+	ws.pinBt.Active = on
+	if on {
+		ws.pinBt.Icon = icons.PinFilled
+		ws.suspended = false
+	} else {
+		ws.pinBt.Icon = icons.Pin
+	}
+	if ws.win != nil {
+		ws.win.SetTopMost(on)
+		ws.invalidate()
+	}
+}
+
+// LauncherMode reports whether Workspace is currently in launcher-opened auto-hide mode.
+func (ws *Workspace) LauncherMode() bool {
+	return ws != nil && ws.launcherMode
+}
+
+// Suspended reports whether Workspace was auto-hidden on blur with its page state preserved.
+func (ws *Workspace) Suspended() bool {
+	return ws != nil && ws.suspended
+}
+
 // OpenPage opens or activates the unified workspace in persistent mode on page p.
 func (ws *Workspace) OpenPage(p Page) {
+	ws.openPageInternal(p, false)
+}
+
+// OpenPageFromLauncher opens the unified workspace on page p in launcher mode: when unpinned,
+// clicking outside SnipGlyph auto-hides the window while preserving its page state and geometry.
+func (ws *Workspace) OpenPageFromLauncher(p Page) {
+	ws.openPageInternal(p, true)
+}
+
+// OpenMainFromLauncher opens the unified workspace from Quick Launcher on its last active page.
+func (ws *Workspace) OpenMainFromLauncher() {
+	ws.openPageInternal(ws.ActivePage(), true)
+}
+
+// OpenBBoxFromLauncher opens the Image Workbench in coordinate mode from Quick Launcher.
+func (ws *Workspace) OpenBBoxFromLauncher(img *image.NRGBA, name string) {
+	if ws.disposed {
+		return
+	}
+	if ws.stitchP != nil && ws.stitchP.view != nil {
+		ws.stitchP.view.OpenCoords(img, name)
+	}
+	ws.openPageInternal(PageStitch, true)
+}
+
+// ResumeFromLauncher restores a Workspace that was auto-hidden on blur while in launcher mode.
+func (ws *Workspace) ResumeFromLauncher() bool {
+	if ws == nil || ws.disposed || !ws.suspended || !ws.launcherMode {
+		return false
+	}
+	ws.openPageInternal(ws.page, true)
+	return true
+}
+
+func (ws *Workspace) openPageInternal(p Page, fromLauncher bool) {
 	if ws.disposed {
 		return
 	}
 	th := theme.Current()
+	wasVisible := ws.win.Visible() || ws.win.Minimized()
+	wasOnScreen := ws.win.ActuallyVisible() || ws.win.Minimized()
+	resumingSamePage := !wasVisible && ws.suspended && p == ws.page
+	keepPlacement := !wasVisible && ws.suspended && !ws.win.BoundsPx().Empty()
+
 	ws.quickMode = false
+	ws.launcherMode = fromLauncher
+	ws.suspended = false
+	ws.shownAt = time.Now()
 	ws.win.SetTheme(th.Dark, th.HostBackdrop, th.Palette.WindowBg)
 	ws.win.SetTopMost(ws.pinned)
 
-	wasOnScreen := ws.win.ActuallyVisible() || ws.win.Minimized()
-	if !wasOnScreen {
+	if !wasOnScreen && !keepPlacement {
 		work, dpi := host.WorkAreaForPoint(host.CursorPos())
 		wDIP, hDIP := int(ws.win.WidthDIP()), int(ws.win.HeightDIP())
 		if wDIP < 400 || hDIP < 300 {
@@ -666,13 +746,45 @@ func (ws *Workspace) OpenPage(p Page) {
 		b := centerIn(work, wPx, hPx)
 		ws.win.SetBoundsPx(b.X, b.Y, b.Width, b.Height)
 	}
-	ws.SelectPage(p)
+	if resumingSamePage {
+		ws.resumeActivePage(th)
+	} else {
+		ws.SelectPage(p)
+	}
 	ws.win.FadeShow(true, th.ReducedMotion)
-	if !wasOnScreen && !th.ReducedMotion {
+	if fromLauncher {
+		host.ForceForeground(ws.win.HWND())
+	}
+	if !wasOnScreen && !resumingSamePage && !th.ReducedMotion {
 		ws.pageSlide.SetImmediate(10)
 		ws.pageSlide.To(0, 220*time.Millisecond, motion.EaseEnter, false)
 		ws.invalidate()
 	}
+}
+
+// resumeActivePage restores keyboard focus and live watchers for ws.page after a blur auto-hide
+// without clearing search queries, selection, scroll offsets, or unsaved edits.
+func (ws *Workspace) resumeActivePage(th *theme.Theme) {
+	ws.nav.Select(int(ws.page), th)
+	switch ws.page {
+	case PageClipboard:
+		ws.search.Focus(ws.win, true, th.ReducedMotion)
+	case PageTranslate:
+		ws.search.Focus(ws.win, false, true)
+		ws.transP.source.Focus(ws.win, true, th.ReducedMotion)
+	case PageFormula:
+		ws.search.Focus(ws.win, false, true)
+		ws.formulaP.latexEd.Focus(ws.win, true, th.ReducedMotion)
+	case PageTrayWindows:
+		ws.search.Focus(ws.win, false, true)
+		ws.trayP.refresh(ws.trayP.selectedID())
+	case PageFileSearch:
+		ws.search.Focus(ws.win, false, true)
+		ws.fsP.resume()
+	default:
+		ws.search.Focus(ws.win, false, true)
+	}
+	ws.invalidate()
 }
 
 // OpenInTranslate switches to the built-in Translate Workbench prefilled with text.
@@ -784,6 +896,18 @@ func (ws *Workspace) SetCaptureActive(active bool) {
 }
 
 func (ws *Workspace) hideMode(immediate bool) {
+	ws.hideWithMode(immediate, false)
+}
+
+func (ws *Workspace) autoHideFromLauncher() {
+	ws.lastBlurHideAt = time.Now()
+	ws.hideWithMode(false, true)
+	if ws.opts.OnLauncherAutoHide != nil {
+		ws.opts.OnLauncherAutoHide()
+	}
+}
+
+func (ws *Workspace) hideWithMode(immediate, preserveLauncher bool) {
 	if ws.disposed || ws.win == nil || !ws.win.ActuallyVisible() {
 		return
 	}
@@ -807,6 +931,15 @@ func (ws *Workspace) hideMode(immediate bool) {
 	ws.formulaP.latexEd.Focus(ws.win, false, true)
 	ws.stitchP.view.BlurInputs(ws.win)
 	ws.quickMode = false
+	if preserveLauncher {
+		ws.suspended = true
+	} else {
+		ws.launcherMode = false
+		ws.suspended = false
+		if !immediate && ws.opts.OnExplicitHide != nil {
+			ws.opts.OnExplicitHide()
+		}
+	}
 	if immediate {
 		ws.win.Hide()
 		return
@@ -846,8 +979,39 @@ func (ws *Workspace) showReleaseNotes(spec releaseNotesSpec) {
 	ws.invalidate()
 }
 
+func (ws *Workspace) anyIMEComposing() bool {
+	if ws.search != nil && ws.search.IMEComposing() {
+		return true
+	}
+	if ws.page == PageFileSearch && ws.fsP != nil && ws.fsP.imeComposing() {
+		return true
+	}
+	return false
+}
+
+func (ws *Workspace) menuClosed() {
+	if ws.disposed || ws.win == nil || ws.win.Closed() || !ws.Visible() {
+		return
+	}
+	if widget.IsMenuOpen() {
+		return
+	}
+	if widget.MenuBlurDismissedWithin(time.Second) && !host.IsCurrentProcessWindow(host.ForegroundWindow()) {
+		ws.onExternalBlur()
+		return
+	}
+	ws.win.Activate()
+	ws.invalidate()
+}
+
 func (ws *Workspace) onExternalBlur() {
 	if ws.disposed || ws.win == nil || ws.pinned || ws.captureActive || ws.holdOpen || ws.clipP.menuOpen || ws.modalActive() || !ws.Visible() {
+		return
+	}
+	if widget.IsMenuOpen() || ws.anyIMEComposing() {
+		return
+	}
+	if !ws.shownAt.IsZero() && time.Since(ws.shownAt) < 120*time.Millisecond {
 		return
 	}
 	// Focus moving to another SnipGlyph window (capture overlay, viewer, pin, popup, dialog)
@@ -857,6 +1021,10 @@ func (ws *Workspace) onExternalBlur() {
 		return
 	}
 	ws.win.SetTopMost(false)
+	if ws.launcherMode {
+		ws.autoHideFromLauncher()
+		return
+	}
 	if ws.quickMode && ws.page == PageClipboard {
 		ws.lastBlurHideAt = time.Now()
 		ws.Hide()
