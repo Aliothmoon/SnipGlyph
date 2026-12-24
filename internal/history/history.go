@@ -13,9 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
-
 	"SnipGlyph/internal/i18n"
+	_ "SnipGlyph/internal/sqlite" // registers the "sqlite" driver
 )
 
 // FileName is the database inside the local app directory.

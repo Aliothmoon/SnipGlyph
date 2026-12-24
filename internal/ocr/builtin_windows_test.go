@@ -2,6 +2,7 @@ package ocr
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,7 +14,7 @@ import (
 var testBuiltin = sync.OnceValues(func() (*builtin, error) { return openBuiltin() })
 
 // openTestBuiltin needs the Rust engine; it skips in CGO_ENABLED=0 builds.
-func openTestBuiltin(t *testing.T) *builtin {
+func openTestBuiltin(t testing.TB) *builtin {
 	t.Helper()
 	if BuiltinVersion() == "" {
 		t.Skip("built-in OCR engine not linked (CGO_ENABLED=0)")
@@ -78,6 +79,31 @@ func TestBuiltinRejectsBadImage(t *testing.T) {
 func TestBuiltinSelfTest(t *testing.T) {
 	if err := selfTest(openTestBuiltin(t)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func BenchmarkBuiltin(b *testing.B) {
+	engine := openTestBuiltin(b)
+	b.Run("open", func(b *testing.B) {
+		for b.Loop() {
+			e, err := openBuiltin()
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err := e.e.Close(); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	for _, path := range []string{"testdata/mixed.png", "../../docs/images/workspace.png"} {
+		img := loadPNG(b, path)
+		b.Run(filepath.Base(path), func(b *testing.B) {
+			for b.Loop() {
+				if _, err := engine.Recognize(img); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

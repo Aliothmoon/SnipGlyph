@@ -352,6 +352,7 @@ func (s *LiveSession) recordLoop() {
 
 	go func() {
 		defer close(writerDone)
+		var hudAt time.Time
 		for item := range workCh {
 			if item.arch != nil && item.img != nil {
 				_ = item.arch.AppendFrameAt(item.tsMs, item.img, item.originX, item.originY)
@@ -368,6 +369,10 @@ func (s *LiveSession) recordLoop() {
 			for _, old := range item.retired {
 				_ = old.Cleanup()
 			}
+			if time.Since(hudAt) < 100*time.Millisecond {
+				continue
+			}
+			hudAt = time.Now()
 			host.Post(func() {
 				if s.hudWin != nil && !s.hudWin.Closed() {
 					s.hudWin.Invalidate()
@@ -445,7 +450,7 @@ func (s *LiveSession) recordLoop() {
 				img, err = grabber.GrabInto(buf, s.cfg.Mode == ModeQuickMP4, captureLayered)
 			} else {
 				var fresh *image.NRGBA
-				fresh, _, err = capture.DirectGrab(curRect, s.cfg.Mode == ModeQuickMP4)
+				fresh, err = capture.DirectGrab(curRect, s.cfg.Mode == ModeQuickMP4)
 				if err == nil && fresh != nil {
 					copy(buf.Pix, fresh.Pix)
 					img = buf

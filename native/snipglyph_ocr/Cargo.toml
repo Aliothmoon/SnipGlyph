@@ -10,9 +10,10 @@ description = "Built-in OCR fallback: PaddleOCR PP-OCRv6 (Apache-2.0) on the rte
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 rten-gemm = "0.28"
 rten-tensor = "0.28"
-fast_image_resize = { version = "6.2.0", default-features = false, features = ["std", "only_u8x4", "rayon"] }
+snipglyph_resample = { path = "../snipglyph_resample" }
+libdeflater = "1.27"
 rayon = "1"
-serde = { version = "1", features = ["derive"] }
+serde ={ version = "1", features = ["derive"] }
 
 [dev-dependencies]
 png = "0.18"

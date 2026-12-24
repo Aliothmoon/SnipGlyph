@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	_ "SnipGlyph/internal/sqlite" // registers the "sqlite" driver
 )
 
 type usageRec struct {

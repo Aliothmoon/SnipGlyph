@@ -5,5 +5,5 @@ package ocr
 var (
 	embeddedDetONNX []byte
 	embeddedRecONNX []byte
-	embeddedDictTxt []byte
+	embeddedDict    []byte
 )

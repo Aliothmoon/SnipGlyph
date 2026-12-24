@@ -6,11 +6,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/draw"
-	"image/png"
-
-	"SnipGlyph/internal/i18n"
-	"SnipGlyph/internal/simd"
 	"math"
 	"os"
 	"path/filepath"
@@ -18,6 +13,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgio"
+	"SnipGlyph/internal/simd"
 )
 
 // LayoutMode selects vertical strip, horizontal strip, or freeform canvas collage.
@@ -167,7 +166,8 @@ type itemSnap struct {
 // Document holds all state, layout math, smart snapping, rendering, undo/redo, and crash recovery
 // for the SnipGlyph Stitching Workbench.
 type Document struct {
-	mu sync.Mutex
+	mu     sync.Mutex
+	saveMu sync.Mutex // one recovery save at a time; taken before mu
 
 	nextID  int64
 	nextRev uint64
@@ -1461,80 +1461,35 @@ type recoveryItemRec struct {
 
 // SaveRecoveryState persists the active stitching session so abnormal termination can recover it.
 func (d *Document) SaveRecoveryState(dir string) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if len(d.Items) == 0 {
+	d.saveMu.Lock()
+	defer d.saveMu.Unlock()
+	man, images := d.recoverySnapshot()
+	if len(man.Items) == 0 {
 		return os.RemoveAll(dir)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	man := recoveryManifest{
-		Layout:           d.Layout,
-		Align:            d.Align,
-		FixedWidth:       d.FixedWidth,
-		FixedHeight:      d.FixedHeight,
-		LockAspect:       d.LockAspect,
-		UniformGap:       d.UniformGap,
-		PerGaps:          append([]int(nil), d.PerGaps...),
-		Margin:           d.Margin,
-		BgMode:           d.BgMode,
-		BgColor:          d.BgColor,
-		CloseAfterExport: d.CloseAfterExport,
-	}
-	keepBlobs := make(map[string]struct{}, len(d.Items))
-	for _, it := range d.Items {
-		if it.Rev == 0 {
-			d.nextRev++
-			it.Rev = d.nextRev
+	keepBlobs := make(map[string]struct{}, len(man.Items))
+	for i, it := range man.Items {
+		keepBlobs[it.BlobFile] = struct{}{}
+		blobPath := filepath.Join(dir, it.BlobFile)
+		if _, err := os.Stat(blobPath); err == nil {
+			continue
 		}
-		blobName := fmt.Sprintf("item_%d_r%d.png", it.ID, it.Rev)
-		keepBlobs[blobName] = struct{}{}
-		blobPath := filepath.Join(dir, blobName)
-		if _, err := os.Stat(blobPath); err != nil {
-			tmpBlob := blobPath + ".tmp"
-			f, err := os.Create(tmpBlob)
-			if err != nil {
-				return err
-			}
-			encErr := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(f, it.Image)
-			closeErr := f.Close()
-			if encErr != nil {
-				_ = os.Remove(tmpBlob)
-				return encErr
-			}
-			if closeErr != nil {
-				_ = os.Remove(tmpBlob)
-				return closeErr
-			}
-			if err := os.Rename(tmpBlob, blobPath); err != nil {
-				_ = os.Remove(tmpBlob)
-				return err
-			}
+		data, err := imgio.EncodePNG(images[i], imgio.Fast)
+		if err != nil {
+			return err
 		}
-		man.Items = append(man.Items, recoveryItemRec{
-			ID:         it.ID,
-			Rev:        it.Rev,
-			Label:      it.Label,
-			SourcePath: it.SourcePath,
-			BlobFile:   blobName,
-			X:          it.X,
-			Y:          it.Y,
-			Width:      it.Width,
-			Height:     it.Height,
-		})
+		if err := replaceFile(blobPath, data); err != nil {
+			return err
+		}
 	}
 	raw, err := json.MarshalIndent(man, "", "  ")
 	if err != nil {
 		return err
 	}
-	manPath := filepath.Join(dir, "manifest.json")
-	tmpMan := manPath + ".tmp"
-	if err := os.WriteFile(tmpMan, raw, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpMan, manPath); err != nil {
-		_ = os.Remove(tmpMan)
+	if err := replaceFile(filepath.Join(dir, "manifest.json"), raw); err != nil {
 		return err
 	}
 	// Prune superseded item_*.png revisions after manifest.json is atomically updated.
@@ -1549,6 +1504,57 @@ func (d *Document) SaveRecoveryState(dir string) error {
 		}
 	}
 	return nil
+}
+
+func replaceFile(path string, data []byte) error {
+	tmp := path + ".tmp"
+	err := os.WriteFile(tmp, data, 0o644)
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
+}
+
+// recoverySnapshot returns what a recovery needs of the session, and the items' images.
+func (d *Document) recoverySnapshot() (recoveryManifest, []*image.NRGBA) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	man := recoveryManifest{
+		Layout:           d.Layout,
+		Align:            d.Align,
+		FixedWidth:       d.FixedWidth,
+		FixedHeight:      d.FixedHeight,
+		LockAspect:       d.LockAspect,
+		UniformGap:       d.UniformGap,
+		PerGaps:          append([]int(nil), d.PerGaps...),
+		Margin:           d.Margin,
+		BgMode:           d.BgMode,
+		BgColor:          d.BgColor,
+		CloseAfterExport: d.CloseAfterExport,
+	}
+	images := make([]*image.NRGBA, 0, len(d.Items))
+	for _, it := range d.Items {
+		if it.Rev == 0 {
+			d.nextRev++
+			it.Rev = d.nextRev
+		}
+		images = append(images, it.Image)
+		man.Items = append(man.Items, recoveryItemRec{
+			ID:         it.ID,
+			Rev:        it.Rev,
+			Label:      it.Label,
+			SourcePath: it.SourcePath,
+			BlobFile:   fmt.Sprintf("item_%d_r%d.png", it.ID, it.Rev),
+			X:          it.X,
+			Y:          it.Y,
+			Width:      it.Width,
+			Height:     it.Height,
+		})
+	}
+	return man, images
 }
 
 // HasRecoveryState reports whether an uncleaned stitching session exists in `dir`.
@@ -1579,17 +1585,15 @@ func LoadRecoveryState(dir string) (*Document, error) {
 	doc.BgMode = man.BgMode
 	doc.BgColor = man.BgColor
 	doc.CloseAfterExport = man.CloseAfterExport
-	for _, rec := range man.Items {
-		f, err := os.Open(filepath.Join(dir, rec.BlobFile))
-		if err != nil {
+	blobs := make([]string, len(man.Items))
+	for i, rec := range man.Items {
+		blobs[i] = filepath.Join(dir, rec.BlobFile)
+	}
+	images := decodeImageFiles(blobs)
+	for i, rec := range man.Items {
+		if images[i] == nil {
 			continue
 		}
-		im, err := png.Decode(f)
-		_ = f.Close()
-		if err != nil {
-			continue
-		}
-		nrgba := toNRGBA(im)
 		if rec.ID > doc.nextID {
 			doc.nextID = rec.ID
 		}
@@ -1605,7 +1609,7 @@ func LoadRecoveryState(dir string) (*Document, error) {
 			Rev:        rev,
 			Label:      rec.Label,
 			SourcePath: rec.SourcePath,
-			Image:      nrgba,
+			Image:      images[i],
 			X:          rec.X,
 			Y:          rec.Y,
 			Width:      rec.Width,
@@ -1623,12 +1627,26 @@ func ClearRecoveryState(dir string) {
 	}
 }
 
-func toNRGBA(src image.Image) *image.NRGBA {
-	if n, ok := src.(*image.NRGBA); ok {
-		return n
+func decodeImageFile(path string) (*image.NRGBA, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
-	b := src.Bounds()
-	dst := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
-	return dst
+	return imgio.Decode(data)
+}
+
+// decodeImageFiles decodes files side by side. The image of one that fails is nil.
+func decodeImageFiles(paths []string) []*image.NRGBA {
+	images := make([]*image.NRGBA, len(paths))
+	slots := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, p := range paths {
+		slots <- struct{}{}
+		wg.Go(func() {
+			images[i], _ = decodeImageFile(p)
+			<-slots
+		})
+	}
+	wg.Wait()
+	return images
 }

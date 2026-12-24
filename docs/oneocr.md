@@ -110,7 +110,8 @@ Apache-2.0），由纯 Rust 推理库 rten 在 `native/snipglyph_ocr` 里运行�
 `auto`（默认，OneOCR 优先）、`oneocr`、`builtin`。各运行时与模型的对比见 `tools/ocrbench`。
 
 - 模型由 `build.py` 按 `native/snipglyph_ocr/models.json` 从 Hugging Face 固定版本下载并校验 SHA-256，
-  `include_bytes!` 进静态库；exe 增大约 25.5MB（模型 22.9MB）。
+  再量化打包（格式见 `native/snipglyph_ocr/src/sgq.rs`），由 `internal/ocr` 用 `go:embed` 编进 exe，
+  共约 6.5MB（原始模型 22.9MB）。
 - 合成截图 CER 0.31%（OneOCR 0.26%）。Ryzen 9 7845HX、12 线程：900x360 约 130ms，1080p 约 0.8s，
   3840x2160/150 行约 2.0s；4K 峰值工作集约 440MB。加载加自检约 90ms。
 - 检测最长边 2048，过高的长截图按 2048 高的带重叠分块；各行在 rten 线程池里并行识别。

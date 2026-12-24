@@ -4,7 +4,6 @@ package filesearch
 
 import (
 	"bytes"
-	"compress/gzip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,17 +11,7 @@ import (
 )
 
 func TestExtractEmbeddedIdxRoundTripAndCleanup(t *testing.T) {
-	want := []byte("MZ\x90\x00test-snipglyph-idx-pe-payload")
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	if _, err := zw.Write(want); err != nil {
-		t.Fatalf("gzip write: %v", err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatalf("gzip close: %v", err)
-	}
-
-	exePath, cleanup, err := extractEmbeddedIdx(buf.Bytes())
+	exePath, cleanup, err := extractEmbeddedIdx(unhex(t, packedSample))
 	if err != nil {
 		t.Fatalf("extractEmbeddedIdx: %v", err)
 	}
@@ -33,7 +22,7 @@ func TestExtractEmbeddedIdxRoundTripAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read extracted exe: %v", err)
 	}
-	if !bytes.Equal(got, want) {
+	if want := sampleExe(); !bytes.Equal(got, want) {
 		t.Fatalf("payload mismatch: got %q, want %q", got, want)
 	}
 
@@ -48,15 +37,13 @@ func TestExtractEmbeddedIdxRejectsInvalidPayloads(t *testing.T) {
 	if _, _, err := extractEmbeddedIdx(nil); err == nil {
 		t.Fatal("expected error for empty payload")
 	}
-	if _, _, err := extractEmbeddedIdx([]byte("not-gzip")); err == nil {
-		t.Fatal("expected error for corrupt gzip")
+	if _, _, err := extractEmbeddedIdx([]byte("not a packed exe")); err == nil {
+		t.Fatal("expected error for corrupt payload")
 	}
-
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	_, _ = zw.Write([]byte("ELF-not-windows-pe"))
-	_ = zw.Close()
-	if _, _, err := extractEmbeddedIdx(buf.Bytes()); err == nil {
+	if _, err := unpackExe(unhex(t, packedELF), 1<<20); err != nil {
+		t.Fatalf("unpack non-PE payload: %v", err)
+	}
+	if _, _, err := extractEmbeddedIdx(unhex(t, packedELF)); err == nil {
 		t.Fatal("expected error for non-PE payload")
 	}
 }
@@ -65,9 +52,9 @@ func TestRealEmbeddedIdxWhenBuiltWithTag(t *testing.T) {
 	if !HasEmbeddedIndexService() {
 		t.Skip("built without -tags=embedidx")
 	}
-	exePath, cleanup, err := extractEmbeddedIdx(embeddedIdxGZ)
+	exePath, cleanup, err := extractEmbeddedIdx(embeddedIdx)
 	if err != nil {
-		t.Fatalf("extractEmbeddedIdx(embeddedIdxGZ): %v", err)
+		t.Fatalf("extractEmbeddedIdx(embeddedIdx): %v", err)
 	}
 	defer cleanup()
 
@@ -80,26 +67,13 @@ func TestRealEmbeddedIdxWhenBuiltWithTag(t *testing.T) {
 	}
 }
 
-func gzipPayload(t *testing.T, raw []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	if _, err := zw.Write(raw); err != nil {
-		t.Fatalf("gzip write: %v", err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatalf("gzip close: %v", err)
-	}
-	return buf.Bytes()
-}
-
 // withEmbeddedIdx swaps the embedded payload and points %TMP% at a private dir so
 // staging and sweeping never touch the real temp folder.
-func withEmbeddedIdx(t *testing.T, gz []byte) (tmp string) {
+func withEmbeddedIdx(t *testing.T, packed []byte) (tmp string) {
 	t.Helper()
-	prev := embeddedIdxGZ
-	embeddedIdxGZ = gz
-	t.Cleanup(func() { embeddedIdxGZ = prev })
+	prev := embeddedIdx
+	embeddedIdx = packed
+	t.Cleanup(func() { embeddedIdx = prev })
 	tmp = t.TempDir()
 	t.Setenv("TMP", tmp)
 	t.Setenv("TEMP", tmp)
@@ -150,8 +124,7 @@ func TestSweepStaleIdxStaging(t *testing.T) {
 }
 
 func TestResolveIdxExePrefersEmbeddedOverSidecar(t *testing.T) {
-	payload := []byte("MZ\x90\x00embedded-idx")
-	tmp := withEmbeddedIdx(t, gzipPayload(t, payload))
+	tmp := withEmbeddedIdx(t, unhex(t, packedSample))
 
 	staleStage := filepath.Join(tmp, idxStagingPrefix+"leftover")
 	writeFile(t, filepath.Join(staleStage, "snipglyph-idx.exe"), []byte("MZ"))
@@ -176,7 +149,7 @@ func TestResolveIdxExePrefersEmbeddedOverSidecar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read resolved exe: %v", err)
 	}
-	if !bytes.Equal(got, payload) {
+	if !bytes.Equal(got, sampleExe()) {
 		t.Fatalf("resolved %s with %q, want the embedded payload", exe, got)
 	}
 	if _, err := os.Stat(staleStage); !os.IsNotExist(err) {
@@ -190,9 +163,9 @@ func TestResolveIdxExeFallbacks(t *testing.T) {
 	sidecar := filepath.Join(appDir, "snipglyph-idx.exe")
 	writeFile(t, sidecar, []byte("MZ-sidecar"))
 
-	for name, gz := range map[string][]byte{"no-embed": nil, "corrupt-embed": []byte("not-gzip")} {
+	for name, packed := range map[string][]byte{"no-embed": nil, "corrupt-embed": []byte("not a packed exe")} {
 		t.Run(name, func(t *testing.T) {
-			withEmbeddedIdx(t, gz)
+			withEmbeddedIdx(t, packed)
 			exe, cleanup, err := resolveIdxExe(mainExe, false)
 			if err != nil {
 				t.Fatalf("resolveIdxExe: %v", err)

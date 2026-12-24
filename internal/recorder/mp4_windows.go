@@ -679,7 +679,7 @@ func Export(archive *SessionArchive, edit EditParams, outPath string, format Exp
 			delayMs := math.Max(20, float64(max(int64(16), nextTs-ts))/speed)
 			delayCS := uint32(math.Max(2, math.Round(delayMs/10.0)))
 			capture.NRGBAToBGRAInto(bgraBuf, frame)
-			if err := enc.AddFrameBGRA(bgraBuf, delayCS, 10); err != nil {
+			if err := enc.AddFrameBGRA(bgraBuf, delayCS); err != nil {
 				enc.Abort()
 				return err
 			}

@@ -68,7 +68,7 @@ func (a *App) dataDir() string {
 }
 
 // initSuite initializes the Pin Manager, Floating Ball, Global Mouse hook, AutoSaver,
-// embedded goja JS Engine, and single-instance Named Pipe CLI IPC server.
+// embedded JS Engine, and single-instance Named Pipe CLI IPC server.
 func (a *App) initSuite() {
 	dd := a.dataDir()
 
@@ -188,7 +188,7 @@ func (a *App) initSuite() {
 		},
 	)
 
-	// 5. Embedded goja JS Script Engine + Named Pipe IPC for `--view` / `--pin-file` / `-r` / `-f` CLI!
+	// 5. Embedded JS Script Engine + Named Pipe IPC for `--view` / `--pin-file` / `-r` / `-f` CLI!
 	a.scriptEng = script.NewEngine(&appScriptHost{app: a})
 	a.stopIPC = script.StartIPCServer(func(req script.IPCRequest) script.IPCResponse {
 		if req.MCPTool != "" {
@@ -512,16 +512,21 @@ func (a *App) dispatchCaptureResult(res capture.SessionResult) {
 		if a.cfg.Suite.Save.AutoSaveDir != "" {
 			tmplPath = filepath.Join(a.cfg.Suite.Save.AutoSaveDir, a.cfg.Suite.Save.NameTemplate+"."+a.cfg.Suite.Save.DefaultFormat)
 		}
-		_, _ = a.autoSaver.MaybeSave(fmt.Sprintf("cap-%d", time.Now().UnixNano()), save.TriggerCopy, res.Image,
-			save.Meta{Now: time.Now(), Width: res.Bounds.Dx(), Height: res.Bounds.Dy()},
-			save.AutoSaveConfig{
-				Enabled:      true,
-				PathTemplate: tmplPath,
-				Conflict:     save.ConflictSuffix,
-				CleanupDays:  a.cfg.Suite.Save.AutoSaveDays,
-				Quality:      a.cfg.Suite.Save.Quality,
-				WriteEXIF:    a.cfg.Suite.Save.WriteEXIF,
-			})
+		now := time.Now()
+		meta := save.Meta{Now: now, Width: res.Bounds.Dx(), Height: res.Bounds.Dy()}
+		cfg := save.AutoSaveConfig{
+			Enabled:      true,
+			PathTemplate: tmplPath,
+			Conflict:     save.ConflictSuffix,
+			CleanupDays:  a.cfg.Suite.Save.AutoSaveDays,
+			Quality:      a.cfg.Suite.Save.Quality,
+			WriteEXIF:    a.cfg.Suite.Save.WriteEXIF,
+		}
+		go func() {
+			if _, err := a.autoSaver.MaybeSave(fmt.Sprintf("cap-%d", now.UnixNano()), save.TriggerCopy, res.Image, meta, cfg); err != nil {
+				slog.Warn("auto save capture", "err", err)
+			}
+		}()
 	}
 
 	switch res.Action {
@@ -724,11 +729,11 @@ func (a *App) runGlobalMouseAction(action hook.GlobalMouseActionID, r capture.Re
 	if a.busy.Load() {
 		return
 	}
-	img, bgra, err := capture.DirectGrab(r, a.cfg.Suite.Capture.IncludeCursor)
+	img, err := capture.DirectGrab(r, a.cfg.Suite.Capture.IncludeCursor)
 	if err != nil || img == nil {
 		return
 	}
-	res := capture.SessionResult{Bounds: r, Image: img, Pix: bgra}
+	res := capture.SessionResult{Bounds: r, Image: img}
 	switch action {
 	case hook.ActionCapturePin:
 		res.Action = capture.ActionPin
@@ -1464,7 +1469,7 @@ func (h *appScriptHost) DirectScreenShot(r script.Rect, action string) {
 		cr = capture.MonitorUnderCursorRect()
 	}
 	go func() {
-		img, bgra, err := capture.DirectGrab(cr, h.app.cfg.Suite.Capture.IncludeCursor)
+		img, err := capture.DirectGrab(cr, h.app.cfg.Suite.Capture.IncludeCursor)
 		if err != nil || img == nil {
 			return
 		}
@@ -1472,7 +1477,7 @@ func (h *appScriptHost) DirectScreenShot(r script.Rect, action string) {
 		if act == capture.ActionNone {
 			act = capture.ActionCopy
 		}
-		h.app.dispatchCaptureResult(capture.SessionResult{Action: act, Bounds: cr, Image: img, Pix: bgra})
+		h.app.dispatchCaptureResult(capture.SessionResult{Action: act, Bounds: cr, Image: img})
 	}()
 }
 

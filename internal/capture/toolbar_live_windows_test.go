@@ -60,7 +60,7 @@ func snapScreen(t *testing.T, r Rect, name string) {
 	if dir == "" {
 		return
 	}
-	img, _, err := DirectGrab(r, false)
+	img, err := DirectGrab(r, false)
 	if err != nil {
 		t.Logf("grab %s: %v", name, err)
 		return

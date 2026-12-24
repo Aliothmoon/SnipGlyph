@@ -1,6 +1,5 @@
 use rxing::{
-    BarcodeFormat, BinaryBitmap, DecodeHints, Luma8LuminanceSource, MultiFormatReader, Reader,
-    common::HybridBinarizer,
+    BarcodeFormat, BinaryBitmap, DecodeHints, Luma8LuminanceSource, MultiFormatReader, common::HybridBinarizer,
     multi::{GenericMultipleBarcodeReader, MultipleBarcodeReader},
 };
 use serde::Serialize;
@@ -50,36 +49,20 @@ pub fn decode_barcodes_bgra(
         hints.PossibleFormats = Some(formats);
     }
 
-    let src = Luma8LuminanceSource::new(luma.clone(), width, height)
+    let src = Luma8LuminanceSource::new(luma, width, height)
         .map_err(|e| format!("luma source error: {e}"))?;
     let mut bitmap = BinaryBitmap::new(HybridBinarizer::new(src));
-    let mut results = Vec::new();
-
-    // First attempt multi-barcode scan; fall back to single-barcode scan.
     let mut multi = GenericMultipleBarcodeReader::new(MultiFormatReader::default());
-    if let Ok(found) = multi.decode_multiple_with_hints(&mut bitmap, &hints) {
-        for r in found {
-            results.push(BarcodeHit {
-                format: format!("{:?}", r.getBarcodeFormat()),
-                text: r.getText().to_string(),
-                points: r.getPoints().iter().map(|p| [p.x, p.y]).collect(),
-            });
-        }
-    }
-
-    if results.is_empty() {
-        let src2 = Luma8LuminanceSource::new(luma, width, height)
-            .map_err(|e| format!("luma source error: {e}"))?;
-        let mut bitmap2 = BinaryBitmap::new(HybridBinarizer::new(src2));
-        let mut single = MultiFormatReader::default();
-        if let Ok(r) = single.decode_with_hints(&mut bitmap2, &hints) {
-            results.push(BarcodeHit {
-                format: format!("{:?}", r.getBarcodeFormat()),
-                text: r.getText().to_string(),
-                points: r.getPoints().iter().map(|p| [p.x, p.y]).collect(),
-            });
-        }
-    }
+    let mut results: Vec<BarcodeHit> = multi
+        .decode_multiple_with_hints(&mut bitmap, &hints)
+        .unwrap_or_default()
+        .iter()
+        .map(|r| BarcodeHit {
+            format: format!("{:?}", r.getBarcodeFormat()),
+            text: r.getText().to_string(),
+            points: r.getPoints().iter().map(|p| [p.x, p.y]).collect(),
+        })
+        .collect();
 
     // Deduplicate identical (format, text) hits while preserving order.
     let mut seen = HashSet::new();

@@ -1078,6 +1078,9 @@ func (l *Launcher) executeCopyActive(pathOnly bool) {
 	var res launcher.ActionResult
 	if pathOnly {
 		txt := it.CopyFilePath
+		if txt == "" && it.LoadCopyText != nil {
+			txt = it.LoadCopyText()
+		}
 		if txt == "" {
 			txt = it.CopyText
 		}

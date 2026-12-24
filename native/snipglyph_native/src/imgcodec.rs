@@ -1,15 +1,26 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
 
 use flate2::read::GzDecoder;
+use rayon::prelude::*;
 use serde::Serialize;
+use zune_jpeg::zune_core::{
+    colorspace::ColorSpace,
+    options::{DecoderOptions, JpegScale},
+};
 
-use crate::svg;
+use crate::pixels::{self, premul_u8};
+use crate::{anim, png_fast, svg};
 
-const MAX_DECODE_PIXELS: u64 = 200_000_000; // 200 MP hard OOM safety cap
+pub(crate) const MAX_DECODE_PIXELS: u64 = 200_000_000; // 200 MP hard OOM safety cap
+
+pub(crate) fn check_size(what: &str, w: u32, h: u32) -> Result<(), String> {
+    if w == 0 || h == 0 || w as u64 * h as u64 > MAX_DECODE_PIXELS {
+        return Err(format!("unsupported {what} dimensions {w}x{h}"));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ExifInfo {
@@ -244,81 +255,6 @@ fn png_has_actl(data: &[u8]) -> bool {
     false
 }
 
-// ---------- Pixel Helpers (Premultiplied BGRA8888 for Direct2D) ----------
-
-#[inline]
-fn premul_u8(v: u8, a: u8) -> u8 {
-    if a == 255 {
-        v
-    } else if a == 0 {
-        0
-    } else {
-        ((v as u16 * a as u16 + 127) / 255) as u8
-    }
-}
-
-fn rgba_to_premul_bgra(rgba: &[u8]) -> (Vec<u8>, bool) {
-    let mut out = vec![0u8; rgba.len()];
-    let mut has_alpha = false;
-    for (src, dst) in rgba.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
-        let a = src[3];
-        if a != 255 {
-            has_alpha = true;
-            dst[0] = premul_u8(src[2], a);
-            dst[1] = premul_u8(src[1], a);
-            dst[2] = premul_u8(src[0], a);
-            dst[3] = a;
-        } else {
-            dst[0] = src[2];
-            dst[1] = src[1];
-            dst[2] = src[0];
-            dst[3] = 255;
-        }
-    }
-    (out, has_alpha)
-}
-
-fn rgb_to_premul_bgra(rgb: &[u8]) -> Vec<u8> {
-    let px = rgb.len() / 3;
-    let mut out = vec![0u8; px * 4];
-    for (src, dst) in rgb.chunks_exact(3).zip(out.chunks_exact_mut(4)) {
-        dst[0] = src[2];
-        dst[1] = src[1];
-        dst[2] = src[0];
-        dst[3] = 255;
-    }
-    out
-}
-
-fn gray_to_premul_bgra(gray: &[u8]) -> Vec<u8> {
-    let mut out = vec![0u8; gray.len() * 4];
-    for (&g, dst) in gray.iter().zip(out.chunks_exact_mut(4)) {
-        dst[0] = g;
-        dst[1] = g;
-        dst[2] = g;
-        dst[3] = 255;
-    }
-    out
-}
-
-fn gray_alpha_to_premul_bgra(ga: &[u8]) -> (Vec<u8>, bool) {
-    let px = ga.len() / 2;
-    let mut out = vec![0u8; px * 4];
-    let mut has_alpha = false;
-    for (src, dst) in ga.chunks_exact(2).zip(out.chunks_exact_mut(4)) {
-        let a = src[1];
-        let g = premul_u8(src[0], a);
-        if a != 255 {
-            has_alpha = true;
-        }
-        dst[0] = g;
-        dst[1] = g;
-        dst[2] = g;
-        dst[3] = a;
-    }
-    (out, has_alpha)
-}
-
 fn cmyk_to_premul_bgra(cmyk: &[u8], icc: Option<&[u8]>) -> Vec<u8> {
     let px = cmyk.len() / 4;
     if let Some(profile_bytes) = icc {
@@ -357,50 +293,6 @@ fn cmyk_to_premul_bgra(cmyk: &[u8], icc: Option<&[u8]>) -> Vec<u8> {
         dst[3] = 255;
     }
     out
-}
-
-fn downscale_premul_bgra(src: &[u8], sw: u32, sh: u32, max_dim: u32) -> (u32, u32, Vec<u8>) {
-    if max_dim == 0 || (sw <= max_dim && sh <= max_dim) {
-        return (sw, sh, src.to_vec());
-    }
-    let scale = (max_dim as f64 / sw as f64).min(max_dim as f64 / sh as f64);
-    let dw = ((sw as f64 * scale).round() as u32).max(1);
-    let dh = ((sh as f64 * scale).round() as u32).max(1);
-    let mut dst = vec![0u8; (dw as usize) * (dh as usize) * 4];
-    let rx = sw as f64 / dw as f64;
-    let ry = sh as f64 / dh as f64;
-    for y in 0..dh {
-        let sy0 = ((y as f64) * ry).floor() as u32;
-        let sy1 = (((y + 1) as f64) * ry).ceil().min(sh as f64) as u32;
-        let sy1 = sy1.max(sy0 + 1).min(sh);
-        for x in 0..dw {
-            let sx0 = ((x as f64) * rx).floor() as u32;
-            let sx1 = (((x + 1) as f64) * rx).ceil().min(sw as f64) as u32;
-            let sx1 = sx1.max(sx0 + 1).min(sw);
-            let mut sb = 0u64;
-            let mut sg = 0u64;
-            let mut sr = 0u64;
-            let mut sa = 0u64;
-            let mut cnt = 0u64;
-            for sy in sy0..sy1 {
-                let row = (sy as usize) * (sw as usize) * 4;
-                for sx in sx0..sx1 {
-                    let i = row + (sx as usize) * 4;
-                    sb += src[i] as u64;
-                    sg += src[i + 1] as u64;
-                    sr += src[i + 2] as u64;
-                    sa += src[i + 3] as u64;
-                    cnt += 1;
-                }
-            }
-            let di = ((y as usize) * (dw as usize) + (x as usize)) * 4;
-            dst[di] = (sb / cnt) as u8;
-            dst[di + 1] = (sg / cnt) as u8;
-            dst[di + 2] = (sr / cnt) as u8;
-            dst[di + 3] = (sa / cnt) as u8;
-        }
-    }
-    (dw, dh, dst)
 }
 
 // ---------- EXIF, ICC & AI Generation Prompt Extraction ----------
@@ -802,10 +694,10 @@ fn decode_avif_bgra(data: &[u8]) -> Result<(u32, u32, Vec<u8>, bool), String> {
     let is_identity = color.matrix_coeffs == 0 && color.layout != DAV1D_PIXEL_LAYOUT_I400 && !color.u.is_empty();
 
     let mut out = vec![0u8; w * h * 4];
-    let mut has_alpha = false;
     let a_max = alpha_plane.as_ref().map(|a| ((1u32 << a.bpc) - 1) as f32).unwrap_or(255.0);
 
-    for row in 0..h {
+    let convert_row = |(row, out): (usize, &mut [u8])| {
+        let mut has_alpha = false;
         let crow = if color.layout == DAV1D_PIXEL_LAYOUT_I420 { (row / 2).min(color.ch.saturating_sub(1)) } else { row.min(color.ch.saturating_sub(1)) };
         for col in 0..w {
             let yi = row * w + col;
@@ -849,7 +741,7 @@ fn decode_avif_bgra(data: &[u8]) -> Result<(u32, u32, Vec<u8>, bool), String> {
             let r8 = (rf * 255.0).round().clamp(0.0, 255.0) as u8;
             let g8 = (gf * 255.0).round().clamp(0.0, 255.0) as u8;
             let b8 = (bf * 255.0).round().clamp(0.0, 255.0) as u8;
-            let di = yi * 4;
+            let di = col * 4;
             if avif.premultiplied_alpha || a == 255 {
                 out[di] = b8;
                 out[di + 1] = g8;
@@ -862,13 +754,15 @@ fn decode_avif_bgra(data: &[u8]) -> Result<(u32, u32, Vec<u8>, bool), String> {
                 out[di + 3] = a;
             }
         }
-    }
+        has_alpha
+    };
+    let has_alpha = out.par_chunks_mut(w * 4).enumerate().map(convert_row).reduce(|| false, |a, b| a | b);
     Ok((w as u32, h as u32, out, has_alpha))
 }
 
 // ---------- JXL Helper ----------
 
-fn render_jxl_frame_bgra(img: &jxl_oxide::JxlImage, frame_idx: usize) -> Result<(u32, u32, Vec<u8>, bool, u32), String> {
+pub(crate) fn render_jxl_frame_bgra(img: &jxl_oxide::JxlImage, frame_idx: usize) -> Result<(u32, u32, Vec<u8>, bool, u32), String> {
     let render = img
         .render_frame(frame_idx)
         .map_err(|e| format!("jxl render_frame({frame_idx}): {e}"))?;
@@ -1040,21 +934,12 @@ pub fn probe_image(data: &[u8]) -> Result<(ImageMetaJson, Vec<u8>), String> {
             return Ok((meta, icc));
         }
         DetectedFormat::Gif => {
-            let mut opts = gif::DecodeOptions::new();
-            opts.set_color_output(gif::ColorOutput::Indexed);
-            let mut dec = opts.read_info(Cursor::new(data)).map_err(|e| format!("gif header: {e}"))?;
+            let dec = gif::Decoder::new(data).map_err(|e| format!("gif header: {e}"))?;
             meta.width = dec.width() as u32;
             meta.height = dec.height() as u32;
             meta.has_alpha = true;
-            let mut count = 0u32;
-            while let Ok(Some(_)) = dec.read_next_frame() {
-                count += 1;
-                if count >= 2000 {
-                    break;
-                }
-            }
-            meta.frame_count = count.max(1);
-            if count > 1 {
+            meta.frame_count = anim::count_gif_frames(data)?.max(1);
+            if meta.frame_count > 1 {
                 meta.kind = "animated".to_string();
             }
             return Ok((meta, icc));
@@ -1090,9 +975,9 @@ pub fn probe_image(data: &[u8]) -> Result<(ImageMetaJson, Vec<u8>), String> {
             return Ok((meta, icc));
         }
         DetectedFormat::Psd => {
-            let psd_img = psd::Psd::from_bytes(data).map_err(|e| format!("psd parse: {e}"))?;
-            meta.width = psd_img.width();
-            meta.height = psd_img.height();
+            let size = imagesize::blob_size(data).map_err(|e| format!("psd header: {e}"))?;
+            meta.width = size.width as u32;
+            meta.height = size.height as u32;
             meta.has_alpha = true;
             return Ok((meta, icc));
         }
@@ -1129,13 +1014,67 @@ pub fn probe_image(data: &[u8]) -> Result<(ImageMetaJson, Vec<u8>), String> {
 
 // ---------- Unified Static Decode (Premultiplied BGRA8888) ----------
 
+struct Decoded {
+    /// Size of the image in the file.
+    image: (u32, u32),
+    /// Size of `bgra`, which decoders that can scale make smaller.
+    size: (u32, u32),
+    bgra: Vec<u8>,
+    has_alpha: bool,
+}
+
+impl Decoded {
+    fn full(w: u32, h: u32, bgra: Vec<u8>, has_alpha: bool) -> Self {
+        Self { image: (w, h), size: (w, h), bgra, has_alpha }
+    }
+}
+
+/// Decodes a JPEG through the smallest DCT scale that covers `max_dim`; the flag says whether it is CMYK.
+fn decode_jpeg(data: &[u8], max_dim: u32) -> Result<(Decoded, bool), String> {
+    let options = DecoderOptions::default().set_max_width(1 << 16).set_max_height(1 << 16);
+    let mut dec = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(data), options);
+    dec.decode_headers().map_err(|e| format!("jpeg headers: {e:?}"))?;
+    let (w, h) = dec.dimensions().ok_or("jpeg missing dimensions")?;
+    let image = (w as u32, h as u32);
+    check_size("jpeg", image.0, image.1)?;
+    let target = pixels::fit_within(image.0, image.1, max_dim);
+    let covers = |(scale, _): &(JpegScale, f64)| {
+        dec.scaled_dimensions(*scale)
+            .is_some_and(|(w, h)| w >= target.0 as usize && h >= target.1 as usize)
+    };
+    let (scale, shrink) = [(JpegScale::Eighth, 8.0), (JpegScale::Quarter, 4.0), (JpegScale::Half, 2.0)]
+        .into_iter()
+        .find(covers)
+        .map_or((None, 1.0), |(scale, shrink)| (Some(scale), shrink));
+    let is_cmyk = matches!(dec.input_colorspace(), Some(ColorSpace::CMYK | ColorSpace::YCCK));
+    dec.set_options(options.jpeg_set_out_colorspace(ColorSpace::RGBA).jpeg_set_scale(scale));
+    let rgba = dec.decode().map_err(|e| format!("zune-jpeg: {e:?}"))?;
+    let (sw, sh) = dec.output_dimensions().ok_or("jpeg missing dimensions")?;
+    if rgba.len() != sw * sh * 4 {
+        return Err("jpeg decoded to an unexpected size".to_string());
+    }
+    let (bgra, has_alpha) = pixels::rgba_to_premul_bgra(rgba);
+    // The scaled image rounds up to whole pixels, so its last row and column can lie partly outside.
+    let area = (w as f64 / shrink, h as f64 / shrink);
+    let bgra = pixels::downscale_area(bgra, (sw as u32, sh as u32), area, target)?;
+    Ok((Decoded { image, size: target, bgra, has_alpha }, is_cmyk))
+}
+
+fn decode_still_webp(data: &[u8], image: (u32, u32), max_dim: u32) -> Result<Decoded, String> {
+    check_size("webp", image.0, image.1)?;
+    let size = pixels::fit_within(image.0, image.1, max_dim);
+    let bgra = image_webp::decode_bgra(data, size).map_err(|e| format!("webp decode: {e}"))?;
+    let has_alpha = bgra.as_chunks::<4>().0.iter().fold(255, |all, px| all & px[3]) != 255;
+    Ok(Decoded { image, size, bgra, has_alpha })
+}
+
 pub fn decode_image_bgra(
     data: &[u8],
     max_dim: u32,
     frame_idx: u32,
 ) -> Result<(u32, u32, Vec<u8>, ImageMetaJson, Vec<u8>), String> {
     let fmt = sniff_format(data);
-    let (mut meta, icc) = probe_image(data).unwrap_or_else(|_| {
+    let (mut meta, mut icc) = probe_image(data).unwrap_or_else(|_| {
         (
             ImageMetaJson {
                 width: 0,
@@ -1155,94 +1094,38 @@ pub fn decode_image_bgra(
         )
     });
 
-    let (w, h, bgra, has_alpha): (u32, u32, Vec<u8>, bool) = match fmt {
+    let decoded = match fmt {
         DetectedFormat::Svg | DetectedFormat::Svgz => {
-            let target = if max_dim > 0 { max_dim } else { 0 };
-            let (w, h, px) = svg::render_svg_bgra(data, target, target, 100)?;
-            (w, h, px, true)
+            let (w, h, px) = svg::render_svg_bgra(data, max_dim, max_dim, 100)?;
+            Decoded::full(w, h, px, true)
         }
         DetectedFormat::Jpeg => {
-            let mut dec = zune_jpeg::JpegDecoder::new(Cursor::new(data));
-            let pixels = dec.decode().map_err(|e| format!("zune-jpeg: {e:?}"))?;
-            let (w, h) = dec.dimensions().ok_or("jpeg missing dimensions")?;
-            let cs = dec.input_colorspace().unwrap_or(zune_jpeg::zune_core::colorspace::ColorSpace::RGB);
-            let bgra = match cs {
-                zune_jpeg::zune_core::colorspace::ColorSpace::YCCK
-                | zune_jpeg::zune_core::colorspace::ColorSpace::CMYK => {
-                    cmyk_to_premul_bgra(&pixels, if icc.is_empty() { None } else { Some(&icc) })
-                }
-                zune_jpeg::zune_core::colorspace::ColorSpace::Luma => gray_to_premul_bgra(&pixels),
-                _ => {
-                    if pixels.len() == w * h * 4 {
-                        rgba_to_premul_bgra(&pixels).0
-                    } else if pixels.len() == w * h {
-                        gray_to_premul_bgra(&pixels)
-                    } else {
-                        rgb_to_premul_bgra(&pixels)
-                    }
-                }
-            };
-            (w as u32, h as u32, bgra, false)
-        }
-        DetectedFormat::Png => {
-            // Fast path via zune-png; fallback to png crate for edge bit depths
-            let mut zdec = zune_png::PngDecoder::new(Cursor::new(data));
-            match zdec.decode() {
-                Ok(zune_png::zune_core::result::DecodingResult::U8(raw)) => {
-                    let (w, h) = zdec.dimensions().ok_or("png dims")?;
-                    let cs = zdec.colorspace().unwrap_or(zune_png::zune_core::colorspace::ColorSpace::RGBA);
-                    let (bgra, alpha) = match cs {
-                        zune_png::zune_core::colorspace::ColorSpace::RGBA => rgba_to_premul_bgra(&raw),
-                        zune_png::zune_core::colorspace::ColorSpace::RGB => (rgb_to_premul_bgra(&raw), false),
-                        zune_png::zune_core::colorspace::ColorSpace::LumaA => gray_alpha_to_premul_bgra(&raw),
-                        zune_png::zune_core::colorspace::ColorSpace::Luma => (gray_to_premul_bgra(&raw), false),
-                        _ => decode_png_crate_frame0(data)?,
-                    };
-                    (w as u32, h as u32, bgra, alpha)
-                }
-                _ => {
-                    let (bgra, alpha, w, h) = decode_png_crate_full(data)?;
-                    (w, h, bgra, alpha)
-                }
+            let (decoded, is_cmyk) = decode_jpeg(data, max_dim)?;
+            if is_cmyk {
+                // The profile describes the CMYK samples, and these pixels are RGB already.
+                icc.clear();
             }
+            decoded
         }
-        DetectedFormat::Apng => {
-            let (bgra, alpha, w, h) = decode_png_crate_full(data)?;
-            (w, h, bgra, alpha)
+        DetectedFormat::Png | DetectedFormat::Apng => {
+            let (w, h, bgra, alpha) = match png_fast::decode_bgra(data) {
+                Some(decoded) => decoded,
+                None => decode_png_crate(data)?,
+            };
+            Decoded::full(w, h, bgra, alpha)
         }
         DetectedFormat::WebP => {
-            let mut dec = image_webp::WebPDecoder::new(Cursor::new(data))
-                .map_err(|e| format!("webp open: {e}"))?;
-            let (w, h) = dec.dimensions();
-            if (w as u64) * (h as u64) > MAX_DECODE_PIXELS {
-                return Err(format!("webp dimensions too large: {w}x{h}"));
-            }
-            let sz = dec.output_buffer_size().ok_or("webp buffer overflow")?;
-            let mut raw = vec![0u8; sz];
-            if dec.is_animated() {
-                let target = frame_idx.min(dec.num_frames().saturating_sub(1));
-                for _ in 0..=target {
-                    dec.read_frame(&mut raw).map_err(|e| format!("webp frame: {e}"))?;
-                }
+            let head = image_webp::WebPDecoder::new(Cursor::new(data)).map_err(|e| format!("webp open: {e}"))?;
+            if head.is_animated() {
+                let (w, h, bgra) = anim::decode_frame(data, frame_idx)?;
+                Decoded::full(w, h, bgra, head.has_alpha())
             } else {
-                dec.read_image(&mut raw).map_err(|e| format!("webp decode: {e}"))?;
+                decode_still_webp(data, head.dimensions(), max_dim)?
             }
-            let (bgra, alpha) = if dec.has_alpha() {
-                rgba_to_premul_bgra(&raw)
-            } else {
-                (rgb_to_premul_bgra(&raw), false)
-            };
-            (w, h, bgra, alpha)
         }
         DetectedFormat::Gif => {
-            let mut anim = open_gif_session(data)?;
-            let target = (frame_idx as usize).min(anim.frame_count.saturating_sub(1) as usize);
-            let mut frame_bgra = Vec::new();
-            for _ in 0..=target {
-                let (px, _) = anim.next_frame()?;
-                frame_bgra = px;
-            }
-            (anim.width, anim.height, frame_bgra, true)
+            let (w, h, bgra) = anim::decode_frame(data, frame_idx)?;
+            Decoded::full(w, h, bgra, true)
         }
         DetectedFormat::Jxl => {
             let img = jxl_oxide::JxlImage::builder()
@@ -1250,21 +1133,18 @@ pub fn decode_image_bgra(
                 .map_err(|e| format!("jxl read: {e}"))?;
             let idx = (frame_idx as usize).min(img.num_loaded_keyframes().saturating_sub(1));
             let (w, h, px, alpha, _) = render_jxl_frame_bgra(&img, idx)?;
-            (w, h, px, alpha)
+            Decoded::full(w, h, px, alpha)
         }
         DetectedFormat::Avif => {
-            decode_avif_bgra(data)?
+            let (w, h, px, alpha) = decode_avif_bgra(data)?;
+            Decoded::full(w, h, px, alpha)
         }
         DetectedFormat::Psd => {
             let psd_img = psd::Psd::from_bytes(data).map_err(|e| format!("psd decode: {e}"))?;
-            let w = psd_img.width();
-            let h = psd_img.height();
-            if (w as u64) * (h as u64) > MAX_DECODE_PIXELS {
-                return Err(format!("psd dimensions too large: {w}x{h}"));
-            }
-            let rgba = psd_img.rgba();
-            let (bgra, alpha) = rgba_to_premul_bgra(&rgba);
-            (w, h, bgra, alpha)
+            let (w, h) = (psd_img.width(), psd_img.height());
+            check_size("psd", w, h)?;
+            let (bgra, alpha) = pixels::rgba_to_premul_bgra(psd_img.rgba());
+            Decoded::full(w, h, bgra, alpha)
         }
         DetectedFormat::Tiff => {
             let mut dec = tiff::decoder::Decoder::new(Cursor::new(data))
@@ -1275,55 +1155,79 @@ pub fn decode_image_bgra(
                 }
             }
             let (w, h) = dec.dimensions().map_err(|e| format!("tiff dims: {e}"))?;
-            if (w as u64) * (h as u64) > MAX_DECODE_PIXELS {
-                return Err(format!("tiff dimensions too large: {w}x{h}"));
-            }
+            check_size("tiff", w, h)?;
             let res = dec.read_image().map_err(|e| format!("tiff read: {e}"))?;
             let ct = dec.colortype().map_err(|e| format!("tiff colortype: {e}"))?;
             let (bgra, alpha) = tiff_result_to_premul_bgra(res, ct, w as usize, h as usize, &icc)?;
-            (w, h, bgra, alpha)
+            Decoded::full(w, h, bgra, alpha)
         }
         _ => {
-            let dyn_img = image::load_from_memory(data).map_err(|e| format!("image decode: {e}"))?;
-            let rgba = dyn_img.to_rgba8();
+            let rgba = image::load_from_memory(data).map_err(|e| format!("image decode: {e}"))?.into_rgba8();
             let (w, h) = rgba.dimensions();
-            let (bgra, alpha) = rgba_to_premul_bgra(rgba.as_raw());
-            (w, h, bgra, alpha)
+            let (bgra, alpha) = pixels::rgba_to_premul_bgra(rgba.into_raw());
+            Decoded::full(w, h, bgra, alpha)
         }
     };
 
+    let (w, h) = decoded.image;
     meta.width = w;
     meta.height = h;
-    meta.has_alpha = has_alpha;
+    meta.has_alpha = decoded.has_alpha;
+    let target = pixels::fit_within(w, h, max_dim);
+    let bgra = pixels::downscale(decoded.bgra, decoded.size, target)?;
+    Ok((target.0, target.1, bgra, meta, icc))
+}
 
-    let (fw, fh, final_bgra) = downscale_premul_bgra(&bgra, w, h, max_dim);
-    // Clear icc if CMYK was already transformed on CPU
-    if matches!(fmt, DetectedFormat::Jpeg) && meta.has_icc {
-        // Keep icc for GPU ColorManagement on RGB JPEGs
+/// Decodes the first frame to straight RGBA; PNG keeps the stored colors of translucent pixels.
+pub fn decode_image_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    if matches!(sniff_format(data), DetectedFormat::Png | DetectedFormat::Apng) {
+        if let Some(decoded) = png_fast::decode_rgba(data) {
+            return Ok(decoded);
+        }
+        let (info, px) = read_png_crate(data)?;
+        let rgba = match info.color_type {
+            png::ColorType::Rgba => px,
+            png::ColorType::Rgb => pixels::rgb_to_rgba(&px),
+            png::ColorType::GrayscaleAlpha => pixels::gray_alpha_to_straight(&px),
+            _ => pixels::gray_to_bgra(&px),
+        };
+        return Ok((info.width, info.height, rgba));
     }
-    Ok((fw, fh, final_bgra, meta, icc))
+    let (w, h, mut px, meta, _) = decode_image_bgra(data, 0, 0)?;
+    if meta.has_alpha {
+        pixels::unpremultiply(&mut px);
+    }
+    pixels::bgra_to_rgba(&mut px);
+    Ok((w, h, px))
 }
 
-fn decode_png_crate_frame0(data: &[u8]) -> Result<(Vec<u8>, bool), String> {
-    let (bgra, alpha, _, _) = decode_png_crate_full(data)?;
-    Ok((bgra, alpha))
+fn decode_png_crate(data: &[u8]) -> Result<(u32, u32, Vec<u8>, bool), String> {
+    let (info, px) = read_png_crate(data)?;
+    let (bgra, alpha) = png_to_premul_bgra(info.color_type, &px)?;
+    Ok((info.width, info.height, bgra, alpha))
 }
 
-fn decode_png_crate_full(data: &[u8]) -> Result<(Vec<u8>, bool, u32, u32), String> {
+/// Reads 8-bit samples without a palette.
+fn read_png_crate(data: &[u8]) -> Result<(png::OutputInfo, Vec<u8>), String> {
     let mut dec = png::Decoder::new(Cursor::new(data));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().map_err(|e| format!("png read_info: {e}"))?;
+    check_size("png", reader.info().width, reader.info().height)?;
     let mut buf = vec![0u8; reader.output_buffer_size().ok_or("png output size overflow")?];
     let info = reader.next_frame(&mut buf).map_err(|e| format!("png next_frame: {e}"))?;
-    let bytes = &buf[..info.buffer_size()];
-    let (bgra, alpha) = match info.color_type {
-        png::ColorType::Rgba => rgba_to_premul_bgra(bytes),
-        png::ColorType::Rgb => (rgb_to_premul_bgra(bytes), false),
-        png::ColorType::GrayscaleAlpha => gray_alpha_to_premul_bgra(bytes),
-        png::ColorType::Grayscale => (gray_to_premul_bgra(bytes), false),
-        _ => return Err("unexpected expanded png color type".to_string()),
-    };
-    Ok((bgra, alpha, info.width, info.height))
+    buf.truncate(info.buffer_size());
+    Ok((info, buf))
+}
+
+/// Converts what the png crate returns with `EXPAND` and `STRIP_16` set.
+pub(crate) fn png_to_premul_bgra(color: png::ColorType, bytes: &[u8]) -> Result<(Vec<u8>, bool), String> {
+    Ok(match color {
+        png::ColorType::Rgba => pixels::rgba_to_premul_bgra(bytes.to_vec()),
+        png::ColorType::Rgb => (pixels::rgb_to_bgra(bytes), false),
+        png::ColorType::GrayscaleAlpha => pixels::gray_alpha_to_premul_bgra(bytes),
+        png::ColorType::Grayscale => (pixels::gray_to_bgra(bytes), false),
+        png::ColorType::Indexed => return Err("unexpected expanded png color type".to_string()),
+    })
 }
 
 fn tiff_result_to_premul_bgra(
@@ -1340,16 +1244,16 @@ fn tiff_result_to_premul_bgra(
         _ => return Err("unsupported tiff sample format".to_string()),
     };
     match ct {
-        tiff::ColorType::RGBA(_) => Ok(rgba_to_premul_bgra(&u8_buf)),
-        tiff::ColorType::RGB(_) => Ok((rgb_to_premul_bgra(&u8_buf), false)),
-        tiff::ColorType::Gray(_) => Ok((gray_to_premul_bgra(&u8_buf), false)),
-        tiff::ColorType::GrayA(_) => Ok(gray_alpha_to_premul_bgra(&u8_buf)),
+        tiff::ColorType::RGBA(_) => Ok(pixels::rgba_to_premul_bgra(u8_buf)),
+        tiff::ColorType::RGB(_) => Ok((pixels::rgb_to_bgra(&u8_buf), false)),
+        tiff::ColorType::Gray(_) => Ok((pixels::gray_to_bgra(&u8_buf), false)),
+        tiff::ColorType::GrayA(_) => Ok(pixels::gray_alpha_to_premul_bgra(&u8_buf)),
         tiff::ColorType::CMYK(_) => Ok((cmyk_to_premul_bgra(&u8_buf, if icc.is_empty() { None } else { Some(icc) }), false)),
         _ => {
             if u8_buf.len() == w * h * 4 {
-                Ok(rgba_to_premul_bgra(&u8_buf))
+                Ok(pixels::rgba_to_premul_bgra(u8_buf))
             } else if u8_buf.len() == w * h * 3 {
-                Ok((rgb_to_premul_bgra(&u8_buf), false))
+                Ok((pixels::rgb_to_bgra(&u8_buf), false))
             } else {
                 Err(format!("unsupported tiff color type: {ct:?}"))
             }
@@ -1399,457 +1303,69 @@ pub fn apply_icc_bgra(bgra: &[u8], src_icc: &[u8], dst_icc: Option<&[u8]>) -> Re
     let mut mapped = vec![0u8; bgra.len()];
     xf.transform(&straight, &mut mapped)
         .map_err(|e| format!("ICC transform failed: {e:?}"))?;
-    Ok(rgba_to_premul_bgra(&mapped).0)
-}
-
-// ---------- Streaming Animation Decoder (GIF / WebP / APNG / JXL) ----------
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AnimInfoJson {
-    pub width: u32,
-    pub height: u32,
-    pub frame_count: u32,
-    pub loop_count: u32,
-    pub format: String,
-}
-
-enum AnimBackend {
-    Gif {
-        data: Vec<u8>,
-        dec: Option<gif::Decoder<Cursor<Vec<u8>>>>,
-        canvas: Vec<u8>,       // straight RGBA
-        prev_backup: Vec<u8>,  // lazily populated when Dispose::Previous
-        prev_dispose: gif::DisposalMethod,
-        prev_rect: (usize, usize, usize, usize),
-    },
-    WebP {
-        data: Vec<u8>,
-        dec: image_webp::WebPDecoder<Cursor<Vec<u8>>>,
-        has_alpha: bool,
-        scratch: Vec<u8>,
-    },
-    Apng {
-        data: Vec<u8>,
-        reader: Option<png::Reader<Cursor<Vec<u8>>>>,
-        canvas: Vec<u8>,      // straight RGBA
-        prev_backup: Vec<u8>,
-        prev_dispose: png::DisposeOp,
-        prev_rect: (usize, usize, usize, usize),
-        frame_buf: Vec<u8>,
-    },
-    Jxl {
-        img: jxl_oxide::JxlImage,
-    },
-}
-
-struct AnimSession {
-    width: u32,
-    height: u32,
-    frame_count: u32,
-    loop_count: u32,
-    format: String,
-    cur_idx: u32,
-    backend: AnimBackend,
-}
-
-static ANIM_NEXT_ID: AtomicU64 = AtomicU64::new(1);
-static ANIM_SESSIONS: LazyLock<Mutex<HashMap<u64, AnimSession>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn open_gif_session(data: &[u8]) -> Result<AnimSession, String> {
-    // Quick frame count pass using indexed mode (no RGBA expansion)
-    let mut opts = gif::DecodeOptions::new();
-    opts.set_color_output(gif::ColorOutput::Indexed);
-    let mut probe = opts.read_info(Cursor::new(data)).map_err(|e| format!("gif open: {e}"))?;
-    let w = probe.width() as u32;
-    let h = probe.height() as u32;
-    if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_DECODE_PIXELS {
-        return Err(format!("invalid gif dims {w}x{h}"));
-    }
-    let mut count = 0u32;
-    while let Ok(Some(_)) = probe.read_next_frame() {
-        count += 1;
-        if count >= 4096 {
-            break;
-        }
-    }
-    let mut sess = AnimSession {
-        width: w,
-        height: h,
-        frame_count: count.max(1),
-        loop_count: 0,
-        format: "GIF".to_string(),
-        cur_idx: 0,
-        backend: AnimBackend::Gif {
-            data: data.to_vec(),
-            dec: None,
-            canvas: vec![0u8; (w as usize) * (h as usize) * 4],
-            prev_backup: Vec::new(),
-            prev_dispose: gif::DisposalMethod::Keep,
-            prev_rect: (0, 0, 0, 0),
-        },
-    };
-    sess.reset_backend()?;
-    Ok(sess)
-}
-
-fn open_webp_session(data: &[u8]) -> Result<AnimSession, String> {
-    let owned = data.to_vec();
-    let dec = image_webp::WebPDecoder::new(Cursor::new(owned.clone()))
-        .map_err(|e| format!("webp anim open: {e}"))?;
-    let (w, h) = dec.dimensions();
-    if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_DECODE_PIXELS {
-        return Err(format!("invalid webp dims {w}x{h}"));
-    }
-    let has_alpha = dec.has_alpha();
-    let frame_count = dec.num_frames().max(1);
-    let loop_count = match dec.loop_count() {
-        image_webp::LoopCount::Forever => 0,
-        image_webp::LoopCount::Times(n) => n.get() as u32,
-    };
-    let sz = dec.output_buffer_size().ok_or("webp output size overflow")?;
-    Ok(AnimSession {
-        width: w,
-        height: h,
-        frame_count,
-        loop_count,
-        format: "WebP".to_string(),
-        cur_idx: 0,
-        backend: AnimBackend::WebP {
-            data: owned,
-            dec,
-            has_alpha,
-            scratch: vec![0u8; sz],
-        },
-    })
-}
-
-fn open_apng_session(data: &[u8]) -> Result<AnimSession, String> {
-    let mut dec = png::Decoder::new(Cursor::new(data.to_vec()));
-    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let reader = dec.read_info().map_err(|e| format!("apng open: {e}"))?;
-    let w = reader.info().width;
-    let h = reader.info().height;
-    let (frame_count, loop_count) = reader
-        .info()
-        .animation_control
-        .as_ref()
-        .map(|ac| (ac.num_frames.max(1), ac.num_plays))
-        .unwrap_or((1, 0));
-    let buf_sz = reader.output_buffer_size().ok_or("apng buffer overflow")?;
-    Ok(AnimSession {
-        width: w,
-        height: h,
-        frame_count,
-        loop_count,
-        format: "APNG".to_string(),
-        cur_idx: 0,
-        backend: AnimBackend::Apng {
-            data: data.to_vec(),
-            reader: Some(reader),
-            canvas: vec![0u8; (w as usize) * (h as usize) * 4],
-            prev_backup: Vec::new(),
-            prev_dispose: png::DisposeOp::None,
-            prev_rect: (0, 0, 0, 0),
-            frame_buf: vec![0u8; buf_sz],
-        },
-    })
-}
-
-fn open_jxl_session(data: &[u8]) -> Result<AnimSession, String> {
-    let img = jxl_oxide::JxlImage::builder()
-        .read(Cursor::new(data))
-        .map_err(|e| format!("jxl anim open: {e}"))?;
-    let w = img.width();
-    let h = img.height();
-    let frame_count = img.num_loaded_keyframes().max(1) as u32;
-    let loop_count = img
-        .image_header()
-        .metadata
-        .animation
-        .as_ref()
-        .map(|a| a.num_loops)
-        .unwrap_or(0);
-    Ok(AnimSession {
-        width: w,
-        height: h,
-        frame_count,
-        loop_count,
-        format: "JXL".to_string(),
-        cur_idx: 0,
-        backend: AnimBackend::Jxl { img },
-    })
-}
-
-impl AnimSession {
-    fn reset_backend(&mut self) -> Result<(), String> {
-        self.cur_idx = 0;
-        match &mut self.backend {
-            AnimBackend::Gif { data, dec, canvas, prev_backup, prev_dispose, prev_rect } => {
-                let mut opts = gif::DecodeOptions::new();
-                opts.set_color_output(gif::ColorOutput::RGBA);
-                let d = opts.read_info(Cursor::new(data.clone())).map_err(|e| format!("gif reset: {e}"))?;
-                *dec = Some(d);
-                canvas.fill(0);
-                prev_backup.clear();
-                *prev_dispose = gif::DisposalMethod::Keep;
-                *prev_rect = (0, 0, 0, 0);
-            }
-            AnimBackend::WebP { data, dec, .. } => {
-                *dec = image_webp::WebPDecoder::new(Cursor::new(data.clone()))
-                    .map_err(|e| format!("webp reset: {e}"))?;
-            }
-            AnimBackend::Apng { data, reader, canvas, prev_backup, prev_dispose, prev_rect, .. } => {
-                let mut d = png::Decoder::new(Cursor::new(data.clone()));
-                d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-                *reader = Some(d.read_info().map_err(|e| format!("apng reset: {e}"))?);
-                canvas.fill(0);
-                prev_backup.clear();
-                *prev_dispose = png::DisposeOp::None;
-                *prev_rect = (0, 0, 0, 0);
-            }
-            AnimBackend::Jxl { .. } => {}
-        }
-        Ok(())
-    }
-
-    fn next_frame(&mut self) -> Result<(Vec<u8>, u32), String> {
-        let cw = self.width as usize;
-        let ch = self.height as usize;
-
-        match &mut self.backend {
-            AnimBackend::Gif { dec, canvas, prev_backup, prev_dispose, prev_rect, .. } => {
-                // Apply previous frame disposal
-                match *prev_dispose {
-                    gif::DisposalMethod::Background => {
-                        let (x0, y0, x1, y1) = *prev_rect;
-                        for y in y0..y1 {
-                            let row = y * cw * 4;
-                            canvas[row + x0 * 4..row + x1 * 4].fill(0);
-                        }
-                    }
-                    gif::DisposalMethod::Previous => {
-                        if prev_backup.len() == canvas.len() {
-                            canvas.copy_from_slice(prev_backup);
-                        }
-                    }
-                    _ => {}
-                }
-                let frame_opt = dec
-                    .as_mut()
-                    .ok_or("gif decoder closed")?
-                    .read_next_frame()
-                    .map_err(|e| format!("gif frame: {e}"))?;
-                let Some(frame) = frame_opt else {
-                    // Wrap around to frame 0
-                    self.reset_backend()?;
-                    return self.next_frame();
-                };
-                if frame.dispose == gif::DisposalMethod::Previous {
-                    if prev_backup.len() != canvas.len() {
-                        *prev_backup = canvas.clone();
-                    } else {
-                        prev_backup.copy_from_slice(canvas);
-                    }
-                }
-                let left = frame.left as usize;
-                let top = frame.top as usize;
-                let fw = frame.width as usize;
-                let fh = frame.height as usize;
-                let x1 = (left + fw).min(cw);
-                let y1 = (top + fh).min(ch);
-                for y in top..y1 {
-                    let sy = y - top;
-                    for x in left..x1 {
-                        let sx = x - left;
-                        let si = (sy * fw + sx) * 4;
-                        if si + 4 <= frame.buffer.len() && frame.buffer[si + 3] > 0 {
-                            let di = (y * cw + x) * 4;
-                            canvas[di..di + 4].copy_from_slice(&frame.buffer[si..si + 4]);
-                        }
-                    }
-                }
-                *prev_dispose = frame.dispose;
-                *prev_rect = (left.min(cw), top.min(ch), x1, y1);
-                let mut delay_ms = (frame.delay as u32) * 10;
-                if delay_ms < 20 {
-                    delay_ms = 100; // HTML5/browser GIF timing normalization
-                }
-                self.cur_idx = (self.cur_idx + 1) % self.frame_count.max(1);
-                Ok((rgba_to_premul_bgra(canvas).0, delay_ms))
-            }
-            AnimBackend::WebP { dec, has_alpha, scratch, .. } => {
-                let res = dec.read_frame(scratch);
-                let delay_ms = match res {
-                    Ok(d) => d,
-                    Err(image_webp::DecodingError::NoMoreFrames) => {
-                        dec.reset_animation();
-                        self.cur_idx = 0;
-                        dec.read_frame(scratch).map_err(|e| format!("webp frame0: {e}"))?
-                    }
-                    Err(e) => return Err(format!("webp frame: {e}")),
-                };
-                let bgra = if *has_alpha {
-                    rgba_to_premul_bgra(scratch).0
-                } else {
-                    rgb_to_premul_bgra(scratch)
-                };
-                self.cur_idx = (self.cur_idx + 1) % self.frame_count.max(1);
-                let norm_delay = if delay_ms < 10 { 100 } else { delay_ms };
-                Ok((bgra, norm_delay))
-            }
-            AnimBackend::Apng { reader, canvas, prev_backup, prev_dispose, prev_rect, frame_buf, .. } => {
-                match *prev_dispose {
-                    png::DisposeOp::Background => {
-                        let (x0, y0, x1, y1) = *prev_rect;
-                        for y in y0..y1 {
-                            let row = y * cw * 4;
-                            canvas[row + x0 * 4..row + x1 * 4].fill(0);
-                        }
-                    }
-                    png::DisposeOp::Previous => {
-                        if prev_backup.len() == canvas.len() {
-                            canvas.copy_from_slice(prev_backup);
-                        }
-                    }
-                    _ => {}
-                }
-                let rdr = reader.as_mut().ok_or("apng reader closed")?;
-                let fc = rdr.info().frame_control().cloned();
-                let info = match rdr.next_frame(frame_buf) {
-                    Ok(i) => i,
-                    Err(_) => {
-                        self.reset_backend()?;
-                        return self.next_frame();
-                    }
-                };
-                let (x_off, y_off, fw, fh, dispose, blend, delay_ms) = if let Some(f) = fc {
-                    let den = if f.delay_den == 0 { 100u32 } else { f.delay_den as u32 };
-                    let ms = ((f.delay_num as u32) * 1000 / den).max(16);
-                    (f.x_offset as usize, f.y_offset as usize, f.width as usize, f.height as usize, f.dispose_op, f.blend_op, ms)
-                } else {
-                    (0, 0, info.width as usize, info.height as usize, png::DisposeOp::None, png::BlendOp::Source, 100)
-                };
-                if dispose == png::DisposeOp::Previous {
-                    if prev_backup.len() != canvas.len() {
-                        *prev_backup = canvas.clone();
-                    } else {
-                        prev_backup.copy_from_slice(canvas);
-                    }
-                }
-                let src_bytes = &frame_buf[..info.buffer_size()];
-                let x1 = (x_off + fw).min(cw);
-                let y1 = (y_off + fh).min(ch);
-                let bpp = match info.color_type {
-                    png::ColorType::Rgba => 4usize,
-                    png::ColorType::Rgb => 3,
-                    png::ColorType::GrayscaleAlpha => 2,
-                    _ => 1,
-                };
-                for y in y_off..y1 {
-                    let sy = y - y_off;
-                    for x in x_off..x1 {
-                        let sx = x - x_off;
-                        let si = (sy * fw + sx) * bpp;
-                        let (sr, sg, sb, sa) = match bpp {
-                            4 => (src_bytes[si], src_bytes[si + 1], src_bytes[si + 2], src_bytes[si + 3]),
-                            3 => (src_bytes[si], src_bytes[si + 1], src_bytes[si + 2], 255),
-                            2 => (src_bytes[si], src_bytes[si], src_bytes[si], src_bytes[si + 1]),
-                            _ => (src_bytes[si], src_bytes[si], src_bytes[si], 255),
-                        };
-                        let di = (y * cw + x) * 4;
-                        if blend == png::BlendOp::Source || sa == 255 {
-                            canvas[di] = sr;
-                            canvas[di + 1] = sg;
-                            canvas[di + 2] = sb;
-                            canvas[di + 3] = sa;
-                        } else if sa > 0 {
-                            let da = canvas[di + 3] as u32;
-                            let sa32 = sa as u32;
-                            let inv = 255 - sa32;
-                            let out_a = sa32 + (da * inv + 127) / 255;
-                            if out_a > 0 {
-                                canvas[di] = ((sr as u32 * sa32 + canvas[di] as u32 * da * inv / 255) / out_a).min(255) as u8;
-                                canvas[di + 1] = ((sg as u32 * sa32 + canvas[di + 1] as u32 * da * inv / 255) / out_a).min(255) as u8;
-                                canvas[di + 2] = ((sb as u32 * sa32 + canvas[di + 2] as u32 * da * inv / 255) / out_a).min(255) as u8;
-                                canvas[di + 3] = out_a.min(255) as u8;
-                            }
-                        }
-                    }
-                }
-                *prev_dispose = dispose;
-                *prev_rect = (x_off.min(cw), y_off.min(ch), x1, y1);
-                self.cur_idx = (self.cur_idx + 1) % self.frame_count.max(1);
-                Ok((rgba_to_premul_bgra(canvas).0, delay_ms))
-            }
-            AnimBackend::Jxl { img } => {
-                let idx = (self.cur_idx as usize) % self.frame_count.max(1) as usize;
-                let (_, _, bgra, _, delay_ms) = render_jxl_frame_bgra(img, idx)?;
-                self.cur_idx = ((idx + 1) as u32) % self.frame_count.max(1);
-                Ok((bgra, delay_ms))
-            }
-        }
-    }
-}
-
-pub fn anim_open(data: &[u8]) -> Result<(u64, AnimInfoJson), String> {
-    let fmt = sniff_format(data);
-    let sess = match fmt {
-        DetectedFormat::Gif => open_gif_session(data)?,
-        DetectedFormat::WebP => open_webp_session(data)?,
-        DetectedFormat::Apng => open_apng_session(data)?,
-        DetectedFormat::Jxl => open_jxl_session(data)?,
-        _ => return Err(format!("format {} does not support streaming animation", fmt.label())),
-    };
-    let info = AnimInfoJson {
-        width: sess.width,
-        height: sess.height,
-        frame_count: sess.frame_count,
-        loop_count: sess.loop_count,
-        format: sess.format.clone(),
-    };
-    let id = ANIM_NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    ANIM_SESSIONS.lock().unwrap().insert(id, sess);
-    Ok((id, info))
-}
-
-pub fn anim_next_frame(handle: u64) -> Result<(u32, u32, u32, u32, Vec<u8>), String> {
-    let mut map = ANIM_SESSIONS.lock().unwrap();
-    let sess = map.get_mut(&handle).ok_or("invalid anim handle")?;
-    let frame_idx = sess.cur_idx;
-    let (bgra, delay_ms) = sess.next_frame()?;
-    Ok((sess.width, sess.height, delay_ms, frame_idx, bgra))
-}
-
-pub fn anim_seek(handle: u64, target_idx: u32) -> Result<(u32, u32, u32, u32, Vec<u8>), String> {
-    let mut map = ANIM_SESSIONS.lock().unwrap();
-    let sess = map.get_mut(&handle).ok_or("invalid anim handle")?;
-    let target = target_idx % sess.frame_count.max(1);
-    if matches!(sess.backend, AnimBackend::Jxl { .. }) {
-        sess.cur_idx = target;
-        let (bgra, delay_ms) = sess.next_frame()?;
-        return Ok((sess.width, sess.height, delay_ms, target, bgra));
-    }
-    sess.reset_backend()?;
-    let mut last_bgra = Vec::new();
-    let mut last_delay = 100u32;
-    for _ in 0..=target {
-        let (px, d) = sess.next_frame()?;
-        last_bgra = px;
-        last_delay = d;
-    }
-    Ok((sess.width, sess.height, last_delay, target, last_bgra))
-}
-
-pub fn anim_close(handle: u64) -> Result<(), String> {
-    ANIM_SESSIONS.lock().unwrap().remove(&handle);
-    Ok(())
+    Ok(pixels::rgba_to_premul_bgra(mapped).0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::{anim_close, anim_next_frame, anim_open, anim_seek};
     use crate::codec;
+
+    /// A gradient whose left half is translucent.
+    fn gradient(w: usize, h: usize) -> Vec<u8> {
+        (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                [(x * 255 / w) as u8, (y * 255 / h) as u8, 90, if x * 2 < w { 128 } else { 255 }]
+            })
+            .collect()
+    }
+
+    fn max_difference(a: &[u8], b: &[u8]) -> u8 {
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+    }
+
+    #[test]
+    fn jpeg_thumbnails_match_shrunk_full_decodes() {
+        let (w, h) = (640, 401);
+        let rgba = gradient(w, h);
+        for color in [jpeg_encoder::ColorType::Rgba, jpeg_encoder::ColorType::Luma] {
+            let is_gray = color == jpeg_encoder::ColorType::Luma;
+            let src = if is_gray { rgba.chunks(4).map(|p| p[0]).collect() } else { rgba.clone() };
+            let mut jpeg = Vec::new();
+            jpeg_encoder::Encoder::new(&mut jpeg, 95).encode(&src, w as u16, h as u16, color).unwrap();
+            let (fw, fh, full, meta, _) = decode_image_bgra(&jpeg, 0, 0).unwrap();
+            assert_eq!((fw, fh, meta.has_alpha), (w as u32, h as u32, false));
+            assert_eq!(full.len(), w * h * 4);
+            for max_dim in [500, 300, 150, 70] {
+                let (tw, th, thumb, meta, _) = decode_image_bgra(&jpeg, max_dim, 0).unwrap();
+                assert_eq!((tw, th), pixels::fit_within(fw, fh, max_dim));
+                assert_eq!((meta.width, meta.height), (fw, fh));
+                let want = pixels::downscale(full.clone(), (fw, fh), (tw, th)).unwrap();
+                assert!(max_difference(&thumb, &want) <= 6, "{max_dim}: {}", max_difference(&thumb, &want));
+            }
+        }
+    }
+
+    #[test]
+    fn webp_stills_decode_premultiplied_and_scale_like_a_box_filter() {
+        let (w, h) = (320, 200);
+        let mut rgba = gradient(w, h);
+        let mut webp = Vec::new();
+        image_webp::WebPEncoder::new(&mut webp)
+            .encode(&rgba, w as u32, h as u32, image_webp::ColorType::Rgba8)
+            .unwrap();
+        let (_, _, full, meta, _) = decode_image_bgra(&webp, 0, 0).unwrap();
+        assert!(meta.has_alpha);
+        rgba = pixels::rgba_to_premul_bgra(rgba).0;
+        assert!(max_difference(&full, &rgba) <= 1);
+        let (tw, th, thumb, meta, _) = decode_image_bgra(&webp, 64, 0).unwrap();
+        assert_eq!((tw, th, meta.width, meta.height), (64, 40, 320, 200));
+        let want = pixels::downscale(full, (320, 200), (64, 40)).unwrap();
+        assert!(max_difference(&thumb, &want) <= 3, "{}", max_difference(&thumb, &want));
+    }
 
     #[test]
     fn test_imgcodec_webp_gif_svg_png_roundtrip() {
@@ -1874,8 +1390,8 @@ mod tests {
         let gh = codec::gif_begin(16, 16, 0).expect("gif begin");
         let f1 = vec![255, 0, 0, 255].repeat(16 * 16);
         let f2 = vec![0, 255, 0, 255].repeat(16 * 16);
-        codec::gif_add_frame_bgra(gh, &f1, 5, 10).expect("f1");
-        codec::gif_add_frame_bgra(gh, &f2, 8, 10).expect("f2");
+        codec::gif_add_frame_bgra(gh, &f1, 5).expect("f1");
+        codec::gif_add_frame_bgra(gh, &f2, 8).expect("f2");
         let gif_bytes = codec::gif_finish(gh).expect("gif finish");
         assert_eq!(sniff_format(&gif_bytes), DetectedFormat::Gif);
         let (ah, ainfo) = anim_open(&gif_bytes).expect("anim open");

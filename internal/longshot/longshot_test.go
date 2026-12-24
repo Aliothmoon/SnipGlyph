@@ -1,6 +1,7 @@
 package longshot
 
 import (
+	"bytes"
 	"errors"
 	"image"
 	"image/color"
@@ -8,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"SnipGlyph/internal/imgio"
 )
 
 // makeSyntheticTallPage creates a distinct, richly textured page of size (w x h)
@@ -234,6 +237,46 @@ func TestUltraLongStreamingExport(t *testing.T) {
 	thumb, green := st.PreviewThumbnail(120, 300)
 	if thumb == nil || green.Empty() {
 		t.Fatalf("expected valid thumbnail and green tracker in ultra-long mode")
+	}
+}
+
+func TestSavedFileHasEveryLine(t *testing.T) {
+	const crossLen, headTrim, spilled, active = 301, 7, 30011, 10007 // two bands when horizontal
+	lines := make([]byte, (spilled+active)*crossLen*4)
+	for i := range len(lines) / 4 {
+		line, x := i/crossLen, i%crossLen
+		copy(lines[i*4:], []byte{byte(line), byte(line >> 8), byte(x), 255})
+	}
+	spill, err := os.CreateTemp(t.TempDir(), "spill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spill.Close()
+	if _, err := spill.Write(lines[:spilled*crossLen*4]); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []Direction{DirVertical, DirHorizontal} {
+		st := &Stitcher{
+			cfg: Config{Direction: dir}, crossLen: crossLen, headTrim: headTrim,
+			spillFile: spill, spilledLen: spilled,
+			activePix: lines[spilled*crossLen*4:], activeLen: active,
+		}
+		path := filepath.Join(t.TempDir(), "shot.png")
+		if err := st.SaveToFile(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := imgio.Decode(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := decanonicalize(lines[headTrim*crossLen*4:], spilled+active-headTrim, crossLen, dir)
+		if got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
+			t.Fatalf("%v: the saved picture differs", dir)
+		}
 	}
 }
 

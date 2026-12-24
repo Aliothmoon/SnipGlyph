@@ -2,4 +2,4 @@
 
 package filesearch
 
-var embeddedIdxGZ []byte
+var embeddedIdx []byte

@@ -3,12 +3,16 @@ package filesearch
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"io"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // content: terms match file contents. The index only knows names, so the client lists the
@@ -18,6 +22,7 @@ const (
 	maxContentCandidates = 5000
 	maxContentFileBytes  = 32 << 20
 	contentWorkers       = 8
+	contentChunkBytes    = 256 << 10
 	contentCacheTTL      = 60 * time.Second
 )
 
@@ -61,57 +66,129 @@ func splitQueryTokens(q string) []string {
 	return out
 }
 
-// contentMatcher tests file bytes for every needle, case-insensitively, as UTF-8 or UTF-16LE.
-type contentMatcher struct {
-	utf8  [][]byte
-	utf16 [][]byte
+// contentNeedle is a lowered search text.
+type contentNeedle struct {
+	utf8, utf16 []byte
+	// utf16Fold is utf16 with every byte in A-Z lowered, whatever character it is part of.
+	utf16Fold []byte
+	// cased: it has letters outside ASCII that come in two cases.
+	cased bool
 }
 
-func newContentMatcher(needles []string) contentMatcher {
-	var m contentMatcher
-	for _, n := range needles {
-		low := strings.ToLower(n)
-		m.utf8 = append(m.utf8, []byte(low))
-		u := utf16.Encode([]rune(low))
-		b := make([]byte, 0, len(u)*2)
-		for _, c := range u {
-			b = append(b, byte(c), byte(c>>8))
+// in reports whether data holds the needle as UTF-8 or UTF-16LE; low is data with every
+// byte in A-Z lowered.
+func (n *contentNeedle) in(data, low []byte) bool {
+	if n.cased {
+		if bytes.Contains(bytes.ToLower(data), n.utf8) {
+			return true
 		}
-		m.utf16 = append(m.utf16, b)
+	} else if bytes.Contains(low, n.utf8) {
+		return true
 	}
-	return m
+	for from := 0; ; {
+		i := bytes.Index(low[from:], n.utf16Fold)
+		if i < 0 {
+			return false
+		}
+		at := from + i
+		if at%2 == 0 && equalFoldUTF16(data[at:], n.utf16) {
+			return true
+		}
+		from = at + 1
+	}
 }
 
-func (m contentMatcher) match(data []byte) bool {
-	low := bytes.ToLower(data)
-	for i := range m.utf8 {
-		if !bytes.Contains(low, m.utf8[i]) && !containsFoldUTF16(data, m.utf16[i]) {
+// equalFoldUTF16 reports whether data starts with a lowered UTF-16LE needle, folding ASCII case.
+func equalFoldUTF16(data, needle []byte) bool {
+	for j := 0; j < len(needle); j += 2 {
+		c := data[j]
+		if c >= 'A' && c <= 'Z' && data[j+1] == 0 {
+			c += 'a' - 'A'
+		}
+		if c != needle[j] || data[j+1] != needle[j+1] {
 			return false
 		}
 	}
 	return true
 }
 
-// containsFoldUTF16 finds a lowered UTF-16LE needle in UTF-16LE data, folding ASCII case.
-func containsFoldUTF16(data, needle []byte) bool {
-	if len(needle) == 0 {
-		return true
+// foldASCII copies src to dst with the bytes A-Z lowered.
+func foldASCII(dst, src []byte) {
+	const ones = 0x0101010101010101
+	n := len(src) &^ 7
+	for i := 0; i < n; i += 8 {
+		x := binary.LittleEndian.Uint64(src[i:])
+		low7 := x &^ (0x80 * ones)
+		upper := (low7 + (0x80-'A')*ones) &^ (low7 + (0x7F-'Z')*ones) &^ x & (0x80 * ones)
+		binary.LittleEndian.PutUint64(dst[i:], x|upper>>2)
 	}
-	for i := 0; i+len(needle) <= len(data); i += 2 {
-		ok := true
-		for j := 0; j < len(needle); j += 2 {
-			c := data[i+j]
-			if c >= 'A' && c <= 'Z' && data[i+j+1] == 0 {
-				c += 'a' - 'A'
-			}
-			if c != needle[j] || data[i+j+1] != needle[j+1] {
-				ok = false
-				break
-			}
+	for i := n; i < len(src); i++ {
+		c := src[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
 		}
-		if ok {
+		dst[i] = c
+	}
+}
+
+// contentScanner reads files piece by piece looking for every needle, case-insensitively.
+type contentScanner struct {
+	needles  []contentNeedle
+	overlap  int // an even number of bytes no needle is longer than
+	buf, low []byte
+}
+
+func newContentScanner(needles []string) *contentScanner {
+	s := &contentScanner{}
+	for _, n := range needles {
+		low := strings.ToLower(n)
+		nd := contentNeedle{utf8: []byte(low)}
+		for _, c := range utf16.Encode([]rune(low)) {
+			nd.utf16 = append(nd.utf16, byte(c), byte(c>>8))
+		}
+		nd.utf16Fold = make([]byte, len(nd.utf16))
+		foldASCII(nd.utf16Fold, nd.utf16)
+		runes := 0
+		for _, r := range low {
+			nd.cased = nd.cased || r >= utf8.RuneSelf && unicode.ToUpper(r) != r
+			runes++
+		}
+		s.needles = append(s.needles, nd)
+		s.overlap = max(s.overlap, 4*(runes+1))
+	}
+	s.buf = make([]byte, contentChunkBytes+s.overlap)
+	s.low = make([]byte, len(s.buf))
+	return s
+}
+
+func (s *contentScanner) matchFile(ctx context.Context, path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return s.match(ctx, f)
+}
+
+func (s *contentScanner) match(ctx context.Context, r io.Reader) bool {
+	missing := make([]*contentNeedle, len(s.needles))
+	for i := range s.needles {
+		missing[i] = &s.needles[i]
+	}
+	kept := 0
+	for ctx.Err() == nil {
+		n, err := io.ReadFull(r, s.buf[kept:])
+		data := s.buf[:kept+n]
+		low := s.low[:len(data)]
+		foldASCII(low, data)
+		missing = slices.DeleteFunc(missing, func(nd *contentNeedle) bool { return nd.in(data, low) })
+		if len(missing) == 0 {
 			return true
 		}
+		if err != nil {
+			return false
+		}
+		kept = copy(s.buf, data[len(data)-s.overlap:])
 	}
 	return false
 }
@@ -199,7 +276,6 @@ func (e *Engine) buildContentList(ctx context.Context, req SearchReq, key string
 	}
 	cands = cands[:min(len(cands), maxContentCandidates)]
 
-	m := newContentMatcher(needles)
 	keep := make([]bool, len(cands))
 	next := make(chan int)
 	var wg sync.WaitGroup
@@ -207,10 +283,9 @@ func (e *Engine) buildContentList(ctx context.Context, req SearchReq, key string
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			s := newContentScanner(needles)
 			for i := range next {
-				if data, err := os.ReadFile(cands[i].FullPath()); err == nil && m.match(data) {
-					keep[i] = true
-				}
+				keep[i] = s.matchFile(ctx, cands[i].FullPath())
 			}
 		}()
 	}

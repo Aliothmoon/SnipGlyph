@@ -18,8 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
-
+	_ "SnipGlyph/internal/sqlite" // registers the "sqlite" driver
 	"SnipGlyph/internal/winclip"
 )
 

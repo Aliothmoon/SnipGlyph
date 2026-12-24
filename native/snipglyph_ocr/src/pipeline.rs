@@ -2,10 +2,8 @@
 //! and ImageNet normalisation, DBPostProcess, get_rotate_crop_image,
 //! OCRReisizeNormImg and greedy CTC decoding.
 
-use fast_image_resize::{
-    FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image, images::ImageRef,
-};
 use rayon::prelude::*;
+use snipglyph_resample::{Area, Filter, Image, resize};
 
 /// Zero-copy borrowed view over a top-down BGRA8 bitmap.
 #[derive(Clone, Copy)]
@@ -148,20 +146,6 @@ pub fn plan_tiles(w: usize, h: usize, p: &DetParams) -> Vec<Tile> {
     tiles
 }
 
-/// Per-output-pixel source taps for one axis of a bilinear resize
-/// (half-pixel centres, as cv2.INTER_LINEAR), offset by `from`.
-fn taps(from: usize, src: usize, dst: usize) -> Vec<(usize, usize, f32)> {
-    let scale = src as f32 / dst as f32;
-    (0..dst)
-        .map(|i| {
-            let f = ((i as f32 + 0.5) * scale - 0.5).max(0.0);
-            let i0 = (f as usize).min(src - 1);
-            let i1 = (i0 + 1).min(src - 1);
-            (from + i0, from + i1, f - i0 as f32)
-        })
-        .collect()
-}
-
 /// Converts a tightly packed BGRA8 buffer of shape `(dh, dw)` into planar `[3, dh, dw]` f32
 /// using ImageNet normalization. Processes rows in parallel and writes each channel in
 /// 64-pixel bursts to avoid L1d 32 KiB set-aliasing on power-of-two planes like 2048x1152.
@@ -219,101 +203,23 @@ fn bgra_to_norm_chw_parallel(
     out
 }
 
-/// Fallback parallel bilinear resize + normalize directly from strided BGRA8.
-#[allow(clippy::too_many_arguments)]
-fn resize_norm_chw_bgra_parallel(
-    img: &ImgRef<'_>,
-    x0: usize,
-    x1: usize,
-    y0: usize,
-    y1: usize,
-    dw: usize,
-    dh: usize,
-    mean: [f32; 3],
-    std: [f32; 3],
-) -> Vec<f32> {
-    let xs = taps(x0, x1 - x0, dw);
-    let ys = taps(y0, y1 - y0, dh);
-    let plane = dh * dw;
-    let total = 3 * plane;
-    let mut out = Vec::<f32>::with_capacity(total);
-    #[allow(clippy::uninit_vec)]
-    unsafe {
-        out.set_len(total);
-    }
-    let mul: [f32; 3] = std::array::from_fn(|c| 1.0 / 255.0 / std[c]);
-    let add: [f32; 3] = std::array::from_fn(|c| -mean[c] / std[c]);
-    let (p0, rest) = out.split_at_mut(plane);
-    let (p1, p2) = rest.split_at_mut(plane);
-
-    p0.par_chunks_mut(dw)
-        .zip(p1.par_chunks_mut(dw))
-        .zip(p2.par_chunks_mut(dw))
-        .zip(ys.par_iter())
-        .for_each(|(((b_row, g_row), r_row), &(ry0, ry1, fy))| {
-            let r0 = &img.px[ry0 * img.stride..ry0 * img.stride + img.w * 4];
-            let r1 = &img.px[ry1 * img.stride..ry1 * img.stride + img.w * 4];
-            const TILE: usize = 64;
-            let mut tb = [0.0f32; TILE];
-            let mut tg = [0.0f32; TILE];
-            let mut tr = [0.0f32; TILE];
-            let mut off = 0;
-            while off < dw {
-                let len = (dw - off).min(TILE);
-                for i in 0..len {
-                    let (rx0, rx1, fx) = xs[off + i];
-                    let p00 = rx0 * 4;
-                    let p01 = rx1 * 4;
-                    let interp = |c: usize| {
-                        let a = r0[p00 + c] as f32;
-                        let b = r0[p01 + c] as f32;
-                        let d = r1[p00 + c] as f32;
-                        let e = r1[p01 + c] as f32;
-                        let top = a + (b - a) * fx;
-                        let bot = d + (e - d) * fx;
-                        (top + (bot - top) * fy) * mul[c] + add[c]
-                    };
-                    tb[i] = interp(0);
-                    tg[i] = interp(1);
-                    tr[i] = interp(2);
-                }
-                b_row[off..off + len].copy_from_slice(&tb[..len]);
-                g_row[off..off + len].copy_from_slice(&tg[..len]);
-                r_row[off..off + len].copy_from_slice(&tr[..len]);
-                off += len;
-            }
-        });
-    out
-}
-
 /// The detector input for a tile: `[3, dh, dw]`, BGR with ImageNet statistics
 /// applied per channel index, as PaddleOCR does. Runs on the current Rayon pool.
 pub fn det_input(img: &ImgRef<'_>, t: &Tile) -> Vec<f32> {
     const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
     const STD: [f32; 3] = [0.229, 0.224, 0.225];
-    // Fast path: tightly packed BGRA -> AVX2/SSE4.1 SIMD resize via fast_image_resize.
-    let tight_len = img.w * img.h * 4;
-    if img.stride == img.w * 4 && img.px.len() >= tight_len {
-        let tw = t.x1 - t.x0;
-        let th = t.y1 - t.y0;
-        if tw == t.dw && th == t.dh && t.x0 == 0 && t.y0 == 0 && tw == img.w && th == img.h {
-            return bgra_to_norm_chw_parallel(&img.px[..tight_len], t.dw, t.dh, MEAN, STD);
-        }
-        if let Ok(src_ref) =
-            ImageRef::new(img.w as u32, img.h as u32, &img.px[..tight_len], PixelType::U8x4)
-        {
-            let mut dst = Image::new(t.dw as u32, t.dh as u32, PixelType::U8x4);
-            let opts = ResizeOptions::new()
-                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
-                .use_alpha(false)
-                .crop(t.x0 as f64, t.y0 as f64, tw as f64, th as f64);
-            let mut resizer = Resizer::new();
-            if resizer.resize(&src_ref, &mut dst, &opts).is_ok() {
-                return bgra_to_norm_chw_parallel(dst.buffer(), t.dw, t.dh, MEAN, STD);
-            }
-        }
+    if (t.dw, t.dh) == (img.w, img.h) && img.stride == img.w * 4 {
+        return bgra_to_norm_chw_parallel(&img.px[..img.w * img.h * 4], t.dw, t.dh, MEAN, STD);
     }
-    resize_norm_chw_bgra_parallel(img, t.x0, t.x1, t.y0, t.y1, t.dw, t.dh, MEAN, STD)
+    let src = Image { px: img.px, width: img.w, height: img.h, stride: img.stride };
+    let area = Area {
+        left: t.x0 as f64,
+        top: t.y0 as f64,
+        width: (t.x1 - t.x0) as f64,
+        height: (t.y1 - t.y0) as f64,
+    };
+    let resized = resize(src, area, t.dw, t.dh, Filter::Bilinear).expect("a tile lies within its image");
+    bgra_to_norm_chw_parallel(&resized, t.dw, t.dh, MEAN, STD)
 }
 
 /// Self-contained rotated rectangle (replaces the `rten-imageproc` dependency).

@@ -2,6 +2,12 @@
 
 package native
 
+import (
+	"bytes"
+	"compress/zlib"
+	"io"
+)
+
 // Available reports false when built with CGO_ENABLED=0 (without static libsnipglyph_native.a).
 func Available() bool { return false }
 
@@ -59,10 +65,10 @@ func EncodeWebPBGRA([]byte, int, int, int, []byte) ([]byte, error) {
 
 type GIFEncoder struct{}
 
-func NewGIFEncoder(int, int, uint32) (*GIFEncoder, error)     { return nil, ErrUnavailable }
-func (*GIFEncoder) AddFrameBGRA([]byte, uint32, uint32) error { return ErrUnavailable }
-func (*GIFEncoder) Finish() ([]byte, error)                   { return nil, ErrUnavailable }
-func (*GIFEncoder) Abort()                                    {}
+func NewGIFEncoder(int, int, uint32) (*GIFEncoder, error) { return nil, ErrUnavailable }
+func (*GIFEncoder) AddFrameBGRA([]byte, uint32) error     { return ErrUnavailable }
+func (*GIFEncoder) Finish() ([]byte, error)               { return nil, ErrUnavailable }
+func (*GIFEncoder) Abort()                                {}
 
 func ProbeImage([]byte) (ImageMeta, []byte, error) {
 	return ImageMeta{}, nil, ErrUnavailable
@@ -71,6 +77,8 @@ func ProbeImage([]byte) (ImageMeta, []byte, error) {
 func DecodeImageBGRA([]byte, uint32, uint32) (BGRAImage, ImageMeta, []byte, error) {
 	return BGRAImage{}, ImageMeta{}, nil, ErrUnavailable
 }
+
+func DecodeImageRGBA([]byte) ([]byte, int, int, error) { return nil, 0, 0, ErrUnavailable }
 
 type AnimDecoder struct{ Info AnimInfo }
 
@@ -95,6 +103,38 @@ func ApplyICCBGRA([]byte, []byte, []byte) ([]byte, error) { return nil, ErrUnava
 func EncodeImageRGBA([]byte, int, int, ExportParams, []byte, []byte) ([]byte, error) {
 	return nil, ErrUnavailable
 }
+
+func EncodePNG([]byte, int, int, int, bool, int) ([]byte, error) { return nil, ErrUnavailable }
+
+func ZlibPack(dst, src []byte, level int) ([]byte, error) {
+	buf := bytes.NewBuffer(dst[:0])
+	zw, err := zlib.NewWriterLevel(buf, min(level, zlib.BestCompression))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := zw.Write(src); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func ZlibUnpack(dst, src []byte) error {
+	zr, err := zlib.NewReader(bytes.NewReader(src))
+	if err != nil {
+		return err
+	}
+	_, err = io.ReadFull(zr, dst)
+	return err
+}
+
+type RowEncoder struct{}
+
+func NewRowEncoder(bool, int, int, int) (*RowEncoder, error) { return nil, ErrUnavailable }
+func (*RowEncoder) Write([]byte) ([]byte, error)             { return nil, ErrUnavailable }
+func (*RowEncoder) Close()                                   {}
 
 func OptimizePNG([]byte, uint8, bool, string, uint32) ([]byte, error) {
 	return nil, ErrUnavailable

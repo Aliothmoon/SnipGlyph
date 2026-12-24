@@ -1,0 +1,10 @@
+[package]
+name = "image-webp"
+version = "0.2.5"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Drop-in for the image-webp crate that runs on the libwebp SnipGlyph already links"
+publish = false
+
+[dependencies]
+libwebp-sys2 = { version = "0.2.0", default-features = false, features = ["std", "1_4", "static", "demux"] }

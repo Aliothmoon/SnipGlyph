@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func TestPinyinAndFuzzyMatch(t *testing.T) {
@@ -587,6 +585,7 @@ func TestPinyinPolyphonesAndExpandedDict(t *testing.T) {
 		{"huohu", "火狐浏览器"},
 		{"xunlei", "迅雷"},
 		{"huorong", "火绒安全软件"},
+		{"zzp", "蜘蛛牌"},
 	}
 	for _, tc := range cases {
 		if ok, _, _ := MatchText(tc.query, tc.target); !ok {
@@ -621,11 +620,7 @@ func TestReadTextSnippetEncodingsAndSVGPreview(t *testing.T) {
 
 	// 3. GBK / GB18030 Chinese file
 	gbkPath := filepath.Join(dir, "gbk.txt")
-	gbkBytes, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte("测试中文GBK编码内容"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = os.WriteFile(gbkPath, gbkBytes, 0o644)
+	_ = os.WriteFile(gbkPath, []byte("\xB2\xE2\xCA\xD4\xD6\xD0\xCE\xC4GBK\xB1\xE0\xC2\xEB\xC4\xDA\xC8\xDD"), 0o644)
 	if got, ok := readTextSnippet(gbkPath, 4096); !ok || got != "测试中文GBK编码内容" {
 		t.Fatalf("GBK read = (%q, %v)", got, ok)
 	}

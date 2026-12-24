@@ -1,0 +1,10 @@
+[package]
+name = "unicode-script"
+version = "0.5.9"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Drop-in for the unicode-script crate that reads the ICU tables parley already links, with the scripts usvg asks about"
+publish = false
+
+[dependencies]
+icu_properties = { version = "2.3.0", default-features = false, features = ["compiled_data"] }

@@ -1,0 +1,10 @@
+[package]
+name = "ratex-katex-fonts"
+version = "0.1.16"
+edition = "2024"
+license = "MIT"
+description = "Drop-in for the ratex-katex-fonts crate that embeds the KaTeX fonts gzip-compressed"
+publish = false
+
+[dependencies]
+libdeflater = "1.27"

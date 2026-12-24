@@ -202,25 +202,7 @@ func (a AdjustParams) ApplyToNRGBA(src *image.NRGBA) *image.NRGBA {
 		}
 	}
 
-	workers := 1
-	if w*h >= 65536 {
-		workers = min(runtime.GOMAXPROCS(0), max(1, h/64))
-	}
-	if workers <= 1 {
-		processRows(0, h)
-	} else {
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		for i := 0; i < workers; i++ {
-			y0 := i * h / workers
-			y1 := (i + 1) * h / workers
-			go func() {
-				defer wg.Done()
-				processRows(y0, y1)
-			}()
-		}
-		wg.Wait()
-	}
+	eachRows(h, w*h, processRows)
 
 	if a.Sharpen > 0.5 && w >= 3 && h >= 3 {
 		dst = applyUnsharp3x3(dst, a.Sharpen/100.0*1.4)
@@ -295,27 +277,22 @@ func applyUnsharp3x3(src *image.NRGBA, amount float32) *image.NRGBA {
 		}
 	}
 
-	innerH := h - 2
-	workers := 1
-	if w*innerH >= 65536 {
-		workers = min(runtime.GOMAXPROCS(0), max(1, innerH/64))
-	}
-	if workers <= 1 {
-		processRows(1, h-1)
-	} else {
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		for i := 0; i < workers; i++ {
-			y0 := 1 + i*innerH/workers
-			y1 := 1 + (i+1)*innerH/workers
-			go func() {
-				defer wg.Done()
-				processRows(y0, y1)
-			}()
-		}
-		wg.Wait()
-	}
+	eachRows(h-2, w*(h-2), func(y0, y1 int) { processRows(y0+1, y1+1) })
 	return dst
+}
+
+// eachRows splits [0,h) into one range per core and runs fn on them, or runs it once for few pixels.
+func eachRows(h, pixels int, fn func(y0, y1 int)) {
+	workers := min(runtime.GOMAXPROCS(0), h/64)
+	if pixels < 65536 || workers <= 1 {
+		fn(0, h)
+		return
+	}
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() { fn(i*h/workers, (i+1)*h/workers) })
+	}
+	wg.Wait()
 }
 
 // Histogram stores 256-bin R, G, B, and Rec.709 Luminance counts plus clipping ratios.

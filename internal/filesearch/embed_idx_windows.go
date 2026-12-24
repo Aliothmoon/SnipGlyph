@@ -3,11 +3,8 @@
 package filesearch
 
 import (
-	"bytes"
-	"compress/gzip"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,9 +21,9 @@ const (
 )
 
 // HasEmbeddedIndexService reports whether this binary was built with an embedded
-// gzip-compressed snipglyph-idx.exe payload (-tags embedidx).
+// packed snipglyph-idx.exe payload (-tags embedidx).
 func HasEmbeddedIndexService() bool {
-	return len(embeddedIdxGZ) > 0
+	return len(embeddedIdx) > 0
 }
 
 // FindInstalledServiceExe locates an already-installed protected service binary
@@ -56,24 +53,12 @@ func HasUninstallableServiceBinary(mainExe string) bool {
 	return HasInstallableServiceBinary(mainExe) || FindInstalledServiceExe() != ""
 }
 
-// extractEmbeddedIdx decompresses a gzipped Windows PE executable into a private
+// extractEmbeddedIdx unpacks a packed Windows PE executable into a private
 // per-user temporary directory and returns its path plus a cleanup closure.
-func extractEmbeddedIdx(gz []byte) (exePath string, cleanup func(), err error) {
-	if len(gz) == 0 {
-		return "", nil, errors.New("embedded snipglyph-idx.exe payload is empty")
-	}
-	zr, err := gzip.NewReader(bytes.NewReader(gz))
+func extractEmbeddedIdx(packed []byte) (exePath string, cleanup func(), err error) {
+	raw, err := unpackExe(packed, maxEmbeddedIdxBytes)
 	if err != nil {
-		return "", nil, fmt.Errorf("open embedded idx gzip: %w", err)
-	}
-	defer zr.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(zr, maxEmbeddedIdxBytes+1))
-	if err != nil {
-		return "", nil, fmt.Errorf("decompress embedded idx: %w", err)
-	}
-	if len(raw) > maxEmbeddedIdxBytes {
-		return "", nil, errors.New("embedded snipglyph-idx.exe exceeds size limit")
+		return "", nil, fmt.Errorf("unpack embedded idx: %w", err)
 	}
 	if len(raw) < 2 || raw[0] != 'M' || raw[1] != 'Z' {
 		return "", nil, errors.New("embedded snipglyph-idx.exe is not a valid PE executable")

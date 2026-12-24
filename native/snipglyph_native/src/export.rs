@@ -1,8 +1,6 @@
-use fast_image_resize::{
-    FilterType, MulDiv, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image,
-    images::ImageRef,
-};
-use jpeg_encoder::{ColorType as JpegColorType, Encoder as JpegEncoder, SamplingFactor};
+use crate::pixels::{self, rgb_to_rgba};
+use crate::rows::JpegRows;
+use jpeg_encoder::{Encoder as JpegEncoder, SamplingFactor};
 use oxipng::{BitDepth, ColorType as OxiColorType, Deflater, Options as OxiOptions, RawImage, StripChunks};
 use quantette::{
     ImageRef as QuantImageRef, PaletteSize, Pipeline as QuantPipeline, QuantizeMethod,
@@ -10,6 +8,7 @@ use quantette::{
 };
 use rayon::prelude::*;
 use serde::Deserialize;
+use snipglyph_resample::{Filter, Image, resize};
 use std::ffi::c_int;
 use std::io::Cursor;
 use std::sync::OnceLock;
@@ -445,10 +444,11 @@ fn encode_png8_quantized(
     })
 }
 
-/// Encodes RGBA8 via Google's official pure-C libwebp (BSD-3-Clause) with full VP8L lossless,
-/// near_lossless, method 0..6, exact alpha control, and optional EXIF/ICC chunk muxing.
-fn encode_webp_libwebp(
-    rgba: &[u8],
+/// Encodes straight RGBA8 or BGRA8 via Google's official pure-C libwebp (BSD-3-Clause) with full VP8L
+/// lossless, near_lossless, method 0..6, exact alpha control, and optional EXIF/ICC chunk muxing.
+pub(crate) fn encode_webp_libwebp(
+    px: &[u8],
+    is_bgra: bool,
     width: u32,
     height: u32,
     params: &ExportParams,
@@ -548,14 +548,13 @@ fn encode_webp_libwebp(
         let stride = (width as c_int)
             .checked_mul(4)
             .ok_or_else(|| "webp stride overflow".to_string())?;
-        let has_alpha = has_transparency(rgba);
-        let import_ok = if has_alpha {
-            webp::WebPPictureImportRGBA(&mut pic.0, rgba.as_ptr(), stride)
-        } else {
-            // Zero-copy SIMD import of opaque RGBA (ignores alpha lane; avoids 6.2 MB RGB copy!)
-            webp::WebPPictureImportRGBX(&mut pic.0, rgba.as_ptr(), stride)
+        let import = match (is_bgra, has_transparency(px)) {
+            (false, true) => webp::WebPPictureImportRGBA,
+            (false, false) => webp::WebPPictureImportRGBX,
+            (true, true) => webp::WebPPictureImportBGRA,
+            (true, false) => webp::WebPPictureImportBGRX,
         };
-        if import_ok == 0 {
+        if import(&mut pic.0, px.as_ptr(), stride) == 0 {
             return Err("libwebp WebPPictureImport failed".to_string());
         }
 
@@ -636,7 +635,6 @@ fn encode_jpeg_rgba(
     if width > u16::MAX as u32 || height > u16::MAX as u32 {
         return Err(format!("jpeg dimensions exceed 65535px ({width}x{height})"));
     }
-    let rgb = flatten_rgba_to_rgb(rgba, params.matte_rgb);
     let q = params.quality.clamp(1, 100);
     let mut out = Vec::new();
     let mut enc = JpegEncoder::new(&mut out, q);
@@ -659,7 +657,16 @@ fn encode_jpeg_rgba(
         }
     }
 
-    enc.encode(&rgb, width as u16, height as u16, JpegColorType::Rgb)
+    let row_len = width as usize * 4;
+    let with_row = &|y: usize, show: &mut dyn FnMut(&[u8])| {
+        let row = &rgba[y * row_len..][..row_len];
+        if has_transparency(row) {
+            show(&rgb_to_rgba(&flatten_rgba_to_rgb(row, params.matte_rgb)));
+        } else {
+            show(row);
+        }
+    };
+    enc.encode_image(JpegRows { width: width as u16, height: height as u16, with_row })
         .map_err(|e| format!("jpeg encode: {e}"))?;
     Ok(out)
 }
@@ -686,7 +693,8 @@ fn encode_tiff_rgba(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Str
     let mut cursor = Cursor::new(Vec::new());
     let mut enc = tiff::encoder::TiffEncoder::new(&mut cursor)
         .map_err(|e| format!("tiff init: {e}"))?
-        .with_compression(tiff::encoder::Compression::Deflate(DeflateLevel::Best));
+        .with_predictor(tiff::encoder::Predictor::Horizontal)
+        .with_compression(tiff::encoder::Compression::Deflate(DeflateLevel::Balanced));
     if has_transparency(rgba) {
         enc.write_image::<tiff::encoder::colortype::RGBA8>(width, height, rgba)
             .map_err(|e| format!("tiff write rgba: {e}"))?;
@@ -756,7 +764,7 @@ pub fn encode_image_rgba(
 
     match params.format.to_ascii_lowercase().as_str() {
         "png" => encode_png_rgba(src, width, height, &params, exif, icc),
-        "webp" => encode_webp_libwebp(src, width, height, &params, exif, icc),
+        "webp" => encode_webp_libwebp(src, false, width, height, &params, exif, icc),
         "jpg" | "jpeg" => encode_jpeg_rgba(src, width, height, &params, exif, icc),
         "qoi" => encode_qoi_rgba(src, width, height),
         "tiff" | "tif" => encode_tiff_rgba(src, width, height),
@@ -817,42 +825,24 @@ pub fn resize_rgba(
         return Ok(rgba[..expected].to_vec());
     }
 
-    let alg = match filter {
-        1 => ResizeAlg::Convolution(FilterType::CatmullRom),
-        2 => ResizeAlg::Convolution(FilterType::Bilinear),
-        3 => ResizeAlg::Nearest,
-        _ => ResizeAlg::Convolution(FilterType::Lanczos3),
+    let filter = match filter {
+        1 => Filter::CatmullRom,
+        2 => Filter::Bilinear,
+        3 => Filter::Nearest,
+        _ => Filter::Lanczos3,
     };
-
-    let src_ref = ImageRef::new(src_w, src_h, &rgba[..expected], PixelType::U8x4)
-        .map_err(|e| format!("resize src ref: {e}"))?;
-    let mut dst_img = Image::new(dst_w, dst_h, PixelType::U8x4);
-    let mut resizer = Resizer::new();
-    let opts = ResizeOptions::new().resize_alg(alg);
-
-    if filter == 3 || !has_transparency(&rgba[..expected]) {
-        resizer
-            .resize(&src_ref, &mut dst_img, &opts)
-            .map_err(|e| format!("resize failed: {e}"))?;
-    } else {
-        // Premultiply alpha before convolution so transparent pixels never bleed black fringes.
-        // Wrap premul_src as ImageRef so both branches share ONE monomorphized U8x4 resize path (~557 KB smaller binary!).
-        let mul_div = MulDiv::default();
-        let mut premul_src = Image::new(src_w, src_h, PixelType::U8x4);
-        mul_div
-            .multiply_alpha(&src_ref, &mut premul_src)
-            .map_err(|e| format!("resize premul: {e}"))?;
-        let premul_ref = ImageRef::new(src_w, src_h, premul_src.buffer(), PixelType::U8x4)
-            .map_err(|e| format!("resize premul ref: {e}"))?;
-        resizer
-            .resize(&premul_ref, &mut dst_img, &opts)
-            .map_err(|e| format!("resize premul conv: {e}"))?;
-        mul_div
-            .divide_alpha_inplace(&mut dst_img)
-            .map_err(|e| format!("resize unpremul: {e}"))?;
+    let scale = |px: &[u8]| {
+        let src = Image::packed(px, src_w as usize, src_h as usize);
+        resize(src, src.area(), dst_w as usize, dst_h as usize, filter).ok_or("resize failed".to_string())
+    };
+    let rgba = &rgba[..expected];
+    if filter == Filter::Nearest || !has_transparency(rgba) {
+        return scale(rgba);
     }
-
-    Ok(dst_img.into_vec())
+    // Premultiplied, transparent pixels don't bleed their hidden color into visible ones.
+    let mut out = scale(&pixels::bgra_to_premul_bgra(rgba.to_vec()).0)?;
+    pixels::unpremultiply(&mut out);
+    Ok(out)
 }
 
 /// Extracts up to `max_colors` dominant sRGB swatch colors (`[r, g, b]` triples sorted by frequency)

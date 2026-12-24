@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/native"
 )
 
@@ -169,22 +170,6 @@ func isPNGMagic(b []byte) bool {
 		b[4] == 0x0D && b[5] == 0x0A && b[6] == 0x1A && b[7] == 0x0A
 }
 
-func imgToContiguousRGBA(img *image.NRGBA) []byte {
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	ox := b.Min.X - img.Rect.Min.X
-	oy := b.Min.Y - img.Rect.Min.Y
-	if ox == 0 && oy == 0 && img.Stride == w*4 && len(img.Pix) >= h*w*4 {
-		return img.Pix[:h*w*4]
-	}
-	out := make([]byte, w*h*4)
-	for y := 0; y < h; y++ {
-		srcRow := img.Pix[(oy+y)*img.Stride+ox*4 : (oy+y)*img.Stride+(ox+w)*4]
-		copy(out[y*w*4:(y+1)*w*4], srcRow)
-	}
-	return out
-}
-
 func rgbaToNRGBA(rgba []byte, w, h int) *image.NRGBA {
 	return &image.NRGBA{
 		Pix:    rgba,
@@ -299,7 +284,7 @@ func Export(src ExportSource, opts ExportOptions) (ExportResult, error) {
 		return ExportResult{}, errors.New("empty image")
 	}
 
-	rgba := imgToContiguousRGBA(src.Image)
+	rgba := imgio.Pixels(src.Image)
 	curW, curH := srcW, srcH
 	if dstW != curW || dstH != curH {
 		resized, err := resizeRGBABest(rgba, curW, curH, dstW, dstH, opts.ResizeFilter)
@@ -417,7 +402,6 @@ func resizeRGBABilinearGo(src []byte, sw, sh, dw, dh int) []byte {
 
 func encodeOnce(rgba []byte, w, h int, opts ExportOptions, exif, icc []byte) ([]byte, bool, error) {
 	if opts.Format == FormatPDF {
-		img := rgbaToNRGBA(rgba, w, h)
 		if opts.PDFUseJPEG {
 			jpgOpts := opts
 			jpgOpts.Format = FormatJPG
@@ -426,11 +410,13 @@ func encodeOnce(rgba []byte, w, h int, opts ExportOptions, exif, icc []byte) ([]
 			if err != nil {
 				return nil, false, err
 			}
-			pdfBytes, err := encodeSingleImagePDFOpts(img, true, opts.Quality, opts.PDFDPI, jpgBytes)
-			return pdfBytes, usedNat, err
+			return encodeSingleImagePDF(jpegPDFImage(jpgBytes, w, h), opts.PDFDPI), usedNat, nil
 		}
-		pdfBytes, err := encodeSingleImagePDFOpts(img, false, 100, opts.PDFDPI, nil)
-		return pdfBytes, false, err
+		im, err := losslessPDFImage(rgbaToNRGBA(rgba, w, h))
+		if err != nil {
+			return nil, false, err
+		}
+		return encodeSingleImagePDF(im, opts.PDFDPI), false, nil
 	}
 
 	params := native.ExportParams{

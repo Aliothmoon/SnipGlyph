@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
+import lzma
 import math
 import os
 import re
@@ -25,19 +26,21 @@ import tempfile
 import time
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
 NATIVE_ROOT_REL = Path("native/snipglyph_native")
 # Built-in OCR (PP-OCRv6 on rten), a path dependency of the native engine whose
-# models build.py downloads into OCR_ROOT_REL/models, converts to FP16 ONNX (the
-# recogniser's matrix weights to int8, see quantize_tensor_q8), and stages into
-# EMBEDDED_OCR_DIR_REL for Go //go:embed.
+# models build.py downloads into OCR_ROOT_REL/models, packs (see convert_onnx), and
+# stages into EMBEDDED_OCR_DIR_REL for Go //go:embed.
 OCR_ROOT_REL = Path("native/snipglyph_ocr")
 EMBEDDED_OCR_DIR_REL = Path("internal/ocr/embedded")
 NATIVE_STAMP_GO_REL = Path("internal/native/libstamp_gen.go")
 # Bump with any change to the staged model format; CI's model cache key carries it too.
-OCR_MODEL_FORMAT_VERSION = "q8mm-v2"
+OCR_MODEL_FORMAT_VERSION = "packed-v4"
+# Convolutions with fewer weights stay FP16: they hardly matter for size, but do for accuracy.
+OCR_CONV_INT16_MIN = 40_000
 NATIVE_TARGET = "x86_64-pc-windows-gnu"
 # The stripped copy of the Rust engine that cgo links (see internal/native/native_cgo_windows.go),
 # and beside it the Cargo profile it was built with. Release builds use the `release` profile
@@ -50,13 +53,60 @@ NATIVE_RELEASE_PROFILE = "release"
 NATIVE_DEV_PROFILE = "release-dev"
 IDX_TARGET = "x86_64-pc-windows-msvc" if os.name == "nt" else "x86_64-pc-windows-gnu"
 IDX_BIN_REL = Path(f"native/snipglyph_idx/target/{IDX_TARGET}/release/snipglyph-idx.exe")
-EMBEDDED_IDX_GZ_REL = Path("internal/filesearch/embedded/snipglyph-idx.exe.gz")
+EMBEDDED_IDX_REL = Path("internal/filesearch/embedded/snipglyph-idx.exe.lzma")
+# The folder cargo unpacks the crates from crates.io into.
+CARGO_REGISTRY_DIR = "index.crates.io-1949cf8c6b5b557f"
 # Locked (still running) binaries are moved here so bin/ only ever holds the newest
 # build. Same volume as bin/ (Windows can rename a running image but not delete it);
 # entries are purged on the next build once their process has exited.
 STALE_BIN_DIR = REPO_ROOT / "native" / "snipglyph_idx" / "target" / "stale-bin"
 # Side-by-side copies left by older staging logic or by `go build` (it renames a busy target to "<exe>~").
 LEGACY_BIN_LEFTOVERS = ("*.new.exe", "*.old.*.exe", "*.exe.old.*", "*.exe~")
+# Packages without hot loops, compiled without inlining: about 1 MB less code and line tables.
+GO_COLD_PACKAGES = (
+    "crypto/dsa",
+    "crypto/ecdh",
+    "crypto/ecdsa",
+    "crypto/ed25519",
+    "crypto/elliptic",
+    "crypto/hpke",
+    "crypto/internal/fips140/ecdh",
+    "crypto/internal/fips140/ecdsa",
+    "crypto/internal/fips140/ed25519",
+    "crypto/internal/fips140/edwards25519",
+    "crypto/internal/fips140/mldsa",
+    "crypto/internal/fips140/nistec",
+    "crypto/internal/fips140/rsa",
+    "crypto/rsa",
+    "crypto/tls",
+    "crypto/x509/...",
+    "archive/...",
+    "context",
+    "database/sql/...",
+    "encoding/asn1",
+    "encoding/pem",
+    "encoding/xml",
+    "fmt",
+    "log/...",
+    "math/big",
+    "mime/...",
+    "net/...",
+    "os/exec",
+    "regexp/syntax",
+    "vendor/...",
+    "github.com/...",
+    "golang.org/x/...",
+    "SnipGlyph/internal/ai",
+    "SnipGlyph/internal/app",
+    "SnipGlyph/internal/cloud",
+    "SnipGlyph/internal/fluent/icons",
+    "SnipGlyph/internal/history",
+    "SnipGlyph/internal/save",
+    "SnipGlyph/internal/script",
+    "SnipGlyph/internal/tools",
+    "SnipGlyph/internal/translate",
+    "SnipGlyph/internal/ui",
+)
 FORBIDDEN_DLL_RE = re.compile(
     r"^(snipglyph|libgcc|libstdc\+\+|libwinpthread|libunwind|cargo|rust)",
     re.IGNORECASE,
@@ -526,12 +576,18 @@ def is_native_archive_stale(static_lib: Path, profile: str) -> bool:
     lib_mtime = static_lib.stat().st_mtime
     native_root = REPO_ROOT / "native" / "snipglyph_native"
     ocr_root = REPO_ROOT / OCR_ROOT_REL
+    dropins_root = REPO_ROOT / "native" / "dropins"
+    resample_root = REPO_ROOT / "native" / "snipglyph_resample"
     watch_files = [
         native_root / "Cargo.toml",
         native_root / "Cargo.lock",
+        native_root / ".cargo" / "config.toml",
         *list((native_root / "src").rglob("*.rs")),
         ocr_root / "Cargo.toml",
         *list((ocr_root / "src").rglob("*.rs")),
+        *list(dropins_root.rglob("*")),
+        resample_root / "Cargo.toml",
+        *list((resample_root / "src").rglob("*.rs")),
     ]
     return any(p.is_file() and p.stat().st_mtime > lib_mtime for p in watch_files)
 
@@ -658,34 +714,53 @@ def _pb_wrap_varint(fnum: int, val: int) -> bytes:
     return _pb_encode_varint((fnum << 3) | 0) + _pb_encode_varint(val)
 
 
-def _quantize_tensor_q8(fields: list, dims: list[int], vals: tuple) -> bytes:
-    """Stores a [K, N] MatMul weight as int8 with one FP32 scale per output column
-    (symmetric, scale = max|w| / 127). The tensor is tagged INT8 with doc_string
-    "sgq8:1" and its scales in float_data; snipglyph_ocr's sgq module turns it back
-    into FP32 before rten loads the model. On the 16 benchmark screenshots the
-    recogniser's output matched FP16 character for character, where quantizing its
-    convolutions or the detector changed 1-2% of the characters of real screenshots."""
-    k, n = dims
-    scales = [0.0] * n
-    for i, v in enumerate(vals):
-        a = abs(v)
-        if a > scales[i % n]:
-            scales[i % n] = a
-    scales = [s / 127.0 if s > 0 else 1.0 for s in scales]
-    q = bytes((max(-127, min(127, round(v / scales[i % n]))) & 0xFF) for i, v in enumerate(vals))
+def _pack_tensor(fields: list, data_type: int, axis: int, data: bytes, scales: list[float]) -> bytes:
+    """Rebuilds a TensorProto in the packed form snipglyph_ocr's sgq module unpacks."""
     out = bytearray()
     for fnum, _, raw_f, _ in fields:
-        if fnum in (2, 4, 9, 12):
-            continue
-        out.extend(raw_f)
-    out.extend(_pb_wrap_varint(2, 3))  # TensorProto.INT8
-    out.extend(_pb_wrap_bytes(4, struct.pack(f"<{n}f", *scales)))  # packed float_data: the scales
-    out.extend(_pb_wrap_bytes(9, q))
-    out.extend(_pb_wrap_bytes(12, b"sgq8:1"))
+        if fnum not in (2, 4, 9, 12):
+            out.extend(raw_f)
+    out.extend(_pb_wrap_varint(2, data_type))
+    if scales:
+        out.extend(_pb_wrap_bytes(4, struct.pack(f"<{len(scales)}f", *scales)))
+    out.extend(_pb_wrap_bytes(9, data))
+    out.extend(_pb_wrap_bytes(12, f"sgq:{axis}".encode("ascii")))
     return bytes(out)
 
 
-def _convert_onnx_tensor_fp16(raw: bytes, q8_matmul: bool = False) -> bytes:
+def _split_planes(data: bytes) -> bytes:
+    """Puts the low bytes of 16-bit values before their high bytes, which deflate far better apart."""
+    return data[0::2] + data[1::2]
+
+
+def _pack_matrix(fields: list, dims: list[int], vals: tuple) -> bytes:
+    """Packs a [K, N] weight as int8, column by column, each scaled by its maximum / 127."""
+    scales = []
+    q = bytearray()
+    for c in range(dims[1]):
+        column = vals[c :: dims[1]]
+        scale = max(map(abs, column)) / 127 or 1.0
+        scales.append(scale)
+        q.extend(round(v / scale) & 0xFF for v in column)
+    return _pack_tensor(fields, 3, 1, bytes(q), scales)  # TensorProto.INT8
+
+
+def _pack_convolution(fields: list, dims: list[int], vals: tuple) -> bytes:
+    """Packs a weight as int16, each output channel scaled by its root mean square / 128."""
+    inner = len(vals) // dims[0]
+    scales = []
+    q = []
+    for start in range(0, len(vals), inner):
+        channel = vals[start : start + inner]
+        rms = math.sqrt(sum(v * v for v in channel) / inner)
+        scale = struct.unpack("<f", struct.pack("<f", rms / 128))[0] or 1.0
+        scales.append(scale)
+        q.extend(round(v / scale) for v in channel)
+    data = _split_planes(struct.pack(f"<{len(q)}h", *q))
+    return _pack_tensor(fields, 5, 0, data, scales)  # TensorProto.INT16
+
+
+def _convert_onnx_tensor(raw: bytes, fixed_point: bool) -> bytes:
     fields = list(_pb_iter_fields(raw))
     dims: list[int] = []
     dtype = None
@@ -707,8 +782,7 @@ def _convert_onnx_tensor_fp16(raw: bytes, q8_matmul: bool = False) -> bytes:
         elif fnum == 9 and wt == 2:
             raw_data = payload
 
-    # Convert >= 2D FP32 weight tensors (Conv / MatMul weights) to IEEE-754 FP16;
-    # keep 1D biases, BN stats, and LayerNorm epsilons in FP32.
+    # 1D biases, BN stats, and LayerNorm epsilons stay FP32.
     if dtype != 1 or len(dims) < 2:
         return raw
     src = raw_data if raw_data is not None else bytes(float_bytes)
@@ -716,25 +790,28 @@ def _convert_onnx_tensor_fp16(raw: bytes, q8_matmul: bool = False) -> bytes:
     if n_elems < 64 or len(src) % 4 != 0:
         return raw
     vals = struct.unpack(f"<{n_elems}f", src)
-    if q8_matmul and len(dims) == 2:
-        return _quantize_tensor_q8(fields, dims, vals)
     max_abs = max((abs(v) for v in vals), default=0.0)
     if not math.isfinite(max_abs) or max_abs > 65504.0:
         return raw
+    if fixed_point and len(dims) == 2:
+        return _pack_matrix(fields, dims, vals)
+    if fixed_point and n_elems >= OCR_CONV_INT16_MIN:
+        return _pack_convolution(fields, dims, vals)
     fp16_bytes = struct.pack(f"<{n_elems}e", *vals)
-    out = bytearray()
-    for fnum, _, raw_f, _ in fields:
-        if fnum in (2, 4, 9):
-            continue
-        out.extend(raw_f)
-    out.extend(_pb_wrap_varint(2, 10))  # TensorProto.FLOAT16 = 10
-    out.extend(_pb_wrap_bytes(9, fp16_bytes))
-    return bytes(out)
+    return _pack_tensor(fields, 10, 0, _split_planes(fp16_bytes), [])  # TensorProto.FLOAT16
 
 
-def convert_onnx_to_fp16(src_path: Path, dst_path: Path, q8_matmul: bool = False) -> None:
-    """Converts multi-dimensional FP32 ONNX initializers to IEEE-754 FP16 using only stdlib.
-    rten 0.28 natively upcasts FLOAT16 initializers with SIMD F16ToF32 at model load time."""
+def write_gzip(dst: Path, data: bytes) -> None:
+    tmp = dst.with_suffix(dst.suffix + ".tmp")
+    tmp.write_bytes(gzip.compress(data, compresslevel=9, mtime=0))
+    os.replace(tmp, dst)
+
+
+def convert_onnx(src_path: Path, fixed_point: bool = False) -> bytes:
+    """Packs the FP32 weights of an ONNX model as FP16 or, with `fixed_point`, its matrices as
+    int8 and its large convolutions as int16, using only stdlib. Over 55 screenshots the packed
+    recogniser reads as accurately as FP16; int8 convolutions or an int16 detector change
+    0.5-2% of the characters of real ones."""
     raw = src_path.read_bytes()
     model_out = bytearray()
     for fnum, wt, raw_f, payload in _pb_iter_fields(raw):
@@ -742,16 +819,13 @@ def convert_onnx_to_fp16(src_path: Path, dst_path: Path, q8_matmul: bool = False
             graph_out = bytearray()
             for gfnum, gwt, graw_f, gpayload in _pb_iter_fields(payload):
                 if gfnum == 5 and gwt == 2:
-                    graph_out.extend(_pb_wrap_bytes(5, _convert_onnx_tensor_fp16(gpayload, q8_matmul)))
+                    graph_out.extend(_pb_wrap_bytes(5, _convert_onnx_tensor(gpayload, fixed_point)))
                 else:
                     graph_out.extend(graw_f)
             model_out.extend(_pb_wrap_bytes(7, bytes(graph_out)))
         else:
             model_out.extend(raw_f)
-    dst_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst_path.with_suffix(dst_path.suffix + ".tmp")
-    tmp.write_bytes(bytes(model_out))
-    os.replace(tmp, dst_path)
+    return bytes(model_out)
 
 
 def _parse_yaml_scalar(s: str) -> str:
@@ -764,7 +838,21 @@ def _parse_yaml_scalar(s: str) -> str:
     return s
 
 
-def extract_ocr_dict(rec_yml: Path) -> str:
+def pack_ocr_dict(chars: list[str]) -> bytes:
+    """Zigzag varints of the difference between neighbouring code points (sgq.rs unpacks them)."""
+    out, prev = bytearray(), 0
+    for ch in chars:
+        delta = ord(ch) - prev
+        prev += delta
+        v = delta * 2 if delta >= 0 else -delta * 2 - 1
+        while v > 127:
+            out.append(v & 127 | 128)
+            v >>= 7
+        out.append(v)
+    return bytes(out)
+
+
+def extract_ocr_dict(rec_yml: Path) -> list[str]:
     """Extracts PostProcess.character_dict from PaddleX inference.yml using only stdlib."""
     lines = rec_yml.read_text(encoding="utf-8").splitlines()
     in_dict = False
@@ -782,24 +870,24 @@ def extract_ocr_dict(rec_yml: Path) -> str:
             continue
         if stripped.startswith("- ") and indent >= dict_indent:
             val = _parse_yaml_scalar(stripped[2:])
-            if not val or "\n" in val:
-                raise RuntimeError(f"invalid OCR dictionary entry {val!r}")
+            if len(val) != 1:
+                raise RuntimeError(f"OCR dictionary entry {val!r} is not one character")
             entries.append(val)
         elif indent <= dict_indent:
             break
     if not entries:
         raise RuntimeError(f"no PostProcess.character_dict entries found in {rec_yml}")
-    return "\n".join(entries) + "\n"
+    return entries
 
 
 def stage_embedded_ocr_models() -> Path:
-    """Downloads pinned FP32 PP-OCRv6 models if needed, converts weights to FP16 ONNX,
-    extracts the character dictionary, and stages them into internal/ocr/embedded/ for Go //go:embed."""
+    """Downloads pinned FP32 PP-OCRv6 models if needed, packs their weights, extracts the
+    character dictionary, and stages them gzipped into internal/ocr/embedded/ for Go //go:embed."""
     manifest_path = REPO_ROOT / OCR_ROOT_REL / "models.json"
     out_dir = REPO_ROOT / EMBEDDED_OCR_DIR_REL
-    det_dst = out_dir / "det.onnx"
-    rec_dst = out_dir / "rec.onnx"
-    dict_dst = out_dir / "dict.txt"
+    det_dst = out_dir / "det.onnx.gz"
+    rec_dst = out_dir / "rec.onnx.gz"
+    dict_dst = out_dir / "dict.gz"
     stamp_file = out_dir / ".stamp"
     expected_stamp = hashlib.sha256(
         manifest_path.read_bytes() + OCR_MODEL_FORMAT_VERSION.encode("utf-8")
@@ -816,15 +904,15 @@ def stage_embedded_ocr_models() -> Path:
 
     models_dir = ensure_ocr_models()
     out_dir.mkdir(parents=True, exist_ok=True)
-    log("Converting pinned PP-OCRv6 ONNX models to FP16 & staging internal/ocr/embedded/...")
-    convert_onnx_to_fp16(models_dir / "det" / "inference.onnx", det_dst)
-    convert_onnx_to_fp16(models_dir / "rec" / "inference.onnx", rec_dst, q8_matmul=True)
-    dict_text = extract_ocr_dict(models_dir / "rec" / "inference.yml")
-    dict_dst.write_text(dict_text, encoding="utf-8", newline="\n")
+    log("Packing pinned PP-OCRv6 ONNX models & staging internal/ocr/embedded/...")
+    write_gzip(det_dst, convert_onnx(models_dir / "det" / "inference.onnx"))
+    write_gzip(rec_dst, convert_onnx(models_dir / "rec" / "inference.onnx", fixed_point=True))
+    dict_chars = extract_ocr_dict(models_dir / "rec" / "inference.yml")
+    write_gzip(dict_dst, pack_ocr_dict(dict_chars))
     stamp_file.write_text(expected_stamp + "\n", encoding="utf-8", newline="\n")
     det_mb = det_dst.stat().st_size / (1024 * 1024)
     rec_mb = rec_dst.stat().st_size / (1024 * 1024)
-    log(f"Embedded OCR models ready (FP16, recogniser matrices int8): det={det_mb:.2f} MiB, rec={rec_mb:.2f} MiB, dict={len(dict_text.splitlines())} chars")
+    log(f"Embedded OCR models ready: det={det_mb:.2f} MiB, rec={rec_mb:.2f} MiB, dict={len(dict_chars)} chars")
     return out_dir
 
 
@@ -1013,12 +1101,25 @@ def ensure_nolink_linker(toolchain: dict[str, str]) -> Path:
     return out
 
 
+def cargo_env(*rust_flags: str) -> dict[str, str]:
+    """The environment for cargo, with flags that cut the builder's folders from the source paths in panic messages."""
+    env = os.environ.copy()
+    registry = Path(env.get("CARGO_HOME") or Path.home() / ".cargo") / "registry" / "src"
+    # rustc applies the last prefix that matches.
+    prefixes = [REPO_ROOT / "native", registry, registry / CARGO_REGISTRY_DIR]
+    encoded = env.get("CARGO_ENCODED_RUSTFLAGS")
+    flags = encoded.split("\x1f") if encoded else env.get("RUSTFLAGS", "").split()
+    flags += [*rust_flags, *(f"--remap-path-prefix={prefix}=" for prefix in prefixes)]
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+    return env
+
+
 def build_native_archive(toolchain: dict[str, str], profile: str) -> Path:
     static_lib = REPO_ROOT / STATIC_LIB_REL
     kind = "Fat-LTO" if profile == NATIVE_RELEASE_PROFILE else "Thin-LTO 16-CGU, all cores"
     log(f"Building Rust static archive libsnipglyph_native.a ({NATIVE_TARGET}, {kind}, profile {profile})...")
     native_root = REPO_ROOT / NATIVE_ROOT_REL
-    env = os.environ.copy()
+    env = cargo_env()
     env["CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER"] = str(ensure_nolink_linker(toolchain))
     run_cmd(["cargo", "build", "--profile", profile, "--target", NATIVE_TARGET], cwd=native_root, env=env)
     cargo_lib = native_root / "target" / NATIVE_TARGET / profile / "libsnipglyph_native.a"
@@ -1124,11 +1225,10 @@ def build_idx_binary(out_idx: Path, toolchain: dict[str, str]) -> Path:
     if not idx_root.is_dir():
         raise FileNotFoundError(f"Index service crate missing: {idx_root}")
     log(f"Building Rust index service bin/snipglyph-idx.exe ({IDX_TARGET})...")
-    env = os.environ.copy()
     if IDX_TARGET == "x86_64-pc-windows-msvc":
-        prev = env.get("RUSTFLAGS", "").strip()
-        env["RUSTFLAGS"] = f"{prev} -C target-feature=+crt-static".strip()
+        env = cargo_env("-Ctarget-feature=+crt-static")
     else:
+        env = cargo_env()
         env["CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER"] = toolchain["CC"]
     run_cmd(["cargo", "build", "--release", "--target", IDX_TARGET], cwd=idx_root, env=env)
     built = REPO_ROOT / IDX_BIN_REL
@@ -1145,18 +1245,59 @@ def build_idx_binary(out_idx: Path, toolchain: dict[str, str]) -> Path:
     return out_idx
 
 
+def _absolute_offsets(exe: bytes) -> bytes:
+    """Stores the offsets of x64 calls, jumps and RIP-relative operands as big-endian absolute
+    targets, so that every use of an address compresses as the same bytes."""
+    out, size, i = bytearray(exe), len(exe), 0
+    while i + 8 < size:
+        op = exe[i]
+        if op in (0xE8, 0xE9):
+            end = i + 5
+        elif op in (0x89, 0x8B, 0x8D, 0xFF) and exe[i + 1] & 0xC7 == 5:
+            end = i + 6
+        else:
+            i += 1
+            continue
+        field = exe[end - 4 : end]
+        v = int.from_bytes(field, "little", signed=True)
+        if -end <= v < size:
+            field = (v + end if v < size - end else v - size).to_bytes(4, "big", signed=True)
+        else:
+            # Keeps the mapping reversible: a field that looks converted moves to a free value.
+            while -end <= (v := int.from_bytes(field, "big", signed=True)) < size:
+                field = (v - end if v >= 0 else v + size).to_bytes(4, "little", signed=True)
+        out[end - 4 : end] = field
+        i = end
+    return bytes(out)
+
+
+def pack_exe(exe: bytes) -> bytes:
+    """Size, CRC-32 and raw LZMA stream that internal/filesearch/unpack_exe.go unpacks."""
+    lzma1 = {
+        "id": lzma.FILTER_LZMA1,
+        "preset": 9 | lzma.PRESET_EXTREME,
+        "lc": 4,
+        "lp": 0,
+        "pb": 2,
+        "nice_len": 273,
+        "depth": 1000,
+    }
+    stream = lzma.compress(_absolute_offsets(exe), format=lzma.FORMAT_RAW, filters=[lzma1])
+    return struct.pack("<II", len(exe), zlib.crc32(exe)) + stream
+
+
 def stage_embedded_idx(idx_exe: Path) -> Path:
     if not idx_exe.is_file():
         raise FileNotFoundError(f"Index service binary missing for embed: {idx_exe}")
     raw = idx_exe.read_bytes()
-    gz = gzip.compress(raw, compresslevel=9, mtime=0)
-    dst = REPO_ROOT / EMBEDDED_IDX_GZ_REL
+    packed = pack_exe(raw)
+    dst = REPO_ROOT / EMBEDDED_IDX_REL
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if not dst.is_file() or dst.read_bytes() != gz:
-        dst.write_bytes(gz)
+    if not dst.is_file() or dst.read_bytes() != packed:
+        dst.write_bytes(packed)
     log(
         f"Embedded index service staged: {dst.relative_to(REPO_ROOT)} "
-        f"({len(gz) / 1024:.1f} KB gzip-9, {len(gz) / len(raw) * 100:.1f}% of {len(raw) / 1024:.1f} KB)"
+        f"({len(packed) / 1024:.1f} KB, {len(packed) / len(raw) * 100:.1f}% of {len(raw) / 1024:.1f} KB)"
     )
     return dst
 
@@ -1451,7 +1592,7 @@ def main() -> int:
         help="Build the Rust engine with the Fat-LTO release profile (default for --package-release)",
     )
     parser.add_argument("--native-only", action="store_true", help="Stop after ensuring libsnipglyph_native.a is built")
-    parser.add_argument("--stage-ocr-models", action="store_true", help="Download/convert FP16 OCR models into internal/ocr/embedded/ and exit")
+    parser.add_argument("--stage-ocr-models", action="store_true", help="Download and pack the OCR models into internal/ocr/embedded/ and exit")
     parser.add_argument("--idx-only", action="store_true", help="Build only bin/snipglyph-idx.exe and exit")
     parser.add_argument("--no-pgo", action="store_true", help="Disable Profile-Guided Optimization (-pgo=off)")
     parser.add_argument("--out", default="", help="Output executable path (default: bin/snipglyph.exe)")
@@ -1526,7 +1667,10 @@ def main() -> int:
         stale_dll.unlink()
 
     pgo_flag = "-pgo=off" if args.no_pgo else "-pgo=auto"
-    ldflags = f"-H=windowsgui -s -w -X main.version={version} -extldflags=-Wl,--subsystem,windows,--gc-sections,-S"
+    ldflags = (
+        f"-H=windowsgui -s -w -funcalign=16 -X main.version={version} "
+        "-extldflags=-Wl,--subsystem,windows,--gc-sections,-S"
+    )
 
     log(f"Linking single-executable {out_exe} (version={version}, {pgo_flag}, WINDOWS_GUI)...")
     # Link outside bin/ first so a failed build never removes the working binary, then
@@ -1540,6 +1684,7 @@ def main() -> int:
             pgo_flag,
             "-tags=embedidx",
             "-trimpath",
+            *(f"-gcflags={pkg}=-l" for pkg in GO_COLD_PACKAGES),
             f"-ldflags={ldflags}",
             "-o",
             str(build_out),

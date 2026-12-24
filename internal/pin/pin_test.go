@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,37 @@ import (
 
 	"SnipGlyph/internal/annotate"
 )
+
+func TestSavedImagesAreReadableAtOnce(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), FileName), 2)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	paths := map[string]bool{}
+	for i := range 8 {
+		img := image.NewNRGBA(image.Rect(0, 0, 640, 360))
+		img.SetNRGBA(3, 4, color.NRGBA{R: uint8(i), G: 9, B: 7, A: 255})
+		path := st.SaveImage(img)
+		paths[path] = true
+		if i%2 == 0 {
+			continue
+		}
+		got, err := st.LoadImage(path)
+		if err != nil || !bytes.Equal(got.Pix, img.Pix) {
+			t.Fatalf("image %d read back wrong: %v", i, err)
+		}
+		st.RemoveBlob(path)
+	}
+	if len(paths) != 8 {
+		t.Errorf("8 images share %d files", len(paths))
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(st.BlobDir()); len(left) != 4 {
+		t.Errorf("%d files left, want 4", len(left))
+	}
+}
 
 func TestPinStoreGroupsLifecycleAndPruning(t *testing.T) {
 	st, err := OpenStore(filepath.Join(t.TempDir(), FileName), 2)

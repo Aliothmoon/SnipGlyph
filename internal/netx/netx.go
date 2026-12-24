@@ -24,10 +24,14 @@ const (
 // Client returns an HTTP client for a proxy setting: System, Direct, or a
 // proxy URL such as "http://127.0.0.1:7890" or "socks5://127.0.0.1:1080".
 // Callers bound requests with contexts; the client sets no timeout itself,
-// so streamed responses are not cut off.
+// so streamed responses are not cut off. Clients with the same setting share connections.
 func Client(setting string) (*http.Client, error) {
+	s := strings.TrimSpace(setting)
+	if t, ok := transports.Load(s); ok {
+		return &http.Client{Transport: t.(*http.Transport)}, nil
+	}
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	switch s := strings.TrimSpace(setting); strings.ToLower(s) {
+	switch strings.ToLower(s) {
 	case System, "system":
 		t.Proxy = func(r *http.Request) (*url.URL, error) { return systemProxy(r.URL) }
 	case Direct:
@@ -44,8 +48,11 @@ func Client(setting string) (*http.Client, error) {
 		}
 		t.Proxy = http.ProxyURL(u)
 	}
-	return &http.Client{Transport: t}, nil
+	shared, _ := transports.LoadOrStore(s, t)
+	return &http.Client{Transport: shared.(*http.Transport)}, nil
 }
+
+var transports sync.Map // proxy setting -> *http.Transport
 
 // winProxy is the WinINET proxy configuration of the current user.
 type winProxy struct {

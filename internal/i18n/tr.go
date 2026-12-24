@@ -5,6 +5,8 @@ import "fmt"
 // Tr returns the English localization for a canonical Simplified Chinese UI string
 // when English is active, or returns zh directly in O(1) with zero map lookup when
 // Chinese is active.
+//
+//go:noinline
 func Tr(zh string) string {
 	if Active() != En {
 		return zh

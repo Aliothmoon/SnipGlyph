@@ -7,11 +7,11 @@ import (
 	"image/color"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/simd"
 )
@@ -20,6 +20,15 @@ import (
 type RenderOptions struct {
 	IncludeWatermark bool // Set false when entering OCR/Translation/Table/Formula
 	Now              time.Time
+}
+
+// Draws reports whether compositing d can change the base image.
+func (d *Document) Draws(opts RenderOptions) bool {
+	if d == nil || d.Hidden {
+		return false
+	}
+	return len(d.Items) > 0 || opts.IncludeWatermark && d.Watermark != nil ||
+		slices.ContainsFunc(d.AutoTargets, func(t AutoMosaicTarget) bool { return t.Masked })
 }
 
 // Composite renders all annotations in doc onto a copy of base, returning the composited NRGBA image.
@@ -1562,116 +1571,6 @@ func renderSVGTextBox(
 	}
 	b.WriteString(`</g></svg>`)
 	compositeSVGAt(img, []byte(b.String()), int(math.Round(float64(x)))-margin, int(math.Round(float64(y)))-margin)
-}
-
-type cachedSVGRaster struct {
-	w, h int
-	pix  []byte
-}
-
-var (
-	svgCacheMu  sync.Mutex
-	svgCacheCur = make(map[uint64]cachedSVGRaster, 64)
-	svgCacheOld = make(map[uint64]cachedSVGRaster)
-)
-
-func fnv64aBytes(p []byte) uint64 {
-	var h uint64 = 14695981039346656037
-	for _, b := range p {
-		h ^= uint64(b)
-		h *= 1099511628211
-	}
-	return h
-}
-
-func compositeSVGAt(dst *image.NRGBA, svgBytes []byte, ox, oy int) {
-	if !native.Available() {
-		return
-	}
-	sum := fnv64aBytes(svgBytes)
-	svgCacheMu.Lock()
-	ent, ok := svgCacheCur[sum]
-	if !ok {
-		if oldEnt, okOld := svgCacheOld[sum]; okOld {
-			delete(svgCacheOld, sum)
-			svgCacheCur[sum] = oldEnt
-			ent = oldEnt
-			ok = true
-		}
-	}
-	svgCacheMu.Unlock()
-
-	if ok && ent.w > 0 && ent.h > 0 && len(ent.pix) == ent.w*ent.h*4 {
-		blitPremulBGRAAt(dst, ent.pix, ent.w, ent.h, ox, oy)
-		return
-	}
-
-	ras, err := native.SVGToBGRA(svgBytes, 0, 0, 1.0)
-	if err != nil || ras.Width <= 0 || ras.Height <= 0 {
-		return
-	}
-	// Cache reasonably sized text/badge/comment rasters (<= 512 KB each, max 64 per gen).
-	if len(ras.Pix) <= 512*1024 {
-		svgCacheMu.Lock()
-		if len(svgCacheCur) >= 64 {
-			svgCacheOld = svgCacheCur
-			svgCacheCur = make(map[uint64]cachedSVGRaster, 64)
-		}
-		svgCacheCur[sum] = cachedSVGRaster{w: ras.Width, h: ras.Height, pix: ras.Pix}
-		svgCacheMu.Unlock()
-	}
-	blitPremulBGRAAt(dst, ras.Pix, ras.Width, ras.Height, ox, oy)
-}
-
-func blitPremulBGRAAt(dst *image.NRGBA, rasPix []byte, rasW, rasH, ox, oy int) {
-	ras := struct {
-		Pix           []byte
-		Width, Height int
-	}{Pix: rasPix, Width: rasW, Height: rasH}
-	dw, dh := dst.Bounds().Dx(), dst.Bounds().Dy()
-	yStart := max(0, -oy)
-	yEnd := min(ras.Height, dh-oy)
-	xStart := max(0, -ox)
-	xEnd := min(ras.Width, dw-ox)
-	if xStart >= xEnd || yStart >= yEnd {
-		return
-	}
-	for y := yStart; y < yEnd; y++ {
-		dy := oy + y
-		dstRow := dst.Pix[dy*dst.Stride:]
-		srcRow := ras.Pix[y*ras.Width*4:]
-		for x := xStart; x < xEnd; x++ {
-			so := x * 4
-			sa := uint32(srcRow[so+3])
-			if sa == 0 {
-				continue
-			}
-			do := (ox + x) * 4
-			if sa == 255 {
-				dstRow[do] = srcRow[so+2]
-				dstRow[do+1] = srcRow[so+1]
-				dstRow[do+2] = srcRow[so]
-				dstRow[do+3] = 255
-				continue
-			}
-			da := uint32(dstRow[do+3])
-			if da == 255 {
-				inv := 255 - sa
-				tr := uint32(dstRow[do])*inv + 128
-				tg := uint32(dstRow[do+1])*inv + 128
-				tb := uint32(dstRow[do+2])*inv + 128
-				dstRow[do] = byte(min(255, uint32(srcRow[so+2])+((tr+(tr>>8))>>8)))
-				dstRow[do+1] = byte(min(255, uint32(srcRow[so+1])+((tg+(tg>>8))>>8)))
-				dstRow[do+2] = byte(min(255, uint32(srcRow[so])+((tb+(tb>>8))>>8)))
-			} else {
-				f := 255.0 / float64(sa)
-				b := byte(min(255, int(math.Round(float64(srcRow[so])*f))))
-				g := byte(min(255, int(math.Round(float64(srcRow[so+1])*f))))
-				r := byte(min(255, int(math.Round(float64(srcRow[so+2])*f))))
-				setPixelAlpha(dst, ox+x, dy, Color{R: r, G: g, B: b, A: byte(sa)}, 1.0)
-			}
-		}
-	}
 }
 
 // ---------- 8. Mosaic & 9. Auto-Mosaic (Pixelate / Gaussian Blur / Solid Fill) ----------

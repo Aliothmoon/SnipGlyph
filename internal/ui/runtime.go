@@ -36,9 +36,13 @@ func Exit(code int) { host.Exit(code) }
 func Context() context.Context { return host.Context() }
 
 // Do runs f synchronously on the UI thread (directly if already on it).
+//
+//go:noinline
 func Do(f func()) { host.Do(f) }
 
 // Post schedules f asynchronously on the UI thread.
+//
+//go:noinline
 func Post(f func()) { host.Post(f) }
 
 // SignalExisting wakes an already-running SnipGlyph instance and brings its main window forward.

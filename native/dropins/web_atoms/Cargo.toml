@@ -1,0 +1,20 @@
+[package]
+name = "web_atoms"
+version = "0.3.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "The web_atoms crate with its 300 KB perfect-hash table of HTML entities replaced by a 40 KB sorted one"
+publish = false
+build = "build.rs"
+
+[features]
+serde = ["string_cache/serde_support"]
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+string_cache = { version = "0.11.0", default-features = false }
+
+[build-dependencies]
+string_cache_codegen = "0.11.0"

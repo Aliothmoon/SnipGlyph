@@ -4,8 +4,10 @@ package filesearch
 
 import (
 	"container/heap"
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,16 +30,27 @@ type fallbackEntry struct {
 // FallbackIndex is a non-privileged, portable directory index used automatically
 // when the SnipGlyphIndex Windows service is not installed or for non-NTFS folders.
 type FallbackIndex struct {
-	mu           sync.RWMutex
-	folders      []string
-	entries      []fallbackEntry
-	scanning     atomic.Bool
-	rescanQueued atomic.Bool
-	closed       atomic.Bool
-	lastScan     time.Time
+	closed atomic.Bool
+
+	mu      sync.RWMutex
+	folders []string
+	gen     int // counts folder changes
+	entries []fallbackEntry
+	scanned time.Time     // zero until entries are complete
+	done    chan struct{} // closed when the running scan ends; nil without one
+	release *time.Timer
 }
 
-const maxFallbackEntries = 250_000
+const (
+	maxFallbackEntries = 250_000
+
+	// A search refreshes an index older than fallbackMaxAge in the background, and an
+	// index unused for fallbackKeep is freed.
+	fallbackMaxAge = 5 * time.Minute
+	fallbackKeep   = 20 * time.Minute
+	// How long a search waits for the first scan before answering without it.
+	fallbackWait = 4 * time.Second
+)
 
 var fallbackSkipDirs = map[string]struct{}{
 	".git":                      {},
@@ -81,59 +94,84 @@ func (f *FallbackIndex) Close() {
 	f.closed.Store(true)
 }
 
-// Clear frees in-memory fallback entries (called once the NTFS service is confirmed online).
+// Clear frees the entries; the next search scans again.
 func (f *FallbackIndex) Clear() {
 	f.mu.Lock()
-	f.entries = nil
+	f.entries, f.scanned = nil, time.Time{}
 	f.mu.Unlock()
 }
 
+// SetFolders changes the folders to search; the next search scans them.
 func (f *FallbackIndex) SetFolders(folders []string) {
-	f.mu.Lock()
 	if len(folders) == 0 {
-		f.folders = defaultFallbackFolders()
-	} else {
-		f.folders = append([]string(nil), folders...)
+		folders = defaultFallbackFolders()
 	}
-	f.mu.Unlock()
-	if f.scanning.Load() {
-		f.rescanQueued.Store(true)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if slices.Equal(f.folders, folders) {
+		return
 	}
+	f.folders = slices.Clone(folders)
+	f.gen++
+	f.entries, f.scanned = nil, time.Time{}
 }
 
-func (f *FallbackIndex) StartAsync() {
+// Ready prepares the index for a search: the first one waits for the folders to be
+// scanned, later ones refresh an aged index in the background.
+func (f *FallbackIndex) Ready(ctx context.Context) {
 	if f.closed.Load() {
 		return
 	}
-	if !f.scanning.CompareAndSwap(false, true) {
-		f.rescanQueued.Store(true)
+	f.mu.Lock()
+	if f.release == nil {
+		f.release = time.AfterFunc(fallbackKeep, f.Clear)
+	} else {
+		f.release.Reset(fallbackKeep)
+	}
+	first := f.scanned.IsZero()
+	if f.done == nil && time.Since(f.scanned) > fallbackMaxAge {
+		f.done = make(chan struct{})
+		go f.scan()
+	}
+	done := f.done
+	f.mu.Unlock()
+	if !first {
 		return
 	}
-	go func() {
-		defer f.scanning.Store(false)
-		for {
-			f.rescanQueued.Store(false)
-			f.ScanNow()
-			if f.closed.Load() || !f.rescanQueued.Load() {
-				break
-			}
+	ctx, cancel := context.WithTimeout(ctx, fallbackWait)
+	defer cancel()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+// scan runs until the entries match the current folders, then closes f.done.
+func (f *FallbackIndex) scan() {
+	for {
+		f.ScanNow()
+		f.mu.Lock()
+		if f.closed.Load() || !f.scanned.IsZero() {
+			close(f.done)
+			f.done = nil
+			f.mu.Unlock()
+			return
 		}
-	}()
+		f.mu.Unlock()
+	}
 }
 
 // ScanNow synchronously walks configured folders into the in-memory index.
 func (f *FallbackIndex) ScanNow() {
 	f.mu.RLock()
-	roots := append([]string(nil), f.folders...)
+	roots, gen := f.folders, f.gen
 	f.mu.RUnlock()
 
-	var collected []fallbackEntry
-	var mu sync.Mutex
+	found := make([][]fallbackEntry, len(roots))
 	var wg sync.WaitGroup
 	var count atomic.Int32
 
-	for _, root := range roots {
-		root := root
+	for i, root := range roots {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -200,9 +238,7 @@ func (f *FallbackIndex) ScanNow() {
 				}
 			}
 			walk(root, 0)
-			mu.Lock()
-			collected = append(collected, local...)
-			mu.Unlock()
+			found[i] = local
 		}()
 	}
 	wg.Wait()
@@ -210,17 +246,18 @@ func (f *FallbackIndex) ScanNow() {
 	if f.closed.Load() {
 		return
 	}
+	entries := slices.Concat(found...)
 	f.mu.Lock()
-	f.entries = collected
-	f.lastScan = time.Now()
+	if f.gen == gen {
+		f.entries, f.scanned = entries, time.Now()
+	}
 	f.mu.Unlock()
 }
 
 func (f *FallbackIndex) Stats() (entries int, scanning bool) {
 	f.mu.RLock()
-	entries = len(f.entries)
-	f.mu.RUnlock()
-	return entries, f.scanning.Load()
+	defer f.mu.RUnlock()
+	return len(f.entries), f.done != nil
 }
 
 type fbCand struct {
@@ -306,7 +343,7 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 	terms := parseFallbackTerms(req.Query)
 
 	f.mu.RLock()
-	entries := f.entries
+	entries, building := f.entries, f.done != nil
 	f.mu.RUnlock()
 
 	limit := int(req.Limit)
@@ -391,7 +428,7 @@ func (f *FallbackIndex) Search(req SearchReq) SearchResp {
 	}
 
 	state := SyncInSync
-	if f.scanning.Load() {
+	if building {
 		state = SyncBuilding
 	}
 	return SearchResp{

@@ -698,6 +698,7 @@ func (w *Window) SetTopMost(on bool) {
 		Call(w.hwnd, hwndTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 }
 
+//go:noinline
 func (w *Window) SetCursor(kind CursorKind) {
 	if w == nil || w.closed {
 		return
@@ -794,6 +795,7 @@ func (w *Window) SetClickThrough(on bool) {
 	}
 }
 
+//go:noinline
 func (w *Window) SetCapture() { procSetCapture.Call(w.hwnd) }
 
 // HasCapture reports whether the window has captured the mouse: something in it is being
@@ -805,6 +807,8 @@ func (w *Window) HasCapture() bool {
 	r, _, _ := procGetCapture.Call()
 	return r != 0 && r == uintptr(w.hwnd)
 }
+
+//go:noinline
 func (w *Window) ReleaseCapture() {
 	winapi.ReleaseCapture.Call()
 }

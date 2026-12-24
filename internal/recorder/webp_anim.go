@@ -5,6 +5,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
+	"slices"
+	"sync"
 
 	"SnipGlyph/internal/native"
 )
@@ -35,6 +38,7 @@ type webpAnimFrame struct {
 	durationMs uint32
 	payload    []byte // verbatim [ALPH] + VP8/VP8L RIFF subchunk(s), already even-padded
 	hasAlpha   bool
+	err        error
 }
 
 // AnimatedWebPEncoder multiplexes BGRA frames into an RFC 9649 Animated WebP container.
@@ -44,9 +48,11 @@ type AnimatedWebPEncoder struct {
 	quality   int
 	loopCount uint16
 	prevBGRA  []byte
-	subBGRA   []byte
-	frames    []webpAnimFrame
-	anyAlpha  bool
+	frames    []*webpAnimFrame
+
+	slots chan struct{} // bounds the frames being encoded and the pixels they hold
+	jobs  sync.WaitGroup
+	free  sync.Pool
 }
 
 // NewAnimatedWebPEncoder creates an Animated WebP muxer (`loopCount = 0` loops infinitely).
@@ -62,15 +68,19 @@ func NewAnimatedWebPEncoder(width, height, quality int, loopCount uint16) (*Anim
 	} else if quality > 100 {
 		quality = 100
 	}
+	const memoryBudget, bytesPerPixel = 512 << 20, 12
+	slots := min(runtime.GOMAXPROCS(0), max(1, memoryBudget/(width*height*bytesPerPixel)))
 	return &AnimatedWebPEncoder{
 		width:     width,
 		height:    height,
 		quality:   quality,
 		loopCount: loopCount,
+		slots:     make(chan struct{}, slots),
 	}, nil
 }
 
-// AddFrameBGRA encodes and appends one BGRA frame with display duration `durationMs`.
+// AddFrameBGRA appends one BGRA frame with display duration `durationMs` and encodes it in the background;
+// Finish reports encoding errors.
 func (e *AnimatedWebPEncoder) AddFrameBGRA(bgra []byte, durationMs uint32) error {
 	if e == nil {
 		return errors.New("webp: nil encoder")
@@ -94,22 +104,9 @@ func (e *AnimatedWebPEncoder) AddFrameBGRA(bgra []byte, durationMs uint32) error
 		}
 	}
 
-	var subX, subY, subW, subH int
-	var encodePix []byte
-
+	subX, subY, subW, subH := 0, 0, e.width, e.height
 	if len(e.prevBGRA) != expected {
-		// Keyframe 0: full canvas.
-		subX, subY, subW, subH = 0, 0, e.width, e.height
-		if cap(e.subBGRA) < expected {
-			e.subBGRA = make([]byte, expected)
-		}
-		encodePix = e.subBGRA[:expected]
-		copy(encodePix, src)
-		for i := 3; i < len(encodePix); i += 4 {
-			encodePix[i] = 0xFF
-		}
 		e.prevBGRA = make([]byte, expected)
-		copy(e.prevBGRA, src)
 	} else {
 		minX, minY := e.width, e.height
 		maxX, maxY := -1, -1
@@ -121,23 +118,19 @@ func (e *AnimatedWebPEncoder) AddFrameBGRA(bgra []byte, durationMs uint32) error
 			if bytes.Equal(sRow, pRow) {
 				continue
 			}
-			for x := 0; x < e.width; x++ {
-				i := x * 4
-				if sRow[i] != pRow[i] || sRow[i+1] != pRow[i+1] || sRow[i+2] != pRow[i+2] {
-					if x < minX {
-						minX = x
-					}
-					if x > maxX {
-						maxX = x
-					}
-					if y < minY {
-						minY = y
-					}
-					if y > maxY {
-						maxY = y
-					}
-				}
+			first := 0
+			for first < e.width && sameBGR(sRow, pRow, first) {
+				first++
 			}
+			if first == e.width {
+				continue
+			}
+			last := e.width - 1
+			for last > maxX && sameBGR(sRow, pRow, last) {
+				last--
+			}
+			minX, maxX = min(minX, first), max(maxX, last)
+			minY, maxY = min(minY, y), y
 		}
 
 		if maxX < minX || maxY < minY {
@@ -157,44 +150,45 @@ func (e *AnimatedWebPEncoder) AddFrameBGRA(bgra []byte, durationMs uint32) error
 		subX, subY = minX, minY
 		subW = maxX - minX + 1
 		subH = maxY - minY + 1
-
-		needSub := subW * subH * 4
-		if cap(e.subBGRA) < needSub {
-			e.subBGRA = make([]byte, needSub)
-		}
-		encodePix = e.subBGRA[:needSub]
-		for sy := 0; sy < subH; sy++ {
-			so := ((subY+sy)*e.width + subX) * 4
-			do := sy * subW * 4
-			copy(encodePix[do:do+subW*4], src[so:so+subW*4])
-			copy(e.prevBGRA[so:so+subW*4], src[so:so+subW*4])
-		}
-		for i := 3; i < len(encodePix); i += 4 {
-			encodePix[i] = 0xFF
-		}
 	}
 
-	singleWebP, err := native.EncodeWebPBGRA(encodePix, subW, subH, e.quality, nil)
-	if err != nil {
-		return err
+	e.slots <- struct{}{}
+	buf, _ := e.free.Get().(*[]byte)
+	if buf == nil {
+		buf = new([]byte)
 	}
-	payload, hasAlpha, err := extractWebPFramePayload(singleWebP)
-	if err != nil {
-		return err
+	pix := slices.Grow((*buf)[:0], subW*subH*4)
+	for y := subY; y < subY+subH; y++ {
+		so := (y*e.width + subX) * 4
+		row := src[so : so+subW*4]
+		pix = append(pix, row...)
+		copy(e.prevBGRA[so:], row)
 	}
-	if hasAlpha {
-		e.anyAlpha = true
-	}
-	e.frames = append(e.frames, webpAnimFrame{
-		x:          subX,
-		y:          subY,
-		w:          subW,
-		h:          subH,
-		durationMs: durationMs,
-		payload:    payload,
-		hasAlpha:   hasAlpha,
+	*buf = pix
+
+	f := &webpAnimFrame{x: subX, y: subY, w: subW, h: subH, durationMs: durationMs}
+	e.frames = append(e.frames, f)
+	e.jobs.Go(func() {
+		defer func() {
+			e.free.Put(buf)
+			<-e.slots
+		}()
+		for i := 3; i < len(pix); i += 4 {
+			pix[i] = 0xFF
+		}
+		single, err := native.EncodeWebPBGRA(pix, subW, subH, e.quality, nil)
+		if err != nil {
+			f.err = err
+			return
+		}
+		f.payload, f.hasAlpha, f.err = extractWebPFramePayload(single)
 	})
 	return nil
+}
+
+func sameBGR(a, b []byte, x int) bool {
+	i := x * 4
+	return a[i] == b[i] && a[i+1] == b[i+1] && a[i+2] == b[i+2]
 }
 
 // Finish serializes the complete RFC 9649 Animated WebP container.
@@ -202,11 +196,17 @@ func (e *AnimatedWebPEncoder) Finish() ([]byte, error) {
 	if e == nil || len(e.frames) == 0 {
 		return nil, errors.New("webp: no frames encoded")
 	}
+	e.jobs.Wait()
 
 	// Calculate total RIFF payload size:
 	//   "WEBP" (4) + VP8X chunk (8+10=18) + ANIM chunk (8+6=14) + sum(ANMF chunks)
 	riffPayload := 4 + 18 + 14
+	anyAlpha := false
 	for _, f := range e.frames {
+		if f.err != nil {
+			return nil, f.err
+		}
+		anyAlpha = anyAlpha || f.hasAlpha
 		anmfDataLen := 16 + len(f.payload)
 		riffPayload += 8 + anmfDataLen + (anmfDataLen & 1)
 	}
@@ -218,7 +218,7 @@ func (e *AnimatedWebPEncoder) Finish() ([]byte, error) {
 
 	// 1. VP8X extended header chunk (10 bytes)
 	flags := byte(0x02) // Animation bit (1 << 1)
-	if e.anyAlpha {
+	if anyAlpha {
 		flags |= 0x10 // Alpha bit (1 << 4)
 	}
 	out = append(out, "VP8X"...)

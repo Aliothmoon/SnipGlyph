@@ -3,11 +3,10 @@
 package pin
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"image"
-	"image/gif"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +23,7 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winclip"
@@ -245,16 +245,47 @@ func (m *Manager) RestoreStartup() {
 		_ = m.store.TransitionUnclosedToClosed()
 		return
 	}
-	recs, err := m.store.ListUnclosed(m.ActiveGroupID())
-	if err != nil || len(recs) == 0 {
-		return
+	if recs, err := m.store.ListUnclosed(m.ActiveGroupID()); err == nil {
+		m.spawnAll(recs)
 	}
-	host.Do(func() {
-		for _, rec := range recs {
-			cp := rec
-			_, _ = m.spawnFromRecord(&cp, nil, nil, 0, capture.Rect{})
+}
+
+// spawnAll opens recs in order and returns at once; images are decoded in the background.
+func (m *Manager) spawnAll(recs []PinRecord) {
+	images := make([]chan *image.NRGBA, len(recs))
+	slots := make(chan struct{}, 3)
+	for i, rec := range recs {
+		if rec.Kind != KindImage || rec.BlobPath == "" {
+			continue
 		}
-	})
+		images[i] = make(chan *image.NRGBA, 1)
+		go func() {
+			slots <- struct{}{}
+			img, err := m.store.LoadImage(rec.BlobPath)
+			<-slots
+			if err != nil {
+				slog.Warn("pin image not loaded", "path", rec.BlobPath, "err", err)
+			}
+			images[i] <- img
+		}()
+	}
+	go func() {
+		for i := range recs {
+			var img *image.NRGBA
+			if images[i] != nil {
+				img = <-images[i]
+			}
+			host.Post(func() {
+				rec := &recs[i]
+				m.mu.Lock()
+				isWanted := m.activeGroupID == rec.GroupID && m.pins[rec.ID] == nil
+				m.mu.Unlock()
+				if isWanted {
+					_, _ = m.spawnFromRecord(rec, img, nil, 0, capture.Rect{})
+				}
+			})
+		}
+	}()
 }
 
 // PinFromClipboard reads clipboard content and auto-routes to Color/Formula/Image/Dynamic/File/Text Pin (Ctrl+2).
@@ -308,14 +339,6 @@ func (m *Manager) PinImage(img *image.NRGBA, screenBounds capture.Rect, doc *ann
 	if img == nil || img.Bounds().Empty() {
 		return fmt.Errorf("empty image")
 	}
-	pngBytes, err := save.Encode(img, save.FormatPNG, save.EncodeOptions{Quality: 100})
-	if err != nil {
-		return err
-	}
-	blob, err := m.store.SaveBlob(".png", pngBytes)
-	if err != nil {
-		return err
-	}
 	zoom := 1.0
 	wPx, hPx := img.Bounds().Dx(), img.Bounds().Dy()
 	if m.opts.AutoShrinkOversized && screenBounds.Empty() && wPx > 0 && hPx > 0 {
@@ -341,7 +364,7 @@ func (m *Manager) PinImage(img *image.NRGBA, screenBounds capture.Rect, doc *ann
 		Opacity:   m.opts.DefaultOpacity,
 		TopMost:   true,
 		Shadow:    true,
-		BlobPath:  blob,
+		BlobPath:  m.store.SaveImage(img),
 		AnnotJSON: doc.MarshalPersistedJSON(),
 		CreatedAt: time.Now(),
 	}
@@ -472,9 +495,9 @@ func (m *Manager) PinDynamicBytes(ext, title string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	w, h := 360, 260
-	if cfg, err := gif.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
-		w, h = cfg.Width, cfg.Height
+	w, h := imgio.Size(data)
+	if w <= 0 || h <= 0 {
+		w, h = 360, 260
 	}
 	x, y := m.defaultPos(w, h, capture.Rect{})
 	rec := &PinRecord{
@@ -685,11 +708,8 @@ func (m *Manager) SwitchGroup(targetGroupID int64) error {
 		for _, p := range oldPins {
 			p.disposeNoStateChange()
 		}
-		for _, rec := range recs {
-			cp := rec
-			_, _ = m.spawnFromRecord(&cp, nil, nil, 0, capture.Rect{})
-		}
 	})
+	m.spawnAll(recs)
 	return nil
 }
 

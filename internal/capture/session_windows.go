@@ -567,14 +567,10 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 	}
 	screenBounds := sel.Add(vs.Left, vs.Top)
 	if opts.SelectOnly {
-		rawBGRA := s.f.crop(sel)
-		for i := 3; i < len(rawBGRA); i += 4 {
-			rawBGRA[i] = 0xFF
-		}
 		return SessionResult{
 			Action: s.outAction,
 			Bounds: screenBounds,
-			Pix:    rawBGRA,
+			Pix:    s.f.crop(sel),
 			Mode:   ModeRect,
 		}, nil
 	}
@@ -586,18 +582,17 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 	if s.historyOverrideImg != nil && s.historyOverrideImg.Bounds().Dx() == sel.Dx() && s.historyOverrideImg.Bounds().Dy() == sel.Dy() {
 		baseImg = cloneNRGBA(s.historyOverrideImg)
 	} else {
-		baseBGRA := s.f.crop(sel)
-		baseImg = BGRAToNRGBA(baseBGRA, sel.Dx(), sel.Dy(), true)
+		baseImg = s.f.cropToNRGBA(nil, sel)
 		if s.showCursor && s.frozenCur != nil {
 			blendFrozenCursor(baseImg, screenBounds, s.frozenCur)
 		}
 	}
 	includeWM := s.outAction != ActionOCR && s.outAction != ActionTranslate &&
 		s.outAction != ActionTableOCR && s.outAction != ActionFormulaOCR && s.outAction != ActionDocOCR
-	finalImg := annotate.Composite(baseImg, s.doc, annotate.RenderOptions{
-		IncludeWatermark: includeWM,
-		Now:              time.Now(),
-	})
+	finalImg := baseImg
+	if ro := (annotate.RenderOptions{IncludeWatermark: includeWM, Now: time.Now()}); s.doc.Draws(ro) {
+		finalImg = annotate.Composite(baseImg, s.doc, ro)
+	}
 
 	if len(s.polys) > 0 {
 		relPolys := make([][]PointF, len(s.polys))
@@ -623,8 +618,7 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 		SourceScalePct:  int(math.Round(float64(s.scale) * 100)),
 	}
 	finalImg = ApplyEffects(finalImg, fx)
-	finalBGRA := NRGBAToBGRA(finalImg)
-	GlobalHistory.PushShot(screenBounds, finalBGRA)
+	GlobalHistory.PushShot(screenBounds, finalImg)
 
 	var targetHWND win.HWND
 	if s.outAction == ActionWindowPin {
@@ -660,7 +654,6 @@ func runInteractiveThread(ctx context.Context, opts SessionOptions) (SessionResu
 	return SessionResult{
 		Action:     s.outAction,
 		Bounds:     screenBounds,
-		Pix:        finalBGRA,
 		Image:      finalImg,
 		BaseImage:  cleanBase,
 		Doc:        s.doc,
@@ -3355,14 +3348,11 @@ func (s *interactiveSession) stepShotHistory(delta int) {
 	rec := shots[s.shotHistIdx]
 	r := rec.Bounds.Add(-s.vs.Left, -s.vs.Top).Intersect(Rect{0, 0, s.f.w, s.f.h})
 	if !r.Empty() {
-		var pix []byte
+		s.historyOverrideImg = nil
 		if r.Dx() == rec.Bounds.Dx() && r.Dy() == rec.Bounds.Dy() {
-			pix = rec.Pixels()
-		}
-		if len(pix) >= rec.Bounds.Dx()*rec.Bounds.Dy()*4 {
-			s.historyOverrideImg = BGRAToNRGBA(pix, rec.Bounds.Dx(), rec.Bounds.Dy(), true)
-		} else {
-			s.historyOverrideImg = nil
+			if img := rec.Image(); img != nil && img.Rect.Dx() == r.Dx() && img.Rect.Dy() == r.Dy() {
+				s.historyOverrideImg = opaque(img)
+			}
 		}
 		s.setSel(r, false)
 		s.annBaseImg = nil
@@ -3644,6 +3634,7 @@ func (s *interactiveSession) tickAnim() {
 	}
 }
 
+//go:noinline
 func (s *interactiveSession) invalidateAll() {
 	if s.hwnd != 0 {
 		win.InvalidateRect(s.hwnd, nil, false)

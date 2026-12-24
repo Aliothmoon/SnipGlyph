@@ -52,10 +52,11 @@ const (
 
 	// Live updates: a watch waits this long on the service before asking again.
 	fsWatchTimeout = 25 * time.Second
-	// Refreshes after changes are at least fsLiveMinGap apart, more for slow queries
-	// (three times the refresh time), up to fsLiveMaxGap.
-	fsLiveMinGap = 300 * time.Millisecond
-	fsLiveMaxGap = 5 * time.Second
+	// Refreshes after changes are at least fsLiveMinGap apart (fsLiveBrowseGap without a
+	// query), more for slow queries (nine times the refresh time), up to fsLiveMaxGap.
+	fsLiveMinGap    = 300 * time.Millisecond
+	fsLiveBrowseGap = time.Second
+	fsLiveMaxGap    = 5 * time.Second
 )
 
 // fsQuery is the search the loaded pages belong to.
@@ -1027,20 +1028,54 @@ func (w *FileSearchWindow) runSearch() {
 // fsRefreshDone reports a live refresh to the watch loop: the sequence number the new
 // pages reflect (0 = skipped) and how long fetching them took.
 type fsRefreshDone struct {
-	seq  uint64
-	took time.Duration
+	seq    uint64
+	took   time.Duration
+	hidden bool // skipped as nobody sees the window
+	partly bool // the index is still being built
 }
 
 // startWatch follows the shown results like Everything: when the service reports a change
 // to an entry matching the query, the visible pages are re-fetched in place.
 func (w *FileSearchWindow) startWatch() {
 	w.stopWatch()
-	if w.opts.Engine == nil || w.usingFB || w.listSeq == 0 || !w.shown() {
+	partly := w.usingFB && w.syncState == filesearch.SyncBuilding
+	if w.opts.Engine == nil || !partly && (w.usingFB || w.listSeq == 0) || !w.shown() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	w.watchCancel = cancel
 	seq, cur, since := w.searchSeq, w.cur, w.listSeq
+	refresh := func(minSeq uint64) (r fsRefreshDone, ok bool) {
+		for {
+			done := make(chan fsRefreshDone, 1)
+			Post(func() { w.liveRefresh(seq, minSeq, done) })
+			select {
+			case r = <-done:
+			case <-ctx.Done():
+				return r, false
+			}
+			if !r.hidden {
+				return r, true
+			}
+			if !sleepCtx(ctx, time.Second) {
+				return r, false
+			}
+		}
+	}
+	if partly {
+		go func() {
+			for sleepCtx(ctx, time.Second) {
+				if r, ok := refresh(0); !ok || !r.partly {
+					return
+				}
+			}
+		}()
+		return
+	}
+	minGap := fsLiveMinGap
+	if cur.q == "" {
+		minGap = fsLiveBrowseGap
+	}
 	go func() {
 		backoff := time.Second
 		for ctx.Err() == nil {
@@ -1061,17 +1096,11 @@ func (w *FileSearchWindow) startWatch() {
 			if !res.Changed {
 				continue
 			}
-			done := make(chan fsRefreshDone, 1)
-			Post(func() { w.liveRefresh(seq, res.Seq, done) })
-			select {
-			case r := <-done:
-				since = max(since, r.seq)
-				if !sleepCtx(ctx, min(max(fsLiveMinGap, 3*r.took), fsLiveMaxGap)) {
-					return
-				}
-			case <-ctx.Done():
+			r, ok := refresh(res.Seq)
+			if !ok || !sleepCtx(ctx, min(max(minGap, 9*r.took), fsLiveMaxGap)) {
 				return
 			}
+			since = max(since, r.seq)
 		}
 	}()
 }
@@ -1100,6 +1129,10 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 func (w *FileSearchWindow) liveRefresh(seq, minSeq uint64, done chan<- fsRefreshDone) {
 	if w.disposed || w.searchSeq != seq || w.loading || w.opts.Engine == nil {
 		done <- fsRefreshDone{}
+		return
+	}
+	if !w.shown() {
+		done <- fsRefreshDone{hidden: true}
 		return
 	}
 	top := max(0, int(w.scroller.Offset()/fsRowH))
@@ -1131,7 +1164,7 @@ func (w *FileSearchWindow) liveRefresh(seq, minSeq uint64, done chan<- fsRefresh
 		took := time.Since(t0)
 		Post(func() {
 			w.applyLiveRefresh(seq, gen, cur, pages, meta)
-			done <- fsRefreshDone{seq: meta.ChangeSeq, took: took}
+			done <- fsRefreshDone{seq: meta.ChangeSeq, took: took, partly: meta.SyncState == filesearch.SyncBuilding}
 		})
 	}()
 }

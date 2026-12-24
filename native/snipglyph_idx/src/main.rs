@@ -2,6 +2,7 @@
 
 mod access;
 mod engine;
+mod folders;
 mod mft;
 #[allow(dead_code)] // the free functions and span API are exercised by its tests only
 mod pinyin;

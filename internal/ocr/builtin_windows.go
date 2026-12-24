@@ -40,10 +40,10 @@ func BuiltinVersion() string { return native.OCRVersion() }
 type builtin struct{ e *native.OCREngine }
 
 func openBuiltin() (*builtin, error) {
-	if BuiltinVersion() == "" || len(embeddedDetONNX) == 0 || len(embeddedRecONNX) == 0 || len(embeddedDictTxt) == 0 {
+	if BuiltinVersion() == "" || len(embeddedDetONNX) == 0 || len(embeddedRecONNX) == 0 || len(embeddedDict) == 0 {
 		return nil, &Error{Code: ErrCodeBuiltinUnavailable}
 	}
-	e, err := native.OpenOCR(embeddedDetONNX, embeddedRecONNX, embeddedDictTxt, 0)
+	e, err := native.OpenOCR(embeddedDetONNX, embeddedRecONNX, embeddedDict, 0)
 	if err != nil {
 		return nil, wrapErr(ErrCodeBuiltin, "", err)
 	}

@@ -112,7 +112,7 @@ func TestSetTextReplacesPicture(t *testing.T) {
 	}()
 
 	png := RegisterFormat("PNG")
-	picture := []Item{{CFDIB, EncodeDIB(image.NewRGBA(image.Rect(0, 0, 2, 2)))}, {png, []byte("png")}}
+	picture := []Item{{CFDIB, EncodeDIB(image.NewNRGBA(image.Rect(0, 0, 2, 2)))}, {png, []byte("png")}}
 	if err := Restore(ctx, picture); err != nil {
 		t.Fatal(err)
 	}

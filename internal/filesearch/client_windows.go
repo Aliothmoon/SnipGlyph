@@ -366,7 +366,7 @@ func resolveIdxExe(mainExe string, allowInstalled bool) (exe string, cleanup fun
 	var extractErr error
 	if HasEmbeddedIndexService() {
 		sweepIdxStaging()
-		staged, done, err := extractEmbeddedIdx(embeddedIdxGZ)
+		staged, done, err := extractEmbeddedIdx(embeddedIdx)
 		if err == nil {
 			return staged, done, nil
 		}

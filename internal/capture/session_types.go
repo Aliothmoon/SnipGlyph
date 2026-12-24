@@ -108,10 +108,10 @@ type SessionOptions struct {
 // SessionResult is returned when RunInteractive finishes without cancellation.
 type SessionResult struct {
 	Action     PostAction
-	Bounds     Rect // Screen physical pixel bounds
-	Pix        []byte
-	Image      *image.NRGBA
-	BaseImage  *image.NRGBA
+	Bounds     Rect         // Screen physical pixel bounds
+	Pix        []byte       // BGRA, only with SelectOnly
+	Image      *image.NRGBA // read-only: the shot history shares it
+	BaseImage  *image.NRGBA // read-only: may be Image itself
 	Doc        *annotate.Document
 	Mode       CaptureMode
 	WindowHWND win.HWND // Underlying top-level window (for Window Pin Alt+W)
@@ -230,28 +230,13 @@ func (g *RegionGrabber) Close() {
 // DirectGrab immediately captures screenRect (physical pixels) with no interactive overlay
 // (used by Global Mouse gestures, JS scripts directScreenShot, and one-shot captures),
 // allocating only a single region-sized DIBSection instead of two full-desktop DIBs.
-func DirectGrab(screenRect Rect, includeCursor bool) (*image.NRGBA, []byte, error) {
+func DirectGrab(screenRect Rect, includeCursor bool) (*image.NRGBA, error) {
 	g, err := NewRegionGrabber(screenRect)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer g.Close()
-	if _, err := g.Grab(includeCursor, false); err != nil {
-		return nil, nil, err
-	}
-	img := g.img
-	g.img = nil
-	var bgra []byte
-	if includeCursor {
-		bgra = NRGBAToBGRA(img)
-	} else {
-		bgra = make([]byte, len(g.dib.pix))
-		copy(bgra, g.dib.pix)
-		for i := 3; i < len(bgra); i += 4 {
-			bgra[i] = 0xFF
-		}
-	}
-	return img, bgra, nil
+	return g.Grab(includeCursor, false)
 }
 
 // ActiveWindowRect returns the extended frame bounds of the current foreground window.

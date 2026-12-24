@@ -15,8 +15,6 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"golang.org/x/text/encoding/simplifiedchinese"
-
 	"SnipGlyph/internal/filesearch"
 	"SnipGlyph/internal/save"
 )
@@ -365,11 +363,14 @@ func decodeTextBytes(buf []byte) (string, bool) {
 		if utf8.Valid(trimmed) {
 			decoded = string(trimmed)
 		} else {
-			dec, err := simplifiedchinese.GB18030.NewDecoder().Bytes(buf)
-			if err != nil || !utf8.Valid(dec) || hasHighControlRatio(dec) {
+			dec, err := decodeCodePage(codePageGB18030, buf)
+			if err != nil {
+				dec, err = decodeCodePage(codePageGBK, buf)
+			}
+			decoded = string(utf16.Decode(dec))
+			if err != nil || hasHighControlRatio([]byte(decoded)) {
 				return "", false
 			}
-			decoded = string(dec)
 		}
 	}
 

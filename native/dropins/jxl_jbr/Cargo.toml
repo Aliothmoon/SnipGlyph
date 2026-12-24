@@ -1,0 +1,9 @@
+[package]
+name = "jxl-jbr"
+version = "0.2.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Stand-in for the jxl-jbr crate: SnipGlyph decodes JPEG XL to pixels and never rebuilds the original JPEG"
+publish = false
+
+[dependencies]

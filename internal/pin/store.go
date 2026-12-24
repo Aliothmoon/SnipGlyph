@@ -5,14 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"SnipGlyph/internal/i18n"
-	_ "modernc.org/sqlite"
+	"SnipGlyph/internal/imgio"
+	_ "SnipGlyph/internal/sqlite" // registers the "sqlite" driver
 )
 
 // FileName is the SQLite database file inside SnipGlyph's data directory.
@@ -23,7 +27,9 @@ type Store struct {
 	mu      sync.Mutex
 	db      *sql.DB
 	blobDir string
-	maxHist int // per-group closed pin cap (default 100; 0 disables history)
+	blobSeq atomic.Int64
+	maxHist int      // per-group closed pin cap (default 100; 0 disables history)
+	writing sync.Map // blob path -> chan struct{}, closed when SaveImage has written it
 }
 
 // OpenStore opens or creates pins.db and its adjacent pin_blobs directory.
@@ -103,6 +109,10 @@ func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
+	s.writing.Range(func(path, _ any) bool {
+		s.waitBlob(path.(string))
+		return true
+	})
 	return s.db.Close()
 }
 
@@ -132,12 +142,61 @@ func (s *Store) SaveBlob(ext string, data []byte) (string, error) {
 	if !strings.HasPrefix(ext, ".") {
 		ext = "." + ext
 	}
-	name := fmt.Sprintf("pin_%d%s", time.Now().UnixNano(), ext)
-	p := filepath.Join(s.blobDir, name)
+	p := s.newBlobPath(ext)
 	if err := os.WriteFile(p, data, 0o644); err != nil {
 		return "", err
 	}
 	return p, nil
+}
+
+func (s *Store) newBlobPath(ext string) string {
+	// The sequence number keeps names apart within one tick of Windows' clock.
+	return filepath.Join(s.blobDir, fmt.Sprintf("pin_%d%s", time.Now().UnixNano()+s.blobSeq.Add(1), ext))
+}
+
+// SaveImage returns the path of a new PNG blob, which it writes in the background.
+func (s *Store) SaveImage(img *image.NRGBA) string {
+	path := s.newBlobPath(".png")
+	done := make(chan struct{})
+	s.writing.Store(path, done)
+	go func() {
+		defer close(done)
+		defer s.writing.Delete(path)
+		data, err := imgio.EncodePNG(img, imgio.Fast)
+		if err == nil {
+			err = os.WriteFile(path, data, 0o644)
+		}
+		if err != nil {
+			slog.Warn("pin image not saved", "path", path, "err", err)
+		}
+	}()
+	return path
+}
+
+// LoadImage reads an image blob, once it is written.
+func (s *Store) LoadImage(path string) (*image.NRGBA, error) {
+	s.waitBlob(path)
+	return loadImageFile(path)
+}
+
+// RemoveBlob deletes a blob, once it is written.
+func (s *Store) RemoveBlob(path string) {
+	s.waitBlob(path)
+	_ = os.Remove(path)
+}
+
+func (s *Store) waitBlob(path string) {
+	if done, ok := s.writing.Load(path); ok {
+		<-done.(chan struct{})
+	}
+}
+
+func loadImageFile(path string) (*image.NRGBA, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return imgio.Decode(data)
 }
 
 // Groups returns all pin groups ordered by sortMode with live unclosed/total counts (X/Y badge).
@@ -177,7 +236,7 @@ FROM pin_groups g ORDER BY %s`, orderBy)
 		g.CreatedAt = time.UnixMilli(createdMs)
 		out = append(out, g)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // DefaultGroupID returns the ID of the built-in default group.
@@ -371,7 +430,7 @@ func (s *Store) pruneClosedLocked(groupID int64) {
 	_ = rows.Close()
 	for _, v := range victims {
 		if v.blob != "" {
-			_ = os.Remove(v.blob)
+			s.RemoveBlob(v.blob)
 		}
 		_, _ = s.db.Exec(`DELETE FROM pins WHERE id = ?`, v.id)
 	}
@@ -391,7 +450,7 @@ func (s *Store) deleteBlobsForQueryLocked(query string, args ...any) {
 	}
 	_ = rows.Close()
 	for _, p := range paths {
-		_ = os.Remove(p)
+		s.RemoveBlob(p)
 	}
 }
 
@@ -431,7 +490,7 @@ func (s *Store) queryPinsLocked(query string, args ...any) ([]PinRecord, error) 
 		}
 		out = append(out, rec)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func b2i(b bool) int {

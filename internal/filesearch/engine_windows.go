@@ -79,16 +79,12 @@ func (e *Engine) applyOptions(req *SearchReq) {
 // SetUseService toggles whether to query the privileged NTFS service or stick to portable fallback.
 func (e *Engine) SetUseService(on bool) {
 	e.mu.Lock()
-	changed := e.useService != on
+	defer e.mu.Unlock()
 	e.useService = on
 	if on {
 		e.lastProbe = time.Time{}
 	} else {
 		e.serviceOnline = false
-	}
-	e.mu.Unlock()
-	if changed && !on {
-		e.fallback.StartAsync()
 	}
 }
 
@@ -98,14 +94,13 @@ func (e *Engine) UseService() bool {
 	return e.useService
 }
 
-// StartAsync probes the index service and warms the fallback index if needed.
+// StartAsync probes the index service.
 func (e *Engine) StartAsync() {
 	if HasEmbeddedIndexService() {
 		go sweepIdxStaging()
 	}
 	go func() {
 		if !e.UseService() {
-			e.fallback.StartAsync()
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -115,14 +110,7 @@ func (e *Engine) StartAsync() {
 		e.mu.Lock()
 		e.serviceOnline = (err == nil) && e.useService
 		e.lastProbe = time.Now()
-		online := e.serviceOnline
 		e.mu.Unlock()
-
-		if online {
-			e.fallback.Clear()
-		} else {
-			e.fallback.StartAsync()
-		}
 	}()
 }
 
@@ -274,19 +262,15 @@ func (e *Engine) searchNames(ctx context.Context, req SearchReq) (SearchResult, 
 		e.serviceOnline = false
 		e.lastProbe = time.Now()
 		e.mu.Unlock()
-		e.fallback.StartAsync()
 	}
 
-	if cnt, scanning := e.fallback.Stats(); cnt == 0 && !scanning {
-		e.fallback.StartAsync()
+	e.fallback.Ready(ctx)
+	if ctx.Err() != nil {
+		return SearchResult{}, ctx.Err()
 	}
-	resp := e.fallback.Search(req)
-	return SearchResult{SearchResp: resp, UsingFallback: true}, nil
+	return SearchResult{SearchResp: e.fallback.Search(req), UsingFallback: true}, nil
 }
 
 func (e *Engine) UpdateFallbackFolders(folders []string) {
 	e.fallback.SetFolders(folders)
-	if !e.ServiceOnline() {
-		e.fallback.StartAsync()
-	}
 }

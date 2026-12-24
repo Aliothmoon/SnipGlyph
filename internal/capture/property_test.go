@@ -108,7 +108,7 @@ func TestPropertyDropShadowBitExactAndHistoryCap(t *testing.T) {
 		x := rng.IntN(100)
 		y := rng.IntN(100)
 		r := Rect{Left: x, Top: y, Right: x + 100, Bottom: y + 100}
-		h.PushShot(r, img.Pix)
+		h.PushShot(r, img)
 		if len(h.Shots()) > 5 {
 			t.Fatalf("iter %d: shot count %d > 5", i, len(h.Shots()))
 		}

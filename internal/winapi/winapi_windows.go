@@ -78,8 +78,9 @@ var (
 
 // Shared kernel32.dll procedures.
 var (
-	GetCurrentThreadId = Kernel32.NewProc("GetCurrentThreadId")
-	GetModuleHandleW   = Kernel32.NewProc("GetModuleHandleW")
+	GetCurrentThreadId   = Kernel32.NewProc("GetCurrentThreadId")
+	GetModuleHandleW     = Kernel32.NewProc("GetModuleHandleW")
+	GlobalMemoryStatusEx = Kernel32.NewProc("GlobalMemoryStatusEx")
 )
 
 // Shared gdi32.dll procedures.

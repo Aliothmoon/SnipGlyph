@@ -4,8 +4,6 @@ import (
 	"strings"
 	"sync"
 	"unicode"
-
-	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // GB2312 Level-1 Pinyin initial boundaries (3,755 most common Chinese characters
@@ -147,10 +145,7 @@ type pinyinForm struct {
 	fullMap  []int
 }
 
-var (
-	gbkInitialCache  sync.Map // rune -> byte
-	pinyinFormsCache sync.Map // string -> []pinyinForm
-)
+var pinyinFormsCache sync.Map // string -> []pinyinForm
 
 // runePinyinInitial returns the ASCII Pinyin initial ('a'..'z') for a CJK rune, or 0.
 func runePinyinInitial(r rune) byte {
@@ -160,26 +155,35 @@ func runePinyinInitial(r rune) byte {
 	if r < 0x4E00 || r > 0x9FFF {
 		return 0
 	}
-	if cached, ok := gbkInitialCache.Load(r); ok {
-		return cached.(byte)
+	return gbkInitials()[r-0x4E00]
+}
+
+// gbkInitials maps U+4E00..U+9FFF to the initials of the GB2312 level-1 characters.
+var gbkInitials = sync.OnceValue(func() *[0x5200]byte {
+	table := new([0x5200]byte)
+	var codes, initials []byte
+	bound := 0
+	for code := gbkInitialBounds[0].code; code <= 0xD7F9; code++ {
+		if byte(code) < 0xA1 || byte(code) == 0xFF {
+			continue
+		}
+		if bound+1 < len(gbkInitialBounds) && code >= gbkInitialBounds[bound+1].code {
+			bound++
+		}
+		codes = append(codes, byte(code>>8), byte(code))
+		initials = append(initials, gbkInitialBounds[bound].initial)
 	}
-	var initCh byte
-	enc := simplifiedchinese.GBK.NewEncoder()
-	gb, err := enc.Bytes([]byte(string(r)))
-	if err == nil && len(gb) == 2 {
-		code := uint16(gb[0])<<8 | uint16(gb[1])
-		if code >= 0xB0A1 && code <= 0xD7F9 {
-			for i := len(gbkInitialBounds) - 1; i >= 0; i-- {
-				if code >= gbkInitialBounds[i].code {
-					initCh = gbkInitialBounds[i].initial
-					break
-				}
-			}
+	runes, err := decodeCodePage(codePageGBK, codes)
+	if err != nil || len(runes) != len(initials) {
+		return table
+	}
+	for i, r := range runes {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			table[r-0x4E00] = initials[i]
 		}
 	}
-	gbkInitialCache.Store(r, initCh)
-	return initCh
-}
+	return table
+})
 
 func cachedPinyinForms(target string, targetRunes []rune) []pinyinForm {
 	if v, ok := pinyinFormsCache.Load(target); ok {

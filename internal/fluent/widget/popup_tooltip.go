@@ -81,6 +81,8 @@ func ShowPopupTooltipSide(screenAnchor image.Rectangle, label, shortcut string, 
 }
 
 // HidePopupTooltip immediately hides the shared floating hover tooltip.
+//
+//go:noinline
 func HidePopupTooltip() {
 	host.Post(func() {
 		sharedPopupTip.mu.Lock()

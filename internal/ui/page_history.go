@@ -145,8 +145,6 @@ func newHistoryPage(ws *Workspace) *historyPage {
 
 	h.srcView = text.New(text.Config{Multiline: true, ReadOnly: true, Borderless: true, FontSize: 13.5})
 	h.resView = text.New(text.Config{Multiline: true, ReadOnly: true, Borderless: true, FontSize: 13.5})
-
-	h.refresh()
 	return h
 }
 

@@ -2,10 +2,11 @@ package capture
 
 import (
 	"bytes"
-	"compress/flate"
-	"io"
+	"image"
 	"sync"
 	"time"
+
+	"SnipGlyph/internal/native"
 )
 
 // DefaultMaxShotBytes caps the uncompressed pixel bytes GlobalHistory retains at 128 MiB
@@ -19,25 +20,21 @@ type ShotRecord struct {
 	CreatedAt time.Time
 
 	seq    uint64
-	rawLen int
-	raw    []byte // BGRA top-down until the background compressor replaces it with packed
-	packed []byte // DEFLATE(BestSpeed) of the BGRA frame
+	size   int         // bytes of the uncompressed pixels
+	frame  image.NRGBA // without pixels once packed holds them
+	packed []byte      // zlib
 }
 
-// Pixels returns the frame's top-down BGRA pixels, or nil if they cannot be decoded.
-// The returned slice must be treated as read-only.
-func (r ShotRecord) Pixels() []byte {
-	if r.raw != nil {
-		return r.raw
+// Image returns the frame, to be treated as read-only, or nil if it cannot be decoded.
+func (r ShotRecord) Image() *image.NRGBA {
+	img := r.frame
+	if img.Pix == nil {
+		img.Pix = make([]byte, r.size)
+		if err := native.ZlibUnpack(img.Pix, r.packed); err != nil {
+			return nil
+		}
 	}
-	if r.packed == nil {
-		return nil
-	}
-	out := make([]byte, r.rawLen)
-	if _, err := io.ReadFull(flate.NewReader(bytes.NewReader(r.packed)), out); err != nil {
-		return nil
-	}
-	return out
+	return &img
 }
 
 // History holds bounded in-memory capture image history and selection-rect history.
@@ -91,7 +88,7 @@ func (h *History) trimShotsLocked() {
 	}
 	drop := 0
 	for len(h.shots)-drop > h.maxShots || (h.maxBytes > 0 && h.curBytes > h.maxBytes && drop < len(h.shots)) {
-		h.curBytes -= int64(h.shots[drop].rawLen)
+		h.curBytes -= int64(h.shots[drop].size)
 		drop++
 	}
 	if h.curBytes < 0 {
@@ -106,45 +103,40 @@ func (h *History) trimShotsLocked() {
 	}
 }
 
-// PushShot records a screenshot (deep-copying pix so callers can reuse buffers)
-// and evicts oldest frames whenever either the count limit or total byte limit is exceeded.
-// The copy is compressed in the background so the capture path never waits on it.
-func (h *History) PushShot(bounds Rect, pix []byte) {
-	if bounds.Empty() || len(pix) == 0 {
+// PushShot records a screenshot, whose pixels must not change from here on, and evicts
+// the oldest frames whenever either the count limit or total byte limit is exceeded.
+func (h *History) PushShot(bounds Rect, img *image.NRGBA) {
+	if bounds.Empty() || img == nil || len(img.Pix) == 0 {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.maxShots <= 0 || (h.maxBytes > 0 && int64(len(pix)) > h.maxBytes) {
+	size := len(img.Pix)
+	if h.maxShots <= 0 || (h.maxBytes > 0 && int64(size) > h.maxBytes) {
 		return
 	}
-	cp := make([]byte, len(pix))
-	copy(cp, pix)
 	h.nextSeq++
-	seq := h.nextSeq
-	h.shots = append(h.shots, ShotRecord{Bounds: bounds, CreatedAt: time.Now(), seq: seq, rawLen: len(cp), raw: cp})
-	h.curBytes += int64(len(cp))
+	h.shots = append(h.shots, ShotRecord{Bounds: bounds, CreatedAt: time.Now(), seq: h.nextSeq, size: size, frame: *img})
+	h.curBytes += int64(size)
 	h.trimShotsLocked()
 	h.packing.Add(1)
-	go h.pack(seq, cp)
+	go h.pack(h.nextSeq, img.Pix)
 }
 
-// pack compresses a frame and swaps it in for the raw copy, unless the frame was evicted first.
-func (h *History) pack(seq uint64, raw []byte) {
+// pack compresses a frame and swaps it in for the pixels, unless the frame was evicted first.
+func (h *History) pack(seq uint64, pix []byte) {
 	defer h.packing.Done()
-	var buf bytes.Buffer
-	buf.Grow(len(raw) / 8)
-	w, _ := flate.NewWriter(&buf, flate.BestSpeed)
-	if _, err := w.Write(raw); err != nil || w.Close() != nil {
+	packed, err := native.ZlibPack(make([]byte, native.ZlibBound(len(pix))), pix, 1)
+	if err != nil {
 		return
 	}
-	packed := bytes.Clone(buf.Bytes()) // drop the growth slack
+	packed = bytes.Clone(packed) // drop the slack
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for i := range h.shots {
 		if h.shots[i].seq == seq {
 			h.shots[i].packed = packed
-			h.shots[i].raw = nil
+			h.shots[i].frame.Pix = nil
 			return
 		}
 	}

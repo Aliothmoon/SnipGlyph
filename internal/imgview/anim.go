@@ -3,6 +3,7 @@
 package imgview
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -11,9 +12,12 @@ import (
 	"SnipGlyph/internal/imgcodec"
 )
 
-const animRingSize = 4
+const (
+	animRingSize = 4
+	animKeepMax  = 32 << 20 // bytes: an animation whose frames fit is decoded only once
+)
 
-// AnimPlayer drives streaming, zero-allocation GPU playback for GIF, animated WebP, APNG, and JXL.
+// AnimPlayer drives streaming GPU playback for GIF, animated WebP, APNG, and JXL.
 // Frames are pre-decoded off the UI thread into a bounded 4-frame ring buffer and uploaded into
 // a single persistent ID2D1Bitmap1 via CopyFromMemory.
 type AnimPlayer struct {
@@ -28,6 +32,10 @@ type AnimPlayer struct {
 	curFrame   imgcodec.AnimFrame
 	hasFrame   bool
 	nextDue    time.Time
+	wake       *time.Timer
+
+	next int                  // the frame to decode next; the decoding goroutine's, like kept
+	kept []imgcodec.AnimFrame // the frames decoded so far, or nil for an animation past animKeepMax
 
 	queue       chan imgcodec.AnimFrame
 	stopCh      chan struct{}
@@ -50,26 +58,50 @@ func NewAnimPlayer(stream imgcodec.AnimStream) *AnimPlayer {
 		height:      stream.Height(),
 		frameCount:  stream.FrameCount(),
 		format:      stream.Format(),
-		playing:     true,
+		playing:     stream.FrameCount() > 1,
 		speed:       1.0,
 		queue:       make(chan imgcodec.AnimFrame, animRingSize),
 		stopCh:      make(chan struct{}),
 		seekWakeCh:  make(chan struct{}, 1),
 		pendingSeek: -1,
 	}
+	if (p.width*p.height*4+64)*p.frameCount <= animKeepMax {
+		p.kept = make([]imgcodec.AnimFrame, p.frameCount)
+	}
 	// Synchronously pull frame 0 so first paint has pixels immediately.
-	if f, err := stream.NextFrame(); err == nil && len(f.BGRA) > 0 {
+	if f, err := p.decode(0); err == nil {
 		p.curFrame = f
 		p.hasFrame = true
 		p.gpuDirty = true
 		p.nextDue = time.Now().Add(p.scaledDelay(f.Delay))
 	}
-	p.wg.Add(1)
-	go p.decodeLoop()
+	if p.frameCount > 1 {
+		p.wg.Go(p.decodeLoop)
+	}
 	return p
 }
 
-// SetOnFrameReady registers a callback fired whenever an async Seek/Step frame finishes decoding.
+// decode returns frame idx, or the first one when idx cannot be decoded.
+func (p *AnimPlayer) decode(idx int) (imgcodec.AnimFrame, error) {
+	if idx < len(p.kept) && len(p.kept[idx].BGRA) > 0 {
+		p.next = (idx + 1) % p.frameCount
+		return p.kept[idx], nil
+	}
+	f, err := p.stream.Seek(idx)
+	if err != nil {
+		return f, err
+	}
+	if len(f.BGRA) == 0 {
+		return f, errors.New("empty animation frame")
+	}
+	p.next = (f.Index + 1) % max(1, p.frameCount)
+	if f.Index < len(p.kept) {
+		p.kept[f.Index] = f
+	}
+	return f, nil
+}
+
+// SetOnFrameReady registers a callback fired when the window has a new frame to draw.
 func (p *AnimPlayer) SetOnFrameReady(fn func()) {
 	if p == nil {
 		return
@@ -91,7 +123,6 @@ func (p *AnimPlayer) takePendingSeek() (int, bool) {
 }
 
 func (p *AnimPlayer) decodeLoop() {
-	defer p.wg.Done()
 	for {
 		// Prioritize pending coalesced seek requests before decoding sequential frames.
 		select {
@@ -107,7 +138,7 @@ func (p *AnimPlayer) decodeLoop() {
 				default:
 				}
 			}
-			if f, err := p.stream.Seek(idx); err == nil && len(f.BGRA) > 0 {
+			if f, err := p.decode(idx); err == nil {
 				p.mu.Lock()
 				p.curFrame = f
 				p.hasFrame = true
@@ -123,8 +154,8 @@ func (p *AnimPlayer) decodeLoop() {
 		}
 
 		// Prefetch next frame and enqueue (interruptible by stop or seek)
-		f, err := p.stream.NextFrame()
-		if err != nil || len(f.BGRA) == 0 {
+		f, err := p.decode(p.next)
+		if err != nil {
 			select {
 			case <-p.stopCh:
 				return
@@ -161,39 +192,49 @@ func (p *AnimPlayer) scaledDelay(d time.Duration) time.Duration {
 	return out
 }
 
-// Advance checks the monotonic frame clock and consumes the next buffered frame when due.
-// Returns (frameChanged, keepAnimating).
-func (p *AnimPlayer) Advance(now time.Time) (bool, bool) {
-	if p == nil {
-		return false, false
-	}
+// Advance takes the next frame when it is due, and calls the ready callback when the one after is.
+func (p *AnimPlayer) Advance(now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed || !p.playing {
-		return p.gpuDirty, false
+		return
 	}
 	if p.nextDue.IsZero() {
 		p.nextDue = now.Add(p.scaledDelay(p.curFrame.Delay))
 	}
-	if now.Before(p.nextDue) {
-		return p.gpuDirty, true
-	}
-	select {
-	case f := <-p.queue:
-		p.curFrame = f
-		p.hasFrame = true
-		p.gpuDirty = true
-		// Drift-compensated schedule (clamped so tab/sleep pauses never fast-forward wildly)
-		step := p.scaledDelay(f.Delay)
-		next := p.nextDue.Add(step)
-		if now.Sub(next) > 250*time.Millisecond {
-			next = now.Add(step)
+	if !now.Before(p.nextDue) {
+		select {
+		case f := <-p.queue:
+			p.curFrame = f
+			p.hasFrame = true
+			p.gpuDirty = true
+			// Drift-compensated schedule (clamped so tab/sleep pauses never fast-forward wildly)
+			step := p.scaledDelay(f.Delay)
+			next := p.nextDue.Add(step)
+			if now.Sub(next) > 250*time.Millisecond {
+				next = now.Add(step)
+			}
+			p.nextDue = next
+		default: // the decoder is behind
 		}
-		p.nextDue = next
-		return true, true
-	default:
-		// Prefetch worker catching up; keep ticking cleanly
-		return p.gpuDirty, true
+	}
+	wait := max(p.nextDue.Sub(now), 4*time.Millisecond)
+	if p.wake == nil {
+		p.wake = time.AfterFunc(wait, p.frameDue)
+	} else {
+		p.wake.Reset(wait)
+	}
+}
+
+func (p *AnimPlayer) frameDue() {
+	p.mu.Lock()
+	cb := p.onReady
+	if p.closed || !p.playing {
+		cb = nil
+	}
+	p.mu.Unlock()
+	if cb != nil {
+		cb()
 	}
 }
 
@@ -242,7 +283,7 @@ func (p *AnimPlayer) Playing() bool {
 func (p *AnimPlayer) TogglePlay() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.playing = !p.playing
+	p.playing = !p.playing && p.frameCount > 1
 	if p.playing {
 		p.nextDue = time.Now().Add(p.scaledDelay(p.curFrame.Delay))
 	}
@@ -252,8 +293,8 @@ func (p *AnimPlayer) TogglePlay() bool {
 func (p *AnimPlayer) SetPlaying(on bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.playing = on
-	if on {
+	p.playing = on && p.frameCount > 1
+	if p.playing {
 		p.nextDue = time.Now().Add(p.scaledDelay(p.curFrame.Delay))
 	}
 }
@@ -402,6 +443,9 @@ func (p *AnimPlayer) Close() {
 	}
 	p.closed = true
 	close(p.stopCh)
+	if p.wake != nil {
+		p.wake.Stop()
+	}
 	p.mu.Unlock()
 
 	p.wg.Wait()

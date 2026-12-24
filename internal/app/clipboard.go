@@ -1,13 +1,9 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/png"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -18,6 +14,7 @@ import (
 
 	"SnipGlyph/internal/cliphist"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/input"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/toast"
@@ -117,6 +114,10 @@ func (a *App) clipChanged() {
 		slog.Warn("read clipboard", "err", err)
 		return
 	}
+	if a.isIgnoredClipboardSource(snap.Source) {
+		slog.Debug("clipboard source ignored by process ignore list", "source", snap.Source)
+		return
+	}
 	it, err := snap.Item()
 	switch {
 	case errors.Is(err, cliphist.ErrSkip):
@@ -126,10 +127,6 @@ func (a *App) clipChanged() {
 		return
 	case err != nil:
 		slog.Warn("clipboard item", "err", err)
-		return
-	}
-	if a.isIgnoredClipboardSource(it.Source) {
-		slog.Debug("clipboard source ignored by process ignore list", "source", it.Source)
 		return
 	}
 	id, err := a.clip.Record(ctx, it)
@@ -196,9 +193,8 @@ func (a *App) enqueueClipImageOCR(id int64, pngBytes []byte) {
 	if a.ocr == nil || a.clip == nil || a.clipOCRCh == nil || len(pngBytes) == 0 {
 		return
 	}
-	buf := append([]byte(nil), pngBytes...)
 	select {
-	case a.clipOCRCh <- clipOCRJob{id: id, pngBytes: buf}:
+	case a.clipOCRCh <- clipOCRJob{id: id, pngBytes: pngBytes}:
 	default:
 		slog.Debug("clip image OCR queue full, skipping", "id", id)
 	}
@@ -208,18 +204,20 @@ func (a *App) runClipImageOCR(parent context.Context, job clipOCRJob) {
 	if a.ocr == nil || a.clip == nil || len(job.pngBytes) == 0 {
 		return
 	}
-	img, _, err := image.Decode(bytes.NewReader(job.pngBytes))
-	if err != nil {
-		slog.Debug("clip image OCR decode skipped", "id", job.id, "err", err)
-		return
-	}
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w < 16 || h < 16 || int64(w)*int64(h) > 25_000_000 {
+	if w, h := imgio.Size(job.pngBytes); w < 16 || h < 16 || int64(w)*int64(h) > 25_000_000 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
+	// An image copied again keeps the text found the first time.
+	if text, err := a.clip.GetText(ctx, job.id); err == nil && text != "" && text != "GIF" {
+		return
+	}
+	img, err := imgio.Decode(job.pngBytes)
+	if err != nil {
+		slog.Debug("clip image OCR decode skipped", "id", job.id, "err", err)
+		return
+	}
 	res, err := a.ocr.Recognize(ctx, ocr.FromImage(img))
 	if err != nil {
 		slog.Debug("clip image OCR failed", "id", job.id, "err", err)

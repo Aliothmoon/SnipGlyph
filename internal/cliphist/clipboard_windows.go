@@ -1,12 +1,10 @@
 package cliphist
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +13,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -211,7 +210,7 @@ func Formats(it Item, plain bool) ([]winclip.Item, error) {
 		if gifRaw := ResolveGIFBytes(it); len(gifRaw) > 0 {
 			return winclip.GIFClipboardItems(gifRaw, "")
 		}
-		img, err := png.Decode(bytes.NewReader(it.PNG))
+		img, err := imgio.Decode(it.PNG)
 		if err != nil {
 			return nil, err
 		}

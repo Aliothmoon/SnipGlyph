@@ -11,7 +11,6 @@ type ClipboardEntry struct {
 	ID      int64
 	Kind    string // "text", "image", "files"
 	Preview string
-	Full    string
 	Source  string
 	Pinned  bool
 	Width   int
@@ -20,9 +19,10 @@ type ClipboardEntry struct {
 
 // ClipboardHooks bridges SnipGlyph's existing cliphist.Store into the quick launcher.
 type ClipboardHooks struct {
-	Search func(ctx context.Context, query string, limit int) []ClipboardEntry
-	Paste  func(id int64) error
-	Copy   func(id int64) error
+	Search   func(ctx context.Context, query string, limit int) []ClipboardEntry
+	FullText func(id int64) string
+	Paste    func(id int64) error
+	Copy     func(id int64) error
 }
 
 // ClipboardProvider handles `cb <query>` / `v <query>` quick clipboard search & paste.
@@ -69,9 +69,9 @@ func (p *ClipboardProvider) Query(ctx context.Context, raw string, mode Mode) []
 		} else if entry.Kind == "files" {
 			badge = "文件"
 		}
-		fullBody := entry.Full
-		if fullBody == "" {
-			fullBody = entry.Preview
+		var fullText func() string
+		if entry.Kind == "text" && p.hooks.FullText != nil {
+			fullText = func() string { return p.hooks.FullText(entry.ID) }
 		}
 		pasteFn := func() ActionResult {
 			if p.hooks.Paste != nil {
@@ -94,17 +94,18 @@ func (p *ClipboardProvider) Query(ctx context.Context, raw string, mode Mode) []
 			{ID: "copy", Label: "写回剪贴板", Shortcut: "Ctrl+C", Run: copyFn},
 		}
 		items = append(items, Item{
-			Key:        fmt.Sprintf("clip:%d", entry.ID),
-			ProviderID: ProviderClipboard,
-			Title:      title,
-			Subtitle:   sub,
-			Badge:      badge,
-			IconKind:   IconClipboard,
-			Score:      1000 - i*5,
-			CopyText:   fullBody,
-			Primary:    pasteFn,
-			Secondary:  copyFn,
-			Actions:    actions,
+			Key:          fmt.Sprintf("clip:%d", entry.ID),
+			ProviderID:   ProviderClipboard,
+			Title:        title,
+			Subtitle:     sub,
+			Badge:        badge,
+			IconKind:     IconClipboard,
+			Score:        1000 - i*5,
+			CopyText:     entry.Preview,
+			LoadCopyText: fullText,
+			Primary:      pasteFn,
+			Secondary:    copyFn,
+			Actions:      actions,
 		})
 	}
 	return items

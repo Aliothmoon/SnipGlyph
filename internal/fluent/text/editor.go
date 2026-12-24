@@ -146,6 +146,7 @@ type Editor struct {
 	redoStack []undoSnap
 }
 
+//go:noinline
 func New(cfg Config) *Editor {
 	if cfg.FontSize <= 0 {
 		cfg.FontSize = theme.BaseFontSize
@@ -187,6 +188,8 @@ func (e *Editor) SetRTL(rtl bool) {
 	e.scrollX = 0
 	e.invalidateLayout()
 }
+
+//go:noinline
 func (e *Editor) Text() string {
 	if len(e.runes) == 0 {
 		return ""
@@ -370,6 +373,7 @@ func (e *Editor) Focus(win *host.Window, on bool, reducedMotion bool) {
 	}
 }
 
+//go:noinline
 func (e *Editor) resetBlink() { e.blinkBase = time.Now() }
 
 func (e *Editor) invalidateLayout() {

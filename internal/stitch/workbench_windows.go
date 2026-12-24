@@ -7,9 +7,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"log/slog"
 	"math"
 	"os"
@@ -17,9 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	_ "golang.org/x/image/bmp"
-	_ "golang.org/x/image/webp"
 
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/fluent/icons"
@@ -487,19 +481,6 @@ func (v *WorkbenchView) AddImages(imgs ...*image.NRGBA) {
 	}
 }
 
-func decodeImageFile(path string) (*image.NRGBA, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	im, _, err := image.Decode(f)
-	if err != nil {
-		return nil, err
-	}
-	return toNRGBA(im), nil
-}
-
 // DropFiles takes image files dropped or pasted in: coordinate mode measures the first one
 // alone, the other modes add them all. It reports how many it took.
 func (v *WorkbenchView) DropFiles(paths []string) int {
@@ -518,12 +499,11 @@ func (v *WorkbenchView) DropFiles(paths []string) int {
 // AddFiles decodes image files from disk and appends them to the workbench.
 func (v *WorkbenchView) AddFiles(paths []string) int {
 	added := 0
-	for _, p := range paths {
-		im, err := decodeImageFile(p)
-		if err != nil {
+	for i, im := range decodeImageFiles(paths) {
+		if im == nil {
 			continue
 		}
-		v.doc.AddImage(im, filepath.Base(p), p)
+		v.doc.AddImage(im, filepath.Base(paths[i]), paths[i])
 		v.pushHistory(wbUndoStitch)
 		added++
 	}
@@ -553,6 +533,7 @@ func (v *WorkbenchView) markDirty() {
 	}
 }
 
+//go:noinline
 func (v *WorkbenchView) markAnnotDirty() {
 	v.annotDirty = true
 	if v.invalidate != nil {

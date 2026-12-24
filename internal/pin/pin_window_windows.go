@@ -3,15 +3,11 @@
 package pin
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"log/slog"
 	"math"
 	"os"
@@ -21,9 +17,6 @@ import (
 	"unsafe"
 
 	"github.com/tailscale/win"
-	_ "golang.org/x/image/bmp"
-	_ "golang.org/x/image/tiff"
-	_ "golang.org/x/image/webp"
 
 	"SnipGlyph/internal/annotate"
 	"SnipGlyph/internal/capture"
@@ -35,6 +28,9 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgcodec"
+	"SnipGlyph/internal/imgio"
+	"SnipGlyph/internal/imgview"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/shellexec"
@@ -92,14 +88,9 @@ type PinWindow struct {
 	fileSizes   []string
 	hotRow      int
 
-	// Dynamic Pin animation state
-	frames      []*image.NRGBA
-	frameDelays []time.Duration
-	frameIdx    int
-	playing     bool
-	playSpeed   float64
-	lastTick    time.Time
-	dynTimer    *time.Timer
+	// Dynamic Pin: the animation, or the picture when the file holds only one
+	anim  *imgview.AnimPlayer
+	still *image.NRGBA
 
 	// Windows Live Window Pin state
 	liveMirror *liveWindowMirror
@@ -226,16 +217,13 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		annotColor:  annotate.DefaultCommonPalette()[0],
 		annotStroke: 4,
 		textSelect:  true,
-		playing:     true,
-		playSpeed:   1.0,
-		lastTick:    time.Now(),
 	}
 
 	// Hydrate payload from disk/native engine.
 	switch rec.Kind {
 	case KindImage:
 		if p.baseImg == nil && rec.BlobPath != "" {
-			if loaded, err := loadImageFile(rec.BlobPath); err == nil {
+			if loaded, err := m.store.LoadImage(rec.BlobPath); err == nil {
 				p.baseImg = loaded
 			}
 		}
@@ -261,10 +249,11 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 			p.fileSizes[i] = szStr
 		}
 	case KindDynamic:
-		p.loadDynamicFrames(rec.BlobPath)
-		if len(p.frames) > 0 {
-			rec.Width = p.frames[0].Bounds().Dx()
-			rec.Height = p.frames[0].Bounds().Dy()
+		p.openDynamic(rec.BlobPath)
+		if p.anim != nil {
+			rec.Width, rec.Height = p.anim.Width(), p.anim.Height()
+		} else if p.still != nil {
+			rec.Width, rec.Height = p.still.Bounds().Dx(), p.still.Bounds().Dy()
 		}
 	case KindText:
 		if p.openRichText(th.Dark) {
@@ -315,7 +304,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 				p.unsubGPU()
 				p.unsubGPU = nil
 			}
-			p.stopDynamicTimer()
+			p.anim.Close()
 			p.closeMarkupBar()
 			com.Release(&p.bmp)
 			p.bmpEpoch = 0
@@ -334,6 +323,7 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 		},
 	})
 	if err != nil {
+		p.anim.Close()
 		return nil, err
 	}
 	p.unsubGPU = host.OnGPUSuspend(p.releaseGPUBitmaps)
@@ -1316,9 +1306,10 @@ func (p *PinWindow) ExportImage(current bool) *image.NRGBA {
 			return img
 		}
 	case KindDynamic:
-		if len(p.frames) > 0 {
-			return p.frames[p.frameIdx%len(p.frames)]
+		if p.anim != nil {
+			return p.anim.CurrentDecoded().ToNRGBA()
 		}
+		return p.still
 	case KindImage, KindFormula:
 		if p.baseImg == nil {
 			return nil
@@ -1387,26 +1378,24 @@ func (p *PinWindow) rerenderFormula(scale float32, setBaseDims bool) {
 	}
 }
 
-func (p *PinWindow) loadDynamicFrames(path string) {
-	if path == "" {
-		return
-	}
+func (p *PinWindow) openDynamic(path string) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
-	if frames, delays, _, _, err := winclip.DecodeGIFAnimation(raw, 0); err == nil && len(frames) > 0 {
-		p.frames = frames
-		p.frameDelays = delays
+	stream, err := imgcodec.OpenAnimBytes(raw)
+	if err != nil {
+		p.still, _ = imgio.Decode(raw)
 		return
 	}
-	if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
-		b := img.Bounds()
-		nrgba := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-		draw.Draw(nrgba, nrgba.Bounds(), img, b.Min, draw.Src)
-		p.frames = []*image.NRGBA{nrgba}
-		p.frameDelays = []time.Duration{100 * time.Millisecond}
-	}
+	p.anim = imgview.NewAnimPlayer(stream)
+	p.anim.SetOnFrameReady(func() {
+		host.Post(func() {
+			if p.win != nil && !p.win.Closed() {
+				p.win.Invalidate()
+			}
+		})
+	})
 }
 
 // ---------- Event Handling (All Built-in Pin Shortcuts, Right-Click Highlight Cancel & In-Place Annotate) ----------
@@ -2570,52 +2559,41 @@ func (p *PinWindow) handleKeyDown(ev host.Event) {
 	}
 
 	// Dynamic Pin (GIF/WebP/APNG) dedicated playback shortcuts
-	if p.rec.Kind == KindDynamic {
+	if p.anim != nil {
+		setSpeed := func(speed float64) {
+			p.anim.SetSpeed(speed)
+			p.showHUD(i18n.Trf("倍速 %.1fx", p.anim.Speed()))
+		}
 		switch {
 		case p.keyMatch("dynpin.play_pause", ev, 0x20, false, false, false):
-			p.playing = !p.playing
-			p.lastTick = time.Now()
+			p.anim.TogglePlay()
 			p.win.Invalidate()
 			return
 		case p.keyMatch("dynpin.prev_frame", ev, 0x25, false, false, false):
-			p.playing = false
-			if len(p.frames) > 0 {
-				p.frameIdx = (p.frameIdx + len(p.frames) - 1) % len(p.frames)
-				p.bmpDirty = true
-				p.win.Invalidate()
-			}
+			p.anim.Step(-1)
 			return
 		case p.keyMatch("dynpin.next_frame", ev, 0x27, false, false, false):
-			p.playing = false
-			if len(p.frames) > 0 {
-				p.frameIdx = (p.frameIdx + 1) % len(p.frames)
-				p.bmpDirty = true
-				p.win.Invalidate()
-			}
+			p.anim.Step(+1)
 			return
 		case p.keyMatch("dynpin.speed_cycle", ev, 'S', false, false, false):
 			speeds := []float64{0.5, 1.0, 1.5, 2.0}
 			next := speeds[0]
 			for i, s := range speeds {
-				if math.Abs(p.playSpeed-s) < 0.05 {
+				if math.Abs(p.anim.Speed()-s) < 0.05 {
 					next = speeds[(i+1)%len(speeds)]
 					break
 				}
 			}
-			p.playSpeed = next
-			p.showHUD(i18n.Trf("倍速 %.1fx", p.playSpeed))
+			setSpeed(next)
 			return
 		case vk == 0x26 && !ev.Mods.Ctrl:
-			p.playSpeed = min(8.0, p.playSpeed*1.5)
-			p.showHUD(i18n.Trf("倍速 %.1fx", p.playSpeed))
+			setSpeed(p.anim.Speed() * 1.5)
 			return
 		case vk == 0x28 && !ev.Mods.Ctrl:
-			p.playSpeed = max(0.1, p.playSpeed*2.0/3.0)
-			p.showHUD(i18n.Trf("倍速 %.1fx", p.playSpeed))
+			setSpeed(p.anim.Speed() * 2.0 / 3.0)
 			return
 		case vk == 'R' && !ev.Mods.Ctrl && !ev.Mods.Shift && !ev.Mods.Alt:
-			p.playSpeed = 1.0
-			p.showHUD(i18n.Tr("倍速 1.0x"))
+			setSpeed(1.0)
 			return
 		}
 	}
@@ -3061,7 +3039,7 @@ func (p *PinWindow) removeStaleCropBlobs() {
 	dir := filepath.Clean(p.mgr.store.blobDir) + string(filepath.Separator)
 	for _, blob := range p.cropBlobs {
 		if blob != p.rec.BlobPath && strings.HasPrefix(filepath.Clean(blob), dir) {
-			_ = os.Remove(blob)
+			p.mgr.store.RemoveBlob(blob)
 		}
 	}
 	p.cropBlobs = nil
@@ -3098,12 +3076,8 @@ func (p *PinWindow) applyTwoStageCrop() {
 	p.rec.Width, p.rec.Height = cw, ch
 	p.resetAfterBaseChange()
 	if p.mgr != nil && p.mgr.store != nil {
-		if pngBytes, err := save.Encode(cropped, save.FormatPNG, save.EncodeOptions{Quality: 100}); err == nil {
-			if blob, err := p.mgr.store.SaveBlob(".png", pngBytes); err == nil {
-				p.rec.BlobPath = blob
-				p.cropBlobs = append(p.cropBlobs, blob)
-			}
-		}
+		p.rec.BlobPath = p.mgr.store.SaveImage(cropped)
+		p.cropBlobs = append(p.cropBlobs, p.rec.BlobPath)
 	}
 	if p.doc != nil {
 		// Ctrl+Z puts the whole crop back: the image, its size and the annotations' positions.
@@ -3336,13 +3310,15 @@ func (p *PinWindow) buildContextMenuItems() []widget.MenuItem {
 			sep()
 		}
 	case KindDynamic:
-		status := i18n.Trf("倍速: %.1fx · 帧: %d/%d", p.playSpeed, p.frameIdx+1, max(1, len(p.frames)))
-		items = append(items, widget.MenuItem{Text: status, Disabled: true})
-		ic := icons.Pause
-		if !p.playing {
-			ic = icons.Play
+		if p.anim != nil {
+			status := i18n.Trf("倍速: %.1fx · 帧: %d/%d", p.anim.Speed(), p.anim.FrameIndex()+1, p.anim.FrameCount())
+			items = append(items, widget.MenuItem{Text: status, Disabled: true})
+			ic := icons.Pause
+			if !p.anim.Playing() {
+				ic = icons.Play
+			}
+			add(i18n.Tr("播放 / 暂停"), "Space", ic, func() { p.anim.TogglePlay(); p.win.Invalidate() })
 		}
-		add(i18n.Tr("播放 / 暂停"), "Space", ic, func() { p.playing = !p.playing; p.win.Invalidate() })
 		add(i18n.Tr("复制动图与当前帧"), "Ctrl+C", icons.Copy, func() { p.copyPinContent(false, false, i18n.Tr("已复制动图与当前帧")) })
 		sep()
 	case KindWindow:
@@ -3492,6 +3468,7 @@ func (p *PinWindow) releaseGPUBitmaps() {
 	p.bmpEpoch = 0
 	p.bmpDirty = true
 	p.htmlDirty = true
+	p.anim.ReleaseGPU()
 }
 
 func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
@@ -3647,28 +3624,13 @@ func (p *PinWindow) render(c *gfx.Canvas, now time.Time) bool {
 		if p.rec.AlphaMode == AlphaCheckerboard {
 			drawCheckerboard(c, c.Bounds())
 		}
-		if len(p.frames) > 0 {
-			if p.playing && len(p.frames) > 1 {
-				if p.lastTick.IsZero() {
-					p.lastTick = now
-				}
-				delay := p.currentDynamicFrameDelay()
-				if now.Sub(p.lastTick) >= delay {
-					p.frameIdx = (p.frameIdx + 1) % len(p.frames)
-					p.lastTick = now
-					p.bmpDirty = true
-					delay = p.currentDynamicFrameDelay()
-				}
-				rem := delay - now.Sub(p.lastTick)
-				if rem < time.Millisecond {
-					rem = time.Millisecond
-				}
-				p.scheduleDynamicWake(rem)
-			} else {
-				p.stopDynamicTimer()
+		if p.anim != nil {
+			p.anim.Advance(now)
+			if bmp := p.anim.Upload(p.win.Surface()); bmp != nil {
+				c.DrawBitmap(bmp, c.Bounds(), 1.0, false)
 			}
+		} else if frm := p.still; frm != nil {
 			if p.bmpDirty || p.bmp == nil {
-				frm := p.frames[p.frameIdx]
 				if err := p.win.Surface().UpdateBitmapFromNRGBA(&p.bmp, frm.Bounds().Dx(), frm.Bounds().Dy(), frm.Stride, frm.Pix); err == nil {
 					p.bmpEpoch = curEp
 					p.bmpDirty = false
@@ -3842,25 +3804,6 @@ func drawCheckerboard(c *gfx.Canvas, r gfx.Rect) {
 	}
 }
 
-func loadImageFile(path string) (*image.NRGBA, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	img, _, err := image.Decode(f)
-	if err != nil {
-		return nil, err
-	}
-	if nrgba, ok := img.(*image.NRGBA); ok {
-		return nrgba, nil
-	}
-	b := img.Bounds()
-	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	draw.Draw(out, out.Bounds(), img, b.Min, draw.Src)
-	return out, nil
-}
-
 const (
 	textPinPad       = 10  // DIP round a plain text pin's text
 	textPinMaxW      = 560 // DIP: a text pin's wider text wraps
@@ -3947,11 +3890,7 @@ func (p *PinWindow) freezeLiveWindowToImage() {
 		return
 	}
 	if p.mgr != nil && p.mgr.store != nil {
-		if pngBytes, err := save.Encode(snap, save.FormatPNG, save.EncodeOptions{Quality: 100}); err == nil {
-			if blob, err := p.mgr.store.SaveBlob(".png", pngBytes); err == nil {
-				p.rec.BlobPath = blob
-			}
-		}
+		p.rec.BlobPath = p.mgr.store.SaveImage(snap)
 	}
 	p.liveMirror.close()
 	p.liveMirror = nil
@@ -3974,41 +3913,6 @@ func (p *PinWindow) freezeLiveWindowToImage() {
 	p.bmpDirty = true
 	p.win.Invalidate()
 	p.showHUD(i18n.Tr("已冻结为静态贴图"))
-}
-
-func (p *PinWindow) currentDynamicFrameDelay() time.Duration {
-	if len(p.frameDelays) == 0 {
-		return 33 * time.Millisecond
-	}
-	spd := p.playSpeed
-	if spd <= 0 {
-		spd = 1.0
-	}
-	delay := time.Duration(float64(p.frameDelays[p.frameIdx%len(p.frameDelays)]) / spd)
-	if delay < 16*time.Millisecond {
-		delay = 16 * time.Millisecond
-	}
-	return delay
-}
-
-func (p *PinWindow) scheduleDynamicWake(after time.Duration) {
-	if p.dynTimer == nil {
-		p.dynTimer = time.AfterFunc(after, func() {
-			host.Post(func() {
-				if p.win != nil && !p.win.Closed() && p.playing {
-					p.win.Invalidate()
-				}
-			})
-		})
-		return
-	}
-	p.dynTimer.Reset(after)
-}
-
-func (p *PinWindow) stopDynamicTimer() {
-	if p.dynTimer != nil {
-		p.dynTimer.Stop()
-	}
 }
 
 // renderImageForGPU reuses p.compBuf via annotate.CompositeInto during live stroke drawing
@@ -4157,7 +4061,7 @@ func (p *PinWindow) startPinOLEDragOut() {
 			return
 		}
 		dst := filepath.Join(dir, fmt.Sprintf("pin_%d.png", p.rec.ID))
-		data, err := save.Encode(img, save.FormatPNG, save.EncodeOptions{})
+		data, err := imgio.EncodePNG(img, imgio.Fast)
 		if err != nil {
 			return
 		}

@@ -417,6 +417,7 @@ func (ws *Workspace) Invalidate() {
 	ws.invalidate()
 }
 
+//go:noinline
 func (ws *Workspace) invalidate() {
 	if !ws.disposed && ws.win != nil {
 		ws.win.Invalidate()

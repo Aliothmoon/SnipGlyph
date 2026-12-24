@@ -8,19 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/draw"
-	_ "image/gif"
-	_ "image/jpeg"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	_ "golang.org/x/image/bmp"
-	_ "golang.org/x/image/tiff"
-	_ "golang.org/x/image/webp"
-
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/winclip"
 )
@@ -190,21 +183,16 @@ func ProbeBytes(ctx context.Context, data []byte, hintExt string) (Meta, error) 
 			return convertNativeMeta(nm, icc), nil
 		}
 	}
-	// Fallback: Go image.DecodeConfig for basic formats
-	if cfg, fmtName, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
-		meta := Meta{
-			Width:        cfg.Width,
-			Height:       cfg.Height,
+	if w, h := imgio.Size(data); w > 0 && h > 0 {
+		return Meta{
+			Width:        w,
+			Height:       h,
 			Kind:         MediaStatic,
 			FrameCount:   1,
 			Orientation:  1,
 			BitsPerPixel: 32,
-			Format:       strings.ToUpper(fmtName),
-		}
-		if fmtName == "gif" && winclip.IsGIFBytes(data) {
-			meta.Format = "GIF"
-		}
-		return meta, nil
+			Format:       SniffFormat(data),
+		}, nil
 	}
 	// Final fallback: WIC thumbnail/frame probe
 	if img, err := DecodeWICBytes(ctx, data, 16, 0); err == nil && img != nil {
@@ -335,7 +323,7 @@ func decodeRasterCore(ctx context.Context, data []byte, hintExt string, opts Dec
 	}
 	fmtTag := SniffFormat(data)
 
-	// Tier 1: Rust static engine (zune-jpeg, zune-png, png/APNG, image-webp, gif, jxl-oxide, rav1d AVIF, resvg SVG/SVGZ, psd, qoi, ico, tiff, dds, hdr, tga, pnm)
+	// Tier 1: the Rust static engine, which reads every format the app lists
 	if native.Available() {
 		var maxDim, frameIdx uint32
 		if opts.MaxDim > 0 {
@@ -372,8 +360,8 @@ func decodeRasterCore(ctx context.Context, data []byte, hintExt string, opts Dec
 		return wimg, nil
 	}
 
-	// Tier 3: Pure-Go stdlib fallback (works even in CGO_ENABLED=0 unit tests)
-	im, err := decodeGoStdlib(data)
+	// Tier 3: the standard library, in builds without the engine
+	im, err := imgio.Decode(data)
 	if err != nil {
 		return nil, err
 	}
@@ -388,23 +376,6 @@ func decodeRasterCore(ctx context.Context, data []byte, hintExt string, opts Dec
 	if opts.MaxDim > 0 && (out.Width > opts.MaxDim || out.Height > opts.MaxDim) {
 		out = downscaleBGRA(out, opts.MaxDim)
 	}
-	return out, nil
-}
-
-func decodeGoStdlib(data []byte) (*image.NRGBA, error) {
-	im, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		im, _, err = image.Decode(bytes.NewReader(data))
-		if err != nil {
-			return nil, err
-		}
-	}
-	if n, ok := im.(*image.NRGBA); ok && n.Rect.Min.X == 0 && n.Rect.Min.Y == 0 {
-		return n, nil
-	}
-	b := im.Bounds()
-	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	draw.Draw(out, out.Bounds(), im, b.Min, draw.Src)
 	return out, nil
 }
 

@@ -3,13 +3,12 @@
 package ui
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
-	"image/png"
+	"image/draw"
 	"log/slog"
 	"math"
 	"os"
@@ -17,9 +16,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	"golang.org/x/image/draw"
 
 	"SnipGlyph/internal/cliphist"
 	"SnipGlyph/internal/fluent/icons"
@@ -32,6 +30,7 @@ import (
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/imgcodec"
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/translate"
 	"SnipGlyph/internal/viewer"
@@ -126,6 +125,8 @@ type clipPage struct {
 
 	// Full selected item detail for right preview pane
 	detailID            int64
+	detailWant          atomic.Int64 // detailID for the background loaders
+	detailLoad          sync.Mutex   // held by the one background loader at work
 	detailItem          *cliphist.Item
 	detailBmp           *com.ID2D1Bitmap1
 	detailEpoch         uint64
@@ -167,6 +168,7 @@ type clipPage struct {
 	thumbOrder   []int64
 }
 
+//go:noinline
 func storeCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 5*time.Second)
 }
@@ -473,9 +475,8 @@ func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 
 	go func() {
 		ctx, cancel := storeCtx()
+		defer cancel()
 		items, err := store.ListFiltered(ctx, tabID, query, filter, fetchLimit+1)
-		sources, _ := store.Sources(ctx, srcTabID)
-		cancel()
 		hasMore := len(items) > fetchLimit
 		if hasMore {
 			items = items[:fetchLimit]
@@ -487,20 +488,6 @@ func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 		host.Post(func() {
 			if p.closed || seq != p.listSeq {
 				return
-			}
-			p.sources = sources
-			if p.sourceDD != nil {
-				opts := make([]string, 0, len(sources)+1)
-				opts = append(opts, i18n.Tr("全部来源"))
-				selIdx := 0
-				for i, src := range sources {
-					opts = append(opts, src)
-					if p.sourceFilter != "" && strings.EqualFold(src, p.sourceFilter) {
-						selIdx = i + 1
-					}
-				}
-				p.sourceDD.Items = opts
-				p.sourceDD.Selected = selIdx
 			}
 			if err != nil {
 				slog.Warn("list clipboard items", "tab", tabID, "query", query, "err", err)
@@ -539,7 +526,32 @@ func (p *clipPage) reloadAt(keepID int64, fallbackSel int) {
 			p.loadSelectedDetail()
 			p.ws.invalidate()
 		})
+		sources, _ := store.Sources(ctx, srcTabID)
+		host.Post(func() {
+			if !p.closed && seq == p.listSeq {
+				p.setSources(sources)
+				p.ws.invalidate()
+			}
+		})
 	}()
+}
+
+func (p *clipPage) setSources(sources []string) {
+	p.sources = sources
+	if p.sourceDD == nil {
+		return
+	}
+	opts := make([]string, 0, len(sources)+1)
+	opts = append(opts, i18n.Tr("全部来源"))
+	selIdx := 0
+	for i, src := range sources {
+		opts = append(opts, src)
+		if p.sourceFilter != "" && strings.EqualFold(src, p.sourceFilter) {
+			selIdx = i + 1
+		}
+	}
+	p.sourceDD.Items = opts
+	p.sourceDD.Selected = selIdx
 }
 
 func (p *clipPage) selected() (cliphist.Summary, bool) {
@@ -573,6 +585,7 @@ func (p *clipPage) loadSelectedDetail() {
 	if !ok || p.ws.opts.ClipStore == nil {
 		p.detailSeq++
 		p.detailID = 0
+		p.detailWant.Store(0)
 		p.detailItem = nil
 		p.stopDetailAnim()
 		p.detailFrames = nil
@@ -599,6 +612,7 @@ func (p *clipPage) loadSelectedDetail() {
 		p.clearInlineTranslate()
 	}
 	p.detailID = sel.ID
+	p.detailWant.Store(sel.ID)
 	p.detailItem = nil
 	p.stopDetailAnim()
 	p.detailFrames = nil
@@ -628,7 +642,7 @@ func (p *clipPage) loadSelectedDetail() {
 	fallbackPreview := sel.Preview
 	store := p.ws.opts.ClipStore
 
-	go func() {
+	p.loadDetail(targetID, func() {
 		ctx, cancel := storeCtx()
 		it, err := store.Get(ctx, targetID)
 		cancel()
@@ -667,6 +681,17 @@ func (p *clipPage) loadSelectedDetail() {
 			p.syncDetailButtons()
 			p.ws.invalidate()
 		})
+	})
+}
+
+// loadDetail runs load in the background, one at a time, unless another item is selected by then.
+func (p *clipPage) loadDetail(id int64, load func()) {
+	go func() {
+		p.detailLoad.Lock()
+		defer p.detailLoad.Unlock()
+		if p.detailWant.Load() == id {
+			load()
+		}
 	}()
 }
 
@@ -760,32 +785,27 @@ func (p *clipPage) decodeDetailImageAsync(id int64, it cliphist.Item) {
 	if len(it.PNG) == 0 && len(it.HTML) == 0 {
 		return
 	}
-	go func() {
+	p.loadDetail(id, func() {
 		if gifRaw := cliphist.ResolveGIFBytes(it); len(gifRaw) > 0 {
 			if frames, delays, origW, origH, err := winclip.DecodeGIFAnimation(gifRaw, 640); err == nil && len(frames) > 0 {
 				p.applyDecodedDetailFrames(id, frames, delays, origW, origH)
 				return
 			}
 		}
-		if len(it.PNG) == 0 {
-			return
+		if len(it.PNG) > 0 {
+			p.showDetailPicture(id, cliphist.SetImage{Data: it.PNG})
 		}
-		src, err := png.Decode(bytes.NewReader(it.PNG))
-		if err != nil {
-			src, _, err = image.Decode(bytes.NewReader(it.PNG))
-			if err != nil {
-				return
-			}
-		}
-		sb := src.Bounds()
-		w, h := sb.Dx(), sb.Dy()
-		// Cap preview decode to 720px so GPU upload is instantaneous.
-		scale := min(720.0/float64(max(w, 1)), 540.0/float64(max(h, 1)), 1.0)
-		dw, dh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
-		dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
-		draw.BiLinear.Scale(dst, dst.Rect, src, sb, draw.Src, nil)
-		p.applyDecodedDetailFrames(id, []*image.NRGBA{dst}, nil, w, h)
-	}()
+	})
+}
+
+// showDetailPicture decodes a picture just large enough for the detail pane and shows it there.
+func (p *clipPage) showDetailPicture(id int64, si cliphist.SetImage) {
+	img, w, h, err := decodeCapped(context.Background(), si, 720)
+	if err != nil {
+		slog.Warn("decode clipboard preview", "err", err)
+		return
+	}
+	p.applyDecodedDetailFrames(id, []*image.NRGBA{img}, nil, w, h)
 }
 
 func (p *clipPage) isItemPreviewableImage(s cliphist.Summary) bool {
@@ -827,23 +847,42 @@ func decodeSetImage(si cliphist.SetImage) (*image.NRGBA, error) {
 	return DecodeImageFile(si.Path)
 }
 
-// decodeSetThumb decodes a picture of an image set no larger than maxDim pixels.
-func decodeSetThumb(ctx context.Context, si cliphist.SetImage, maxDim int) (*image.NRGBA, error) {
+// decodeCapped decodes a picture no larger than maxDim pixels, upright, and returns its full size.
+func decodeCapped(ctx context.Context, si cliphist.SetImage, maxDim int) (img *image.NRGBA, w, h int, err error) {
 	var d *imgcodec.DecodedImage
-	var err error
 	if len(si.Data) > 0 {
 		d, err = imgcodec.DecodeBytes(ctx, si.Data, filepath.Ext(si.Path), imgcodec.DecodeOptions{MaxDim: maxDim, FastPreview: true})
 	} else {
 		d, err = imgcodec.DecodeThumbFile(ctx, si.Path, maxDim)
 	}
 	if err != nil {
+		return nil, 0, 0, err
+	}
+	img, w, h = d.ToNRGBA(), d.Meta.Width, d.Meta.Height
+	if img == nil {
+		return nil, 0, 0, errors.New("empty decoded image")
+	}
+	if o := d.Meta.Orientation; o >= 2 && o <= 8 {
+		img = imgcodec.BakeTransformNRGBA(img, o, 0, false, false)
+		if o >= 5 {
+			w, h = h, w
+		}
+	}
+	return img, w, h, nil
+}
+
+// decodeFitted decodes a picture and shrinks it into a square of side px.
+func decodeFitted(ctx context.Context, im cliphist.SetImage, side int) (*image.NRGBA, error) {
+	src, _, _, err := decodeCapped(ctx, im, 2*side)
+	if err != nil {
 		return nil, err
 	}
-	n := d.ToNRGBA()
-	if o := d.Meta.Orientation; o >= 2 && o <= 8 {
-		n = imgcodec.BakeTransformNRGBA(n, o, 0, false, false)
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	if w <= side && h <= side {
+		return src, nil
 	}
-	return n, nil
+	scale := min(float64(side)/float64(w), float64(side)/float64(h))
+	return imgio.Scale(src, max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale)), imgio.CatmullRom)
 }
 
 // decodeDetailSetAsync shows the pictures of an image set in the detail pane, as a contact
@@ -852,7 +891,7 @@ func (p *clipPage) decodeDetailSetAsync(id int64, imgs []cliphist.SetImage) {
 	if len(imgs) == 0 {
 		return
 	}
-	go func() {
+	p.loadDetail(id, func() {
 		const maxShown, cell, gap = 12, 220, 8
 		n := min(len(imgs), maxShown)
 		cols := min(n, 3)
@@ -865,20 +904,17 @@ func (p *clipPage) decodeDetailSetAsync(id int64, imgs []cliphist.SetImage) {
 		defer cancel()
 		for i := range n {
 			x, y := (i%cols)*(cell+gap), (i/cols)*(cell+gap)
-			src, err := decodeSetThumb(ctx, imgs[i], 2*cell)
-			if err != nil || src == nil || src.Rect.Empty() {
+			src, err := decodeFitted(ctx, imgs[i], cell)
+			if err != nil {
 				// A picture that is gone keeps its place.
 				draw.Draw(sheet, image.Rect(x, y, x+cell, y+cell), image.NewUniform(color.NRGBA{128, 128, 128, 48}), image.Point{}, draw.Src)
 				continue
 			}
-			sw, sh := src.Rect.Dx(), src.Rect.Dy()
-			scale := min(float64(cell)/float64(sw), float64(cell)/float64(sh), 1)
-			dw, dh := max(1, int(float64(sw)*scale)), max(1, int(float64(sh)*scale))
-			dst := image.Rect(0, 0, dw, dh).Add(image.Pt(x+(cell-dw)/2, y+(cell-dh)/2))
-			draw.CatmullRom.Scale(sheet, dst, src, src.Rect, draw.Src, nil)
+			corner := image.Pt(x+(cell-src.Rect.Dx())/2, y+(cell-src.Rect.Dy())/2)
+			draw.Draw(sheet, src.Rect.Add(corner), src, image.Point{}, draw.Src)
 		}
 		p.applyDecodedDetailFrames(id, []*image.NRGBA{sheet}, nil, sheet.Rect.Dx(), sheet.Rect.Dy())
-	}()
+	})
 }
 
 // setViewerEntries lists the pictures of an image set for the image viewer. The set is
@@ -937,25 +973,15 @@ func (p *clipPage) decodeDetailFileImageAsync(id int64, filePath string) {
 	if filePath == "" {
 		return
 	}
-	go func() {
+	p.loadDetail(id, func() {
 		if raw := winclip.ReadGIFFileLimited(filePath, 64<<20); len(raw) > 0 {
 			if frames, delays, origW, origH, err := winclip.DecodeGIFAnimation(raw, 640); err == nil && len(frames) > 0 {
 				p.applyDecodedDetailFrames(id, frames, delays, origW, origH)
 				return
 			}
 		}
-		src, err := DecodeImageFile(filePath)
-		if err != nil || src == nil {
-			return
-		}
-		sb := src.Bounds()
-		w, h := sb.Dx(), sb.Dy()
-		scale := min(720.0/float64(max(w, 1)), 540.0/float64(max(h, 1)), 1.0)
-		dw, dh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
-		dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
-		draw.BiLinear.Scale(dst, dst.Rect, src, sb, draw.Src, nil)
-		p.applyDecodedDetailFrames(id, []*image.NRGBA{dst}, nil, w, h)
-	}()
+		p.showDetailPicture(id, cliphist.SetImage{Path: filePath})
+	})
 }
 
 func (p *clipPage) loadFullClipImage(id int64) (*image.NRGBA, string, error) {
@@ -2927,10 +2953,8 @@ func (p *clipPage) ensureThumb(it cliphist.Summary) *com.ID2D1Bitmap1 {
 		cancel()
 		var nrgba *image.NRGBA
 		if err == nil && len(data) > 0 {
-			if src, err := png.Decode(bytes.NewReader(data)); err == nil {
-				dst := image.NewNRGBA(image.Rect(0, 0, wPx, hPx))
-				draw.BiLinear.Scale(dst, dst.Rect, src, src.Bounds(), draw.Src, nil)
-				nrgba = dst
+			if src, err := imgio.Decode(data); err == nil {
+				nrgba, _ = imgio.Scale(src, wPx, hPx, imgio.Bilinear)
 			}
 		}
 		Post(func() {
@@ -3243,10 +3267,8 @@ func (p *clipPage) startClipRowOLEDrag(row int) {
 		cancel()
 		if err == nil {
 			for i, si := range it.SetImages() {
-				if img, decErr := decodeSetImage(si); decErr == nil && img != nil {
-					if fp, wErr := writeClipDragTempPNG(fmt.Sprintf("clip_%d_%d.png", s.ID, i+1), img); wErr == nil {
-						paths = append(paths, fp)
-					}
+				if fp, err := writeClipDragPNG(fmt.Sprintf("clip_%d_%d.png", s.ID, i+1), si); err == nil {
+					paths = append(paths, fp)
 				}
 			}
 		}
@@ -3262,9 +3284,11 @@ func (p *clipPage) startClipRowOLEDrag(row int) {
 			}
 		}
 	case s.Kind == cliphist.Image:
-		img, _, err := p.loadFullClipImage(s.ID)
-		if err == nil && img != nil {
-			if fp, err := writeClipDragTempPNG(fmt.Sprintf("clip_%d.png", s.ID), img); err == nil {
+		ctx, cancel := storeCtx()
+		it, err := p.ws.opts.ClipStore.Get(ctx, s.ID)
+		cancel()
+		if err == nil {
+			if fp, err := writeClipDragPNG(fmt.Sprintf("clip_%d.png", s.ID), cliphist.SetImage{Data: it.PNG}); err == nil {
 				paths = []string{fp}
 			}
 		}
@@ -3274,16 +3298,26 @@ func (p *clipPage) startClipRowOLEDrag(row int) {
 	}
 }
 
-func writeClipDragTempPNG(name string, img *image.NRGBA) (string, error) {
+// writeClipDragPNG writes a picture to a temporary PNG file, as it is when it already is a PNG.
+func writeClipDragPNG(name string, si cliphist.SetImage) (string, error) {
+	data, err := si.Bytes()
+	if err != nil {
+		return "", err
+	}
+	if f := imgcodec.SniffFormat(data); f != "PNG" && f != "APNG" {
+		img, err := DecodeImageBytes(data)
+		if err != nil {
+			return "", err
+		}
+		if data, err = save.Encode(img, save.FormatPNG, save.EncodeOptions{}); err != nil {
+			return "", err
+		}
+	}
 	dir := filepath.Join(os.TempDir(), "SnipGlyphDrag")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	dst := filepath.Join(dir, name)
-	data, err := save.Encode(img, save.FormatPNG, save.EncodeOptions{})
-	if err != nil {
-		return "", err
-	}
 	if err := os.WriteFile(dst, data, 0o644); err != nil {
 		return "", err
 	}

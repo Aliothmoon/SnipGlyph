@@ -478,6 +478,7 @@ func (e *BatchEngine) Start(cfg BatchConfig, onChange func()) error {
 			close(done)
 			notify()
 		}()
+		gate := newMemGate(recodeBudget())
 		var wwg sync.WaitGroup
 		for w := 0; w < workers; w++ {
 			wwg.Add(1)
@@ -494,7 +495,7 @@ func (e *BatchEngine) Start(cfg BatchConfig, onChange func()) error {
 						notify()
 						continue
 					}
-					e.processOne(ctx, idx, cfg, notify)
+					e.processOne(ctx, idx, cfg, gate, notify)
 				}
 			}()
 		}
@@ -625,7 +626,7 @@ func (e *BatchEngine) computeOutPath(it BatchItem, dstFmt save.Format, cfg Batch
 	}
 }
 
-func (e *BatchEngine) processOne(ctx context.Context, idx int, cfg BatchConfig, notify func()) {
+func (e *BatchEngine) processOne(ctx context.Context, idx int, cfg BatchConfig, gate *memGate, notify func()) {
 	e.mu.Lock()
 	if idx < 0 || idx >= len(e.items) {
 		e.mu.Unlock()
@@ -673,12 +674,21 @@ func (e *BatchEngine) processOne(ctx context.Context, idx int, cfg BatchConfig, 
 		opts.ResizeW == 0 && opts.ResizeH == 0 && !opts.ConvertSRGB &&
 		len(raw) >= 8 && raw[0] == 0x89 && raw[1] == 'P' && raw[2] == 'N' && raw[3] == 'G'
 
-	var imgW, imgH int
+	pixels := int64(unknownPixels)
+	probed, perr := imgcodec.ProbeBytes(ctx, raw, filepath.Ext(it.Path))
+	if perr == nil {
+		pixels = int64(probed.Width) * int64(probed.Height)
+	}
+	defer gate.enter(pixels * recodeBytesPerPixel)()
+	if ctx.Err() != nil {
+		e.markCanceled(idx)
+		notify()
+		return
+	}
+
+	imgW, imgH := probed.Width, probed.Height
 	if fastPNG {
 		src.SourceBytes = raw
-		if meta, perr := imgcodec.ProbeBytes(ctx, raw, filepath.Ext(it.Path)); perr == nil {
-			imgW, imgH = meta.Width, meta.Height
-		}
 	} else {
 		nrgba, meta, derr := imgcodec.DecodeBytesNRGBA(ctx, raw, filepath.Ext(it.Path))
 		if derr != nil || nrgba == nil {

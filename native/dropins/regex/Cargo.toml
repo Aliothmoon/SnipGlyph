@@ -1,0 +1,10 @@
+[package]
+name = "regex"
+version = "1.13.2"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Drop-in for the regex crate on regex-lite, for the few short patterns SnipGlyph's dependencies run"
+publish = false
+
+[dependencies]
+regex-lite = "0.1.9"

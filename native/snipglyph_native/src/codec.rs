@@ -1,23 +1,25 @@
-use image_webp::{ColorType, EncoderParams, WebPEncoder};
-use std::collections::HashMap;
+//! Quick WebP encoding and a streaming animated GIF encoder.
+
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
-    LazyLock, Mutex,
+    Arc, LazyLock, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
+    mpsc,
 };
 
-struct GifSession {
-    width: u16,
-    height: u16,
-    encoder: gif::Encoder<Vec<u8>>,
-    prev_bgra: Option<Vec<u8>>,
-    pending_frame: Option<gif::Frame<'static>>,
-}
+use gif::Frame;
+use quantette::{
+    PaletteSize,
+    color_map::{IndexedColorMap, NearestNeighborColorMap},
+    deps::palette::Srgb,
+    wu::{BinnerU8x3, WuU8x3},
+};
 
-static NEXT_GIF_ID: AtomicU64 = AtomicU64::new(1);
-static GIF_SESSIONS: LazyLock<Mutex<HashMap<u64, GifSession>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+use crate::export::{ExportParams, encode_webp_libwebp};
 
-/// Encodes BGRA8888 (straight or premultiplied) pixels into WebP.
+/// Encodes straight BGRA8888 pixels into WebP, trading some size for speed.
 /// quality >= 100 uses lossless VP8L; quality 1..=99 uses lossy VP8.
 pub fn encode_webp_bgra(
     bgra: &[u8],
@@ -33,324 +35,361 @@ pub fn encode_webp_bgra(
     if width == 0 || height == 0 || bgra.len() < expected {
         return Err("invalid webp pixel buffer".to_string());
     }
+    let lossless = quality >= 100;
+    let params = ExportParams {
+        lossless,
+        quality: quality.clamp(1, 100) as u8,
+        effort: if lossless { 0 } else { 2 },
+        optimize_alpha: false,
+        metadata_mode: "keep".to_string(),
+        ..ExportParams::default()
+    };
+    encode_webp_libwebp(&bgra[..expected], true, width, height, &params, exif, None)
+}
 
-    let src = &bgra[..expected];
-    let has_alpha = src.chunks_exact(4).any(|px| px[3] != 255);
+/// How many bytes of pixels may be waiting for compression at once.
+const MAX_QUEUED_BYTES: usize = 256 << 20;
 
-    let mut out = Vec::new();
-    let mut enc = WebPEncoder::new(&mut out);
-    let mut params = EncoderParams::default();
-    if quality < 100 {
-        params.use_lossy = true;
-        params.lossy_quality = quality.clamp(1, 99) as u8;
-    } else {
-        params.use_lossy = false;
-    }
-    enc.set_params(params);
-    if let Some(exif_bytes) = exif && !exif_bytes.is_empty() {
-        enc.set_exif_metadata(exif_bytes.to_vec());
-    }
+const TRANSPARENT: u32 = 0;
 
-    if has_alpha {
-        let mut rgba = vec![0u8; expected];
-        for (dst, px) in rgba.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-            dst[0] = px[2];
-            dst[1] = px[1];
-            dst[2] = px[0];
-            dst[3] = px[3];
+fn opaque(bgra: &[u8; 4]) -> u32 {
+    u32::from_le_bytes(*bgra) | 0xFF00_0000
+}
+
+fn hash(color: u32, bits: u32) -> usize {
+    (color.wrapping_mul(0x9E37_79B1) >> (32 - bits)) as usize
+}
+
+struct Indexed {
+    palette: Vec<u8>,
+    indexes: Vec<u8>,
+    transparent: Option<u8>,
+}
+
+/// Keeps every color as it is; `None` when there are more than 256.
+fn index_exactly(px: &[u32]) -> Option<Indexed> {
+    const BITS: u32 = 10;
+    const EMPTY: u32 = 1;
+    let mut keys = [EMPTY; 1 << BITS];
+    let mut values = [0u8; 1 << BITS];
+    let mut colors: Vec<u32> = Vec::with_capacity(256);
+    let mut indexes = vec![0u8; px.len()];
+    let (mut last, mut last_index) = (EMPTY, 0);
+    for (index, &color) in indexes.iter_mut().zip(px) {
+        if color != last {
+            let mut at = hash(color, BITS);
+            while keys[at] != color && keys[at] != EMPTY {
+                at = (at + 1) % keys.len();
+            }
+            if keys[at] == EMPTY {
+                values[at] = u8::try_from(colors.len()).ok()?;
+                keys[at] = color;
+                colors.push(color);
+            }
+            (last, last_index) = (color, values[at]);
         }
-        enc.encode(&rgba, width, height, ColorType::Rgba8)
-            .map_err(|e| format!("webp encode error: {e}"))?;
-    } else {
-        let mut rgb = vec![0u8; (width as usize) * (height as usize) * 3];
-        for (dst, px) in rgb.chunks_exact_mut(3).zip(src.chunks_exact(4)) {
-            dst[0] = px[2];
-            dst[1] = px[1];
-            dst[2] = px[0];
-        }
-        enc.encode(&rgb, width, height, ColorType::Rgb8)
-            .map_err(|e| format!("webp encode error: {e}"))?;
+        *index = last_index;
     }
-    Ok(out)
+    let palette = colors.iter().map(|c| c.to_le_bytes()).flat_map(|[b, g, r, _]| [r, g, b]).collect();
+    let transparent = colors.iter().position(|&c| c == TRANSPARENT).map(|i| i as u8);
+    Some(Indexed { palette, indexes, transparent })
+}
+
+/// Reduces the colors to 256, one of them transparent if `px` has transparent pixels.
+fn index_reduced(px: &[u32]) -> Result<Indexed, String> {
+    const BITS: u32 = 13;
+    let srgb = |color: u32| {
+        let [b, g, r, _] = color.to_le_bytes();
+        Srgb::new(r, g, b)
+    };
+    let colors: Vec<Srgb<u8>> = px.iter().filter(|&&c| c != TRANSPARENT).map(|&c| srgb(c)).collect();
+    let has_transparent = colors.len() < px.len();
+    let size = PaletteSize::try_from(256 - has_transparent as u16).unwrap_or(PaletteSize::MAX);
+    let palette = WuU8x3::run_slice(&colors, BinnerU8x3::rgb())
+        .map_err(|e| format!("gif palette: {e}"))?
+        .palette(size);
+    let nearest = NearestNeighborColorMap::<_, u8, 3>::new(palette);
+    let mut palette: Vec<u8> = nearest.palette().iter().flat_map(|c| [c.red, c.green, c.blue]).collect();
+    let transparent = has_transparent.then_some((palette.len() / 3) as u8);
+    if has_transparent {
+        palette.extend([0; 3]);
+    }
+
+    let mut cache = vec![(TRANSPARENT, 0u8); 1 << BITS];
+    let indexes = px
+        .iter()
+        .map(|&color| match transparent {
+            Some(index) if color == TRANSPARENT => index,
+            _ => {
+                let slot = &mut cache[hash(color, BITS)];
+                if slot.0 != color {
+                    *slot = (color, nearest.palette_index(&srgb(color)));
+                }
+                slot.1
+            }
+        })
+        .collect();
+    Ok(Indexed { palette, indexes, transparent })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Area {
+    x: Range<usize>,
+    y: Range<usize>,
+}
+
+/// The smallest area holding every pixel whose color differs.
+fn changed_area(old: &[[u8; 4]], new: &[[u8; 4]], width: usize) -> Option<Area> {
+    let (mut x, mut y) = (width..0, usize::MAX..0);
+    for (row, (old, new)) in old.chunks(width).zip(new.chunks(width)).enumerate() {
+        if old.as_flattened() == new.as_flattened() {
+            continue;
+        }
+        let differs = |i: &usize| opaque(&old[*i]) != opaque(&new[*i]);
+        if let (Some(first), Some(last)) = ((0..width).find(differs), (0..width).rfind(differs)) {
+            x = x.start.min(first)..x.end.max(last + 1);
+            y = y.start.min(row)..row + 1;
+        }
+    }
+    (!x.is_empty()).then_some(Area { x, y })
+}
+
+fn compress(px: &[u32], area: &Area) -> Result<Frame<'static>, String> {
+    let indexed = match index_exactly(px) {
+        Some(indexed) => indexed,
+        None => index_reduced(px)?,
+    };
+    let mut frame = Frame {
+        left: area.x.start as u16,
+        top: area.y.start as u16,
+        width: area.x.len() as u16,
+        height: area.y.len() as u16,
+        palette: Some(indexed.palette),
+        transparent: indexed.transparent,
+        buffer: indexed.indexes.into(),
+        ..Frame::default()
+    };
+    frame.make_lzw_pre_encoded();
+    Ok(frame)
+}
+
+struct QueuedFrame {
+    delay: u16,
+    compressed: mpsc::Receiver<Result<Frame<'static>, String>>,
+}
+
+struct GifSession {
+    width: usize,
+    height: usize,
+    encoder: gif::Encoder<Vec<u8>>,
+    shown: Vec<[u8; 4]>,
+    /// Frames in display order; the last one stays here so that its delay can still grow.
+    queue: VecDeque<QueuedFrame>,
+    max_queued: usize,
+}
+
+impl GifSession {
+    fn add(&mut self, bgra: &[u8], delay: u16) -> Result<(), String> {
+        let expected = self.width * self.height * 4;
+        let new = bgra.get(..expected).ok_or("gif frame buffer too short")?.as_chunks::<4>().0;
+        if self.shown.is_empty() {
+            self.shown = new.to_vec();
+            let area = Area { x: 0..self.width, y: 0..self.height };
+            return self.enqueue(new.iter().map(opaque).collect(), area, delay);
+        }
+        let Some(area) = changed_area(&self.shown, new, self.width) else {
+            let last = self.queue.back_mut().ok_or("gif has no previous frame")?;
+            if let Some(longer) = last.delay.checked_add(delay) {
+                last.delay = longer;
+                return Ok(());
+            }
+            return self.enqueue(vec![TRANSPARENT], Area { x: 0..1, y: 0..1 }, delay);
+        };
+        let mut px = Vec::with_capacity(area.x.len() * area.y.len());
+        for y in area.y.clone() {
+            let row = y * self.width + area.x.start..y * self.width + area.x.end;
+            let (old, new) = (&mut self.shown[row.clone()], &new[row]);
+            px.extend(old.iter().zip(new).map(|(old, new)| {
+                if opaque(old) == opaque(new) { TRANSPARENT } else { opaque(new) }
+            }));
+            old.copy_from_slice(new);
+        }
+        self.enqueue(px, area, delay)
+    }
+
+    fn enqueue(&mut self, px: Vec<u32>, area: Area, delay: u16) -> Result<(), String> {
+        let (done, compressed) = mpsc::sync_channel(1);
+        rayon::spawn(move || {
+            // Without an answer the receiver reports the panic, which rayon would turn into an abort.
+            if let Ok(frame) = catch_unwind(AssertUnwindSafe(|| compress(&px, &area))) {
+                let _ = done.send(frame);
+            }
+        });
+        self.queue.push_back(QueuedFrame { delay, compressed });
+        while self.queue.len() > self.max_queued {
+            self.write_oldest()?;
+        }
+        Ok(())
+    }
+
+    fn write_oldest(&mut self) -> Result<(), String> {
+        let Some(QueuedFrame { delay, compressed }) = self.queue.pop_front() else {
+            return Ok(());
+        };
+        let mut frame = compressed.recv().map_err(|_| "gif frame compression panicked")??;
+        frame.delay = delay;
+        self.encoder
+            .write_lzw_pre_encoded_frame(&frame)
+            .map_err(|e| format!("gif write frame failed: {e}"))
+    }
+}
+
+static NEXT_GIF_ID: AtomicU64 = AtomicU64::new(1);
+static GIF_SESSIONS: LazyLock<Mutex<HashMap<u64, Arc<Mutex<GifSession>>>>> = LazyLock::new(Mutex::default);
+
+fn gif_sessions() -> Result<MutexGuard<'static, HashMap<u64, Arc<Mutex<GifSession>>>>, String> {
+    GIF_SESSIONS.lock().map_err(|_| "gif mutex poisoned".to_string())
+}
+
+fn lock(session: &Mutex<GifSession>) -> Result<MutexGuard<'_, GifSession>, String> {
+    session.lock().map_err(|_| "gif session poisoned".to_string())
 }
 
 pub fn gif_begin(width: u32, height: u32, repeat_count: u32) -> Result<u64, String> {
-    if width == 0 || height == 0 || width > u16::MAX as u32 || height > u16::MAX as u32 {
+    let (Ok(w @ 1..), Ok(h @ 1..)) = (u16::try_from(width), u16::try_from(height)) else {
         return Err("invalid gif dimensions".to_string());
-    }
-    let w = width as u16;
-    let h = height as u16;
-    let mut encoder = gif::Encoder::new(Vec::new(), w, h, &[])
-        .map_err(|e| format!("gif encoder init failed: {e}"))?;
-    let rep = if repeat_count == 0 {
-        gif::Repeat::Infinite
-    } else {
-        gif::Repeat::Finite(repeat_count.min(u16::MAX as u32) as u16)
     };
-    encoder
-        .set_repeat(rep)
-        .map_err(|e| format!("gif repeat failed: {e}"))?;
+    let mut encoder =
+        gif::Encoder::new(Vec::new(), w, h, &[]).map_err(|e| format!("gif encoder init failed: {e}"))?;
+    let repeat = match repeat_count {
+        0 => gif::Repeat::Infinite,
+        n => gif::Repeat::Finite(n.min(u16::MAX as u32) as u16),
+    };
+    encoder.set_repeat(repeat).map_err(|e| format!("gif repeat failed: {e}"))?;
+    let frame_bytes = w as usize * h as usize * 4;
+    let session = GifSession {
+        width: w as usize,
+        height: h as usize,
+        encoder,
+        shown: Vec::new(),
+        queue: VecDeque::new(),
+        max_queued: (MAX_QUEUED_BYTES / frame_bytes).min(rayon::current_num_threads() + 1).max(2),
+    };
     let id = NEXT_GIF_ID.fetch_add(1, Ordering::Relaxed);
-    GIF_SESSIONS
-        .lock()
-        .map_err(|_| "gif mutex poisoned".to_string())?
-        .insert(
-            id,
-            GifSession {
-                width: w,
-                height: h,
-                encoder,
-                prev_bgra: None,
-                pending_frame: None,
-            },
-        );
+    gif_sessions()?.insert(id, Arc::new(Mutex::new(session)));
     Ok(id)
 }
 
-/// Ensures NeuQuant 4D quantization never maps transparent pixels (`alpha == 0`) to an
-/// opaque palette slot or maps opaque pixels (`alpha != 0`) to `frame.transparent`.
-fn enforce_gif_transparency(frame: &mut gif::Frame<'static>, rgba: &[u8]) {
-    let t_idx = match frame.transparent {
-        Some(idx) => idx,
-        None => {
-            frame.transparent = Some(255);
-            255
-        }
-    };
-
-    let mut alt_cache: Option<u8> = None;
-    let pal_snapshot = frame.palette.clone();
-    let buf = frame.buffer.to_mut();
-
-    for (slot, px) in buf.iter_mut().zip(rgba.chunks_exact(4)) {
-        if px[3] == 0 {
-            *slot = t_idx;
-        } else if *slot == t_idx {
-            let replacement = if let Some(alt) = alt_cache {
-                alt
-            } else if let Some(ref pal) = pal_snapshot {
-                let entries = pal.len() / 3;
-                if entries <= 1 {
-                    let mut grown = pal.clone();
-                    grown.extend_from_slice(&[px[0], px[1], px[2]]);
-                    frame.palette = Some(grown);
-                    alt_cache = Some(1);
-                    1
-                } else {
-                    let mut best_idx = if t_idx == 0 { 1u8 } else { 0u8 };
-                    let mut best_dist = u32::MAX;
-                    for idx in 0..entries {
-                        if idx as u8 == t_idx {
-                            continue;
-                        }
-                        let dr = (pal[idx * 3] as i32) - (px[0] as i32);
-                        let dg = (pal[idx * 3 + 1] as i32) - (px[1] as i32);
-                        let db = (pal[idx * 3 + 2] as i32) - (px[2] as i32);
-                        let dist = (dr * dr + dg * dg + db * db) as u32;
-                        if dist < best_dist {
-                            best_dist = dist;
-                            best_idx = idx as u8;
-                        }
-                    }
-                    alt_cache = Some(best_idx);
-                    best_idx
-                }
-            } else {
-                if t_idx == 0 { 1 } else { 0 }
-            };
-            *slot = replacement;
-        }
-    }
-}
-
-pub fn gif_add_frame_bgra(
-    handle: u64,
-    bgra: &[u8],
-    delay_cs: u32,
-    speed: u32,
-) -> Result<(), String> {
-    let delay = delay_cs.min(u16::MAX as u32) as u16;
-    let spd = (speed as i32).clamp(1, 30);
-
-    let (w, h, prev_opt, mut old_pending) = {
-        let mut guard = GIF_SESSIONS
-            .lock()
-            .map_err(|_| "gif mutex poisoned".to_string())?;
-        let sess = guard
-            .get_mut(&handle)
-            .ok_or_else(|| "invalid gif handle".to_string())?;
-        let expected = (sess.width as usize) * (sess.height as usize) * 4;
-        if bgra.len() < expected {
-            return Err("gif frame buffer too short".to_string());
-        }
-        let src = &bgra[..expected];
-        // Fast zero-allocation path: exact byte match with previous frame merges delay directly.
-        if let (Some(prev), Some(pf)) = (sess.prev_bgra.as_ref(), sess.pending_frame.as_mut())
-            && src == prev.as_slice()
-            && (pf.delay as u32) + (delay as u32) <= (u16::MAX as u32)
-        {
-            pf.delay += delay;
-            return Ok(());
-        }
-        (
-            sess.width,
-            sess.height,
-            sess.prev_bgra.take(),
-            sess.pending_frame.take(),
-        )
-    };
-
-    let expected = (w as usize) * (h as usize) * 4;
-    let src = &bgra[..expected];
-
-    let (flush_first, next_pending, next_prev) = match prev_opt {
-        None => {
-            // Keyframe 0: full opaque canvas.
-            let mut rgba = vec![0u8; expected];
-            for (dst, px) in rgba.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                dst[0] = px[2];
-                dst[1] = px[1];
-                dst[2] = px[0];
-                dst[3] = 255;
-            }
-            let mut f = gif::Frame::from_rgba_speed(w, h, &mut rgba, spd);
-            f.delay = delay;
-            f.dispose = gif::DisposalMethod::Keep;
-            (old_pending.take(), f, src.to_vec())
-        }
-        Some(mut prev) => {
-            let wu = w as usize;
-            let hu = h as usize;
-            let mut min_x = wu;
-            let mut min_y = hu;
-            let mut max_x = 0usize;
-            let mut max_y = 0usize;
-
-            for y in 0..hu {
-                let row_off = y * wu * 4;
-                let src_row = &src[row_off..row_off + wu * 4];
-                let prv_row = &prev[row_off..row_off + wu * 4];
-                if src_row == prv_row {
-                    continue;
-                }
-                for x in 0..wu {
-                    let i = x * 4;
-                    if src_row[i] != prv_row[i]
-                        || src_row[i + 1] != prv_row[i + 1]
-                        || src_row[i + 2] != prv_row[i + 2]
-                    {
-                        if x < min_x {
-                            min_x = x;
-                        }
-                        if x > max_x {
-                            max_x = x;
-                        }
-                        if y < min_y {
-                            min_y = y;
-                        }
-                        if y > max_y {
-                            max_y = y;
-                        }
-                    }
-                }
-            }
-
-            if min_x > max_x || min_y > max_y {
-                // RGB unchanged (only alpha differed or delay overflowed u16::MAX).
-                if let Some(mut pf) = old_pending.take() {
-                    if (pf.delay as u32) + (delay as u32) <= (u16::MAX as u32) {
-                        pf.delay += delay;
-                        (None, pf, prev)
-                    } else {
-                        let mut tiny = [0u8, 0u8, 0u8, 0u8];
-                        let mut keep = gif::Frame::from_rgba_speed(1, 1, &mut tiny, 30);
-                        keep.delay = delay;
-                        keep.dispose = gif::DisposalMethod::Keep;
-                        (Some(pf), keep, prev)
-                    }
-                } else {
-                    let mut tiny = [0u8, 0u8, 0u8, 0u8];
-                    let mut keep = gif::Frame::from_rgba_speed(1, 1, &mut tiny, 30);
-                    keep.delay = delay;
-                    keep.dispose = gif::DisposalMethod::Keep;
-                    (None, keep, prev)
-                }
-            } else {
-                let sub_w = (max_x - min_x + 1) as u16;
-                let sub_h = (max_y - min_y + 1) as u16;
-                let mut sub_rgba = vec![0u8; (sub_w as usize) * (sub_h as usize) * 4];
-                let mut has_transparent = false;
-                for sy in 0..(sub_h as usize) {
-                    let y = min_y + sy;
-                    let row_off = y * wu * 4;
-                    let dst_row_off = sy * (sub_w as usize) * 4;
-                    for sx in 0..(sub_w as usize) {
-                        let x = min_x + sx;
-                        let si = row_off + x * 4;
-                        let di = dst_row_off + sx * 4;
-                        if src[si] != prev[si]
-                            || src[si + 1] != prev[si + 1]
-                            || src[si + 2] != prev[si + 2]
-                        {
-                            sub_rgba[di] = src[si + 2];
-                            sub_rgba[di + 1] = src[si + 1];
-                            sub_rgba[di + 2] = src[si];
-                            sub_rgba[di + 3] = 255;
-                            prev[si..si + 4].copy_from_slice(&src[si..si + 4]);
-                        } else {
-                            has_transparent = true;
-                        }
-                    }
-                }
-                let mut f = gif::Frame::from_rgba_speed(sub_w, sub_h, &mut sub_rgba, spd);
-                if has_transparent {
-                    enforce_gif_transparency(&mut f, &sub_rgba);
-                }
-                f.left = min_x as u16;
-                f.top = min_y as u16;
-                f.delay = delay;
-                f.dispose = gif::DisposalMethod::Keep;
-                (old_pending.take(), f, prev)
-            }
-        }
-    };
-
-    let mut guard = GIF_SESSIONS
-        .lock()
-        .map_err(|_| "gif mutex poisoned".to_string())?;
-    let sess = guard
-        .get_mut(&handle)
-        .ok_or_else(|| "invalid gif handle".to_string())?;
-    if let Some(pf) = flush_first {
-        sess.encoder
-            .write_frame(&pf)
-            .map_err(|e| format!("gif write_frame failed: {e}"))?;
-    }
-    sess.pending_frame = Some(next_pending);
-    sess.prev_bgra = Some(next_prev);
-    Ok(())
+/// Appends an image shown for `delay_cs` hundredths of a second; alpha is ignored.
+pub fn gif_add_frame_bgra(handle: u64, bgra: &[u8], delay_cs: u32) -> Result<(), String> {
+    let session = gif_sessions()?.get(&handle).cloned().ok_or("invalid gif handle")?;
+    lock(&session)?.add(bgra, delay_cs.min(u16::MAX as u32) as u16)
 }
 
 pub fn gif_finish(handle: u64) -> Result<Vec<u8>, String> {
-    let mut sess = GIF_SESSIONS
-        .lock()
-        .map_err(|_| "gif mutex poisoned".to_string())?
-        .remove(&handle)
-        .ok_or_else(|| "invalid gif handle".to_string())?;
-    if let Some(pf) = sess.pending_frame.take() {
-        sess.encoder
-            .write_frame(&pf)
-            .map_err(|e| format!("gif write_frame failed: {e}"))?;
+    let session = gif_sessions()?.remove(&handle).ok_or("invalid gif handle")?;
+    let mut session = lock(&session)?;
+    while !session.queue.is_empty() {
+        session.write_oldest()?;
     }
-    sess.encoder
+    let empty = gif::Encoder::new(Vec::new(), 1, 1, &[]).map_err(|e| format!("gif finalize failed: {e}"))?;
+    std::mem::replace(&mut session.encoder, empty)
         .into_inner()
         .map_err(|e| format!("gif finalize failed: {e}"))
 }
 
 pub fn gif_abort(handle: u64) -> Result<(), String> {
-    let _ = GIF_SESSIONS
-        .lock()
-        .map_err(|_| "gif mutex poisoned".to_string())?
-        .remove(&handle);
+    gif_sessions()?.remove(&handle);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anim::{count_gif_frames, decode_frame};
+
+    /// A smooth picture with far more than 256 colors.
+    fn picture(width: usize, height: usize, shift: usize) -> Vec<u8> {
+        let mut px = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let wave = ((x + shift) as f32 / 23.0).sin() * 60.0 + (y as f32 / 17.0).cos() * 60.0;
+                px.extend([(x + shift) as u8, (128.0 + wave) as u8, (y * 255 / height) as u8, 255]);
+            }
+        }
+        px
+    }
+
+    fn squared_error(a: &[u8], b: &[u8]) -> u64 {
+        a.iter().zip(b).map(|(&a, &b)| (a as i64 - b as i64).pow(2) as u64).sum()
+    }
+
+    fn encode(width: u32, height: u32, frames: &[(&[u8], u32)]) -> Vec<u8> {
+        let handle = gif_begin(width, height, 0).unwrap();
+        for (px, delay) in frames {
+            gif_add_frame_bgra(handle, px, *delay).unwrap();
+        }
+        gif_finish(handle).unwrap()
+    }
+
+    #[test]
+    fn frames_of_few_colors_survive_exactly_and_repeats_only_last_longer() {
+        let (w, h) = (40, 30);
+        let first: Vec<u8> = (0..w * h).flat_map(|i| [i as u8 / 5, 7, 200, 255]).collect();
+        let mut second = first.clone();
+        second[(12 * w + 9) * 4..][..4].copy_from_slice(&[1, 2, 3, 255]);
+        second[(20 * w + 30) * 4..][..4].copy_from_slice(&[4, 5, 6, 255]);
+        let mut other_alpha = second.clone();
+        other_alpha.iter_mut().skip(3).step_by(4).for_each(|a| *a = 9);
+        let frames = [(&first[..], 5), (&second, 8), (&second, 3), (&other_alpha, 2), (&first, 65535), (&first, 1)];
+        let gif = encode(w as u32, h as u32, &frames);
+
+        assert_eq!(count_gif_frames(&gif).unwrap(), 4);
+        for (i, want) in [&first, &second, &first, &first].into_iter().enumerate() {
+            assert_eq!(&decode_frame(&gif, i as u32).unwrap().2, want, "frame {i}");
+        }
+        let mut dec = gif::DecodeOptions::new().read_info(&gif[..]).unwrap();
+        let mut seen = Vec::new();
+        while let Some(f) = dec.read_next_frame().unwrap() {
+            seen.push((f.left, f.top, f.width, f.height, f.delay));
+        }
+        assert_eq!(seen, [(0, 0, 40, 30, 5), (9, 12, 22, 9, 13), (9, 12, 22, 9, 65535), (0, 0, 1, 1, 1)]);
+    }
+
+    #[test]
+    fn many_colors_are_reduced_at_least_as_well_as_the_gif_crate_does() {
+        let (w, h) = (320, 200);
+        let frames = [picture(w, h, 0), picture(w, h, 40)];
+        let gif = encode(w as u32, h as u32, &[(&frames[0], 5), (&frames[1], 5)]);
+        for (i, want) in frames.iter().enumerate() {
+            let mut rgba = want.clone();
+            rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+            let mut reference = Vec::new();
+            let mut enc = gif::Encoder::new(&mut reference, w as u16, h as u16, &[]).unwrap();
+            enc.write_frame(&Frame::from_rgba_speed(w as u16, h as u16, &mut rgba, 10)).unwrap();
+            drop(enc);
+            let ours = squared_error(&decode_frame(&gif, i as u32).unwrap().2, want);
+            let theirs = squared_error(&decode_frame(&reference, 0).unwrap().2, want);
+            assert!(ours <= theirs, "frame {i}: {ours} against {theirs}");
+        }
+    }
+
+    #[test]
+    fn frames_queue_beyond_the_limit_in_order() {
+        let frames: Vec<Vec<u8>> = (0..60).map(|i| [i * 4, 0, 255 - i, 255].repeat(6)).collect();
+        let gif = encode(3, 2, &frames.iter().map(|f| (&f[..], 2)).collect::<Vec<_>>());
+        for (i, want) in frames.iter().enumerate() {
+            assert_eq!(&decode_frame(&gif, i as u32).unwrap().2, want);
+        }
+    }
+
+    #[test]
+    fn bad_input_is_refused() {
+        assert!(gif_begin(0, 5, 0).is_err() && gif_begin(5, 65536, 0).is_err());
+        let handle = gif_begin(2, 2, 0).unwrap();
+        assert!(gif_add_frame_bgra(handle, &[0; 15], 5).is_err());
+        gif_abort(handle).unwrap();
+        assert!(gif_add_frame_bgra(handle, &[0; 16], 5).is_err() && gif_finish(handle).is_err());
+        assert!(encode_webp_bgra(&[0; 15], 2, 2, 80, None).is_err());
+    }
 }

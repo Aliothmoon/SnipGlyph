@@ -3,6 +3,7 @@
 package imgview
 
 import (
+	"encoding/binary"
 	"math"
 	"unsafe"
 
@@ -799,21 +800,23 @@ func boxDownsample2xBGRA(src []byte, sw, sh int) (int, int, []byte) {
 	dw := max(1, sw/2)
 	dh := max(1, sh/2)
 	dst := make([]byte, dw*dh*4)
-	sStride := sw * 4
-	for y := 0; y < dh; y++ {
-		r0 := (y * 2) * sStride
-		r1 := min(sh-1, y*2+1) * sStride
-		dRow := y * dw * 4
-		for x := 0; x < dw; x++ {
-			x0 := (x * 2) * 4
-			x1 := min(sw-1, x*2+1) * 4
-			di := dRow + x*4
-			for c := 0; c < 4; c++ {
-				sum := uint32(src[r0+x0+c]) + uint32(src[r0+x1+c]) + uint32(src[r1+x0+c]) + uint32(src[r1+x1+c])
-				dst[di+c] = uint8((sum + 2) >> 2)
+	const lanes, half = 0x00ff00ff00ff00ff, 0x00020002
+	eachRows(dh, dw*dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			r0 := src[y*2*sw*4:][:dw*8]
+			r1 := src[min(sh-1, y*2+1)*sw*4:][:dw*8]
+			row := dst[y*dw*4:][:dw*4]
+			for len(row) >= 4 && len(r0) >= 8 && len(r1) >= 8 {
+				a, b := binary.LittleEndian.Uint64(r0), binary.LittleEndian.Uint64(r1)
+				even := a&lanes + b&lanes
+				odd := a>>8&lanes + b>>8&lanes
+				e := (uint32(even) + uint32(even>>32) + half) >> 2 & 0x00ff00ff
+				o := (uint32(odd) + uint32(odd>>32) + half) >> 2 & 0x00ff00ff
+				binary.LittleEndian.PutUint32(row, e|o<<8)
+				row, r0, r1 = row[4:], r0[8:], r1[8:]
 			}
 		}
-	}
+	})
 	return dw, dh, dst
 }
 
@@ -829,34 +832,33 @@ func boxDownsampleToMaxBGRA(src []byte, sw, sh, maxDim int) (int, int, []byte) {
 	dst := make([]byte, dw*dh*4)
 	rx := float64(sw) / float64(dw)
 	ry := float64(sh) / float64(dh)
-	for y := 0; y < dh; y++ {
-		sy0 := int(float64(y) * ry)
-		sy1 := min(sh, max(sy0+1, int(math.Ceil(float64(y+1)*ry))))
-		for x := 0; x < dw; x++ {
-			sx0 := int(float64(x) * rx)
-			sx1 := min(sw, max(sx0+1, int(math.Ceil(float64(x+1)*rx))))
-			var sb, sg, sr, sa, cnt uint64
-			// Sample strided grid if cell is very large (keeps overview generation <5ms even on 30000px images)
-			stepY := max(1, (sy1-sy0)/4)
-			stepX := max(1, (sx1-sx0)/4)
-			for sy := sy0; sy < sy1; sy += stepY {
-				row := sy * sw * 4
-				for sx := sx0; sx < sx1; sx += stepX {
-					i := row + sx*4
-					sb += uint64(src[i])
-					sg += uint64(src[i+1])
-					sr += uint64(src[i+2])
-					sa += uint64(src[i+3])
-					cnt++
+	eachRows(dh, dw*dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			sy0 := int(float64(y) * ry)
+			sy1 := min(sh, max(sy0+1, int(math.Ceil(float64(y+1)*ry))))
+			for x := 0; x < dw; x++ {
+				sx0 := int(float64(x) * rx)
+				sx1 := min(sw, max(sx0+1, int(math.Ceil(float64(x+1)*rx))))
+				var sb, sg, sr, sa, cnt uint32
+				// Large cells are sampled on a grid of about 4x4.
+				stepY := max(1, (sy1-sy0)/4)
+				stepX := max(1, (sx1-sx0)/4)
+				for sy := sy0; sy < sy1; sy += stepY {
+					row := sy * sw * 4
+					for sx := sx0; sx < sx1; sx += stepX {
+						p := src[row+sx*4:][:4]
+						sb += uint32(p[0])
+						sg += uint32(p[1])
+						sr += uint32(p[2])
+						sa += uint32(p[3])
+						cnt++
+					}
 				}
+				p := dst[(y*dw+x)*4:][:4]
+				p[0], p[1], p[2], p[3] = uint8(sb/cnt), uint8(sg/cnt), uint8(sr/cnt), uint8(sa/cnt)
 			}
-			di := (y*dw + x) * 4
-			dst[di] = uint8(sb / cnt)
-			dst[di+1] = uint8(sg / cnt)
-			dst[di+2] = uint8(sr / cnt)
-			dst[di+3] = uint8(sa / cnt)
 		}
-	}
+	})
 	return dw, dh, dst
 }
 

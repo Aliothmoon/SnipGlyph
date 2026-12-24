@@ -1,0 +1,9 @@
+[package]
+name = "brotli-decompressor"
+version = "5.0.3"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Stand-in for the brotli-decompressor crate: jxl-oxide only feeds it metadata boxes SnipGlyph never reads"
+publish = false
+
+[dependencies]

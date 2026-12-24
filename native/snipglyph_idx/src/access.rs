@@ -63,6 +63,15 @@ impl Visibility {
     }
 }
 
+#[cfg(test)]
+pub fn test_visibility(max_id: u32, allow: impl Fn(u32) -> bool) -> Visibility {
+    let mut allowed = vec![0u64; (max_id as usize >> 6) + 1];
+    for s in (0..=max_id).filter(|&s| allow(s)) {
+        allowed[(s >> 6) as usize] |= 1 << (s & 63);
+    }
+    Visibility { allowed, root_ok: true, all: false }
+}
+
 /// Distinct folder security ids of a volume, each with one folder (FRN) carrying it.
 fn folder_sec_ids(base: &SnapshotView, overlay: &DeltaOverlay) -> HashMap<u32, u64> {
     const CHUNK: usize = 1 << 16;

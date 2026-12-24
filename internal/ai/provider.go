@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -24,6 +23,7 @@ import (
 	"time"
 	"unicode"
 
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/netx"
 	"SnipGlyph/internal/translate"
@@ -613,22 +613,16 @@ func uploadPNGEffort(b image.Rectangle) uint8 {
 
 // encodeUploadPNG encodes img as a lossless PNG as small as is quick to make, since it
 // travels base64-encoded inside the request. The native engine re-filters and
-// recompresses the stream when it is linked in; otherwise Go's default level is used.
+// recompresses the stream when it is linked in.
 func encodeUploadPNG(img *image.NRGBA) ([]byte, error) {
-	level := png.DefaultCompression
-	if native.Available() {
-		level = png.BestSpeed // oxipng redoes filtering and deflate, so this pass only needs to be fast
+	data, err := imgio.EncodePNG(img, imgio.Small)
+	if err != nil || !native.Available() {
+		return data, err
 	}
-	var buf bytes.Buffer
-	if err := (&png.Encoder{CompressionLevel: level}).Encode(&buf, img); err != nil {
-		return nil, err
+	if opt, err := native.OptimizePNG(data, uploadPNGEffort(img.Bounds()), true, "strip", 0); err == nil && len(opt) > 0 && len(opt) < len(data) {
+		return opt, nil
 	}
-	if native.Available() {
-		if opt, err := native.OptimizePNG(buf.Bytes(), uploadPNGEffort(img.Bounds()), true, "strip", 0); err == nil && len(opt) > 0 && len(opt) < buf.Len() {
-			return opt, nil
-		}
-	}
-	return buf.Bytes(), nil
+	return data, nil
 }
 
 func (c *Client) chatCompletion(ctx context.Context, prompt string, img *image.NRGBA) (string, error) {

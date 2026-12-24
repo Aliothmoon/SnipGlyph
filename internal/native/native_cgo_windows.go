@@ -75,7 +75,7 @@ extern int32_t sg_gif_begin(
     uint32_t width, uint32_t height, uint32_t repeat_count, uint64_t* out_handle);
 extern int32_t sg_gif_add_frame_bgra(
     uint64_t handle, const uint8_t* bgra_ptr, size_t byte_len,
-    uint32_t delay_cs, uint32_t speed);
+    uint32_t delay_cs);
 extern int32_t sg_gif_finish(
     uint64_t handle, uint8_t** out_ptr, size_t* out_len);
 extern int32_t sg_gif_abort(uint64_t handle);
@@ -133,6 +133,32 @@ extern int32_t sg_encode_image_rgba(
     const uint8_t* icc_ptr, size_t icc_len,
     uint8_t** out_ptr, size_t* out_len);
 
+extern int32_t sg_encode_png(
+    const uint8_t* px_ptr, size_t px_len,
+    uint32_t width, uint32_t height, size_t stride,
+    uint32_t is_bgra, uint32_t level,
+    uint8_t** out_ptr, size_t* out_len);
+
+extern int32_t sg_img_decode_rgba(
+    const uint8_t* data_ptr, size_t data_len,
+    uint32_t* out_w, uint32_t* out_h,
+    uint8_t** out_px_ptr, size_t* out_px_len);
+
+extern int32_t sg_zlib_pack(
+    const uint8_t* src_ptr, size_t src_len, int32_t level,
+    uint8_t* dst_ptr, size_t dst_len, size_t* out_len);
+extern int32_t sg_zlib_unpack(
+    const uint8_t* src_ptr, size_t src_len,
+    uint8_t* dst_ptr, size_t dst_len);
+
+extern int32_t sg_rows_begin(
+    uint32_t is_jpeg, uint32_t width, uint32_t height, uint32_t setting,
+    uint64_t* out_handle);
+extern int32_t sg_rows_write(
+    uint64_t handle, const uint8_t* rgba_ptr, size_t rgba_len,
+    uint8_t** out_ptr, size_t* out_len);
+extern int32_t sg_rows_abort(uint64_t handle);
+
 extern int32_t sg_optimize_png(
     const uint8_t* png_ptr, size_t png_len,
     uint8_t effort, uint8_t optimize_alpha,
@@ -175,6 +201,7 @@ extern int32_t sg_ocr_version(uint8_t** out_ptr, size_t* out_len);
 import "C"
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -225,10 +252,7 @@ func takeBytes(ptr *C.uint8_t, n C.size_t) []byte {
 		return nil
 	}
 	defer C.sg_free(ptr, n)
-	src := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(n))
-	out := make([]byte, len(src))
-	copy(out, src)
-	return out
+	return bytes.Clone(unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(n)))
 }
 
 func errFrom(op string, code C.int32_t) error {
@@ -748,8 +772,8 @@ func NewGIFEncoder(width, height int, repeatCount uint32) (*GIFEncoder, error) {
 	return &GIFEncoder{handle: uint64(handle)}, nil
 }
 
-// AddFrameBGRA appends a frame (delayCS in 10ms ticks, speed 1..30 where 10 is balanced).
-func (g *GIFEncoder) AddFrameBGRA(bgra []byte, delayCS, speed uint32) error {
+// AddFrameBGRA appends a frame shown for delayCS ticks of 10 ms, compressing it in the background.
+func (g *GIFEncoder) AddFrameBGRA(bgra []byte, delayCS uint32) error {
 	if g == nil || g.handle == 0 {
 		return errors.New("closed gif encoder")
 	}
@@ -760,7 +784,6 @@ func (g *GIFEncoder) AddFrameBGRA(bgra []byte, delayCS, speed uint32) error {
 			C.uint64_t(hnd),
 			p, n,
 			C.uint32_t(delayCS),
-			C.uint32_t(speed),
 		)
 		runtime.KeepAlive(bgra)
 		return r
@@ -858,6 +881,28 @@ func DecodeImageBGRA(data []byte, maxDim, frameIdx uint32) (BGRAImage, ImageMeta
 		_ = json.Unmarshal(metaBytes, &meta)
 	}
 	return BGRAImage{Width: int(outW), Height: int(outH), Pix: px}, meta, iccBytes, nil
+}
+
+// DecodeImageRGBA decodes the first frame of an image into straight RGBA pixels.
+func DecodeImageRGBA(data []byte) (px []byte, width, height int, err error) {
+	if err := checkABI(); err != nil {
+		return nil, 0, 0, err
+	}
+	if len(data) == 0 {
+		return nil, 0, 0, errors.New("empty image data")
+	}
+	p, n := cSlicePtrLen(data)
+	var outW, outH C.uint32_t
+	var pxPtr *C.uint8_t
+	var pxLen C.size_t
+	if err := callFFI("img_decode_rgba", func() C.int32_t {
+		r := C.sg_img_decode_rgba(p, n, &outW, &outH, &pxPtr, &pxLen)
+		runtime.KeepAlive(data)
+		return r
+	}); err != nil {
+		return nil, 0, 0, err
+	}
+	return takeBytes(pxPtr, pxLen), int(outW), int(outH), nil
 }
 
 // AnimDecoder streams composited premultiplied BGRA frames for GIF, WebP, APNG, and JXL animations.
@@ -1079,6 +1124,98 @@ func EncodeImageRGBA(rgba []byte, width, height int, params ExportParams, exif, 
 		return nil, err
 	}
 	return takeBytes(outPtr, outLen), nil
+}
+
+// EncodePNG compresses straight-alpha 32-bit pixels on every core. Level runs from 1 (fast) to 9 (small);
+// opaque images are stored as RGB.
+func EncodePNG(px []byte, width, height, stride int, bgra bool, level int) ([]byte, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if width <= 0 || height <= 0 || stride <= 0 || width > math.MaxInt32 || height > math.MaxInt32 {
+		return nil, errors.New("invalid PNG dimensions")
+	}
+	p, n := cSlicePtrLen(px)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	if err := callFFI("encode_png", func() C.int32_t {
+		r := C.sg_encode_png(p, n, C.uint32_t(width), C.uint32_t(height), C.size_t(stride), cBoolU32(bgra), C.uint32_t(level), &outPtr, &outLen)
+		runtime.KeepAlive(px)
+		return r
+	}); err != nil {
+		return nil, err
+	}
+	return takeBytes(outPtr, outLen), nil
+}
+
+// ZlibPack compresses src as a zlib stream into dst, for which ZlibBound(len(src)) bytes suffice. Level runs from 1 to 12.
+func ZlibPack(dst, src []byte, level int) ([]byte, error) {
+	d, dn := cSlicePtrLen(dst)
+	s, sn := cSlicePtrLen(src)
+	var n C.size_t
+	if err := callFFI("zlib_pack", func() C.int32_t {
+		r := C.sg_zlib_pack(s, sn, C.int32_t(level), d, dn, &n)
+		runtime.KeepAlive(src)
+		runtime.KeepAlive(dst)
+		return r
+	}); err != nil {
+		return nil, err
+	}
+	return dst[:n], nil
+}
+
+// ZlibUnpack expands a zlib stream that must fill dst exactly.
+func ZlibUnpack(dst, src []byte) error {
+	d, dn := cSlicePtrLen(dst)
+	s, sn := cSlicePtrLen(src)
+	return callFFI("zlib_unpack", func() C.int32_t {
+		r := C.sg_zlib_unpack(s, sn, d, dn)
+		runtime.KeepAlive(src)
+		runtime.KeepAlive(dst)
+		return r
+	})
+}
+
+// RowEncoder writes a PNG or JPEG too tall to hold in memory, whose rows arrive from top to bottom.
+type RowEncoder struct {
+	handle uint64
+}
+
+// NewRowEncoder starts an image; setting is the deflate level of a PNG or the quality of a JPEG.
+func NewRowEncoder(jpeg bool, width, height, setting int) (*RowEncoder, error) {
+	if err := checkABI(); err != nil {
+		return nil, err
+	}
+	if width <= 0 || height <= 0 || width > math.MaxInt32 || height > math.MaxInt32 {
+		return nil, errors.New("invalid image dimensions")
+	}
+	var handle C.uint64_t
+	if err := callFFI("rows_begin", func() C.int32_t {
+		return C.sg_rows_begin(cBoolU32(jpeg), C.uint32_t(width), C.uint32_t(height), C.uint32_t(setting), &handle)
+	}); err != nil {
+		return nil, err
+	}
+	return &RowEncoder{handle: uint64(handle)}, nil
+}
+
+// Write appends whole rows of opaque RGBA pixels and returns the next bytes of the file.
+func (r *RowEncoder) Write(rgba []byte) ([]byte, error) {
+	p, n := cSlicePtrLen(rgba)
+	var outPtr *C.uint8_t
+	var outLen C.size_t
+	if err := callFFI("rows_write", func() C.int32_t {
+		res := C.sg_rows_write(C.uint64_t(r.handle), p, n, &outPtr, &outLen)
+		runtime.KeepAlive(rgba)
+		return res
+	}); err != nil {
+		return nil, err
+	}
+	return takeBytes(outPtr, outLen), nil
+}
+
+// Close abandons an image whose last row was not written; it does nothing to a finished one.
+func (r *RowEncoder) Close() {
+	C.sg_rows_abort(C.uint64_t(r.handle))
 }
 
 // OptimizePNG losslessly re-optimizes existing PNG file bytes via oxipng + libdeflate/zopfli.

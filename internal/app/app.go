@@ -288,12 +288,14 @@ func Run(opts Options) error {
 		}
 	}()
 
-	if err := a.checkOCR(filepath.Dir(opts.Exe)); err != nil {
-		problems = append(problems, fmt.Sprintf(i18n.Current().TrayOCRUnavailable, formatOCRError(err)))
-	}
-	if len(problems) > 0 {
-		a.tray.Warn(i18n.Current().TrayStartupProblemsTitle, strings.Join(problems, "\n"))
-	}
+	go func() {
+		if err := a.checkOCR(filepath.Dir(opts.Exe)); err != nil {
+			problems = append(problems, fmt.Sprintf(i18n.Current().TrayOCRUnavailable, formatOCRError(err)))
+		}
+		if len(problems) > 0 {
+			a.tray.Warn(i18n.Current().TrayStartupProblemsTitle, strings.Join(problems, "\n"))
+		}
+	}()
 
 	go func() {
 		for id := range a.hk.Events() {
@@ -301,7 +303,7 @@ func Run(opts Options) error {
 		}
 	}()
 	// Sync any existing autostart entry so sign-in launches stay silent (--background).
-	a.syncExistingAutostart()
+	go a.syncExistingAutostart()
 
 	// Consume any release notes saved right before a self-update relaunch.
 	if wn, err := updater.ConsumePendingWhatsNew(a.dataDir(), opts.Version); err != nil {
@@ -595,7 +597,8 @@ func (a *App) trigger(act Action) {
 // under the configured engine. A missing OneOCR is no problem when the
 // built-in engine can stand in for it.
 func (a *App) checkOCR(exeDir string) error {
-	engine := ocr.NormalizeEngine(a.cfg.OCR.Engine)
+	cfg := a.currentOCRConfig()
+	engine := ocr.NormalizeEngine(cfg.Engine)
 	builtin := ocr.BuiltinVersion()
 	if engine == ocr.EngineBuiltin {
 		if builtin == "" {
@@ -604,7 +607,7 @@ func (a *App) checkOCR(exeDir string) error {
 		slog.Info("ocr engine", "engine", engine, "version", builtin)
 		return nil
 	}
-	inst, err := ocr.LocateWith(ocr.LocateOptions{ExeDir: exeDir, CustomDir: a.cfg.OCR.Dir})
+	inst, err := ocr.LocateWith(ocr.LocateOptions{ExeDir: exeDir, CustomDir: cfg.Dir})
 	if err == nil {
 		slog.Info("oneocr located", "source", inst.Source, "version", inst.Version, "dir", inst.Dir)
 		return nil

@@ -3,21 +3,20 @@
 package winclip
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
-	"image/gif"
-	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"SnipGlyph/internal/imgio"
 )
 
 // RichContent holds decoded multi-format clipboard content for auto-routing.
@@ -37,7 +36,6 @@ var (
 	cfGIFFormat     uint32
 	cfMimeGIFFormat uint32
 	cfDropEffectFmt uint32
-	fastPNGEncoder  = png.Encoder{CompressionLevel: png.BestSpeed}
 	tempClipMu      sync.Mutex
 )
 
@@ -208,8 +206,8 @@ func GIFClipboardItems(gifBytes []byte, existingFilePath string) ([]Item, error)
 		return nil, errors.New("not a valid GIF stream")
 	}
 	ensureRichFormats()
-	if _, err := gif.DecodeConfig(bytes.NewReader(gifBytes)); err != nil {
-		return nil, err
+	if w, h := imgio.Size(gifBytes); w == 0 || h == 0 {
+		return nil, errors.New("invalid GIF dimensions")
 	}
 
 	filePath := ""
@@ -251,29 +249,13 @@ func SetGIFBytes(ctx context.Context, gifBytes []byte) error {
 	return Write(ctx, items, WriteOptions{})
 }
 
-// encodeImagePair encodes CFDIB and BestSpeed PNG concurrently for large images.
+// encodeImagePair encodes img as a DIB and a PNG at once. The PNG is nil if it fails.
 func encodeImagePair(img *image.NRGBA) (dib []byte, pngBytes []byte) {
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w*h >= 256*256 {
-		var wg sync.WaitGroup
-		var pngBuf bytes.Buffer
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			dib = EncodeDIB(img)
-		}()
-		go func() {
-			defer wg.Done()
-			_ = fastPNGEncoder.Encode(&pngBuf, img)
-		}()
-		wg.Wait()
-		pngBytes = pngBuf.Bytes()
-		return dib, pngBytes
-	}
-	var pngBuf bytes.Buffer
-	_ = fastPNGEncoder.Encode(&pngBuf, img)
-	return EncodeDIB(img), pngBuf.Bytes()
+	var wg sync.WaitGroup
+	wg.Go(func() { dib = EncodeDIB(img) })
+	pngBytes, _ = imgio.EncodePNG(img, imgio.Fast)
+	wg.Wait()
+	return dib, pngBytes
 }
 
 // ReadRich inspects the current Windows clipboard and extracts files, animated GIF, image, HTML fragment, and plain text.
@@ -322,9 +304,7 @@ func ReadRich(ctx context.Context) (RichContent, error) {
 	}
 	if cfPNGFormat != 0 {
 		if raw, err := cb.Data(cfPNGFormat); err == nil && len(raw) > 0 {
-			if img, err := png.Decode(bytes.NewReader(raw)); err == nil {
-				out.Image = toNRGBA(img)
-			}
+			out.Image, _ = imgio.Decode(raw)
 		}
 	}
 	if out.Image == nil {
@@ -335,9 +315,7 @@ func ReadRich(ctx context.Context) (RichContent, error) {
 		}
 	}
 	if out.Image == nil && len(out.GIF) > 0 {
-		if img, err := gif.Decode(bytes.NewReader(out.GIF)); err == nil {
-			out.Image = toNRGBA(img)
-		}
+		out.Image, _ = imgio.Decode(out.GIF)
 	}
 	if txt, err := cb.Text(); err == nil {
 		out.Text = txt
@@ -470,18 +448,4 @@ func extractCFHTMLFragment(raw string) string {
 		return strings.TrimSpace(raw[idx:])
 	}
 	return strings.TrimSpace(raw)
-}
-
-func toNRGBA(img image.Image) *image.NRGBA {
-	if n, ok := img.(*image.NRGBA); ok {
-		return n
-	}
-	b := img.Bounds()
-	dst := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	for y := 0; y < b.Dy(); y++ {
-		for x := 0; x < b.Dx(); x++ {
-			dst.Set(x, y, img.At(b.Min.X+x, b.Min.Y+y))
-		}
-	}
-	return dst
 }

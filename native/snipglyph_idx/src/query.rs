@@ -1,5 +1,6 @@
 //! Everything-compatible Query DSL parser and multi-threaded AVX2 memmem search engine.
 
+use crate::folders::{self, Folder};
 use crate::pinyin::PinyinMatcher;
 use crate::protocol::{SearchHit, SortField};
 use crate::snapshot::{
@@ -71,6 +72,8 @@ pub enum Predicate {
     Drive(u32),
     /// Full path equals or lies below a folded folder path (internal: excluded folders).
     UnderPath { exact: String, prefix: String },
+    /// `ParentDir` or `UnderPath` resolved on the searched volume (internal).
+    Folder(Arc<Folder>),
     /// xxh3 hash of the folded name is in the set (internal: `dupe:` second pass).
     NameHashIn(Arc<HashSet<u64>>),
     /// Caller may list the entry's parent folder (internal: per-client ACL filter).
@@ -976,6 +979,7 @@ fn eval_entry_pred(
             letter.is_ascii_uppercase() && (mask >> (letter - b'A')) & 1 != 0
         }
         Predicate::Visible(f) => (f.0)(cx, x),
+        Predicate::Folder(f) => f.matches(cx, x),
         Predicate::Depth(lo, hi) => dir_path_folded.is_some_and(|d| in_range(depth_of(d), *lo, *hi)),
         Predicate::UnderPath { exact, prefix } => {
             let Some(d) = dir_path_folded else { return false };
@@ -1081,11 +1085,11 @@ fn pick_primary(q: &ParsedQuery) -> Option<(&str, bool)> {
 /// Name ids passing every name-only group, using the primary needle as a SIMD prefilter.
 /// A pinyin primary also scans the CJK names the literal prefilter cannot see.
 fn candidate_nids(base: &SnapshotView, q: &ParsedQuery, name_groups: &[&Vec<QueryAtom>], cancel: &AtomicBool) -> Vec<u32> {
-    let pass = |nid: u32| {
-        let fname = base.folded_name_str(nid);
-        let oname = base.orig_name_str(nid);
-        name_groups.iter().all(|g| g.iter().any(|a| eval_name_pred(&a.pred, fname, oname) ^ a.negated))
-    };
+    const CHUNK: usize = 16_384;
+    fn passes<G: std::borrow::Borrow<Vec<QueryAtom>>>(base: &SnapshotView, groups: &[G], nid: u32) -> bool {
+        let (fname, oname) = (base.folded_name_str(nid), base.orig_name_str(nid));
+        groups.iter().all(|g| g.borrow().iter().any(|a| eval_name_pred(&a.pred, fname, oname) ^ a.negated))
+    }
     match pick_primary(q) {
         Some((needle, pinyin)) => {
             let mut nids = find_nids_simd(base, needle.as_bytes(), name_groups, cancel);
@@ -1095,17 +1099,27 @@ fn candidate_nids(base: &SnapshotView, q: &ParsedQuery, name_groups: &[&Vec<Quer
                     .cjk_name_ids()
                     .par_iter()
                     .copied()
-                    .filter(|&nid| finder.find(base.folded_name_str(nid).as_bytes()).is_none() && pass(nid))
+                    .filter(|&nid| {
+                        finder.find(base.folded_name_str(nid).as_bytes()).is_none() && passes(base, name_groups, nid)
+                    })
                     .collect();
                 nids.extend(extra);
             }
             nids
         }
         None if name_groups.is_empty() => base.name_sorted_ids().to_vec(),
-        None => (0..base.name_meta().len() as u32)
-            .into_par_iter()
-            .filter(|&nid| !cancel.load(Ordering::Relaxed) && pass(nid))
-            .collect(),
+        None => {
+            let names = base.name_meta().len();
+            (0..names.div_ceil(CHUNK))
+                .into_par_iter()
+                .flat_map_iter(|c| {
+                    // Threads sharing one Regex contend for its scratch space, so each chunk clones it.
+                    let groups: Vec<Vec<QueryAtom>> = name_groups.iter().map(|&g| g.clone()).collect();
+                    let ids = if cancel.load(Ordering::Relaxed) { 0..0 } else { c * CHUNK..((c + 1) * CHUNK).min(names) };
+                    ids.map(|nid| nid as u32).filter(move |&nid| passes(base, &groups, nid))
+                })
+                .collect()
+        }
     }
 }
 
@@ -1380,6 +1394,10 @@ fn group_needs_path(g: &[QueryAtom]) -> bool {
     g.iter().any(|a| predicate_needs_path(&a.pred))
 }
 
+fn groups_need_names(groups: &[&Vec<QueryAtom>]) -> bool {
+    groups.iter().any(|g| g.iter().any(|a| a.pred.is_name_only() || predicate_needs_path(&a.pred)))
+}
+
 #[inline]
 fn group_needs_orig_name(g: &[QueryAtom]) -> bool {
     g.iter().any(|a| {
@@ -1494,6 +1512,8 @@ pub fn search_volume(
     if cancel.load(Ordering::Relaxed) || target_k == 0 {
         return 0;
     }
+    let bound = folders::bind(cx, q);
+    let q = bound.as_ref().unwrap_or(q);
 
     let name_groups: Vec<&Vec<QueryAtom>> = q
         .groups
@@ -1559,11 +1579,11 @@ pub fn search_volume(
     // Stage 1: Find matching distinct name_ids on the contiguous FoldedNameArena.
     // Borrow pre-sorted name_sorted_ids directly when possible (zero 41MB copy on 10M entries!).
     if name_groups.is_empty() && sort_field == SortField::Name {
-        return search_volume_name_order_borrowed(
-            base,
-            overlay,
+        return search_volume_name_order(
+            cx,
+            None,
+            &[],
             &entry_groups,
-            need_path,
             sort_asc,
             target_k,
             cancel,
@@ -1583,19 +1603,10 @@ pub fn search_volume(
         );
     }
 
-    let mut matched_nids: Vec<u32> = candidate_nids(base, q, &name_groups, cancel);
+    let matched_nids: Vec<u32> = candidate_nids(base, q, &name_groups, cancel);
 
     if cancel.load(Ordering::Relaxed) {
         return 0;
-    }
-
-    // When sorting by Name on a filtered query, sort the matched distinct name_ids once (fast!),
-    // then stream entries in exact sorted order.
-    if sort_field == SortField::Name && !name_groups.is_empty() {
-        matched_nids.par_sort_unstable_by(|&a, &b| {
-            let ord = base.folded_name_str(a).cmp(base.folded_name_str(b));
-            if sort_asc { ord } else { ord.reverse() }
-        });
     }
 
     let metas = base.name_meta();
@@ -1999,84 +2010,14 @@ pub fn search_volume(
         }
 
         SortField::Name => {
-            let mut collected = 0usize;
-            for nid in matched_nids {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                let fname = base.folded_name_str(nid);
-                let oname = if need_orig { base.orig_name_str(nid) } else { "" };
-                let mut eidx = metas[nid as usize].first_entry;
-                while eidx != crate::snapshot::NO_LINK {
-                    if !overlay.is_tombstoned(eidx) {
-                        let (sz, mt, fl) = if has_meta_updates {
-                            overlay.meta_override(eidx)
-                                .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
-                        } else {
-                            (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
-                        };
-                        let pass_cheap = cheap_groups.is_empty()
-                            || cheap_groups.iter().all(|g| {
-                                g.iter().any(|a| {
-                                    eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated
-                                })
-                            });
-                        if pass_cheap {
-                            let pass_path = if !need_path {
-                                true
-                            } else if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) {
-                                path_groups.iter().all(|g| {
-                                    g.iter().any(|a| {
-                                        eval_entry_pred(
-                                            &a.pred,
-                                            cx,
-                                            Ext::Base(eidx),
-                                            fname,
-                                            oname,
-                                            Some(&cd.folded),
-                                            Some(&cd.orig),
-                                            sz,
-                                            mt,
-                                            fl,
-                                        ) ^ a.negated
-                                    })
-                                })
-                            } else {
-                                false
-                            };
-                            if pass_path {
-                                total_hits = total_hits.saturating_add(1);
-                                if collected < target_k {
-                                    if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) {
-                                        out_hits.push(SearchHit {
-                                            flags: fl,
-                                            volume: vol,
-                                            size: sz,
-                                            mtime: mt,
-                                            score: 0,
-                                            name: base.orig_name_str(nid).to_string(),
-                                            dir_path: cd.orig.clone(),
-                                        });
-                                        collected += 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    eidx = next_entry[eidx as usize];
-                }
-            }
-            collect_overlay_for_string_sort(
-                base,
-                overlay,
+            total_hits = search_volume_name_order(
+                cx,
+                Some(&matched_nids),
                 &name_groups,
                 &entry_groups,
-                need_path,
-                SortField::Name,
                 sort_asc,
                 target_k,
                 cancel,
-                &mut total_hits,
                 out_hits,
             );
         }
@@ -2182,7 +2123,6 @@ pub fn search_volume(
                 overlay,
                 &name_groups,
                 &entry_groups,
-                need_path,
                 SortField::Path,
                 sort_asc,
                 target_k,
@@ -2929,177 +2869,124 @@ fn search_volume_fast_numeric(
     total_hits
 }
 
-/// Zero-copy Name-order scan directly borrowing `base.name_sorted_ids()` (no 41MB copy!).
-fn search_volume_name_order_borrowed(
-    base: &SnapshotView,
-    overlay: &DeltaOverlay,
+#[inline]
+fn has_bit(bits: &[u64], i: u32) -> bool {
+    bits[i as usize >> 6] & (1 << (i & 63)) != 0
+}
+
+/// Name-order Top-K over the names in `nids`, the ones passing `name_groups` (None = every name).
+#[allow(clippy::too_many_arguments)]
+fn search_volume_name_order(
+    cx: &Cx,
+    nids: Option<&[u32]>,
+    name_groups: &[&Vec<QueryAtom>],
     entry_groups: &[&Vec<QueryAtom>],
-    need_path: bool,
     sort_asc: bool,
     target_k: usize,
     cancel: &AtomicBool,
     out_hits: &mut Vec<SearchHit>,
 ) -> u32 {
-    let cx = &Cx::new(base, overlay);
-    let ids = base.name_sorted_ids();
+    const CHUNK_WORDS: usize = 1_024;
+    let (base, overlay) = (cx.base, cx.overlay);
+    let n = base.entry_count();
     let metas = base.name_meta();
     let next_entry = base.name_next_entry();
-    let sizes = base.size();
-    let mtimes = base.mtime();
-    let flags_col = base.flags();
-    let vol = base.header.volume_letter;
-    let has_meta_updates = !overlay.base_meta_updates.is_empty();
+    let named: Option<Vec<u64>> = nids.map(|nids| {
+        let mut bits = vec![0u64; metas.len().div_ceil(64)];
+        for &nid in nids {
+            bits[nid as usize >> 6] |= 1 << (nid & 63);
+        }
+        bits
+    });
+    let is_named = |nid: u32| named.as_ref().is_none_or(|bits| has_bit(bits, nid));
 
-    let cheap_groups: Vec<&Vec<QueryAtom>> = entry_groups
-        .iter()
-        .copied()
-        .filter(|g| !group_needs_path(g))
-        .collect();
-    let path_groups: Vec<&Vec<QueryAtom>> = entry_groups
-        .iter()
-        .copied()
-        .filter(|g| group_needs_path(g))
-        .collect();
-    let need_orig = entry_groups.iter().any(|g| group_needs_orig_name(g));
+    let mut passing: Option<Vec<u64>> = None;
+    let mut total_hits: u32 = if !entry_groups.is_empty() {
+        let (path_groups, cheap_groups): (Vec<&Vec<QueryAtom>>, Vec<&Vec<QueryAtom>>) =
+            entry_groups.iter().copied().partition(|g| group_needs_path(g));
+        let need_names = groups_need_names(entry_groups);
+        let name_ids = base.name_id();
+        let mut bits = vec![0u64; n.div_ceil(64)];
+        bits.par_chunks_mut(CHUNK_WORDS).enumerate().for_each(|(c, words)| {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut cache = HashMap::new();
+            let start = c * CHUNK_WORDS * 64;
+            for i in start..(start + words.len() * 64).min(n) {
+                let nid = name_ids[i];
+                if !is_named(nid) {
+                    continue;
+                }
+                let (fname, oname) =
+                    if need_names { (base.folded_name_str(nid), base.orig_name_str(nid)) } else { ("", "") };
+                if base_entry_matches(cx, i as u32, fname, oname, &cheap_groups, &path_groups, &mut cache) {
+                    words[(i - start) >> 6] |= 1 << (i & 63);
+                }
+            }
+        });
+        let total = bits.iter().map(|w| w.count_ones()).sum();
+        passing = Some(bits);
+        total
+    } else if let Some(nids) = nids {
+        let all: u32 = nids.iter().map(|&nid| metas[nid as usize].count).sum();
+        all - tombstoned_entries_with_names(base, overlay, nids)
+    } else {
+        (n as u32).saturating_sub(overlay.tombstone_count)
+    };
 
-    let mut total_hits: u32 = 0;
-    let mut collected = 0usize;
-    let mut dir_cache: HashMap<u32, Option<CachedDir>> = HashMap::new();
-
-    let len = ids.len();
-    for pos in 0..len {
-        if (pos & 4095) == 0 && cancel.load(Ordering::Relaxed) {
+    let is_hit = |eidx: u32| passing.as_ref().map_or_else(|| !overlay.is_tombstoned(eidx), |bits| has_bit(bits, eidx));
+    let wanted = target_k.min(total_hits as usize);
+    let sorted = base.name_sorted_ids();
+    let mut first: Vec<u32> = Vec::with_capacity(wanted);
+    // A few scattered hits are found faster by sorting them than by walking every name.
+    if let Some(bits) = passing.as_ref().filter(|_| (total_hits as usize) < n / 256) {
+        let name = |eidx: u32| base.folded_name_str(base.name_id()[eidx as usize]);
+        first.extend((0..n as u32).filter(|&i| has_bit(bits, i)));
+        first.sort_unstable_by(|&a, &b| {
+            let ord = name(a).cmp(name(b));
+            if sort_asc { ord } else { ord.reverse() }.then(b.cmp(&a))
+        });
+    }
+    for pos in 0..sorted.len() {
+        if first.len() >= wanted {
             break;
         }
-        let nid = if sort_asc { ids[pos] } else { ids[len - 1 - pos] };
-        let fname = base.folded_name_str(nid);
-        let oname = if need_orig { base.orig_name_str(nid) } else { "" };
+        let nid = if sort_asc { sorted[pos] } else { sorted[sorted.len() - 1 - pos] };
+        if !is_named(nid) {
+            continue;
+        }
         let mut eidx = metas[nid as usize].first_entry;
-        while eidx != crate::snapshot::NO_LINK {
-            if !overlay.is_tombstoned(eidx) {
-                let (sz, mt, fl) = if has_meta_updates {
-                    overlay.meta_override(eidx)
-                        .unwrap_or((sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize]))
-                } else {
-                    (sizes[eidx as usize], mtimes[eidx as usize], flags_col[eidx as usize])
-                };
-
-                let pass_cheap = cheap_groups.is_empty()
-                    || cheap_groups.iter().all(|g| {
-                        g.iter().any(|a| {
-                            eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated
-                        })
-                    });
-                if pass_cheap {
-                    let pass_path = if !need_path {
-                        true
-                    } else if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) {
-                        path_groups.iter().all(|g| {
-                            g.iter().any(|a| {
-                                eval_entry_pred(
-                                    &a.pred,
-                                    cx,
-                                    Ext::Base(eidx),
-                                    fname,
-                                    oname,
-                                    Some(&cd.folded),
-                                    Some(&cd.orig),
-                                    sz,
-                                    mt,
-                                    fl,
-                                ) ^ a.negated
-                            })
-                        })
-                    } else {
-                        false
-                    };
-                    if pass_path {
-                        if collected < target_k {
-                            if let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) {
-                                total_hits = total_hits.saturating_add(1);
-                                out_hits.push(SearchHit {
-                                    flags: fl,
-                                    volume: vol,
-                                    size: sz,
-                                    mtime: mt,
-                                    score: 0,
-                                    name: base.orig_name_str(nid).to_string(),
-                                    dir_path: cd.orig.clone(),
-                                });
-                                collected += 1;
-                                if collected >= target_k && !need_path && !need_orig {
-                                    let n = base.entry_count();
-                                    let exact_total: u32 = if entry_groups.is_empty() {
-                                        (n as u32).saturating_sub(overlay.tombstone_count)
-                                    } else {
-                                        let chunk_sz = 131_072usize;
-                                        let nchunks = (n + chunk_sz - 1) / chunk_sz;
-                                        (0..nchunks)
-                                            .into_par_iter()
-                                            .map(|ci| {
-                                                let s = ci * chunk_sz;
-                                                let e = (s + chunk_sz).min(n);
-                                                let mut cnt = 0u32;
-                                                for i in s..e {
-                                                    let idx = i as u32;
-                                                    if overlay.is_tombstoned(idx) {
-                                                        continue;
-                                                    }
-                                                    let (csz, cmt, cfl) = if has_meta_updates {
-                                                        overlay.meta_override(idx)
-                                                            .unwrap_or((sizes[i], mtimes[i], flags_col[i]))
-                                                    } else {
-                                                        (sizes[i], mtimes[i], flags_col[i])
-                                                    };
-                                                    let nid = base.name_id()[i];
-                                                    let (fname, oname) = (base.folded_name_str(nid), base.orig_name_str(nid));
-                                                    let ok = cheap_groups.iter().all(|g| {
-                                                        g.iter().any(|a| {
-                                                            eval_entry_pred(&a.pred, cx, Ext::Base(idx), fname, oname, None, None, csz, cmt, cfl)
-                                                                ^ a.negated
-                                                        })
-                                                    });
-                                                    if ok {
-                                                        cnt = cnt.saturating_add(1);
-                                                    }
-                                                }
-                                                cnt
-                                            })
-                                            .sum()
-                                    };
-                                    total_hits = exact_total;
-                                    collect_overlay_for_string_sort(
-                                        base,
-                                        overlay,
-                                        &[],
-                                        entry_groups,
-                                        need_path,
-                                        SortField::Name,
-                                        sort_asc,
-                                        target_k,
-                                        cancel,
-                                        &mut total_hits,
-                                        out_hits,
-                                    );
-                                    return total_hits;
-                                }
-                            }
-                        } else {
-                            total_hits = total_hits.saturating_add(1);
-                        }
-                    }
-                }
+        while eidx != NO_LINK {
+            if is_hit(eidx) {
+                first.push(eidx);
             }
             eidx = next_entry[eidx as usize];
         }
+    }
+    first.truncate(target_k);
+    let mut dir_cache: HashMap<u32, Option<CachedDir>> = HashMap::new();
+    for eidx in first {
+        let Some(cd) = dir_path_cached(base, overlay, eidx, &mut dir_cache) else {
+            continue;
+        };
+        let (size, mtime, flags) = entry_meta(base, overlay, EntryId::Base(eidx));
+        out_hits.push(SearchHit {
+            flags,
+            volume: base.header.volume_letter,
+            size,
+            mtime,
+            score: 0,
+            name: base.orig_name_str(base.name_id()[eidx as usize]).to_string(),
+            dir_path: cd.orig.clone(),
+        });
     }
 
     collect_overlay_for_string_sort(
         base,
         overlay,
-        &[],
+        name_groups,
         entry_groups,
-        need_path,
         SortField::Name,
         sort_asc,
         target_k,
@@ -3256,7 +3143,6 @@ fn search_volume_path_linear(
         overlay,
         &[],
         entry_groups,
-        need_path,
         SortField::Path,
         sort_asc,
         target_k,
@@ -3275,7 +3161,6 @@ fn collect_overlay_for_string_sort(
     overlay: &DeltaOverlay,
     name_groups: &[&Vec<QueryAtom>],
     entry_groups: &[&Vec<QueryAtom>],
-    need_path: bool,
     sort_field: SortField,
     sort_asc: bool,
     target_k: usize,
@@ -3283,61 +3168,42 @@ fn collect_overlay_for_string_sort(
     total_hits: &mut u32,
     out_hits: &mut Vec<SearchHit>,
 ) {
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
     let cx = &Cx::new(base, overlay);
-    let vol = base.header.volume_letter;
-    let mut ov_hits: Vec<SearchHit> = Vec::new();
-    for oe in &overlay.added {
-        if oe.deleted || cancel.load(Ordering::Relaxed) {
-            continue;
-        }
-        let pass_name = name_groups.iter().all(|g| {
-            g.iter().any(|a| eval_name_pred(&a.pred, &oe.folded, &oe.name) ^ a.negated)
+    let (path_groups, cheap_groups): (Vec<&Vec<QueryAtom>>, Vec<&Vec<QueryAtom>>) =
+        entry_groups.iter().copied().partition(|g| group_needs_path(g));
+    let mut found: Vec<&OverlayEntry> = overlay
+        .added
+        .par_iter()
+        .filter(|oe| overlay_entry_matches(cx, oe, name_groups, &cheap_groups, &path_groups))
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    *total_hits = total_hits.saturating_add(found.len() as u32);
+    // Folder paths are built only for names that can reach the first `target_k`.
+    if sort_field == SortField::Name && found.len() > target_k {
+        found.select_nth_unstable_by(target_k, |a, b| {
+            let ord = cmp_ascii_ci(&a.name, &b.name);
+            if sort_asc { ord } else { ord.reverse() }
         });
-        if !pass_name {
-            continue;
-        }
-        let Some(dir_orig) = overlay.reconstruct_overlay_dir_path(base, oe.parent_frn) else {
-            continue;
-        };
-        let pass_entry = if entry_groups.is_empty() {
-            true
-        } else {
-            let dir_folded = if need_path { Some(fold_name(&dir_orig)) } else { None };
-            entry_groups.iter().all(|g| {
-                g.iter().any(|a| {
-                    eval_entry_pred(
-                        &a.pred,
-                        cx,
-                        Ext::Overlay(oe),
-                        &oe.folded,
-                        &oe.name,
-                        dir_folded.as_deref(),
-                        Some(&dir_orig),
-                        oe.size,
-                        oe.mtime,
-                        oe.flags,
-                    ) ^ a.negated
-                })
-            })
-        };
-        if pass_entry {
-            *total_hits = total_hits.saturating_add(1);
-            ov_hits.push(SearchHit {
-                flags: oe.flags,
-                volume: vol,
-                size: oe.size,
-                mtime: oe.mtime,
-                score: 0,
-                name: oe.name.clone(),
-                dir_path: dir_orig,
-            });
-        }
+        found.truncate(target_k);
     }
-    if !ov_hits.is_empty() {
-        out_hits.extend(ov_hits);
-        sort_hits(out_hits, sort_field, sort_asc);
-        out_hits.truncate(target_k);
-    }
+    out_hits.par_extend(found.par_iter().filter_map(|oe| {
+        Some(SearchHit {
+            flags: oe.flags,
+            volume: base.header.volume_letter,
+            size: oe.size,
+            mtime: oe.mtime,
+            score: 0,
+            name: oe.name.clone(),
+            dir_path: overlay.reconstruct_overlay_dir_path(base, oe.parent_frn)?,
+        })
+    }));
+    sort_hits(out_hits, sort_field, sort_asc);
+    out_hits.truncate(target_k);
 }
 
 /// Multi-threaded AVX2 memmem scan across NUL-separated FoldedNameArena + forward galloping cursor.
@@ -3501,6 +3367,50 @@ pub fn entry_names<'a>(base: &'a SnapshotView, overlay: &'a DeltaOverlay, id: En
     }
 }
 
+/// Whether a base entry is live and passes the cheap and path groups.
+fn base_entry_matches(
+    cx: &Cx,
+    eidx: u32,
+    folded_name: &str,
+    orig_name: &str,
+    cheap_groups: &[&Vec<QueryAtom>],
+    path_groups: &[&Vec<QueryAtom>],
+    cache: &mut HashMap<u32, Option<CachedDir>>,
+) -> bool {
+    if cx.overlay.is_tombstoned(eidx) {
+        return false;
+    }
+    let (size, mtime, flags) = entry_meta(cx.base, cx.overlay, EntryId::Base(eidx));
+    let all = |groups: &[&Vec<QueryAtom>], dir: Option<&CachedDir>| {
+        groups.iter().all(|g| {
+            g.iter().any(|a| {
+                eval_entry_pred(
+                    &a.pred,
+                    cx,
+                    Ext::Base(eidx),
+                    folded_name,
+                    orig_name,
+                    dir.map(|d| d.folded.as_str()),
+                    dir.map(|d| d.orig.as_str()),
+                    size,
+                    mtime,
+                    flags,
+                ) ^ a.negated
+            })
+        })
+    };
+    if !all(cheap_groups, None) {
+        return false;
+    }
+    if path_groups.is_empty() {
+        return true;
+    }
+    match dir_path_cached(cx.base, cx.overlay, eidx, cache) {
+        Some(dir) => all(path_groups, Some(dir)),
+        None => false,
+    }
+}
+
 /// Whether an overlay entry passes the name, cheap and path groups.
 fn overlay_entry_matches(
     cx: &Cx,
@@ -3568,6 +3478,8 @@ pub fn uses_paths(q: &ParsedQuery) -> bool {
 pub fn collect_matches(base: &SnapshotView, overlay: &DeltaOverlay, q: &ParsedQuery, cancel: &AtomicBool) -> Vec<EntryId> {
     const CHUNK: usize = 65_536;
     let cx = &Cx::new(base, overlay);
+    let bound = folders::bind(cx, q);
+    let q = bound.as_ref().unwrap_or(q);
     let name_groups: Vec<&Vec<QueryAtom>> =
         q.groups.iter().filter(|g| g.iter().all(|a| a.pred.is_name_only())).collect();
     let entry_groups: Vec<&Vec<QueryAtom>> =
@@ -3575,26 +3487,8 @@ pub fn collect_matches(base: &SnapshotView, overlay: &DeltaOverlay, q: &ParsedQu
     let cheap_groups: Vec<&Vec<QueryAtom>> = entry_groups.iter().copied().filter(|g| !group_needs_path(g)).collect();
     let path_groups: Vec<&Vec<QueryAtom>> = entry_groups.iter().copied().filter(|g| group_needs_path(g)).collect();
 
-    let base_ok = |eidx: u32, fname: &str, oname: &str, cache: &mut HashMap<u32, Option<CachedDir>>| -> bool {
-        if overlay.is_tombstoned(eidx) {
-            return false;
-        }
-        let (sz, mt, fl) = entry_meta(base, overlay, EntryId::Base(eidx));
-        let ok = cheap_groups.iter().all(|g| {
-            g.iter().any(|a| eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, None, None, sz, mt, fl) ^ a.negated)
-        });
-        if !ok || path_groups.is_empty() {
-            return ok;
-        }
-        let Some(cd) = dir_path_cached(base, overlay, eidx, cache) else {
-            return false;
-        };
-        path_groups.iter().all(|g| {
-            g.iter().any(|a| {
-                eval_entry_pred(&a.pred, cx, Ext::Base(eidx), fname, oname, Some(&cd.folded), Some(&cd.orig), sz, mt, fl)
-                    ^ a.negated
-            })
-        })
+    let base_ok = |eidx: u32, fname: &str, oname: &str, cache: &mut HashMap<u32, Option<CachedDir>>| {
+        base_entry_matches(cx, eidx, fname, oname, &cheap_groups, &path_groups, cache)
     };
 
     let abs_fast = pick_primary_abs_path_substr(q, base.header.volume_letter)
@@ -3694,7 +3588,7 @@ pub fn collect_matches(base: &SnapshotView, overlay: &DeltaOverlay, q: &ParsedQu
                 .collect()
     } else if name_groups.is_empty() {
             let n = base.entry_count();
-            let need_names = !entry_groups.is_empty();
+            let need_names = groups_need_names(&entry_groups);
             (0..n.div_ceil(CHUNK))
                 .into_par_iter()
                 .flat_map_iter(|ci| {
@@ -4031,6 +3925,146 @@ mod tests {
                 assert_eq!(pruned_total, full_total, "total for {query:?} k={k}");
                 assert!(pruned_hits == full_hits, "top-{k} hits differ for {query:?}");
             }
+        }
+        drop(view);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// One volume of 1M entries: 100K folders, about 400K distinct names, 5% hidden trees, a live overlay.
+    fn bench_volume(dir: &std::path::Path) -> (SnapshotView, DeltaOverlay) {
+        const DIRS: u64 = 100_000;
+        const TOTAL: u64 = 1_000_000;
+        let words = [
+            "report", "invoice", "module", "index", "photo", "setup", "windows", "driver", "cache", "readme", "config",
+            "测试", "报告", "package", "library", "shader", "texture", "backup", "session", "kernel",
+        ];
+        let exts = ["txt", "dll", "js", "png", "json", "exe", "h", "md", "pdf", "go"];
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut hidden = vec![false; DIRS as usize];
+        let mut entries = Vec::with_capacity(TOTAL as usize);
+        for i in 0..TOTAL {
+            let is_dir = i < DIRS;
+            let w = words[next(words.len() as u64) as usize];
+            let parent = match (is_dir, i) {
+                (true, 0..20) => None,
+                (true, _) => Some(next(i.min(DIRS / 4))),
+                _ => Some(next(DIRS)),
+            };
+            let name = match (is_dir, next(10)) {
+                (true, 0..4) => w.to_string(),
+                (true, _) => format!("{w}{}", next(40_000)),
+                (_, 0..5) => format!("{w}_{}.{}", next(3_000), exts[next(10) as usize]),
+                _ => format!("{}{w}-{:x}.{}", ["", "New", "old_"][next(3) as usize], next(400_000), exts[next(10) as usize]),
+            };
+            let own_hidden = is_dir && i >= 20 && next(100) < 2;
+            let under = parent.is_some_and(|p| hidden[p as usize]);
+            if is_dir {
+                hidden[i as usize] = own_hidden || under;
+            }
+            entries.push(RawEntry {
+                frn: 100 + i,
+                parent_frn: parent.map_or(5, |p| 100 + p),
+                name,
+                size: next(1 << 24),
+                mtime: 1_600_000_000 + next(100_000_000) as u32,
+                flags: if is_dir { FLAG_IS_DIR } else { 0 },
+                ext: ExtMeta {
+                    ctime: 1,
+                    atime: 1,
+                    attrs: if own_hidden { 2 } else { 0 } | if under { ATTR_UNDER_HIDDEN } else { 0 },
+                    sec_id: 256 + next(200) as u32,
+                },
+            });
+        }
+        let sp = dir.join("vol_F.1.snap");
+        write_snapshot(&sp, b'F', 1, 1, 100, entries.as_slice()).unwrap();
+        let view = SnapshotView::open(sp, 1).unwrap();
+        let mut ov = DeltaOverlay::new(view.entry_count(), 100);
+        for i in 0..5_000u64 {
+            ov.apply_record(
+                &view,
+                WalRecord::Upsert {
+                    frn: 5_000_000 + i,
+                    parent_frn: 100 + i * 7,
+                    size: i,
+                    mtime: 1_700_000_000,
+                    flags: 0,
+                    name: format!("fresh_report{i}.log"),
+                    ext: Default::default(),
+                },
+                false,
+            );
+            ov.apply_record(&view, WalRecord::Delete { frn: 200_000 + i * 11 }, false);
+            ov.apply_record(
+                &view,
+                WalRecord::MetaUpdate { frn: 300_000 + i * 13, size: 1, mtime: 9, flags: 0, ext: Default::default() },
+                false,
+            );
+        }
+        (view, ov)
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_queries() {
+        let dir = std::env::temp_dir().join(format!("sg_q_bench_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (view, ov) = bench_volume(&dir);
+        let plain = SearchOptions { hide_hidden: false, hide_system: false, exclude: Vec::new() };
+        let hide = SearchOptions { hide_hidden: true, hide_system: true, exclude: Vec::new() };
+        let exclude =
+            SearchOptions { exclude: vec![r"F:\report".into(), r"F:\windows\cache".into()], ..hide.clone() };
+        let vis = crate::access::test_visibility(512, |sec_id| sec_id % 20 != 0);
+        let vis = Predicate::Visible(VisFn(Arc::new(move |cx, x| vis.visible(cx, x))));
+        let vis = vec![vec![QueryAtom { negated: false, pred: vis }]];
+        let modes: [(&str, &SearchOptions, &[Vec<QueryAtom>]); 4] =
+            [("plain", &plain, &[]), ("hide", &hide, &[]), ("exclude", &exclude, &[]), ("user", &hide, &vis)];
+        let cancel = AtomicBool::new(false);
+        println!("{:<26}{:>9}{:>9}{:>9}{:>9}{:>10}", "query (ms)", "plain", "hide", "exclude", "user", "total");
+        for (raw, field) in [
+            ("", SortField::Relevance),
+            ("", SortField::Name),
+            ("", SortField::Mtime),
+            ("e", SortField::Relevance),
+            ("e", SortField::Name),
+            ("report", SortField::Relevance),
+            ("report", SortField::Name),
+            ("report", SortField::Mtime),
+            ("report", SortField::Path),
+            ("report 12", SortField::Relevance),
+            ("zzzqqq", SortField::Relevance),
+            ("*.dll", SortField::Relevance),
+            ("ext:png", SortField::Mtime),
+            ("folder: cache", SortField::Relevance),
+            ("size:>8mb", SortField::Size),
+            (r"windows\ report", SortField::Relevance),
+            (r"path:cache readme", SortField::Relevance),
+            (r"parent:F:\report", SortField::Name),
+            (r"F:\windows\", SortField::Relevance),
+            ("regex:^new.*7\\.go$", SortField::Relevance),
+        ] {
+            let parsed = parse_query(raw);
+            let mut line = format!("{:<26}", format!("{raw:?} {field:?}"));
+            let mut total = 0;
+            for (_, opts, extra) in modes {
+                let q = parsed.for_volume(b'F', opts, extra);
+                let mut best = f64::MAX;
+                for _ in 0..7 {
+                    let mut hits = Vec::new();
+                    let t = std::time::Instant::now();
+                    total = search_volume(&view, &ov, &q, field, false, 200, &cancel, &mut hits);
+                    best = best.min(t.elapsed().as_secs_f64() * 1e3);
+                }
+                line.push_str(&format!("{best:>9.2}"));
+            }
+            println!("{line}{total:>10}");
         }
         drop(view);
         let _ = fs::remove_dir_all(&dir);

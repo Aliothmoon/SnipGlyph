@@ -34,6 +34,7 @@ func NewToggle(checked bool) *Toggle {
 	return t
 }
 
+//go:noinline
 func (t *Toggle) SetChecked(v bool, th *theme.Theme) {
 	t.Checked = v
 	target := float32(0)

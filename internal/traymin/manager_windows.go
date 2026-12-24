@@ -15,7 +15,6 @@ import (
 	"unsafe"
 
 	"github.com/tailscale/win"
-	"golang.org/x/image/draw"
 	"golang.org/x/sys/windows"
 
 	"SnipGlyph/internal/capture"
@@ -24,6 +23,7 @@ import (
 	"SnipGlyph/internal/gfx/com"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/winapi"
 )
 
@@ -1472,7 +1472,7 @@ func capturePreHideSnapshot(hwnd uintptr) *image.NRGBA {
 		}
 		cr := capture.Rect{Left: int(ext.Left), Top: int(ext.Top), Right: int(ext.Right), Bottom: int(ext.Bottom)}
 		if cr.Dx() > 4 && cr.Dy() > 4 {
-			if grabbed, _, err := capture.DirectGrab(cr, false); err == nil && grabbed != nil {
+			if grabbed, err := capture.DirectGrab(cr, false); err == nil && grabbed != nil {
 				src = grabbed
 			}
 		}
@@ -1487,8 +1487,10 @@ func capturePreHideSnapshot(hwnd uintptr) *image.NRGBA {
 		return src
 	}
 	dw, dh := max(1, int(float64(sb.Dx())*sc)), max(1, int(float64(sb.Dy())*sc))
-	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
-	draw.BiLinear.Scale(dst, dst.Rect, src, sb, draw.Src, nil)
+	dst, err := imgio.Scale(src, dw, dh, imgio.Bilinear)
+	if err != nil {
+		return src
+	}
 	return dst
 }
 

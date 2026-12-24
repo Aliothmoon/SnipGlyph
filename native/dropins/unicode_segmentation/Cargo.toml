@@ -1,0 +1,10 @@
+[package]
+name = "unicode-segmentation"
+version = "1.13.3"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Drop-in for the unicode-segmentation crate that reads the ICU tables parley already links"
+publish = false
+
+[dependencies]
+icu_segmenter = { version = "~2.3.0", default-features = false, features = ["compiled_data"] }

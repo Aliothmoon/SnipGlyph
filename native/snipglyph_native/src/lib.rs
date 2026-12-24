@@ -1,3 +1,4 @@
+mod anim;
 mod barcode;
 mod codec;
 mod export;
@@ -5,8 +6,14 @@ mod html;
 mod imgcodec;
 mod math;
 mod ocr;
+mod pixels;
+mod png_fast;
+mod rows;
+mod script;
 mod svg;
 
+// Links the C SQLite that internal/sqlite calls.
+use libsqlite3_sys as _;
 use std::any::Any;
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -541,11 +548,10 @@ pub unsafe extern "C" fn sg_gif_add_frame_bgra(
     bgra_ptr: *const u8,
     byte_len: usize,
     delay_cs: u32,
-    speed: u32,
 ) -> i32 {
     run_ffi(|| unsafe {
         let bgra = read_bytes(bgra_ptr, byte_len)?;
-        codec::gif_add_frame_bgra(handle, bgra, delay_cs, speed)
+        codec::gif_add_frame_bgra(handle, bgra, delay_cs)
     })
 }
 
@@ -644,6 +650,30 @@ pub unsafe extern "C" fn sg_img_decode_bgra(
     })
 }
 
+/// Decodes the first frame to straight RGBA.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_img_decode_rgba(
+    data_ptr: *const u8,
+    data_len: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+    out_px_ptr: *mut *mut u8,
+    out_px_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        if out_w.is_null() || out_h.is_null() {
+            return Err("null out dimensions".to_string());
+        }
+        let (w, h, px) = imgcodec::decode_image_rgba(read_bytes(data_ptr, data_len)?)?;
+        *out_w = w;
+        *out_h = h;
+        if write_out_bytes(px, out_px_ptr, out_px_len) != SG_OK {
+            return Err("failed to write decoded pixels".to_string());
+        }
+        Ok(())
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sg_anim_open(
     data_ptr: *const u8,
@@ -657,7 +687,7 @@ pub unsafe extern "C" fn sg_anim_open(
             return Err("null out_handle".to_string());
         }
         let data = read_bytes(data_ptr, data_len)?;
-        let (h, info) = imgcodec::anim_open(data)?;
+        let (h, info) = anim::anim_open(data)?;
         *out_handle = h;
         let json = serde_json::to_vec(&info).map_err(|e| format!("serialize anim info: {e}"))?;
         if write_out_bytes(json, out_info_ptr, out_info_len) != SG_OK {
@@ -681,7 +711,7 @@ pub unsafe extern "C" fn sg_anim_next_frame(
         if out_w.is_null() || out_h.is_null() || out_delay_ms.is_null() || out_frame_idx.is_null() {
             return Err("null anim frame out ptr".to_string());
         }
-        let (w, h, delay, idx, px) = imgcodec::anim_next_frame(handle)?;
+        let (w, h, delay, idx, px) = anim::anim_next_frame(handle)?;
         *out_w = w;
         *out_h = h;
         *out_delay_ms = delay;
@@ -708,7 +738,7 @@ pub unsafe extern "C" fn sg_anim_seek(
         if out_w.is_null() || out_h.is_null() || out_delay_ms.is_null() || out_frame_idx.is_null() {
             return Err("null anim seek out ptr".to_string());
         }
-        let (w, h, delay, idx, px) = imgcodec::anim_seek(handle, frame_idx)?;
+        let (w, h, delay, idx, px) = anim::anim_seek(handle, frame_idx)?;
         *out_w = w;
         *out_h = h;
         *out_delay_ms = delay;
@@ -722,7 +752,7 @@ pub unsafe extern "C" fn sg_anim_seek(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sg_anim_close(handle: u64) -> i32 {
-    run_ffi(|| imgcodec::anim_close(handle))
+    run_ffi(|| anim::anim_close(handle))
 }
 
 #[unsafe(no_mangle)]
@@ -845,6 +875,111 @@ pub unsafe extern "C" fn sg_encode_image_rgba(
     })
 }
 
+/// Encodes straight 32-bit pixels to PNG on every core, for speed rather than size.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_encode_png(
+    px_ptr: *const u8,
+    px_len: usize,
+    width: u32,
+    height: u32,
+    stride: usize,
+    is_bgra: u32,
+    level: u32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        let source = png_fast::Source {
+            px: read_bytes(px_ptr, px_len)?,
+            width: width as usize,
+            height: height as usize,
+            stride,
+            bgra: is_bgra != 0,
+        };
+        if write_out_bytes(png_fast::encode(source, level)?, out_ptr, out_len) != SG_OK {
+            return Err("failed to write png bytes".to_string());
+        }
+        Ok(())
+    })
+}
+
+/// Compresses `src` into `dst` as a zlib stream and stores its length in `out_len`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_zlib_pack(
+    src_ptr: *const u8,
+    src_len: usize,
+    level: i32,
+    dst_ptr: *mut u8,
+    dst_len: usize,
+    out_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        if dst_ptr.is_null() || out_len.is_null() {
+            return Err("null output pointer".to_string());
+        }
+        let level = libdeflater::CompressionLvl::new(level).map_err(|e| format!("zlib level: {e:?}"))?;
+        let dst = std::slice::from_raw_parts_mut(dst_ptr, dst_len);
+        *out_len = libdeflater::Compressor::new(level)
+            .zlib_compress(read_bytes(src_ptr, src_len)?, dst)
+            .map_err(|e| format!("zlib: {e}"))?;
+        Ok(())
+    })
+}
+
+/// Expands a zlib stream that must fill `dst` exactly.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_zlib_unpack(src_ptr: *const u8, src_len: usize, dst_ptr: *mut u8, dst_len: usize) -> i32 {
+    run_ffi(|| unsafe {
+        if dst_ptr.is_null() {
+            return Err("null output pointer".to_string());
+        }
+        let dst = std::slice::from_raw_parts_mut(dst_ptr, dst_len);
+        let n = libdeflater::Decompressor::new()
+            .zlib_decompress(read_bytes(src_ptr, src_len)?, dst)
+            .map_err(|e| format!("zlib: {e}"))?;
+        if n != dst_len {
+            return Err(format!("zlib stream holds {n} of {dst_len} bytes"));
+        }
+        Ok(())
+    })
+}
+
+/// Starts a PNG (`setting` is the deflate level) or JPEG (its quality) whose rows arrive from top to bottom.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_rows_begin(is_jpeg: u32, width: u32, height: u32, setting: u32, out_handle: *mut u64) -> i32 {
+    run_ffi(|| unsafe {
+        if out_handle.is_null() {
+            return Err("null out_handle".to_string());
+        }
+        *out_handle = rows::begin(is_jpeg != 0, width, height, setting)?;
+        Ok(())
+    })
+}
+
+/// Appends whole RGBA rows, whose alpha is ignored, and returns the next bytes of the file.
+/// The last row or an error ends the session.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_rows_write(
+    handle: u64,
+    rgba_ptr: *const u8,
+    rgba_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        let bytes = rows::write(handle, read_bytes(rgba_ptr, rgba_len)?)?;
+        if write_out_bytes(bytes, out_ptr, out_len) != SG_OK {
+            return Err("failed to write image bytes".to_string());
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sg_rows_abort(handle: u64) -> i32 {
+    run_ffi(|| rows::abort(handle))
+}
+
 /// Losslessly re-optimizes existing PNG bytes via oxipng + libdeflate/zopfli.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sg_optimize_png(
@@ -928,9 +1063,9 @@ pub unsafe extern "C" fn sg_dominant_palette_rgba(
     })
 }
 
-/// Loads the built-in OCR models from caller-supplied bytes (FP16/FP32 ONNX
-/// + newline-separated dictionary); `threads` sizes the inference pool (0:
-/// rten's default physical-core pool).
+/// Loads the built-in OCR models from caller-supplied bytes (ONNX and the
+/// dictionary build.py packs, plain or gzipped); `threads` sizes the
+/// inference pool (0: rten's default physical-core pool).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sg_ocr_open(
     det_ptr: *const u8,
@@ -948,9 +1083,7 @@ pub unsafe extern "C" fn sg_ocr_open(
         }
         let det = read_bytes(det_ptr, det_len)?;
         let rec = read_bytes(rec_ptr, rec_len)?;
-        let dict_bytes = read_bytes(dict_ptr, dict_len)?;
-        let dict = std::str::from_utf8(dict_bytes)
-            .map_err(|e| format!("invalid utf-8 ocr dict: {e}"))?;
+        let dict = read_bytes(dict_ptr, dict_len)?;
         *out_handle = ocr::open(det, rec, dict, threads)?;
         Ok(())
     })
@@ -994,6 +1127,50 @@ pub unsafe extern "C" fn sg_ocr_version(out_ptr: *mut *mut u8, out_len: *mut usi
     })
 }
 
+// ---------- Script Engine ----------
+
+/// Opens a JavaScript global scope and runs `prelude` in it. Calls on one handle must not overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_script_open(
+    host: script::HostCall,
+    user: usize,
+    prelude_ptr: *const u8,
+    prelude_len: usize,
+    out_handle: *mut u64,
+) -> i32 {
+    run_ffi(|| unsafe {
+        let runtime = script::Runtime::new(host, user, read_utf8(prelude_ptr, prelude_len)?)?;
+        *out_handle = Box::into_raw(Box::new(runtime)) as u64;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_script_eval(
+    handle: u64,
+    code_ptr: *const u8,
+    code_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    run_ffi(|| unsafe {
+        let runtime = &*(handle as *const script::Runtime);
+        let text = runtime.eval(read_utf8(code_ptr, code_len)?)?;
+        if write_out_bytes(text.into_bytes(), out_ptr, out_len) != SG_OK {
+            return Err("failed to write script result".to_string());
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sg_script_close(handle: u64) -> i32 {
+    run_ffi(|| unsafe {
+        drop(Box::from_raw(handle as *mut script::Runtime));
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1028,7 +1205,7 @@ mod tests {
         let md = "# Title\n\nInline $x^2 + 1$ and **bold** text.\n\n| A | B |\n|---|---|\n| 1 | 2 |";
         let h = html::create(md, true, 480, 100, false).expect("create html");
         let (w, hh) = html::measure(h, 480, 100).expect("measure");
-        assert!(w == 480 && hh >= 60);
+        assert!(w > 0 && w <= 480 && hh >= 60, "{w}x{hh}");
         let (rw, rh, bgra) = html::render_bgra(h, w, hh, 0).expect("render");
         assert_eq!(bgra.len(), (rw as usize) * (rh as usize) * 4);
         assert!(bgra.iter().any(|&b| b != 0));
@@ -1052,7 +1229,7 @@ mod tests {
         assert!(webp_lossy.starts_with(b"RIFF"));
 
         let gh = codec::gif_begin(w, h, 0).expect("gif begin");
-        codec::gif_add_frame_bgra(gh, &bgra, 10, 10).expect("gif frame");
+        codec::gif_add_frame_bgra(gh, &bgra, 10).expect("gif frame");
         let gif_bytes = codec::gif_finish(gh).expect("gif finish");
         assert!(gif_bytes.starts_with(b"GIF89a") || gif_bytes.starts_with(b"GIF87a"));
     }

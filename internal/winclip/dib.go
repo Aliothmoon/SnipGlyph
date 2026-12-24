@@ -99,14 +99,18 @@ func DecodeDIB(data []byte) (*image.NRGBA, error) {
 	pix := data[off:]
 
 	img := image.NewNRGBA(image.Rect(0, 0, width, height))
-	anyAlpha := false
+	bgra := bpp == 32 && masks[0] == 0xFF0000 && masks[1] == 0xFF00 && masks[2] == 0xFF && (masks[3] == 0 || masks[3] == 0xFF000000)
 	for y := range height {
 		srcY := height - 1 - y
 		if topDown {
 			srcY = y
 		}
 		row := pix[srcY*stride:]
-		dst := img.Pix[y*img.Stride:]
+		dst := img.Pix[y*img.Stride:][:width*4]
+		if bgra {
+			simd.SwizzleBGRA(dst, row[:width*4], masks[3] == 0)
+			continue
+		}
 		for x := range width {
 			var c color.NRGBA
 			switch bpp {
@@ -124,21 +128,28 @@ func DecodeDIB(data []byte) (*image.NRGBA, error) {
 			case 32:
 				v := le.Uint32(row[4*x:])
 				c = color.NRGBA{field(v, masks[0]), field(v, masks[1]), field(v, masks[2]), field(v, masks[3])}
-				if c.A != 0 {
-					anyAlpha = true
-				}
 			}
-			copy(dst[4*x:], []byte{c.R, c.G, c.B, c.A})
+			p := dst[4*x:][:4]
+			p[0], p[1], p[2], p[3] = c.R, c.G, c.B, c.A
 		}
 	}
 	// Most programs leave the fourth byte of 32-bit pixels zero: then it is
 	// padding, not transparency.
-	if bpp == 32 && (masks[3] == 0 || !anyAlpha) {
+	if bpp == 32 && !anyAlpha(img.Pix) {
 		for i := 3; i < len(img.Pix); i += 4 {
 			img.Pix[i] = 255
 		}
 	}
 	return img, nil
+}
+
+func anyAlpha(pix []byte) bool {
+	for i := 3; i < len(pix); i += 4 {
+		if pix[i] != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // field extracts the bits of mask from v, scaled to 0–255.
@@ -158,9 +169,8 @@ func field(v, mask uint32) uint8 {
 // EncodeDIB encodes img as CF_DIB data, bottom-up as most programs expect:
 // 24 bits per pixel when it is opaque, else 32 with alpha in the fourth
 // byte.
-func EncodeDIB(img image.Image) []byte {
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
+func EncodeDIB(img *image.NRGBA) []byte {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
 	opaque := isOpaque(img)
 	bpp := 32
 	if opaque {
@@ -177,84 +187,24 @@ func EncodeDIB(img image.Image) []byte {
 	le.PutUint32(out[16:], biRGB)
 	le.PutUint32(out[20:], uint32(stride*h))
 	pix := out[infoHeaderSize:]
-	switch src := img.(type) {
-	case *image.NRGBA:
-		ox := b.Min.X - src.Rect.Min.X
-		oy := b.Min.Y - src.Rect.Min.Y
-		for y := 0; y < h; y++ {
-			row := pix[(h-1-y)*stride:]
-			sRow := src.Pix[(oy+y)*src.Stride+ox*4 : (oy+y)*src.Stride+(ox+w)*4]
-			if opaque {
-				simd.RGBA32ToBGR24(row[:w*3], sRow)
-			} else {
-				simd.SwizzleBGRA(row[:w*4], sRow, false)
-			}
-		}
-		return out
-	case *image.RGBA:
-		ox := b.Min.X - src.Rect.Min.X
-		oy := b.Min.Y - src.Rect.Min.Y
-		for y := 0; y < h; y++ {
-			row := pix[(h-1-y)*stride:]
-			sRow := src.Pix[(oy+y)*src.Stride+ox*4 : (oy+y)*src.Stride+(ox+w)*4]
-			if opaque {
-				simd.RGBA32ToBGR24(row[:w*3], sRow)
-			} else {
-				for x := 0; x < w; x++ {
-					so, do := x*4, x*4
-					a := sRow[so+3]
-					if a == 255 {
-						row[do], row[do+1], row[do+2], row[do+3] = sRow[so+2], sRow[so+1], sRow[so], 255
-					} else if a == 0 {
-						row[do], row[do+1], row[do+2], row[do+3] = 0, 0, 0, 0
-					} else {
-						row[do] = uint8(min(255, (uint32(sRow[so+2])*255+uint32(a)/2)/uint32(a)))
-						row[do+1] = uint8(min(255, (uint32(sRow[so+1])*255+uint32(a)/2)/uint32(a)))
-						row[do+2] = uint8(min(255, (uint32(sRow[so])*255+uint32(a)/2)/uint32(a)))
-						row[do+3] = a
-					}
-				}
-			}
-		}
-		return out
-	}
-
 	for y := range h {
 		row := pix[(h-1-y)*stride:]
-		for x := range w {
-			c := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
-			if opaque {
-				row[3*x], row[3*x+1], row[3*x+2] = c.B, c.G, c.R
-			} else {
-				row[4*x], row[4*x+1], row[4*x+2], row[4*x+3] = c.B, c.G, c.R, c.A
-			}
+		src := img.Pix[y*img.Stride:][:w*4]
+		if opaque {
+			simd.RGBA32ToBGR24(row[:w*3], src)
+		} else {
+			simd.SwizzleBGRA(row[:w*4], src, false)
 		}
 	}
 	return out
 }
 
-func isOpaque(img image.Image) bool {
-	if nrgba, ok := img.(*image.NRGBA); ok {
-		b := nrgba.Bounds()
-		w, h := b.Dx(), b.Dy()
-		if w <= 0 || h <= 0 {
-			return true
+func isOpaque(img *image.NRGBA) bool {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	for y := range h {
+		if !simd.AllOpaque(img.Pix[y*img.Stride:][:w*4]) {
+			return false
 		}
-		ox := b.Min.X - nrgba.Rect.Min.X
-		oy := b.Min.Y - nrgba.Rect.Min.Y
-		if ox == 0 && w*4 == nrgba.Stride {
-			return simd.AllOpaque(nrgba.Pix[oy*nrgba.Stride : (oy+h)*nrgba.Stride])
-		}
-		for y := 0; y < h; y++ {
-			sRow := nrgba.Pix[(oy+y)*nrgba.Stride+ox*4 : (oy+y)*nrgba.Stride+(ox+w)*4]
-			if !simd.AllOpaque(sRow) {
-				return false
-			}
-		}
-		return true
 	}
-	if o, ok := img.(interface{ Opaque() bool }); ok {
-		return o.Opaque()
-	}
-	return false
+	return true
 }

@@ -20,6 +20,8 @@ pub struct WalkInfo {
 pub struct WalkResult {
     pub entries: Vec<RawEntry>,
     pub sds: Vec<(u32, Vec<u8>)>,
+    /// Hash of every path with its metadata, independent of the order folders were listed in.
+    pub digest: u64,
 }
 
 /// First synthetic security id; ids are dense so visibility bitmaps stay small.
@@ -44,6 +46,7 @@ mod win {
         FindNextFileW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, WIN32_FIND_DATAW,
     };
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    use xxhash_rust::xxh3::{xxh3_64, xxh3_64_with_seed};
 
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
@@ -100,6 +103,7 @@ mod win {
 
     struct Walker<'a> {
         next_frn: AtomicU64,
+        digest: AtomicU64,
         entries: Mutex<Vec<RawEntry>>,
         sds: Mutex<(HashMap<u64, u32>, Vec<(u32, Vec<u8>)>)>,
         acls: bool,
@@ -107,19 +111,20 @@ mod win {
     }
 
     impl Walker<'_> {
-        fn sec_id(&self, path: &str) -> u32 {
+        /// Synthetic id and hash of a folder's security descriptor.
+        fn security(&self, path: &str) -> (u32, u64) {
             let Some(sd) = crate::access::sd_of_path(path) else {
-                return 0;
+                return (0, 0);
             };
-            let h = xxhash_rust::xxh3::xxh3_64(&sd);
+            let h = xxh3_64(&sd);
             let mut g = self.sds.lock().unwrap();
             if let Some(&id) = g.0.get(&h) {
-                return id;
+                return (id, h);
             }
             let id = FIRST_SEC_ID + g.1.len() as u32;
             g.0.insert(h, id);
             g.1.push((id, sd));
-            id
+            (id, h)
         }
 
         /// Lists `dir` (a path ending in `\`) and walks its subfolders in parallel.
@@ -144,6 +149,8 @@ mod win {
             }
             let mut local = Vec::new();
             let mut subdirs = Vec::new();
+            let mut digest = 0u64;
+            let dir_hash = xxh3_64(dir.as_bytes());
             loop {
                 let len = fd.cFileName.iter().position(|&c| c == 0).unwrap_or(fd.cFileName.len());
                 let name = String::from_utf16_lossy(&fd.cFileName[..len]);
@@ -161,27 +168,35 @@ mod win {
                         flags |= FLAG_SYSTEM;
                     }
                     let frn = self.next_frn.fetch_add(1, Ordering::Relaxed);
-                    let path = format!("{dir}{name}\\");
-                    let sec_id = if is_dir && self.acls { self.sec_id(path.trim_end_matches('\\')) } else { 0 };
+                    let (sec_id, sd_hash) =
+                        if is_dir && self.acls { self.security(&format!("{dir}{name}")) } else { (0, 0) };
+                    let size = if is_dir { 0 } else { (fd.nFileSizeHigh as u64) << 32 | fd.nFileSizeLow as u64 };
+                    let (mtime, ctime, atime) =
+                        (ft(fd.ftLastWriteTime), ft(fd.ftCreationTime), ft(fd.ftLastAccessTime));
+                    let seed = [dir_hash, size, (mtime as u64) << 32 | ctime as u64, (atime as u64) << 32 | attrs as u64, sd_hash]
+                        .into_iter()
+                        .fold(0, |h, v| xxh3_64_with_seed(&v.to_le_bytes(), h));
+                    digest = digest.wrapping_add(xxh3_64_with_seed(name.as_bytes(), seed));
+                    // Junctions and symlinks are listed but not followed (no cycles, no duplicates).
+                    if is_dir && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                        subdirs.push((format!("{dir}{name}\\"), frn));
+                    }
                     local.push(RawEntry {
                         frn,
                         parent_frn: dir_frn,
-                        size: if is_dir { 0 } else { (fd.nFileSizeHigh as u64) << 32 | fd.nFileSizeLow as u64 },
-                        mtime: ft(fd.ftLastWriteTime),
+                        size,
+                        mtime,
                         flags,
-                        ext: ExtMeta { ctime: ft(fd.ftCreationTime), atime: ft(fd.ftLastAccessTime), attrs, sec_id },
+                        ext: ExtMeta { ctime, atime, attrs, sec_id },
                         name,
                     });
-                    // Junctions and symlinks are listed but not followed (no cycles, no duplicates).
-                    if is_dir && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-                        subdirs.push((path, frn));
-                    }
                 }
                 if unsafe { FindNextFileW(h, &mut fd) } == 0 {
                     break;
                 }
             }
             unsafe { FindClose(h) };
+            self.digest.fetch_add(digest, Ordering::Relaxed);
             self.entries.lock().unwrap().append(&mut local);
             for (path, frn) in subdirs {
                 scope.spawn(move |s| self.walk(s, path, frn));
@@ -200,6 +215,7 @@ mod win {
         let root = root.to_string();
         let w = Walker {
             next_frn: AtomicU64::new(1),
+            digest: AtomicU64::new(0),
             entries: Mutex::new(Vec::new()),
             sds: Mutex::new((HashMap::new(), Vec::new())),
             acls,
@@ -212,7 +228,11 @@ mod win {
         if cancel.load(Ordering::Relaxed) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "walk cancelled"));
         }
-        Ok(WalkResult { entries: w.entries.into_inner().unwrap(), sds: w.sds.into_inner().unwrap().1 })
+        Ok(WalkResult {
+            entries: w.entries.into_inner().unwrap(),
+            sds: w.sds.into_inner().unwrap().1,
+            digest: w.digest.into_inner(),
+        })
     }
 
     /// Change notification over a whole volume.
@@ -303,6 +323,14 @@ mod tests {
         // Folders share one synthetic security id per distinct descriptor.
         assert!(a.ext.sec_id >= FIRST_SEC_ID && b.ext.sec_id == a.ext.sec_id && top.ext.sec_id == 0);
         assert_eq!(r.sds.len(), 1);
+
+        let digest = || win::walk_tree(&root, true, &AtomicBool::new(false)).unwrap().digest;
+        assert_eq!(digest(), r.digest);
+        fs::rename(tree.join("top.txt"), tree.join("pot.txt")).unwrap();
+        assert_ne!(digest(), r.digest);
+        fs::rename(tree.join("pot.txt"), tree.join("top.txt")).unwrap();
+        fs::write(tree.join("a").join("b").join("deep.bin"), vec![0u8; 3001]).unwrap();
+        assert_ne!(digest(), r.digest);
 
         // The walk becomes a snapshot with recursive folder sizes and full paths.
         let sp = dir.join("vol_Q.1.snap");

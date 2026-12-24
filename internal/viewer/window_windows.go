@@ -1308,10 +1308,7 @@ func (v *Window) onRender(c *gfx.Canvas, now time.Time) bool {
 
 	// Animation playback tick
 	if anim := v.imgSurf.Anim(); anim != nil {
-		_, playing := anim.Advance(now)
-		if playing {
-			keepAnim = true
-		}
+		anim.Advance(now)
 	}
 
 	v.layoutChrome()
@@ -3652,6 +3649,7 @@ func (v *Window) showContextMenu() {
 	_ = widget.ShowPopupMenu(host.CursorPos(), items, nil)
 }
 
+//go:noinline
 func (v *Window) toast(msg string) {
 	if v.cb.OnToast != nil {
 		v.cb.OnToast(msg)
@@ -3726,6 +3724,7 @@ func formatFileSize(n int64) string {
 	}
 }
 
+//go:noinline
 func drawTxt(c *gfx.Canvas, th *theme.Theme, s string, r gfx.Rect, size float32, weight uint32, col gfx.Color, align gfx.TextAlign, valign gfx.TextVAlign, wrap bool) {
 	c.DrawText(s, r, gfx.TextStyle{
 		Family:   th.FontSans,

@@ -116,7 +116,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/snipglyph_native/target/link/libsnipglyph_native.a
-          key: native-staticlib-rel-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/src/**', 'native/snipglyph_ocr/Cargo.toml', 'native/snipglyph_ocr/src/**') }}
+          key: native-staticlib-rel-${{ runner.os }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('native/snipglyph_native/Cargo.toml', 'native/snipglyph_native/Cargo.lock', 'native/snipglyph_native/.cargo/config.toml', 'native/snipglyph_native/src/**', 'native/snipglyph_ocr/Cargo.toml', 'native/snipglyph_ocr/src/**', 'native/dropins/**', 'native/snipglyph_resample/Cargo.toml', 'native/snipglyph_resample/src/**') }}
 
       - name: Restore prebuilt snipglyph-idx.exe
         id: idx-bin-cache
@@ -143,15 +143,15 @@ jobs:
           cache-on-failure: true
           shared-key: rust-gnu-zig${{ env.ZIG_VERSION }}
 
-      # Staged FP16 OCR models (~11 MiB) embedded by Go //go:embed in internal/ocr
-      - name: Restore staged FP16 OCR models
+      # Staged OCR models (~6 MiB) embedded by Go //go:embed in internal/ocr
+      - name: Restore staged OCR models
         id: ocr-models-cache
         uses: actions/cache@v4
         with:
           path: internal/ocr/embedded
-          key: ocr-q8mm-v2-${{ hashFiles('native/snipglyph_ocr/models.json') }}
+          key: ocr-packed-v4-${{ hashFiles('native/snipglyph_ocr/models.json') }}
 
-      - name: Stage FP16 OCR models (on cache miss)
+      - name: Stage OCR models (on cache miss)
         if: steps.ocr-models-cache.outputs.cache-hit != 'true'
         shell: bash
         run: python build.py --stage-ocr-models

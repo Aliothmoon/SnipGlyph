@@ -392,7 +392,7 @@ func (s *Session) captureLoop() {
 			if grabber != nil {
 				img, err = grabber.Grab(false, !s.cfg.ExcludeToolbarWDA)
 			} else {
-				img, _, err = capture.DirectGrab(s.rect, false)
+				img, err = capture.DirectGrab(s.rect, false)
 			}
 			if err != nil || img == nil {
 				continue

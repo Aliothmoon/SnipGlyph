@@ -159,7 +159,7 @@ func (m *liveWindowMirror) snapshot(dstScreen image.Rectangle, insetPx int) *ima
 			Bottom: dstScreen.Max.Y - in,
 		}
 		if cr.Dx() > 2 && cr.Dy() > 2 {
-			if img, _, err := capture.DirectGrab(cr, false); err == nil && img != nil {
+			if img, err := capture.DirectGrab(cr, false); err == nil && img != nil {
 				return img
 			}
 		}
@@ -178,7 +178,7 @@ func (m *liveWindowMirror) snapshot(dstScreen image.Rectangle, insetPx int) *ima
 			Bottom: int(ext.Top + m.srcRect.Bottom),
 		}
 		if cr.Dx() > 2 && cr.Dy() > 2 {
-			if img, _, err := capture.DirectGrab(cr, false); err == nil && img != nil {
+			if img, err := capture.DirectGrab(cr, false); err == nil && img != nil {
 				return img
 			}
 		}

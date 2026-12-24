@@ -543,6 +543,7 @@ impl IndexEngine {
     fn poll_drives(self: Arc<Self>) {
         while !self.shutdown.load(Ordering::Relaxed) {
             thread::sleep(DRIVE_POLL);
+            self.release_expired_list();
             let mut present: HashMap<u8, VolKindProbe> = HashMap::new();
             for letter in mft::enumerate_fixed_ntfs_drives() {
                 if let Ok(info) = mft::query_ntfs_volume_info(letter) {
@@ -628,10 +629,21 @@ impl IndexEngine {
         thread::spawn(move || eng.run_walk_loop(letter, info, warm));
     }
 
-    /// Walks the volume into a new snapshot generation and publishes it.
-    fn rebuild_walk_volume(&self, letter: u8, info: WalkInfo, prev: Option<&Arc<LiveVolume>>) -> io::Result<Arc<LiveVolume>> {
+    /// Walks the volume into a new snapshot generation; None when the contents still have `digest`,
+    /// which is updated otherwise.
+    fn rebuild_walk_volume(
+        &self,
+        letter: u8,
+        info: WalkInfo,
+        prev: Option<&Arc<LiveVolume>>,
+        digest: &mut Option<u64>,
+    ) -> io::Result<Option<Arc<LiveVolume>>> {
         let _build = self.build_lock.lock().unwrap_or_else(|e| e.into_inner());
         let walked = walk::walk_volume(letter, info.acls, &self.shutdown)?;
+        if prev.is_some() && *digest == Some(walked.digest) {
+            return Ok(None);
+        }
+        *digest = None;
         let generation = prev
             .map(|p| p.snap.generation)
             .or_else(|| read_current_generation(&self.data_dir, letter))
@@ -657,7 +669,8 @@ impl IndexEngine {
         if let Some(p) = prev {
             p.snap.mark_delete_on_drop();
         }
-        Ok(lv)
+        *digest = Some(walked.digest);
+        Ok(Some(lv))
     }
 
     /// Keeps a walked volume current: fixed volumes are watched and re-walked once changes
@@ -667,6 +680,7 @@ impl IndexEngine {
         let mut dirty_since: Option<Instant> = Some(Instant::now());
         let mut last_change = Instant::now() - WALK_QUIET;
         let mut last_build: Option<(Instant, Duration)> = None;
+        let mut digest: Option<u64> = None;
         loop {
             if self.shutdown.load(Ordering::Relaxed)
                 || lv.as_ref().is_some_and(|l| l.removed.load(Ordering::SeqCst))
@@ -688,12 +702,17 @@ impl IndexEngine {
                     *l.sync_state.lock().unwrap() = SyncState::Building;
                 }
                 let t0 = Instant::now();
-                match self.rebuild_walk_volume(letter, info, lv.as_ref()) {
-                    Ok(new_lv) if self.managed.lock().unwrap().get(&letter) == Some(&info.serial) => {
+                match self.rebuild_walk_volume(letter, info, lv.as_ref(), &mut digest) {
+                    Ok(_) if self.managed.lock().unwrap().get(&letter) != Some(&info.serial) => break,
+                    Ok(Some(new_lv)) => {
                         self.publish(letter, new_lv.clone());
                         lv = Some(new_lv);
                     }
-                    Ok(_) => break,
+                    Ok(None) => {
+                        if let Some(l) = &lv {
+                            *l.sync_state.lock().unwrap() = SyncState::InSync;
+                        }
+                    }
                     Err(_) => {
                         if let Some(l) = &lv {
                             *l.sync_state.lock().unwrap() = SyncState::Degraded;
@@ -1185,6 +1204,14 @@ impl IndexEngine {
         })
     }
 
+    /// Drops the expired full list together with the snapshots it pins.
+    fn release_expired_list(&self) {
+        let mut list = self.deep_list.lock().unwrap_or_else(|e| e.into_inner());
+        if list.as_ref().is_some_and(|l| l.at.elapsed() > DEEP_LIST_TTL) {
+            *list = None;
+        }
+    }
+
     /// Page of the full list the client is paging through, if it is still cached.
     fn page_from_deep(
         &self,
@@ -1195,10 +1222,8 @@ impl IndexEngine {
         limit: usize,
         t0: Instant,
     ) -> Option<SearchResp> {
+        self.release_expired_list();
         let mut guard = self.deep_list.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().is_some_and(|l| l.at.elapsed() > DEEP_LIST_TTL) {
-            *guard = None; // release the list and the snapshots it pins
-        }
         let list = guard.as_mut()?;
         if list_id == 0 || list.id as u32 != list_id || list.key != *key || list.seq < min_seq {
             return None;

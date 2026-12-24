@@ -10,7 +10,6 @@ import (
 	"html"
 	"image"
 	"image/color"
-	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 
 	"SnipGlyph/internal/ai"
 	"SnipGlyph/internal/capture"
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/pin"
@@ -701,15 +701,20 @@ func ExportDocumentMD(dir, baseName, md string, figs map[string]*image.NRGBA) (s
 		if im == nil {
 			continue
 		}
-		f, err := os.Create(filepath.Join(dir, name))
-		if err != nil {
+		if err := writePNG(filepath.Join(dir, name), im); err != nil {
 			return "", err
 		}
-		_ = png.Encode(f, im)
-		_ = f.Close()
 	}
 	outPath := filepath.Join(dir, baseName+".md")
 	return outPath, os.WriteFile(outPath, []byte(md), 0o644)
+}
+
+func writePNG(path string, im *image.NRGBA) error {
+	data, err := imgio.EncodePNG(im, imgio.Small)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
 }
 
 // ExportDocumentLaTeX writes a compilable `.tex` file with images placed inside `snipglyph-assets/`.
@@ -726,12 +731,9 @@ func ExportDocumentLaTeX(dir, baseName, md string, figs map[string]*image.NRGBA)
 			if im == nil {
 				continue
 			}
-			f, err := os.Create(filepath.Join(assetDir, name))
-			if err != nil {
+			if err := writePNG(filepath.Join(assetDir, name), im); err != nil {
 				return "", err
 			}
-			_ = png.Encode(f, im)
-			_ = f.Close()
 		}
 	}
 	var tex strings.Builder
@@ -849,13 +851,13 @@ func ExportDocumentDOCX(md string, figs map[string]*image.NRGBA) ([]byte, error)
 		if im == nil {
 			continue
 		}
-		var pb bytes.Buffer
-		if err := png.Encode(&pb, im); err != nil {
+		data, err := imgio.EncodePNG(im, imgio.Small)
+		if err != nil {
 			continue
 		}
 		mediaName := fmt.Sprintf("media/image%d.png", imgIdx)
 		rID := fmt.Sprintf("rIdImg%d", imgIdx)
-		_ = writeFile("word/"+mediaName, pb.Bytes())
+		_ = writeFile("word/"+mediaName, data)
 		fmt.Fprintf(&docRels, `<Relationship Id="%s" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="%s"/>`, rID, mediaName)
 		cx := int64(min(600, im.Bounds().Dx())) * 9525
 		cy := int64(min(800, im.Bounds().Dy())) * 9525

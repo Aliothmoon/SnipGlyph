@@ -144,6 +144,7 @@ func (u *IUnknown) QueryInterface(iid *GUID, out unsafe.Pointer) HRESULT {
 	return CallHR(unsafe.Pointer(u), 0, uintptr(unsafe.Pointer(iid)), uintptr(out))
 }
 
+//go:noinline
 func (u *IUnknown) Release() uint32 {
 	if u == nil {
 		return 0

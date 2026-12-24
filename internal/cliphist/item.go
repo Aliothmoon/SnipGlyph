@@ -3,17 +3,13 @@
 package cliphist
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"errors"
 	"image"
-	"image/gif"
-	"image/png"
 	"strings"
 	"time"
 
-	"golang.org/x/image/draw"
-
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/winclip"
 )
 
@@ -175,22 +171,18 @@ func gifItem(gifData []byte) (Item, error) {
 	if !winclip.IsGIFBytes(gifData) {
 		return Item{}, errors.New("invalid gif header")
 	}
-	cfg, err := gif.DecodeConfig(bytes.NewReader(gifData))
-	if err != nil {
-		return Item{}, err
-	}
-	if cfg.Width <= 0 || cfg.Height <= 0 {
+	w, h := imgio.Size(gifData)
+	if w <= 0 || h <= 0 {
 		return Item{}, errors.New("invalid gif dimensions")
 	}
-	if cfg.Width*cfg.Height > MaxPixels {
+	if w*h > MaxPixels {
 		return Item{}, ErrTooLarge
 	}
-	firstFrame, err := gif.Decode(bytes.NewReader(gifData))
+	firstFrame, err := imgio.Decode(gifData)
 	if err != nil {
 		return Item{}, err
 	}
-	nrgba := toNRGBA(firstFrame)
-	thumb, err := encodePNG(thumbnail(nrgba))
+	thumb, err := thumbnail(firstFrame)
 	if err != nil {
 		return Item{}, err
 	}
@@ -199,8 +191,8 @@ func gifItem(gifData []byte) (Item, error) {
 		Text:   "GIF",
 		PNG:    gifData,
 		Thumb:  thumb,
-		Width:  cfg.Width,
-		Height: cfg.Height,
+		Width:  w,
+		Height: h,
 		Hash:   hash(Image, gifData),
 	}, nil
 }
@@ -209,13 +201,13 @@ func imageItem(pngData, dib []byte) (Item, error) {
 	if winclip.IsGIFBytes(pngData) {
 		return gifItem(pngData)
 	}
-	var img image.Image
+	var img *image.NRGBA
 	var err error
 	if len(pngData) > 0 {
-		if cfg, err := png.DecodeConfig(bytes.NewReader(pngData)); err == nil && cfg.Width*cfg.Height > MaxPixels {
+		if w, h := imgio.Size(pngData); w*h > MaxPixels {
 			return Item{}, ErrTooLarge
 		}
-		img, err = png.Decode(bytes.NewReader(pngData))
+		img, err = imgio.Decode(pngData)
 	} else {
 		img, err = winclip.DecodeDIB(dib)
 	}
@@ -226,19 +218,18 @@ func imageItem(pngData, dib []byte) (Item, error) {
 	if b.Dx()*b.Dy() > MaxPixels {
 		return Item{}, ErrTooLarge
 	}
-	nrgba := toNRGBA(img)
 	if len(pngData) == 0 {
-		if pngData, err = encodePNG(nrgba); err != nil {
+		if pngData, err = imgio.EncodePNG(img, imgio.Fast); err != nil {
 			return Item{}, err
 		}
 	}
-	thumb, err := encodePNG(thumbnail(nrgba))
+	thumb, err := thumbnail(img)
 	if err != nil {
 		return Item{}, err
 	}
 	size := []byte{byte(b.Dx() >> 8), byte(b.Dx()), byte(b.Dy() >> 8), byte(b.Dy())}
 	return Item{Kind: Image, PNG: pngData, Thumb: thumb, Width: b.Dx(), Height: b.Dy(),
-		Hash: hash(Image, size, nrgba.Pix)}, nil
+		Hash: hash(Image, size, img.Pix)}, nil
 }
 
 func hash(k Kind, parts ...[]byte) []byte {
@@ -251,36 +242,18 @@ func hash(k Kind, parts ...[]byte) []byte {
 	return h.Sum(nil)
 }
 
-func toNRGBA(img image.Image) *image.NRGBA {
-	if n, ok := img.(*image.NRGBA); ok && n.Rect.Min == (image.Point{}) {
-		return n
-	}
-	b := img.Bounds()
-	n := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	draw.Draw(n, n.Rect, img, b.Min, draw.Src)
-	return n
-}
-
-// thumbnail scales img down to fit thumbW x thumbH.
-func thumbnail(img *image.NRGBA) image.Image {
+// thumbnail returns img as a PNG, scaled down to fit thumbW x thumbH.
+func thumbnail(img *image.NRGBA) ([]byte, error) {
 	w, h := img.Rect.Dx(), img.Rect.Dy()
-	if w <= thumbW && h <= thumbH {
-		return img
+	if w > thumbW || h > thumbH {
+		scale := min(float64(thumbW)/float64(w), float64(thumbH)/float64(h))
+		var err error
+		img, err = imgio.Scale(img, max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale)), imgio.Bilinear)
+		if err != nil {
+			return nil, err
+		}
 	}
-	scale := min(float64(thumbW)/float64(w), float64(thumbH)/float64(h))
-	tw, th := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
-	dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
-	draw.BiLinear.Scale(dst, dst.Rect, img, img.Rect, draw.Src, nil)
-	return dst
-}
-
-func encodePNG(img image.Image) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	if err := enc.Encode(&buf, img); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return imgio.EncodePNG(img, imgio.Small)
 }
 
 // Preview returns up to n non-blank lines of text, each with its runs of

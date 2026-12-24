@@ -62,6 +62,8 @@ func enqueueAsyncWrite(run func(context.Context) error, onDone func(error)) {
 }
 
 // SetTextAsync writes UTF-16 text to the clipboard off the UI thread with DefaultWriteTimeout.
+//
+//go:noinline
 func SetTextAsync(text string, opts WriteOptions, onDone func(error)) {
 	enqueueAsyncWrite(func(ctx context.Context) error {
 		return SetText(ctx, text, opts)

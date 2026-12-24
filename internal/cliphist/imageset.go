@@ -5,15 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"image"
-	"image/color"
+	"image/draw"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"golang.org/x/image/draw"
-
 	"SnipGlyph/internal/imgcodec"
+	"SnipGlyph/internal/imgio"
 )
 
 // An image set is a Files item whose files are all pictures, as when several images are
@@ -122,7 +121,7 @@ func imageSetItem(files []string) (Item, bool) {
 		x := i * (setTilePx + setGapPx)
 		draw.Draw(strip, image.Rect(x, 0, x+setTilePx, setTilePx), tile, image.Point{}, draw.Src)
 	}
-	thumb, err := encodePNG(strip)
+	thumb, err := imgio.EncodePNG(strip, imgio.Small)
 	if err != nil {
 		return Item{}, false
 	}
@@ -157,10 +156,14 @@ func decodeTile(ctx context.Context, data []byte, ext string) (*image.NRGBA, err
 		return nil, os.ErrInvalid
 	}
 	crop := image.Rect(0, 0, side, side).Add(b.Min).Add(image.Pt((b.Dx()-side)/2, (b.Dy()-side)/2))
-	tile := image.NewNRGBA(image.Rect(0, 0, setTilePx, setTilePx))
+	scaled, err := imgio.Scale(src.SubImage(crop).(*image.NRGBA), setTilePx, setTilePx, imgio.CatmullRom)
+	if err != nil {
+		return nil, err
+	}
 	// Transparent pictures sit on white, as chat apps show them.
-	draw.Draw(tile, tile.Rect, image.NewUniform(color.White), image.Point{}, draw.Src)
-	draw.CatmullRom.Scale(tile, tile.Rect, src, crop, draw.Over, nil)
+	tile := image.NewNRGBA(scaled.Rect)
+	draw.Draw(tile, tile.Rect, image.White, image.Point{}, draw.Src)
+	draw.Draw(tile, tile.Rect, scaled, image.Point{}, draw.Over)
 	return tile, nil
 }
 

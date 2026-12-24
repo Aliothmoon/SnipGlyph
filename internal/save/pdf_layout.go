@@ -2,11 +2,9 @@ package save
 
 import (
 	"bytes"
-	"compress/zlib"
 	"errors"
 	"fmt"
 	"image"
-	"image/jpeg"
 	"math"
 )
 
@@ -295,94 +293,20 @@ func EncodeMultiPagePDF(images []*image.NRGBA, opts PDFLayoutOptions) ([]byte, e
 	writeObj(pagesID, fmt.Sprintf("<< /Type /Pages /Kids %s /Count %d >>", kids.String(), len(pageIDs)))
 
 	imgObjIDs := make([]int, len(valid))
-	var (
-		rgbBuf   []byte
-		alphaBuf []byte
-		compBuf  bytes.Buffer
-		zw       *zlib.Writer
-	)
-	zCompressInto := func(raw []byte) ([]byte, error) {
-		compBuf.Reset()
-		if zw == nil {
-			zw = zlib.NewWriter(&compBuf)
-		} else {
-			zw.Reset(&compBuf)
-		}
-		if _, err := zw.Write(raw); err != nil {
-			_ = zw.Close()
-			return nil, err
-		}
-		if err := zw.Close(); err != nil {
-			return nil, err
-		}
-		return compBuf.Bytes(), nil
-	}
-
 	for i, img := range valid {
-		b := img.Bounds()
-		w, h := b.Dx(), b.Dy()
-		id := allocID()
-		imgObjIDs[i] = id
-		if opts.UseJPEG {
-			compBuf.Reset()
-			if err := jpeg.Encode(&compBuf, flattenOverWhiteReadOnly(img), &jpeg.Options{Quality: q}); err != nil {
-				return nil, err
-			}
-			dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", w, h)
-			writeStreamObj(id, dict, compBuf.Bytes())
-			continue
-		}
-
-		needRGB := w * h * 3
-		if cap(rgbBuf) < needRGB {
-			rgbBuf = make([]byte, needRGB)
-		} else {
-			rgbBuf = rgbBuf[:needRGB]
-		}
-		needAlpha := w * h
-		if cap(alphaBuf) < needAlpha {
-			alphaBuf = make([]byte, needAlpha)
-		} else {
-			alphaBuf = alphaBuf[:needAlpha]
-		}
-		hasAlpha := false
-		ri, ai := 0, 0
-		ox := (b.Min.X - img.Rect.Min.X) * 4
-		for y := b.Min.Y; y < b.Max.Y; y++ {
-			row := img.Pix[(y-img.Rect.Min.Y)*img.Stride+ox:]
-			for x := 0; x < w; x++ {
-				o := x * 4
-				rgbBuf[ri] = row[o]
-				rgbBuf[ri+1] = row[o+1]
-				rgbBuf[ri+2] = row[o+2]
-				a := row[o+3]
-				alphaBuf[ai] = a
-				if a < 255 {
-					hasAlpha = true
-				}
-				ri += 3
-				ai++
-			}
-		}
-
-		zRGB, err := zCompressInto(rgbBuf)
+		im, err := encodePDFImage(img, opts.UseJPEG, q)
 		if err != nil {
 			return nil, err
 		}
-		if hasAlpha {
-			smaskID := allocID()
-			dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask %d 0 R", w, h, smaskID)
-			writeStreamObj(id, dict, zRGB)
-			zA, err := zCompressInto(alphaBuf)
-			if err != nil {
-				return nil, err
-			}
-			smDict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode", w, h)
-			writeStreamObj(smaskID, smDict, zA)
-		} else {
-			dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode", w, h)
-			writeStreamObj(id, dict, zRGB)
+		id := allocID()
+		imgObjIDs[i] = id
+		if im.alpha == nil {
+			writeStreamObj(id, im.dict(0), im.data)
+			continue
 		}
+		maskID := allocID()
+		writeStreamObj(id, im.dict(maskID), im.data)
+		writeStreamObj(maskID, im.maskDict(), im.alpha)
 	}
 
 	var xobj bytes.Buffer

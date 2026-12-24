@@ -2590,6 +2590,8 @@ func (p *settingsPage) catRows(rows []settingRow, cat int) []settingRow {
 			if p.idxSummary.ServiceOnline {
 				dot = pal.Success
 				idxDesc = i18n.Trf("全盘搜索已就绪 · 已收录 %s 个文件", formatIntWithCommas(p.idxSummary.TotalEntries))
+			} else if !p.idxSummary.Scanning && p.idxSummary.TotalEntries == 0 {
+				idxDesc = i18n.Tr("常用目录模式 · 首次搜索时扫描（安装服务后可秒搜全盘）")
 			} else if !p.idxSummary.Scanning {
 				idxDesc = i18n.Trf("常用目录模式 · 已收录 %s 个文件（安装服务后可秒搜全盘）", formatIntWithCommas(p.idxSummary.TotalEntries))
 			}

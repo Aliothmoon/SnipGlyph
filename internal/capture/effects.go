@@ -72,13 +72,15 @@ func NRGBAToBGRAInto(dst []byte, img *image.NRGBA) {
 }
 
 // ApplyEffects applies rounded corners, border/shadow, and optional HDPI downscaling.
+// Without any of them it returns src itself.
 func ApplyEffects(src *image.NRGBA, opts EffectOptions) *image.NRGBA {
 	if src == nil || src.Bounds().Empty() {
 		return src
 	}
-	img := cloneNRGBA(src)
+	img := src
 
 	if opts.CornerRadius > 0 {
+		img = cloneNRGBA(src)
 		applyRoundedMask(img, opts.CornerRadius)
 	}
 
@@ -107,6 +109,18 @@ func ApplyEffects(src *image.NRGBA, opts EffectOptions) *image.NRGBA {
 		nw := max(1, int(math.Round(float64(img.Bounds().Dx())*ratio)))
 		nh := max(1, int(math.Round(float64(img.Bounds().Dy())*ratio)))
 		img = resizeBilinear(img, nw, nh)
+	}
+	return img
+}
+
+// opaque returns src without transparency, copying it only if it has any.
+func opaque(src *image.NRGBA) *image.NRGBA {
+	if src.Opaque() {
+		return src
+	}
+	img := cloneNRGBA(src)
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 0xFF
 	}
 	return img
 }

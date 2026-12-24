@@ -2,22 +2,17 @@ package save
 
 import (
 	"bytes"
-	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"image"
-	"image/jpeg"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"golang.org/x/image/bmp"
-	"golang.org/x/image/tiff"
-
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/simd"
 )
@@ -115,55 +110,44 @@ func Encode(img *image.NRGBA, format Format, opts EncodeOptions) ([]byte, error)
 
 	switch format {
 	case FormatPNG:
-		var buf bytes.Buffer
-		enc := png.Encoder{CompressionLevel: png.DefaultCompression}
-		if err := enc.Encode(&buf, img); err != nil {
-			return nil, err
+		data, err := imgio.EncodePNG(img, imgio.Small)
+		if err != nil || len(exifBytes) == 0 {
+			return data, err
 		}
-		if len(exifBytes) > 0 {
-			return injectPNGEXIF(buf.Bytes(), exifBytes), nil
-		}
-		return buf.Bytes(), nil
+		return injectPNGEXIF(data, exifBytes), nil
 
 	case FormatJPG:
-		var buf bytes.Buffer
-		flat := flattenOverWhiteReadOnly(img)
-		if err := jpeg.Encode(&buf, flat, &jpeg.Options{Quality: q}); err != nil {
-			return nil, err
+		data, err := imgio.EncodeJPEG(img, q)
+		if err != nil || len(exifBytes) == 0 {
+			return data, err
 		}
-		if len(exifBytes) > 0 {
-			return injectJPEGEXIF(buf.Bytes(), exifBytes), nil
-		}
-		return buf.Bytes(), nil
+		return injectJPEGEXIF(data, exifBytes), nil
 
 	case FormatBMP:
-		var buf bytes.Buffer
-		if err := bmp.Encode(&buf, img); err != nil {
-			return nil, err
-		}
-		return buf.Bytes(), nil
+		return imgio.EncodeBMP(img)
 
 	case FormatTIFF:
-		var buf bytes.Buffer
-		if err := tiff.Encode(&buf, img, &tiff.Options{Compression: tiff.Deflate, Predictor: true}); err != nil {
-			return nil, err
-		}
-		return buf.Bytes(), nil
+		return imgio.EncodeTIFF(img)
 
 	case FormatWebP:
-		bgra := nrgbaToBGRA(img)
-		return native.EncodeWebPBGRA(bgra, img.Bounds().Dx(), img.Bounds().Dy(), q, exifBytes)
+		w, h := img.Bounds().Dx(), img.Bounds().Dy()
+		bgra := make([]byte, w*h*4)
+		simd.SwizzleBGRADims(bgra, w*4, img.Pix, img.Stride, w, h, false)
+		return native.EncodeWebPBGRA(bgra, w, h, q, exifBytes)
 
 	case FormatQOI:
-		rgba := imgToContiguousRGBA(img)
-		return native.EncodeImageRGBA(rgba, img.Bounds().Dx(), img.Bounds().Dy(), native.ExportParams{
+		return native.EncodeImageRGBA(imgio.Pixels(img), img.Bounds().Dx(), img.Bounds().Dy(), native.ExportParams{
 			Format:       "qoi",
 			Lossless:     true,
 			MetadataMode: "strip",
 		}, nil, nil)
 
 	case FormatPDF:
-		return encodeSingleImagePDF(img)
+		im, err := losslessPDFImage(img)
+		if err != nil {
+			return nil, err
+		}
+		return encodeSingleImagePDF(im, 96), nil
 
 	default:
 		return nil, fmt.Errorf("unsupported format: %s", format)
@@ -215,23 +199,6 @@ func WriteImage(targetPath string, img *image.NRGBA, format Format, opts EncodeO
 		return cand, nil
 	}
 	return "", fmt.Errorf("exhausted conflict suffix candidates for %s", targetPath)
-}
-
-func nrgbaToBGRA(img *image.NRGBA) []byte {
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	out := make([]byte, w*h*4)
-	for y := 0; y < h; y++ {
-		srcRow := img.Pix[y*img.Stride : y*img.Stride+w*4]
-		dstRow := out[y*w*4 : (y+1)*w*4]
-		for x := 0; x < w*4; x += 4 {
-			dstRow[x] = srcRow[x+2]
-			dstRow[x+1] = srcRow[x+1]
-			dstRow[x+2] = srcRow[x]
-			dstRow[x+3] = srcRow[x+3]
-		}
-	}
-	return out
 }
 
 // buildMinimalEXIF creates a valid little-endian TIFF/EXIF payload with Software, DateTime, ImageWidth, ImageLength.
@@ -311,112 +278,13 @@ func injectJPEGEXIF(jpgBytes, exif []byte) []byte {
 	return out
 }
 
-// encodeSingleImagePDF builds a clean, self-contained PDF 1.4 wrapping img losslessly (FlateDecode RGB + optional SMask alpha).
-func encodeSingleImagePDF(img *image.NRGBA) ([]byte, error) {
-	return encodeSingleImagePDFOpts(img, false, 90, 96, nil)
-}
-
-func encodeSingleImagePDFOpts(img *image.NRGBA, useJPEG bool, jpegQuality int, dpi float64, preEncodedJPEG []byte) ([]byte, error) {
+// encodeSingleImagePDF builds a one-page PDF 1.4 with the picture at its own size.
+func encodeSingleImagePDF(im pdfImage, dpi float64) []byte {
 	if dpi <= 0 {
 		dpi = 96
 	}
-	if useJPEG {
-		b := img.Bounds()
-		w, h := b.Dx(), b.Dy()
-		jpgData := preEncodedJPEG
-		if len(jpgData) == 0 {
-			var buf bytes.Buffer
-			q := jpegQuality
-			if q <= 0 || q > 100 {
-				q = 90
-			}
-			if err := jpeg.Encode(&buf, flattenOverWhiteReadOnly(img), &jpeg.Options{Quality: q}); err != nil {
-				return nil, err
-			}
-			jpgData = buf.Bytes()
-		}
-		ptW := float64(w) * 72.0 / dpi
-		ptH := float64(h) * 72.0 / dpi
-		var pdf bytes.Buffer
-		pdf.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
-		var offsets []int
-		writeObj := func(id int, body string) {
-			offsets = append(offsets, pdf.Len())
-			fmt.Fprintf(&pdf, "%d 0 obj\n%s\nendobj\n", id, body)
-		}
-		writeStreamObj := func(id int, dict string, stream []byte) {
-			offsets = append(offsets, pdf.Len())
-			fmt.Fprintf(&pdf, "%d 0 obj\n<< %s /Length %d >>\nstream\n", id, dict, len(stream))
-			pdf.Write(stream)
-			pdf.WriteString("\nendstream\nendobj\n")
-		}
-		writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
-		writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-		writeObj(3, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>", ptW, ptH))
-		imgDict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", w, h)
-		writeStreamObj(4, imgDict, jpgData)
-		content := fmt.Sprintf("q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q", ptW, ptH)
-		writeStreamObj(5, "", []byte(content))
-		xrefPos := pdf.Len()
-		fmt.Fprintf(&pdf, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
-		for _, off := range offsets {
-			fmt.Fprintf(&pdf, "%010d 00000 n \n", off)
-		}
-		fmt.Fprintf(&pdf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefPos)
-		return pdf.Bytes(), nil
-	}
-	return encodeSingleImagePDFLossless(img, dpi)
-}
-
-func encodeSingleImagePDFLossless(img *image.NRGBA, dpi float64) ([]byte, error) {
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	rgb := make([]byte, w*h*3)
-	alpha := make([]byte, w*h)
-	hasAlpha := false
-	for y := 0; y < h; y++ {
-		row := img.Pix[y*img.Stride : y*img.Stride+w*4]
-		for x := 0; x < w; x++ {
-			rgb[(y*w+x)*3] = row[x*4]
-			rgb[(y*w+x)*3+1] = row[x*4+1]
-			rgb[(y*w+x)*3+2] = row[x*4+2]
-			a := row[x*4+3]
-			alpha[y*w+x] = a
-			if a != 255 {
-				hasAlpha = true
-			}
-		}
-	}
-
-	zCompress := func(in []byte) ([]byte, error) {
-		var zbuf bytes.Buffer
-		zw := zlib.NewWriter(&zbuf)
-		if _, err := zw.Write(in); err != nil {
-			return nil, err
-		}
-		if err := zw.Close(); err != nil {
-			return nil, err
-		}
-		return zbuf.Bytes(), nil
-	}
-
-	zRGB, err := zCompress(rgb)
-	if err != nil {
-		return nil, err
-	}
-	var zAlpha []byte
-	if hasAlpha {
-		zAlpha, err = zCompress(alpha)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if dpi <= 0 {
-		dpi = 96
-	}
-	ptW := float64(w) * 72.0 / dpi
-	ptH := float64(h) * 72.0 / dpi
+	ptW := float64(im.width) * 72.0 / dpi
+	ptH := float64(im.height) * 72.0 / dpi
 
 	var pdf bytes.Buffer
 	pdf.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
@@ -436,18 +304,10 @@ func encodeSingleImagePDFLossless(img *image.NRGBA, dpi float64) ([]byte, error)
 	writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
 	writeObj(3, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>", ptW, ptH))
 
-	imgDict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode", w, h)
-	if hasAlpha {
-		imgDict += " /SMask 6 0 R"
-	}
-	writeStreamObj(4, imgDict, zRGB)
-
-	content := fmt.Sprintf("q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q", ptW, ptH)
-	writeStreamObj(5, "", []byte(content))
-
-	if hasAlpha {
-		maskDict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode", w, h)
-		writeStreamObj(6, maskDict, zAlpha)
+	writeStreamObj(4, im.dict(6), im.data)
+	writeStreamObj(5, "", fmt.Appendf(nil, "q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q", ptW, ptH))
+	if im.alpha != nil {
+		writeStreamObj(6, im.maskDict(), im.alpha)
 	}
 
 	xrefPos := pdf.Len()
@@ -456,68 +316,5 @@ func encodeSingleImagePDFLossless(img *image.NRGBA, dpi float64) ([]byte, error)
 		fmt.Fprintf(&pdf, "%010d 00000 n \n", off)
 	}
 	fmt.Fprintf(&pdf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefPos)
-	return pdf.Bytes(), nil
-}
-
-// flattenOverWhite composites any transparent or semi-transparent pixels onto
-// an opaque white (#FFFFFF) background so rounded corners and drop shadows
-// never turn black when encoded as JPEG.
-// flattenOverWhiteReadOnly returns a zero-copy *image.RGBA view over src when src is
-// tightly packed and fully opaque (safe for read-only consumers such as jpeg.Encode).
-func flattenOverWhiteReadOnly(src *image.NRGBA) *image.RGBA {
-	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
-	ox := b.Min.X - src.Rect.Min.X
-	oy := b.Min.Y - src.Rect.Min.Y
-	if ox == 0 && w*4 == src.Stride && simd.AllOpaque(src.Pix[oy*src.Stride:(oy+h)*src.Stride]) {
-		return &image.RGBA{
-			Pix:    src.Pix[oy*src.Stride : (oy+h)*src.Stride],
-			Stride: src.Stride,
-			Rect:   image.Rect(0, 0, w, h),
-		}
-	}
-	return flattenOverWhite(src)
-}
-
-func flattenOverWhite(src *image.NRGBA) *image.RGBA {
-	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
-	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	ox := b.Min.X - src.Rect.Min.X
-	oy := b.Min.Y - src.Rect.Min.Y
-	if ox == 0 && w*4 == src.Stride && simd.AllOpaque(src.Pix[oy*src.Stride:(oy+h)*src.Stride]) {
-		copy(dst.Pix, src.Pix[oy*src.Stride:(oy+h)*src.Stride])
-		return dst
-	}
-	for y := 0; y < h; y++ {
-		sRow := src.Pix[(oy+y)*src.Stride+ox*4 : (oy+y)*src.Stride+(ox+w)*4]
-		dRow := dst.Pix[y*dst.Stride : y*dst.Stride+w*4]
-		if simd.AllOpaque(sRow) {
-			copy(dRow, sRow)
-			continue
-		}
-		for i := 0; i < w*4; i += 4 {
-			sa := uint32(sRow[i+3])
-			switch sa {
-			case 255:
-				dRow[i] = sRow[i]
-				dRow[i+1] = sRow[i+1]
-				dRow[i+2] = sRow[i+2]
-			case 0:
-				dRow[i] = 255
-				dRow[i+1] = 255
-				dRow[i+2] = 255
-			default:
-				inv := 255 - sa
-				tr := uint32(sRow[i])*sa + 255*inv + 128
-				tg := uint32(sRow[i+1])*sa + 255*inv + 128
-				tb := uint32(sRow[i+2])*sa + 255*inv + 128
-				dRow[i] = uint8((tr + (tr >> 8)) >> 8)
-				dRow[i+1] = uint8((tg + (tg >> 8)) >> 8)
-				dRow[i+2] = uint8((tb + (tb >> 8)) >> 8)
-			}
-			dRow[i+3] = 255
-		}
-	}
-	return dst
+	return pdf.Bytes()
 }

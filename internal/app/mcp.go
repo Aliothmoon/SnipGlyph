@@ -10,17 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/draw"
-	_ "image/gif" // clipboard history keeps animated GIFs as GIF bytes
-	"image/jpeg"
-	"image/png"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	xdraw "golang.org/x/image/draw"
 
 	"SnipGlyph/internal/capture"
 	"SnipGlyph/internal/cliphist"
@@ -28,6 +22,7 @@ import (
 	"SnipGlyph/internal/filesearch"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/imgcodec"
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/mcpserver"
 	"SnipGlyph/internal/native"
 	"SnipGlyph/internal/ocr"
@@ -237,7 +232,7 @@ func mcpScreenRect(t mcpserver.ScreenTarget) (capture.Rect, error) {
 func (a *App) mcpGrab(r capture.Rect) (*image.NRGBA, error) {
 	a.mcpMu.Lock()
 	defer a.mcpMu.Unlock()
-	img, _, err := capture.DirectGrab(r, false)
+	img, err := capture.DirectGrab(r, false)
 	if err == nil && img == nil {
 		err = errors.New("no image")
 	}
@@ -482,7 +477,7 @@ func (a *App) mcpClipboardGet(ctx context.Context, raw json.RawMessage) (mcpserv
 			return mcpserver.ToolResult{}, err
 		}
 		if args.IncludeImage == nil || *args.IncludeImage {
-			img, _, err := image.Decode(bytes.NewReader(it.PNG))
+			img, err := imgio.Decode(it.PNG)
 			if err != nil {
 				return mcpserver.ToolResult{}, fmt.Errorf("decode clipboard image: %w", err)
 			}
@@ -736,7 +731,7 @@ type mcpInline struct {
 
 // mcpInlineImage downscales img so its longest edge is at most maxEdge (0 = default) and
 // encodes it for an MCP image block: PNG, or JPEG when the PNG would be too large.
-func mcpInlineImage(img image.Image, maxEdge int) (mcpInline, error) {
+func mcpInlineImage(img *image.NRGBA, maxEdge int) (mcpInline, error) {
 	if maxEdge <= 0 {
 		maxEdge = mcpDefaultMaxEdge
 	}
@@ -748,28 +743,22 @@ func mcpInlineImage(img image.Image, maxEdge int) (mcpInline, error) {
 	scale := 1.0
 	if long := max(w, h); long > maxEdge {
 		scale = float64(maxEdge) / float64(long)
-		dst := image.NewNRGBA(image.Rect(0, 0, max(1, int(math.Round(float64(w)*scale))), max(1, int(math.Round(float64(h)*scale)))))
-		xdraw.CatmullRom.Scale(dst, dst.Rect, img, b, xdraw.Src, nil)
-		img = dst
-	}
-	out := mcpInline{width: img.Bounds().Dx(), height: img.Bounds().Dy(), scale: math.Round(scale*10000) / 10000}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return mcpInline{}, err
-	}
-	out.mime = "image/png"
-	if buf.Len() > mcpMaxInlineBytes {
-		// JPEG has no alpha: flatten onto white first.
-		flat := image.NewRGBA(img.Bounds())
-		draw.Draw(flat, flat.Rect, image.White, image.Point{}, draw.Src)
-		draw.Draw(flat, flat.Rect, img, img.Bounds().Min, draw.Over)
-		buf.Reset()
-		if err := jpeg.Encode(&buf, flat, &jpeg.Options{Quality: 85}); err != nil {
+		var err error
+		img, err = imgio.Scale(img, max(1, int(math.Round(float64(w)*scale))), max(1, int(math.Round(float64(h)*scale))), imgio.CatmullRom)
+		if err != nil {
 			return mcpInline{}, err
 		}
-		out.mime = "image/jpeg"
 	}
-	out.data = base64.StdEncoding.EncodeToString(buf.Bytes())
+	out := mcpInline{mime: "image/png", width: img.Bounds().Dx(), height: img.Bounds().Dy(), scale: math.Round(scale*10000) / 10000}
+	data, err := imgio.EncodePNG(img, imgio.Small)
+	if err == nil && len(data) > mcpMaxInlineBytes {
+		out.mime = "image/jpeg"
+		data, err = imgio.EncodeJPEG(img, 85)
+	}
+	if err != nil {
+		return mcpInline{}, err
+	}
+	out.data = base64.StdEncoding.EncodeToString(data)
 	return out, nil
 }
 

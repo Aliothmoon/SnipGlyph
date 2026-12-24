@@ -6,7 +6,9 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/imgcodec"
@@ -125,6 +127,48 @@ func TestOversizedLongScreenshotTileGrid(t *testing.T) {
 	}
 }
 
+func noisePixels(w, h int) []byte {
+	px := make([]byte, w*h*4)
+	seed := uint32(1)
+	for i := range px {
+		seed = seed*1664525 + 1013904223
+		px[i] = byte(seed >> 24)
+	}
+	return px
+}
+
+func TestBoxDownsample2xAveragesEachBlock(t *testing.T) {
+	for _, size := range [][2]int{{2, 2}, {7, 5}, {640, 513}, {1023, 768}} {
+		w, h := size[0], size[1]
+		src := noisePixels(w, h)
+		dw, dh, dst := boxDownsample2xBGRA(src, w, h)
+		if dw != w/2 || dh != h/2 {
+			t.Fatalf("%dx%d became %dx%d", w, h, dw, dh)
+		}
+		for i := range dst {
+			x, y, c := i/4%dw*2, i/4/dw*2, i%4
+			at := func(x, y int) int { return int(src[(y*w+x)*4+c]) }
+			if want := byte((at(x, y) + at(x+1, y) + at(x, y+1) + at(x+1, y+1) + 2) / 4); dst[i] != want {
+				t.Fatalf("%dx%d: byte %d is %d, want %d", w, h, i, dst[i], want)
+			}
+		}
+	}
+}
+
+func BenchmarkBoxDownsample2x24MP(b *testing.B) {
+	src := noisePixels(6000, 4000)
+	for b.Loop() {
+		boxDownsample2xBGRA(src, 6000, 4000)
+	}
+}
+
+func BenchmarkOverview96MP(b *testing.B) {
+	src := noisePixels(12000, 8000)
+	for b.Loop() {
+		boxDownsampleToMaxBGRA(src, 12000, 8000, 2048)
+	}
+}
+
 func TestHistogramAndAdjustmentsPipeline(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 64, 48))
 	for y := 0; y < 48; y++ {
@@ -149,6 +193,77 @@ func TestHistogramAndAdjustmentsPipeline(t *testing.T) {
 	baked := auto.ApplyToNRGBA(img)
 	if baked == nil || baked.Bounds() != img.Bounds() {
 		t.Fatalf("ApplyToNRGBA failed")
+	}
+}
+
+// countingStream is an animation whose frames hold their own number.
+type countingStream struct {
+	side, frames int
+	decoded      atomic.Int32
+}
+
+func (s *countingStream) Width() int      { return s.side }
+func (s *countingStream) Height() int     { return s.side }
+func (s *countingStream) FrameCount() int { return s.frames }
+func (s *countingStream) LoopCount() int  { return 0 }
+func (s *countingStream) Format() string  { return "GIF" }
+func (s *countingStream) Close()          {}
+
+func (s *countingStream) NextFrame() (imgcodec.AnimFrame, error) { return s.Seek(0) }
+
+func (s *countingStream) Seek(i int) (imgcodec.AnimFrame, error) {
+	s.decoded.Add(1)
+	px := make([]byte, s.side*s.side*4)
+	px[0] = byte(i)
+	return imgcodec.AnimFrame{Width: s.side, Height: s.side, BGRA: px, Delay: 10 * time.Millisecond, Index: i}, nil
+}
+
+func TestAnimPlayerLoops(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		side       int
+		decodeOnce bool
+	}{
+		{"short", 2, true},
+		{"long", 1400, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &countingStream{side: tc.side, frames: 5}
+			p := NewAnimPlayer(s)
+			defer p.Close()
+			due := make(chan struct{}, 1)
+			p.SetOnFrameReady(func() { due <- struct{}{} })
+			for shown, last := 0, 0; shown < 3*s.frames; {
+				p.Advance(time.Now())
+				if i := p.FrameIndex(); i != last {
+					if i != (last+1)%s.frames || p.CurrentDecoded().PremulBGRA[0] != byte(i) {
+						t.Fatalf("frame %d follows frame %d", i, last)
+					}
+					shown, last = shown+1, i
+				}
+				select {
+				case <-due:
+				case <-time.After(5 * time.Second):
+					t.Fatal("no frame came due")
+				}
+			}
+			if n := int(s.decoded.Load()); (n == s.frames) != tc.decodeOnce {
+				t.Errorf("decoded %d frames of %d", n, s.frames)
+			}
+			p.Step(-1)
+			if p.Playing() {
+				t.Error("still playing after a step")
+			}
+		})
+	}
+}
+
+func TestAnimPlayerWithOneFrameStaysStill(t *testing.T) {
+	s := &countingStream{side: 2, frames: 1}
+	p := NewAnimPlayer(s)
+	defer p.Close()
+	if p.TogglePlay() || p.Playing() || s.decoded.Load() != 1 {
+		t.Errorf("playing %v after decoding %d frames", p.Playing(), s.decoded.Load())
 	}
 }
 

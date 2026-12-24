@@ -1,6 +1,7 @@
 package save
 
 import (
+	"bytes"
 	"image"
 	"math"
 	"math/rand/v2"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"SnipGlyph/internal/imgio"
 )
 
 // TestPropertySaveInvariants covers commits 98b721e, b1ccf1e, 5ff476e
@@ -106,46 +109,25 @@ func TestPropertySaveInvariants(t *testing.T) {
 		t.Fatalf("Counterexample #6 regression: expected 1 saved PNG for shared session, found %d", pngCount)
 	}
 
-	// Property 3 (5ff476e): flattenOverWhite always outputs alpha==255, maps alpha==0 to white,
-	// preserves alpha==255 verbatim, and matches float over-white within <= 1 LSB.
-	for i := 0; i < 60; i++ {
-		w, h := 1+rng.IntN(32), 1+rng.IntN(24)
-		src := image.NewNRGBA(image.Rect(0, 0, w, h))
-		for p := 0; p < len(src.Pix); p += 4 {
-			src.Pix[p] = byte(rng.IntN(256))
-			src.Pix[p+1] = byte(rng.IntN(256))
-			src.Pix[p+2] = byte(rng.IntN(256))
-			switch rng.IntN(4) {
-			case 0:
-				src.Pix[p+3] = 0
-			case 1:
-				src.Pix[p+3] = 255
-			default:
-				src.Pix[p+3] = byte(1 + rng.IntN(254))
-			}
+	// Property 3 (5ff476e): a JPEG shows translucent pixels over white.
+	for i := range 60 {
+		px := []byte{byte(rng.IntN(256)), byte(rng.IntN(256)), byte(rng.IntN(256)), byte(rng.IntN(256))}
+		if i < 2 {
+			px[3] = byte(i * 255)
 		}
-		flat := flattenOverWhite(src)
-		for p := 0; p < len(flat.Pix); p += 4 {
-			if flat.Pix[p+3] != 255 {
-				t.Fatalf("flattenOverWhite alpha=%d != 255", flat.Pix[p+3])
-			}
-			sa := src.Pix[p+3]
-			if sa == 0 {
-				if flat.Pix[p] != 255 || flat.Pix[p+1] != 255 || flat.Pix[p+2] != 255 {
-					t.Fatalf("transparent pixel flattened to (%d,%d,%d), want white", flat.Pix[p], flat.Pix[p+1], flat.Pix[p+2])
-				}
-			} else if sa == 255 {
-				if flat.Pix[p] != src.Pix[p] || flat.Pix[p+1] != src.Pix[p+1] || flat.Pix[p+2] != src.Pix[p+2] {
-					t.Fatalf("opaque pixel altered")
-				}
-			} else {
-				af := float64(sa) / 255.0
-				for c := 0; c < 3; c++ {
-					want := math.Round(float64(src.Pix[p+c])*af + 255.0*(1.0-af))
-					if math.Abs(float64(flat.Pix[p+c])-want) > 1.0 {
-						t.Fatalf("channel %d: got=%d want=%.0f", c, flat.Pix[p+c], want)
-					}
-				}
+		data, err := Encode(rgbaToNRGBA(bytes.Repeat(px, 16*16), 16, 16), FormatJPG, EncodeOptions{Quality: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		flat, err := imgio.Decode(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alpha := float64(px[3]) / 255
+		for c := range 3 {
+			want := float64(px[c])*alpha + 255*(1-alpha)
+			if got := float64(flat.Pix[c]); math.Abs(got-want) > 3 {
+				t.Fatalf("%v: channel %d is %.0f, want %.0f", px, c, got, want)
 			}
 		}
 	}

@@ -1,0 +1,9 @@
+[package]
+name = "fancy-regex"
+version = "0.20.2"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Drop-in for the fancy-regex crate, small enough for the few fixed patterns SnipGlyph's chemistry parser runs"
+publish = false
+
+[dependencies]

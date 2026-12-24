@@ -3,11 +3,9 @@
 package save
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"image"
-	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -26,6 +24,7 @@ import (
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/imgcodec"
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/native"
 )
 
@@ -360,11 +359,9 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 			return
 		}
 		go func() {
-			var buf bytes.Buffer
-			enc := png.Encoder{CompressionLevel: png.DefaultCompression}
-			if err := enc.Encode(&buf, src.Image); err == nil && buf.Len() > 0 {
+			if data, err := imgio.EncodePNG(src.Image, imgio.Small); err == nil {
 				baselineMu.Lock()
-				baselineBytes = int64(buf.Len())
+				baselineBytes = int64(len(data))
 				baselineMu.Unlock()
 				host.Post(func() {
 					if win != nil && !win.Closed() {
@@ -436,7 +433,7 @@ func OpenModernSaveDialog(opts ModernSaveOptions) (*host.Window, error) {
 						decodedAfter = beforeDec
 					} else if res.Format == FormatPDF {
 						if res.Width != origW || res.Height != origH {
-							if rz, rerr := resizeRGBABest(imgToContiguousRGBA(src.Image), origW, origH, res.Width, res.Height, optsSnap.ResizeFilter); rerr == nil {
+							if rz, rerr := resizeRGBABest(imgio.Pixels(src.Image), origW, origH, res.Width, res.Height, optsSnap.ResizeFilter); rerr == nil {
 								decodedAfter = imgcodec.FromNRGBA(rgbaToNRGBA(rz, res.Width, res.Height))
 							}
 						}

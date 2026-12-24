@@ -2,19 +2,19 @@ package ocr
 
 import (
 	"bufio"
-	"bytes"
 	_ "embed"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image/png"
 	"io"
 	"log/slog"
 	"runtime/debug"
 	"strings"
 
 	"golang.org/x/sys/windows"
+
+	"SnipGlyph/internal/imgio"
 )
 
 // Worker protocol, over the worker's stdin/stdout. Every frame is a
@@ -234,7 +234,7 @@ func openOneOCR(opts WorkerOptions) (*Engine, Install, error) {
 // SelfTestImage returns the small embedded test bitmap used to verify that an
 // OCR engine loads and recognises text end to end.
 func SelfTestImage() (Image, error) {
-	src, err := png.Decode(bytes.NewReader(selfTestPNG))
+	src, err := imgio.Decode(selfTestPNG)
 	if err != nil {
 		return Image{}, err
 	}

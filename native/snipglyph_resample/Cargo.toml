@@ -1,0 +1,9 @@
+[package]
+name = "snipglyph_resample"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Fixed-point resizing of packed four-channel 8-bit images"
+
+[dependencies]
+rayon = "1"

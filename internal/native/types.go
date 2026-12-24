@@ -102,6 +102,9 @@ const (
 	ResizeNearest    ResizeFilter = 3
 )
 
+// ZlibBound returns a size that n compressed bytes never exceed.
+func ZlibBound(n int) int { return n + n/512 + 64 }
+
 // ExportParams mirrors export::ExportParams in snipglyph_native.
 type ExportParams struct {
 	Format        string   `json:"format"`

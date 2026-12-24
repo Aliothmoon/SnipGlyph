@@ -37,12 +37,12 @@ resvg = "0.50.0"
 rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "full_barcode_format_support", "multi_barcode_readers"] }
 
 # Permissive multi-format image decoding, animation, metadata & color management
-image-webp = "0.2.5"
+image-webp = { path = "../dropins/image_webp" }
 gif = "0.14.2"
 png = "0.18.1"
 flate2 = "1"
-zune-jpeg = "0.5.15"
-zune-png = "0.5.2"
+libdeflater = "1.27"
+zune-jpeg = "0.5.17"
 moxcms = "0.8.1"
 kamadak-exif = "0.6.2"
 jxl-oxide = { version = "0.12.6", default-features = false, features = ["rayon"] }
@@ -51,7 +51,7 @@ tiff = "0.11.3"
 imagesize = "0.15.0"
 avif-parse = "2.1.0"
 rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
-image = { version = "0.25.10", default-features = false, features = ["bmp", "ico", "tiff", "tga", "qoi", "dds", "hdr", "pnm"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "ico", "tga", "qoi", "dds", "hdr", "pnm"] }
 
 # High-compression lossless/lossy export & SIMD resampling (100% permissive MIT/Apache-2.0/BSD)
 oxipng = { version = "10.2.1", default-features = false, features = ["parallel", "zopfli"] }
@@ -59,23 +59,38 @@ libwebp-sys2 = { version = "0.2.0", default-features = false, features = ["std",
 quantette = { version = "0.6.0", default-features = false, features = ["kmeans", "threads"] }
 exoquant = "0.2.0"
 jpeg-encoder = { version = "0.7.1", features = ["std", "simd"] }
-fast_image_resize = { version = "6.2.0", default-features = false, features = ["std", "only_u8x4", "rayon"] }
+snipglyph_resample = { path = "../snipglyph_resample" }
 rayon = "1"
 
 # Built-in OCR fallback: PaddleOCR PP-OCRv6 on the pure-Rust rten runtime (MIT / Apache-2.0;
 # models Apache-2.0, downloaded by build.py and embedded)
 snipglyph_ocr = { path = "../snipglyph_ocr" }
 
+# Script engine (QuickJS-ng, MIT)
+rquickjs-sys = { version = "0.15.0", features = ["disable-assertions"] }
+
+# C SQLite for the Go side, trimmed by the flags in .cargo/config.toml (public domain)
+libsqlite3-sys = { version = "0.41.0", features = ["bundled"] }
+
 # Utilities
-serde = { version = "1", features = ["derive"] }
+serde ={ version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Smaller drop-ins for dependencies of dependencies; each one's description says what it leaves out.
+[patch.crates-io]
+brotli-decompressor = { path = "../dropins/brotli_decompressor" }
+fancy-regex = { path = "../dropins/fancy_regex" }
+image-webp = { path = "../dropins/image_webp" }
+jxl-jbr = { path = "../dropins/jxl_jbr" }
+ratex-katex-fonts = { path = "../dropins/ratex_katex_fonts" }
+regex = { path = "../dropins/regex" }
+unicode-normalization = { path = "../dropins/unicode_normalization" }
+unicode-script = { path = "../dropins/unicode_script" }
+unicode-segmentation = { path = "../dropins/unicode_segmentation" }
+web_atoms = { path = "../dropins/web_atoms" }
+
 [profile.release]
-# Keep the root profile at opt-level = 3 so LLVM's Thin/Fat-LTO post-link
-# pipeline does not downgrade hot crates (rten, vello_cpu, oxipng, etc.) to
-# -Oz cross-crate inlining and vectorization thresholds. All cold dependencies
-# still get opt-level = "z" (LLVM minsize/optsize attributes) via package."*"
-# below, keeping binary size small.
+# Also the level of the LTO pipeline: "s" inlines so little across crates that OCR and SVG run three times slower.
 opt-level = 3
 lto = "fat"
 codegen-units = 1
@@ -83,81 +98,53 @@ strip = "symbols"
 debug = false
 panic = "unwind"
 
-[profile.release.package."*"]
-opt-level = "z"
+[profile.release.package]
+"*".opt-level = "z"
 
-# Keep opt-level = 3 strictly for hot SIMD/compression/raster/OCR kernels;
-# all other dependencies inherit opt-level = "z" from package."*" above.
-[profile.release.package.vello_cpu]
-opt-level = 3
+# Hot loops: "s" vectorizes them, unlike "z", and 3 makes the code larger but hardly faster.
+crossbeam-deque.opt-level = "s"
+crossbeam-epoch.opt-level = "s"
+crossbeam-utils.opt-level = "s"
+fdeflate.opt-level = "s"
+gif.opt-level = "s"
+jpeg-encoder.opt-level = "s"
+jxl-bitstream.opt-level = "s"
+jxl-coding.opt-level = "s"
+jxl-frame.opt-level = "s"
+jxl-grid.opt-level = "s"
+jxl-modular.opt-level = "s"
+jxl-render.opt-level = "s"
+jxl-vardct.opt-level = "s"
+libsqlite3-sys.opt-level = "s"
+libwebp-sys2.opt-level = "s"
+miniz_oxide.opt-level = "s"
+moxcms.opt-level = "s"
+png.opt-level = "s"
+rav1d.opt-level = "s"
+# rustc reuses its copy of the JPEG decoder's `#[inline(never)]` generics for the engine.
+resvg.opt-level = "s"
+rxing.opt-level = "s"
+smallvec.opt-level = "s"
+tiny-skia.opt-level = "s"
+vello_cpu.opt-level = "s"
+weezl.opt-level = "s"
 
-[profile.release.package.tiny-skia]
-opt-level = 3
-
-[profile.release.package.zune-jpeg]
-opt-level = 3
-
-[profile.release.package.moxcms]
-opt-level = 3
-
-[profile.release.package.oxipng]
-opt-level = 3
-
-[profile.release.package.libdeflater]
-opt-level = 3
-
-[profile.release.package.quantette]
-opt-level = 3
-
-[profile.release.package.jpeg-encoder]
-opt-level = 3
-
-[profile.release.package.fast_image_resize]
-opt-level = 3
-
-# OCR runs neural networks and per-pixel loops: at opt-level "z" it is several times slower,
-# and rten schedules its many small operator tasks on rayon, whose "z" build costs another 15%.
-[profile.release.package.snipglyph_ocr]
-opt-level = 3
-
-[profile.release.package.rayon]
-opt-level = 3
-
-[profile.release.package.rayon-core]
-opt-level = 3
-
-[profile.release.package.crossbeam-deque]
-opt-level = 3
-
-[profile.release.package.crossbeam-epoch]
-opt-level = 3
-
-[profile.release.package.crossbeam-utils]
-opt-level = 3
-
-[profile.release.package.smallvec]
-opt-level = 3
-
-[profile.release.package.rten]
-opt-level = 3
-
-[profile.release.package.rten-base]
-opt-level = 3
-
-[profile.release.package.rten-gemm]
-opt-level = 3
-
-[profile.release.package.rten-parallel]
-opt-level = 3
-
-[profile.release.package.rten-simd]
-opt-level = 3
-
-[profile.release.package.rten-tensor]
-opt-level = 3
-
-[profile.release.package.rten-vecmath]
-opt-level = 3
+# Clearly slower at "s", including rayon, which runs rten's many small tasks.
+libdeflate-sys.opt-level = 3
+oxipng.opt-level = 3
+quantette.opt-level = 3
+rayon.opt-level = 3
+rayon-core.opt-level = 3
+rten.opt-level = 3
+rten-base.opt-level = 3
+rten-gemm.opt-level = 3
+rten-parallel.opt-level = 3
+rten-simd.opt-level = 3
+rten-tensor.opt-level = 3
+rten-vecmath.opt-level = 3
+snipglyph_ocr.opt-level = 3
+snipglyph_resample.opt-level = 3
+zune-jpeg.opt-level = 3
 
 # Local builds: thin LTO over 16 codegen units, so the whole machine works on a rebuild instead
 # of one core on a single fat-LTO module. Release builds (CI, --package-release) keep `release`.

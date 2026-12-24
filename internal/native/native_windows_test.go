@@ -233,7 +233,7 @@ func TestSVGAndCodecsFFI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGIFEncoder: %v", err)
 	}
-	if err := gifEnc.AddFrameBGRA(img.Pix, 8, 10); err != nil {
+	if err := gifEnc.AddFrameBGRA(img.Pix, 8); err != nil {
 		t.Fatalf("AddFrameBGRA: %v", err)
 	}
 	gifBytes, err := gifEnc.Finish()
@@ -340,7 +340,7 @@ func TestGIFDeltaAndDuplicateFrameCompression(t *testing.T) {
 	// 4 identical keyframes -> merged into 1 frame with delay 20.
 	base := makeBase()
 	for range 4 {
-		if err := enc.AddFrameBGRA(base, 5, 10); err != nil {
+		if err := enc.AddFrameBGRA(base, 5); err != nil {
 			t.Fatalf("AddFrameBGRA base: %v", err)
 		}
 	}
@@ -350,7 +350,7 @@ func TestGIFDeltaAndDuplicateFrameCompression(t *testing.T) {
 	paintBox(f1, 16, 16, 20, 20, 247, 133, 4)
 	paintBox(f1, 20, 20, 8, 8, 0, 0, 0)
 	for range 4 {
-		if err := enc.AddFrameBGRA(f1, 5, 10); err != nil {
+		if err := enc.AddFrameBGRA(f1, 5); err != nil {
 			t.Fatalf("AddFrameBGRA f1: %v", err)
 		}
 	}
@@ -359,7 +359,7 @@ func TestGIFDeltaAndDuplicateFrameCompression(t *testing.T) {
 	f2 := append([]byte(nil), base...)
 	paintBox(f2, 56, 56, 20, 20, 40, 220, 60)
 	for range 4 {
-		if err := enc.AddFrameBGRA(f2, 5, 10); err != nil {
+		if err := enc.AddFrameBGRA(f2, 5); err != nil {
 			t.Fatalf("AddFrameBGRA f2: %v", err)
 		}
 	}

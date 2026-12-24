@@ -146,6 +146,7 @@ type Item struct {
 	LaunchWorkDir string
 
 	CopyText               string
+	LoadCopyText           func() string // Reads the full text when CopyText holds only its start
 	CopyFilePath           string
 	ConfirmPrompt          string // Non-empty triggers inline 2-step confirmation before Primary executes
 	SecondaryConfirmPrompt string // Non-empty triggers inline 2-step confirmation before Secondary executes

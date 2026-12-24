@@ -409,17 +409,10 @@ func (a *App) launcherClipHooks() launcher.ClipboardHooks {
 			}
 			out := make([]launcher.ClipboardEntry, 0, len(sums))
 			for _, s := range sums {
-				full := s.Preview
-				if s.Kind == cliphist.Text {
-					if txt, err := a.clip.GetText(ctx, s.ID); err == nil && txt != "" {
-						full = txt
-					}
-				}
 				out = append(out, launcher.ClipboardEntry{
 					ID:      s.ID,
 					Kind:    string(s.Kind),
 					Preview: s.Preview,
-					Full:    full,
 					Source:  s.Source,
 					Pinned:  s.Pinned,
 					Width:   s.Width,
@@ -427,6 +420,16 @@ func (a *App) launcherClipHooks() launcher.ClipboardHooks {
 				})
 			}
 			return out
+		},
+		FullText: func(id int64) string {
+			if a.clip == nil {
+				return ""
+			}
+			txt, err := a.clip.GetText(context.Background(), id)
+			if err != nil {
+				slog.Warn("launcher read clipboard text failed", "err", err)
+			}
+			return txt
 		},
 		Paste: func(id int64) error {
 			if a.clip == nil {

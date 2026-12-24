@@ -1,8 +1,8 @@
 //! Built-in OCR for machines without OneOCR: PaddleOCR PP-OCRv6 (tiny
 //! detector, small recogniser; Apache-2.0) on the pure-Rust rten runtime.
 //!
-//! Models are supplied by the caller (embedded via Go `//go:embed` in FP16
-//! ONNX format so Rust LTO and `.rlib` caches stay small and clean).
+//! Models are supplied by the caller (packed by build.py and embedded via Go
+//! `//go:embed` so Rust LTO and `.rlib` caches stay small and clean).
 //! The result mirrors Go's `ocr.Result`: lines with a quad and per-word
 //! quads and confidences, so the Go side treats both engines alike.
 
@@ -94,26 +94,25 @@ pub struct Engine {
     det: Model,
     rec: Model,
     head: Option<LinearHead>,
-    dict_buf: String,
-    dict_spans: Vec<(u32, u32)>,
+    dict: String,
     pool: Option<Arc<ThreadPool>>,
     rec_min_w: usize,
 }
 
-/// The model as rten should load it: with the int8 weights build.py stores
-/// expanded to FP32 (see the sgq module).
+/// The model as rten should load it, unpacked if build.py packed it.
 fn model_bytes(onnx: &[u8]) -> Result<Vec<u8>, String> {
-    Ok(sgq::expand(onnx)?.unwrap_or_else(|| onnx.to_vec()))
+    let onnx = sgq::gunzip(onnx)?;
+    Ok(sgq::expand(&onnx)?.unwrap_or_else(|| onnx.into_owned()))
 }
 
 impl Engine {
-    /// Loads PP-OCRv6 ONNX models and newline-separated dictionary from raw bytes.
+    /// Loads PP-OCRv6 ONNX models and the dictionary packed by build.py, each plain or gzipped.
     /// `threads == 0` uses rten's default physical-core pool; `threads > 0` constructs
     /// an explicit `rten::ThreadPool` without mutating process environment variables.
     pub fn open_from_bytes(
         det_onnx: &[u8],
         rec_onnx: &[u8],
-        dict_txt: &str,
+        dict: &[u8],
         threads: usize,
     ) -> Result<Engine, String> {
         // Load detection and recognition models concurrently to cut cold worker startup.
@@ -140,19 +139,10 @@ impl Engine {
         let det = det_res?;
         let (rec, head) = rec_res?;
 
-        let dict_buf = dict_txt.to_owned();
-        let mut dict_spans = Vec::new();
-        let mut off = 0usize;
-        for line in dict_buf.split('\n') {
-            let trimmed = line.strip_suffix('\r').unwrap_or(line);
-            if !trimmed.is_empty() {
-                let start = off as u32;
-                let end = (off + trimmed.len()) as u32;
-                dict_spans.push((start, end));
-            }
-            off += line.len() + 1;
-        }
-        if dict_spans.is_empty() {
+        let dict = sgq::gunzip(dict)
+            .and_then(|d| sgq::characters(&d))
+            .map_err(|e| format!("OCR dictionary: {e}"))?;
+        if dict.is_empty() {
             return Err("empty OCR dictionary".into());
         }
 
@@ -166,17 +156,16 @@ impl Engine {
             det,
             rec,
             head,
-            dict_buf,
-            dict_spans,
+            dict,
             pool,
             rec_min_w: pipeline::DEFAULT_REC_MIN_W,
         })
     }
 
     fn dict_slices(&self) -> Vec<&str> {
-        self.dict_spans
-            .iter()
-            .map(|&(s, e)| &self.dict_buf[s as usize..e as usize])
+        self.dict
+            .char_indices()
+            .map(|(i, c)| &self.dict[i..i + c.len_utf8()])
             .collect()
     }
 
@@ -369,19 +358,17 @@ mod tests {
         (bgra, w, h)
     }
 
-    fn load_test_models() -> Option<(Vec<u8>, Vec<u8>, String)> {
+    fn load_test_models() -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        // Prefer staged FP16 models under internal/ocr/embedded/, fall back to models/
+        // Prefer the staged models under internal/ocr/embedded/, fall back to models/
         let embedded = manifest.join("../../internal/ocr/embedded");
-        if embedded.join("det.onnx").is_file()
-            && embedded.join("rec.onnx").is_file()
-            && embedded.join("dict.txt").is_file()
-        {
-            return Some((
-                std::fs::read(embedded.join("det.onnx")).unwrap(),
-                std::fs::read(embedded.join("rec.onnx")).unwrap(),
-                std::fs::read_to_string(embedded.join("dict.txt")).unwrap(),
-            ));
+        let staged = |name| std::fs::read(embedded.join(name)).ok();
+        if let (Some(det), Some(rec), Some(dict)) = (
+            staged("det.onnx.gz"),
+            staged("rec.onnx.gz"),
+            staged("dict.gz"),
+        ) {
+            return Some((det, rec, dict));
         }
         let models = manifest.join("models");
         let det = models.join("det/inference.onnx");
@@ -393,7 +380,7 @@ mod tests {
             return Some((
                 std::fs::read(det).unwrap(),
                 std::fs::read(rec).unwrap(),
-                chars.join("\n"),
+                sgq::pack_characters(&chars.concat()),
             ));
         }
         None

@@ -1,15 +1,9 @@
 package longshot
 
 import (
-	"bufio"
 	"errors"
-
-	"SnipGlyph/internal/bind"
 	"fmt"
 	"image"
-	"image/color"
-	"image/jpeg"
-	"image/png"
 	"io"
 	"math"
 	"os"
@@ -17,7 +11,9 @@ import (
 	"strings"
 	"sync"
 
+	"SnipGlyph/internal/bind"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/simd"
 )
 
@@ -891,43 +887,27 @@ func (s *Stitcher) PreviewSliceAtIfChanged(frac float64, viewLen int, prevStart 
 		rawBuf = make([]byte, sliceLen*lineStride)
 	}
 
-	rawStart := s.headTrim + start
-	rawEnd := rawStart + sliceLen
-
-	// 1. Single coalesced ReadAt for all contiguous spilled rows on disk.
-	if rawStart < s.spilledLen && s.spillFile != nil {
-		spillEnd := min(rawEnd, s.spilledLen)
-		spillRows := spillEnd - rawStart
-		if spillRows > 0 {
-			want := spillRows * lineStride
-			fileOff := int64(rawStart) * int64(lineStride)
-			read := 0
-			for read < want {
-				n, err := s.spillFile.ReadAt(rawBuf[read:want], fileOff+int64(read))
-				read += n
-				if err != nil || n == 0 {
-					break
-				}
-			}
-		}
-	}
-
-	// 2. Single coalesced memcpy for all contiguous in-memory active rows.
-	actStartRaw := max(rawStart, s.spilledLen)
-	if actStartRaw < rawEnd {
-		actIdx := actStartRaw - s.spilledLen
-		actRows := min(rawEnd-actStartRaw, s.activeLen-actIdx)
-		if actIdx >= 0 && actRows > 0 {
-			dstOff := (actStartRaw - rawStart) * lineStride
-			srcOff := actIdx * lineStride
-			copy(rawBuf[dstOff:dstOff+actRows*lineStride], s.activePix[srcOff:srcOff+actRows*lineStride])
-		}
-	}
+	_ = s.readLinesLocked(rawBuf, start)
 
 	if out != nil {
 		return out, start, true
 	}
 	return decanonicalize(rawBuf, sliceLen, s.crossLen, s.cfg.Direction), start, true
+}
+
+// readLinesLocked fills dst with whole stitched lines from line start on.
+func (s *Stitcher) readLinesLocked(dst []byte, start int) error {
+	stride := s.crossLen * 4
+	raw := s.headTrim + start
+	if raw < s.spilledLen {
+		n := min(len(dst), (s.spilledLen-raw)*stride)
+		if _, err := s.spillFile.ReadAt(dst[:n], int64(raw)*int64(stride)); err != nil {
+			return err
+		}
+		dst, raw = dst[n:], s.spilledLen
+	}
+	copy(dst, s.activePix[(raw-s.spilledLen)*stride:])
+	return nil
 }
 
 // SaveToFile writes the stitched result to PNG or JPEG, supporting streaming ultra-long exports
@@ -999,177 +979,75 @@ func (s *Stitcher) saveToFile(path string, jpgQuality int, unique bool) (string,
 			return "", fmt.Errorf("longshot: exhausted unique filename suffixes for %s", path)
 		}
 	}
-	bw := bufio.NewWriterSize(f, 256*1024)
-
-	var srcImg image.Image
-	if s.spilledLen == 0 {
-		raw := s.activePix[s.headTrim*s.crossLen*4 : (s.headTrim+total)*s.crossLen*4]
-		srcImg = decanonicalize(raw, total, s.crossLen, s.cfg.Direction)
-	} else {
-		blockLines := 64
-		if s.cfg.Direction == DirHorizontal {
-			blockLines = 256
-		}
-		srcImg = &streamingStitchImage{
-			s:          s,
-			total:      total,
-			crossLen:   s.crossLen,
-			dir:        s.cfg.Direction,
-			lineStride: s.crossLen * 4,
-			blockLines: blockLines,
-			cacheStart: -1,
-			cacheBuf:   make([]byte, s.crossLen*4*blockLines),
-			bandStartY: -1,
-		}
-	}
-
-	var encErr error
+	setting := imgio.Small
 	if isJPG {
+		setting = jpgQuality
 		if jpgQuality <= 0 || jpgQuality > 100 {
-			jpgQuality = 92
+			setting = 92
 		}
-		encErr = jpeg.Encode(bw, srcImg, &jpeg.Options{Quality: jpgQuality})
-	} else {
-		enc := &png.Encoder{CompressionLevel: png.BestSpeed}
-		encErr = enc.Encode(bw, srcImg)
 	}
-	flushErr := bw.Flush()
-	closeErr := f.Close()
-	if encErr != nil {
+	err = s.encodeLocked(f, isJPG, setting)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		_ = os.Remove(finalPath)
-		return "", encErr
-	}
-	if flushErr != nil {
-		return "", flushErr
-	}
-	if closeErr != nil {
-		return "", closeErr
+		return "", err
 	}
 	return finalPath, nil
 }
 
-// streamingStitchImage adapts spilled disk rows + active memory tail as an image.Image
-// so standard Go encoders can stream arbitrarily tall PNGs (up to 2,000,000 px) with O(1) RAM.
-type streamingStitchImage struct {
-	s          *Stitcher
-	total      int
-	crossLen   int
-	dir        Direction
-	lineStride int
-	blockLines int
-	cacheStart int
-	cacheCount int
-	cacheBuf   []byte
-
-	// Horizontal row-band transpose cache (prevents O(crossLen * spillSize) disk re-reads!).
-	bandStartY int
-	bandRows   int
-	bandBuf    []byte
-}
-
-func (m *streamingStitchImage) ColorModel() color.Model { return color.NRGBAModel }
-func (m *streamingStitchImage) Opaque() bool            { return true }
-
-func (m *streamingStitchImage) Bounds() image.Rectangle {
-	if m.dir == DirHorizontal {
-		return image.Rect(0, 0, m.total, m.crossLen)
+// encodeLocked writes the stitched picture to w, holding only a band of it at a time.
+func (s *Stitcher) encodeLocked(w io.Writer, isJPG bool, setting int) error {
+	const linesBytes, bandBytes = 4 << 20, 32 << 20
+	total, stride := s.logicalLenLocked(), s.crossLen*4
+	isHorizontal := s.cfg.Direction == DirHorizontal
+	width, height := s.crossLen, total
+	if isHorizontal {
+		width, height = total, s.crossLen
 	}
-	return image.Rect(0, 0, m.crossLen, m.total)
-}
-
-func (m *streamingStitchImage) At(x, y int) color.Color {
-	return m.NRGBAAt(x, y)
-}
-
-func (m *streamingStitchImage) fillHorizBand(y int) {
-	const targetBandBytes = 32 * 1024 * 1024 // ~32 MB max RAM band
-	bandH := min(m.crossLen, max(32, targetBandBytes/max(4, m.total*4)))
-	startY := (y / bandH) * bandH
-	rows := min(bandH, m.crossLen-startY)
-	need := m.total * rows * 4
-	if cap(m.bandBuf) < need {
-		m.bandBuf = make([]byte, need)
-	} else {
-		m.bandBuf = m.bandBuf[:need]
+	enc, err := imgio.NewRowWriter(w, isJPG, width, height, setting)
+	if err != nil {
+		return err
 	}
-	m.bandStartY = startY
-	m.bandRows = rows
+	defer enc.Close()
 
-	dstStride := m.total * 4
-	colOffBytes := startY * 4
-	colSpanBytes := rows * 4
-
-	for mainIdx := 0; mainIdx < m.total; mainIdx++ {
-		rawIdx := m.s.headTrim + mainIdx
-		var colSlice []byte
-		if rawIdx < m.s.spilledLen && m.s.spillFile != nil {
-			if m.cacheStart < 0 || rawIdx < m.cacheStart || rawIdx >= m.cacheStart+m.cacheCount {
-				bl := max(1, m.blockLines)
-				st := (rawIdx / bl) * bl
-				cnt := min(bl, m.s.spilledLen-st)
-				_, _ = m.s.spillFile.ReadAt(m.cacheBuf[:cnt*m.lineStride], int64(st)*int64(m.lineStride))
-				m.cacheStart = st
-				m.cacheCount = cnt
+	lines := make([]byte, min(total, max(1, linesBytes/stride))*stride)
+	eachBlock := func(use func(first int, block []byte) error) error {
+		for first := 0; first < total; first += len(lines) / stride {
+			block := lines[:min(len(lines), (total-first)*stride)]
+			if err := s.readLinesLocked(block, first); err != nil {
+				return err
 			}
-			base := (rawIdx - m.cacheStart) * m.lineStride
-			colSlice = m.cacheBuf[base+colOffBytes : base+colOffBytes+colSpanBytes]
-		} else {
-			actIdx := rawIdx - m.s.spilledLen
-			if actIdx >= 0 && actIdx < m.s.activeLen {
-				base := actIdx * m.lineStride
-				colSlice = m.s.activePix[base+colOffBytes : base+colOffBytes+colSpanBytes]
+			if err := use(first, block); err != nil {
+				return err
 			}
 		}
-		if len(colSlice) < colSpanBytes {
-			continue
-		}
-		for dy := 0; dy < rows; dy++ {
-			so := dy * 4
-			do := dy*dstStride + mainIdx*4
-			m.bandBuf[do] = colSlice[so]
-			m.bandBuf[do+1] = colSlice[so+1]
-			m.bandBuf[do+2] = colSlice[so+2]
-			m.bandBuf[do+3] = colSlice[so+3]
-		}
+		return nil
 	}
-}
-
-func (m *streamingStitchImage) NRGBAAt(x, y int) color.NRGBA {
-	if m.dir == DirHorizontal {
-		if x < 0 || x >= m.total || y < 0 || y >= m.crossLen {
-			return color.NRGBA{}
-		}
-		if m.bandStartY < 0 || y < m.bandStartY || y >= m.bandStartY+m.bandRows {
-			m.fillHorizBand(y)
-		}
-		o := (y-m.bandStartY)*m.total*4 + x*4
-		return color.NRGBA{R: m.bandBuf[o], G: m.bandBuf[o+1], B: m.bandBuf[o+2], A: m.bandBuf[o+3]}
+	if !isHorizontal {
+		return eachBlock(func(_ int, block []byte) error {
+			_, err := enc.Write(block)
+			return err
+		})
 	}
 
-	mainIdx, crossIdx := y, x
-	if mainIdx < 0 || mainIdx >= m.total || crossIdx < 0 || crossIdx >= m.crossLen {
-		return color.NRGBA{}
-	}
-	rawIdx := m.s.headTrim + mainIdx
-	if rawIdx < m.s.spilledLen && m.s.spillFile != nil {
-		if m.cacheStart < 0 || rawIdx < m.cacheStart || rawIdx >= m.cacheStart+m.cacheCount {
-			bl := max(1, m.blockLines)
-			start := (rawIdx / bl) * bl
-			cnt := min(bl, m.s.spilledLen-start)
-			_, _ = m.s.spillFile.ReadAt(m.cacheBuf[:cnt*m.lineStride], int64(start)*int64(m.lineStride))
-			m.cacheStart = start
-			m.cacheCount = cnt
+	bandRows := min(height, max(32, bandBytes/(width*4)))
+	band := make([]byte, bandRows*width*4)
+	for y := 0; y < height; y += bandRows {
+		rows := min(bandRows, height-y)
+		err := eachBlock(func(first int, block []byte) error {
+			simd.Transpose32(band[first*4:], width*4, block[y*4:], stride, rows, len(block)/stride)
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		o := (rawIdx-m.cacheStart)*m.lineStride + crossIdx*4
-		return color.NRGBA{R: m.cacheBuf[o], G: m.cacheBuf[o+1], B: m.cacheBuf[o+2], A: m.cacheBuf[o+3]}
+		if _, err := enc.Write(band[:rows*width*4]); err != nil {
+			return err
+		}
 	}
-	actIdx := rawIdx - m.s.spilledLen
-	if actIdx < 0 || actIdx >= m.s.activeLen {
-		return color.NRGBA{}
-	}
-	o := actIdx*m.lineStride + crossIdx*4
-	p := m.s.activePix
-	return color.NRGBA{R: p[o], G: p[o+1], B: p[o+2], A: p[o+3]}
+	return nil
 }
 
 // ---------- Canonical Axis Helpers & Fast Matching Primitives ----------
