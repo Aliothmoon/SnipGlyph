@@ -37,18 +37,27 @@ type clipWebGIFJob struct {
 	imgURL      string
 	fallbackURL string
 	referer     string
+	inFlight    *clipGIFInFlight
+}
+
+type clipGIFInFlight struct {
+	seq  uint32
+	done chan struct{}
+	gif  []byte
 }
 
 // clipboard is the clipboard history part of App.
 type clipboard struct {
-	clip        *cliphist.Store    // nil when the database could not be opened
-	clipStop    context.CancelFunc // stops the watcher; nil when not watching
-	clipOCRStop context.CancelFunc // stops the background image OCR worker
-	clipOCRCh   chan clipOCRJob    // bounded queue for async image OCR indexing
-	clipGIFStop context.CancelFunc // stops the background web-GIF upgrade worker
-	clipGIFCh   chan clipWebGIFJob // bounded queue for browser-copied web GIF recovery
-	clipWriteMu sync.Mutex         // serializes SnipGlyph's own clipboard writes
-	clipPrev    win.HWND           // the window in front before the panel opened
+	clip          *cliphist.Store    // nil when the database could not be opened
+	clipStop      context.CancelFunc // stops the watcher; nil when not watching
+	clipOCRStop   context.CancelFunc // stops the background image OCR worker
+	clipOCRCh     chan clipOCRJob    // bounded queue for async image OCR indexing
+	clipGIFStop   context.CancelFunc // stops the background web-GIF upgrade worker
+	clipGIFCh     chan clipWebGIFJob // bounded queue for browser-copied web GIF recovery
+	clipGIFMu     sync.Mutex         // guards clipGIFActive
+	clipGIFActive *clipGIFInFlight   // latest in-flight/completed web-GIF upgrade for a clipboard sequence
+	clipWriteMu   sync.Mutex         // serializes SnipGlyph's own clipboard writes
+	clipPrev      win.HWND           // the window in front before the panel opened
 
 	// clipPaused is > 0 while 划词 sends Ctrl+C or SnipGlyph writes to the clipboard;
 	// clipIgnore is the last clipboard sequence number that SnipGlyph itself caused.
@@ -292,6 +301,10 @@ func (a *App) enqueueClipWebGIF(id int64, copiedSeq uint32, imgURL, fallbackURL,
 	if a.clip == nil || a.clipGIFCh == nil || id <= 0 || imgURL == "" {
 		return
 	}
+	inFlight := &clipGIFInFlight{seq: copiedSeq, done: make(chan struct{})}
+	a.clipGIFMu.Lock()
+	a.clipGIFActive = inFlight
+	a.clipGIFMu.Unlock()
 	select {
 	case a.clipGIFCh <- clipWebGIFJob{
 		id:          id,
@@ -299,13 +312,22 @@ func (a *App) enqueueClipWebGIF(id int64, copiedSeq uint32, imgURL, fallbackURL,
 		imgURL:      imgURL,
 		fallbackURL: fallbackURL,
 		referer:     referer,
+		inFlight:    inFlight,
 	}:
 	default:
+		close(inFlight.done)
 		slog.Debug("clip web GIF queue full, skipping", "id", id)
 	}
 }
 
 func (a *App) runClipWebGIF(parent context.Context, job clipWebGIFJob) {
+	var fetchedGIF []byte
+	if job.inFlight != nil {
+		defer func() {
+			job.inFlight.gif = fetchedGIF
+			close(job.inFlight.done)
+		}()
+	}
 	if a.clip == nil || job.id <= 0 || job.imgURL == "" {
 		return
 	}
@@ -321,6 +343,7 @@ func (a *App) runClipWebGIF(parent context.Context, job clipWebGIFJob) {
 		slog.Debug("clip web GIF fetch skipped", "id", job.id, "url", job.imgURL, "err", err)
 		return
 	}
+	fetchedGIF = raw
 	saveCtx, saveCancel := context.WithTimeout(parent, 5*time.Second)
 	finalID, err := a.clip.UpgradeToGIF(saveCtx, job.id, raw)
 	saveCancel()
@@ -354,6 +377,63 @@ func (a *App) runClipWebGIF(parent context.Context, job clipWebGIFJob) {
 			a.workspace.RefreshClipboard()
 		}
 	})
+}
+
+// waitInFlightWebGIF waits for an in-flight background web-GIF fetch matching clipboard sequence
+// seq. It returns matched=true when seq corresponds to the tracked browser copy (even if the fetch
+// completed with nil because the image wasn't an animated GIF).
+func (a *App) waitInFlightWebGIF(ctx context.Context, seq uint32) (gif []byte, matched bool) {
+	a.clipGIFMu.Lock()
+	active := a.clipGIFActive
+	a.clipGIFMu.Unlock()
+	if active == nil || active.seq != seq {
+		return nil, false
+	}
+	select {
+	case <-active.done:
+		return active.gif, true
+	default:
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	tipTimer := time.AfterFunc(300*time.Millisecond, func() {
+		toast.Show(i18n.Tr("正在获取动图…"), cursorAnchor())
+	})
+	defer tipTimer.Stop()
+	select {
+	case <-active.done:
+		return active.gif, true
+	case <-waitCtx.Done():
+		return nil, true
+	}
+}
+
+// resolveWebGIFForPin resolves a browser-copied CF_HTML payload to animated GIF bytes when F3
+// PinFromClipboard runs before the background clipboard watcher finishes (or when clipboard
+// history is disabled).
+func (a *App) resolveWebGIFForPin(ctx context.Context, rawHTML []byte) []byte {
+	imgURL, fallbackURL, referer, ok := cliphist.ExtractWebGIFCandidateURL(rawHTML)
+	if !ok {
+		return nil
+	}
+	if gif, matched := a.waitInFlightWebGIF(ctx, winclip.Sequence()); matched {
+		return gif
+	}
+	client, err := netx.Client(netx.System)
+	if err != nil {
+		return nil
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	tipTimer := time.AfterFunc(300*time.Millisecond, func() {
+		toast.Show(i18n.Tr("正在获取动图…"), cursorAnchor())
+	})
+	defer tipTimer.Stop()
+	raw, err := cliphist.FetchAnimatedGIF(fetchCtx, client, imgURL, fallbackURL, referer)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 // ownClipboardChange marks the clipboard's current content as SnipGlyph's

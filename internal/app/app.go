@@ -586,7 +586,7 @@ func (a *App) trigger(act Action) {
 	case CaptureAndCopy:
 		go a.runCaptureAndCopy()
 	case PinClipboard:
-		ui.Do(a.runPinClipboard)
+		go a.runPinClipboard()
 	case RestoreClosedPin:
 		ui.Do(a.runRestoreClosedPin)
 	case SwitchPinGroup:

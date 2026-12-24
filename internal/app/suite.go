@@ -113,6 +113,7 @@ func (a *App) initSuite() {
 		OnOpenSave:    func(img *image.NRGBA) { ui.Do(func() { a.openModernSave(img) }) },
 		OnCloudUpload: func(img *image.NRGBA) { a.uploadImageToCloud(img) },
 		OnToast:       func(msg string) { toast.Show(msg, image.Rectangle{}) },
+		ResolveWebGIF: a.resolveWebGIFForPin,
 	})
 	if err != nil {
 		slog.Warn("init pin manager failed", "err", err)
@@ -675,7 +676,16 @@ func (a *App) runPinClipboard() {
 		slog.Warn("pin manager not initialized")
 		return
 	}
-	if err := a.pinMgr.PinFromClipboard(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if gifRaw, matched := a.waitInFlightWebGIF(ctx, winclip.Sequence()); matched && len(gifRaw) > 0 {
+		if err := a.pinMgr.PinDynamicBytes(".gif", i18n.Tr("GIF 动图"), gifRaw); err != nil {
+			slog.Warn("pin clipboard gif failed", "err", err)
+			toast.Show(i18n.Tr("贴图失败: ")+err.Error(), image.Rectangle{})
+		}
+		return
+	}
+	if err := a.pinMgr.PinFromClipboard(ctx); err != nil {
 		slog.Warn("pin clipboard failed", "err", err)
 		toast.Show(i18n.Tr("贴图失败: ")+err.Error(), image.Rectangle{})
 	}
@@ -1545,7 +1555,7 @@ func (h *appScriptHost) GifShotPause() {
 	}
 }
 
-func (h *appScriptHost) PinFromClipboard() { h.app.runPinClipboard() }
+func (h *appScriptHost) PinFromClipboard() { go h.app.runPinClipboard() }
 func (h *appScriptHost) PinFromFiles(paths []string) {
 	if h.app.pinMgr != nil {
 		_ = h.app.pinMgr.PinFiles(paths)

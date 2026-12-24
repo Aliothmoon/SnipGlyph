@@ -24,10 +24,12 @@ type RichContent struct {
 	Text string
 	// HTML is the copied HTML document: the fragment in the context it was copied from,
 	// with the style sheets and ancestors it needs to show as it did.
-	HTML  string
-	Image *image.NRGBA
-	GIF   []byte
-	Files []string
+	HTML string
+	// RawHTML holds the verbatim Windows CF_HTML bytes (including SourceURL header).
+	RawHTML []byte
+	Image   *image.NRGBA
+	GIF     []byte
+	Files   []string
 }
 
 var (
@@ -259,36 +261,72 @@ func encodeImagePair(img *image.NRGBA) (dib []byte, pngBytes []byte) {
 }
 
 // ReadRich inspects the current Windows clipboard and extracts files, animated GIF, image, HTML fragment, and plain text.
+// It copies raw bytes and closes the global Windows clipboard lock before doing any disk reads or image decoding.
 func ReadRich(ctx context.Context) (RichContent, error) {
 	ensureRichFormats()
 	cb, err := Open(ctx)
 	if err != nil {
 		return RichContent{}, err
 	}
-	defer cb.Close()
-
-	var out RichContent
+	var (
+		rawDrop  []byte
+		rawHTML  []byte
+		rawGIF   []byte
+		rawPNG   []byte
+		rawDIBV5 []byte
+		rawDIB   []byte
+		text     string
+	)
 	if raw, err := cb.Data(CFHDrop); err == nil && len(raw) > 0 {
-		if paths, err := DecodeDrop(raw); err == nil {
-			out.Files = paths
-		}
+		rawDrop = raw
 	}
-	var rawHTML []byte
 	if cfHTMLFormat != 0 {
 		if raw, err := cb.Data(cfHTMLFormat); err == nil && len(raw) > 0 {
 			rawHTML = raw
-			out.HTML = extractCFHTMLDocument(string(raw))
 		}
 	}
 	if cfGIFFormat != 0 {
 		if raw, err := cb.Data(cfGIFFormat); err == nil && IsGIFBytes(raw) {
-			out.GIF = raw
+			rawGIF = raw
 		}
 	}
-	if len(out.GIF) == 0 && cfMimeGIFFormat != 0 {
+	if len(rawGIF) == 0 && cfMimeGIFFormat != 0 {
 		if raw, err := cb.Data(cfMimeGIFFormat); err == nil && IsGIFBytes(raw) {
-			out.GIF = raw
+			rawGIF = raw
 		}
+	}
+	if cfPNGFormat != 0 {
+		if raw, err := cb.Data(cfPNGFormat); err == nil && len(raw) > 0 {
+			rawPNG = raw
+		}
+	}
+	if len(rawPNG) == 0 {
+		if raw, err := cb.Data(CFDIBV5); err == nil && len(raw) > 0 {
+			rawDIBV5 = raw
+		}
+		if len(rawDIBV5) == 0 {
+			if raw, err := cb.Data(CFDIB); err == nil && len(raw) > 0 {
+				rawDIB = raw
+			}
+		}
+	}
+	if txt, err := cb.Text(); err == nil {
+		text = txt
+	}
+	cb.Close()
+
+	out := RichContent{
+		Text:    text,
+		RawHTML: rawHTML,
+		GIF:     rawGIF,
+	}
+	if len(rawDrop) > 0 {
+		if paths, err := DecodeDrop(rawDrop); err == nil {
+			out.Files = paths
+		}
+	}
+	if len(rawHTML) > 0 {
+		out.HTML = extractCFHTMLDocument(string(rawHTML))
 	}
 	if len(out.GIF) == 0 && len(out.Files) == 1 {
 		if raw := ReadGIFFileLimited(out.Files[0], 64<<20); len(raw) > 0 {
@@ -302,23 +340,25 @@ func ReadRich(ctx context.Context) (RichContent, error) {
 			}
 		}
 	}
-	if cfPNGFormat != 0 {
-		if raw, err := cb.Data(cfPNGFormat); err == nil && len(raw) > 0 {
-			out.Image, _ = imgio.Decode(raw)
+	// When an animated GIF is ready for pinning, skip redundant bitmap decoding.
+	if len(out.GIF) > 0 && strings.TrimSpace(out.Text) == "" {
+		return out, nil
+	}
+	if len(rawPNG) > 0 {
+		out.Image, _ = imgio.Decode(rawPNG)
+	}
+	if out.Image == nil && len(rawDIBV5) > 0 {
+		if img, err := DecodeDIB(rawDIBV5); err == nil {
+			out.Image = img
 		}
 	}
-	if out.Image == nil {
-		if raw, err := cb.Data(CFDIB); err == nil && len(raw) > 0 {
-			if img, err := DecodeDIB(raw); err == nil {
-				out.Image = img
-			}
+	if out.Image == nil && len(rawDIB) > 0 {
+		if img, err := DecodeDIB(rawDIB); err == nil {
+			out.Image = img
 		}
 	}
 	if out.Image == nil && len(out.GIF) > 0 {
 		out.Image, _ = imgio.Decode(out.GIF)
-	}
-	if txt, err := cb.Text(); err == nil {
-		out.Text = txt
 	}
 	return out, nil
 }

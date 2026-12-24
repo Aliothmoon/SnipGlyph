@@ -712,6 +712,7 @@ var enDict = map[string]string{
 	"橡皮擦工具":            "Eraser Tool",
 	"正在导出 ":            "Exporting ",
 	"正在测试 GPU 硬件加速...": "Testing GPU acceleration...",
+	"正在获取动图…":          "Fetching animated GIF…",
 	"正在翻译 (":           "Translating (",
 	"正在解码原始分辨率图片…":     "Decoding full-resolution image…",
 	"正在识别数学公式 (":       "Recognizing formula (",

@@ -190,6 +190,10 @@ func pinScalePx(dip, dpi int) int {
 }
 
 func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotate.Document, liveSrc win.HWND, liveCrop capture.Rect) (*PinWindow, error) {
+	return m.spawnFromRecordWithDynamic(rec, img, doc, liveSrc, liveCrop, nil, nil)
+}
+
+func (m *Manager) spawnFromRecordWithDynamic(rec *PinRecord, img *image.NRGBA, doc *annotate.Document, liveSrc win.HWND, liveCrop capture.Rect, preAnim *imgview.AnimPlayer, preStill *image.NRGBA) (*PinWindow, error) {
 	th := theme.Current()
 	if rec.Zoom <= 0 {
 		rec.Zoom = 1.0
@@ -249,7 +253,11 @@ func (m *Manager) spawnFromRecord(rec *PinRecord, img *image.NRGBA, doc *annotat
 			p.fileSizes[i] = szStr
 		}
 	case KindDynamic:
-		p.openDynamic(rec.BlobPath)
+		if preAnim != nil || preStill != nil {
+			p.attachDynamic(preAnim, preStill)
+		} else {
+			p.openDynamic(rec.BlobPath)
+		}
 		if p.anim != nil {
 			rec.Width, rec.Height = p.anim.Width(), p.anim.Height()
 		} else if p.still != nil {
@@ -1378,6 +1386,21 @@ func (p *PinWindow) rerenderFormula(scale float32, setBaseDims bool) {
 	}
 }
 
+func (p *PinWindow) attachDynamic(anim *imgview.AnimPlayer, still *image.NRGBA) {
+	if anim != nil {
+		p.anim = anim
+		p.anim.SetOnFrameReady(func() {
+			host.Post(func() {
+				if p.win != nil && !p.win.Closed() {
+					p.win.Invalidate()
+				}
+			})
+		})
+		return
+	}
+	p.still = still
+}
+
 func (p *PinWindow) openDynamic(path string) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -1385,17 +1408,11 @@ func (p *PinWindow) openDynamic(path string) {
 	}
 	stream, err := imgcodec.OpenAnimBytes(raw)
 	if err != nil {
-		p.still, _ = imgio.Decode(raw)
+		still, _ := imgio.Decode(raw)
+		p.attachDynamic(nil, still)
 		return
 	}
-	p.anim = imgview.NewAnimPlayer(stream)
-	p.anim.SetOnFrameReady(func() {
-		host.Post(func() {
-			if p.win != nil && !p.win.Closed() {
-				p.win.Invalidate()
-			}
-		})
-	})
+	p.attachDynamic(imgview.NewAnimPlayer(stream), nil)
 }
 
 // ---------- Event Handling (All Built-in Pin Shortcuts, Right-Click Highlight Cancel & In-Place Annotate) ----------

@@ -23,7 +23,9 @@ import (
 	"SnipGlyph/internal/gfx"
 	"SnipGlyph/internal/gfx/host"
 	"SnipGlyph/internal/i18n"
+	"SnipGlyph/internal/imgcodec"
 	"SnipGlyph/internal/imgio"
+	"SnipGlyph/internal/imgview"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/save"
 	"SnipGlyph/internal/winclip"
@@ -59,6 +61,8 @@ type ManagerOptions struct {
 	OnOpenSave             func(img *image.NRGBA)
 	OnCloudUpload          func(img *image.NRGBA)
 	OnToast                func(msg string)
+	// ResolveWebGIF resolves a browser-copied CF_HTML payload to animated GIF bytes when available.
+	ResolveWebGIF func(ctx context.Context, rawHTML []byte) []byte
 }
 
 // Manager coordinates all live PinWindows, PinGroups, multi-selection, history restore,
@@ -301,6 +305,11 @@ func (m *Manager) PinFromClipboard(ctx context.Context) error {
 		}
 		return m.PinDynamicBytes(".gif", title, rich.GIF)
 	}
+	if len(rich.GIF) == 0 && strings.TrimSpace(rich.Text) == "" && len(rich.RawHTML) > 0 && m.opts.ResolveWebGIF != nil {
+		if gifRaw := m.opts.ResolveWebGIF(ctx, rich.RawHTML); len(gifRaw) > 0 {
+			return m.PinDynamicBytes(".gif", i18n.Tr("GIF 动图"), gifRaw)
+		}
+	}
 	kind := AutoClassifyClipboard(rich.Text, rich.HTML, rich.Image, rich.Files)
 	if kind == "" {
 		return i18n.Errorf("剪贴板中没有可贴图的内容")
@@ -519,9 +528,18 @@ func (m *Manager) PinDynamicBytes(ext, title string, data []byte) error {
 	if err := m.store.SavePin(rec); err != nil {
 		return err
 	}
+	// Pre-decode animation header & frame 0 off the UI thread from in-memory bytes so spawning
+	// the dynamic pin never stalls the UI message pump or re-reads the blob from disk.
+	var anim *imgview.AnimPlayer
+	var still *image.NRGBA
+	if stream, err := imgcodec.OpenAnimBytes(data); err == nil {
+		anim = imgview.NewAnimPlayer(stream)
+	} else {
+		still, _ = imgio.Decode(data)
+	}
 	var spawnErr error
 	host.Do(func() {
-		_, spawnErr = m.spawnFromRecord(rec, nil, nil, 0, capture.Rect{})
+		_, spawnErr = m.spawnFromRecordWithDynamic(rec, nil, nil, 0, capture.Rect{}, anim, still)
 	})
 	return spawnErr
 }
