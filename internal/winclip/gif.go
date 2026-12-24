@@ -90,6 +90,9 @@ func ExtractLocalFilePathFromHTML(htmlBytes []byte) string {
 	rawURI := html.UnescapeString(strings.TrimSpace(rest))
 	body := strings.TrimPrefix(rawURI, "file:///")
 	body = strings.TrimPrefix(body, "FILE:///")
+	if cut := strings.IndexAny(body, "?#"); cut >= 0 {
+		body = body[:cut]
+	}
 	if unescaped, err := url.PathUnescape(body); err == nil && unescaped != "" {
 		body = unescaped
 	}

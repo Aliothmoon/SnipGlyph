@@ -32,12 +32,12 @@ func (a *App) selectionTranslate() {
 	defer cancel()
 	began := time.Now()
 	// The copy selection-grab may send is not something to keep in clipboard history.
-	a.clipPaused.Store(true)
+	a.pauseClipboard()
 	text, method, err := textgrab.Selected(ctx)
 	if method == textgrab.ByCopy {
 		a.ownClipboardChange()
 	}
-	a.clipPaused.Store(false)
+	a.resumeClipboard()
 	text = strings.TrimSpace(text)
 	slog.Info("selection grabbed", "method", method, "runes", len([]rune(text)),
 		"took", time.Since(began).Round(time.Millisecond), "err", err)

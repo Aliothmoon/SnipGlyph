@@ -666,6 +666,96 @@ func (s *Store) UpdateOCRText(ctx context.Context, id int64, ocrText string) err
 	return s.exec(ctx, `UPDATE items SET text = ? WHERE id = ? AND kind = ?`, ocrText, id, string(Image))
 }
 
+// UpgradeToGIF replaces a recorded static browser-copy snapshot (id) with the fetched animated
+// GIF bytes in place. If the same tab already holds an item with the identical GIF hash, the
+// existing entry is bumped and refreshed while the transient static duplicate is removed.
+// Returns the surviving item ID (or 0 if id is no longer a non-GIF image).
+func (s *Store) UpgradeToGIF(ctx context.Context, id int64, gifData []byte) (int64, error) {
+	if id <= 0 || !winclip.IsGIFBytes(gifData) {
+		return 0, nil
+	}
+	gifIt, err := gifItem(gifData)
+	if err != nil {
+		return 0, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var tab int64
+	var kind, source, curText string
+	var curUsed int64
+	var curIsGIF int
+	err = tx.QueryRowContext(ctx,
+		`SELECT tab, kind, source, text, used, is_gif FROM items WHERE id = ?`, id).
+		Scan(&tab, &kind, &source, &curText, &curUsed, &curIsGIF)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if Kind(kind) != Image || curIsGIF != 0 {
+		return 0, nil
+	}
+
+	var curHTML []byte
+	_ = tx.QueryRowContext(ctx, `SELECT html FROM item_blobs WHERE item_id = ?`, id).Scan(&curHTML)
+
+	// Deduplicate if the exact same animated GIF already exists in this tab.
+	var existingID int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM items WHERE tab = ? AND hash = ? AND id <> ? LIMIT 1`,
+		tab, gifIt.Hash, id).Scan(&existingID)
+	if err == nil && existingID > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE items SET width = ?, height = ?, source = CASE WHEN ? <> '' THEN ? ELSE source END,
+				has_thumb = 1, is_gif = 1, used = max(used, ?)
+			 WHERE id = ?`,
+			gifIt.Width, gifIt.Height, source, source, curUsed, existingID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO item_blobs (item_id, thumb, html, rtf, png)
+			VALUES (?, ?, ?, NULL, ?)
+			ON CONFLICT(item_id) DO UPDATE SET
+				thumb = excluded.thumb,
+				html  = COALESCE(excluded.html, item_blobs.html),
+				png   = excluded.png`,
+			existingID, gifIt.Thumb, curHTML, gifData); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM items WHERE id = ?`, id); err != nil {
+			return 0, err
+		}
+		return existingID, tx.Commit()
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+
+	nextText := curText
+	if strings.TrimSpace(nextText) == "" {
+		nextText = "GIF"
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE items SET text = ?, width = ?, height = ?, hash = ?, has_thumb = 1, is_gif = 1 WHERE id = ?`,
+		nextText, gifIt.Width, gifIt.Height, gifIt.Hash, id); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO item_blobs (item_id, thumb, html, rtf, png)
+		VALUES (?, ?, ?, NULL, ?)
+		ON CONFLICT(item_id) DO UPDATE SET
+			thumb = excluded.thumb,
+			png   = excluded.png`,
+		id, gifIt.Thumb, curHTML, gifData); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
 // ExportRecords queries full text/metadata rows (without binary image blobs) matching the current filter.
 func (s *Store) ExportRecords(ctx context.Context, tab int64, query string, f Filter, limit int) ([]ExportRecord, error) {
 	if limit <= 0 {

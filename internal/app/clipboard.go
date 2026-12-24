@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"SnipGlyph/internal/i18n"
 	"SnipGlyph/internal/imgio"
 	"SnipGlyph/internal/input"
+	"SnipGlyph/internal/netx"
 	"SnipGlyph/internal/ocr"
 	"SnipGlyph/internal/toast"
 	"SnipGlyph/internal/ui"
@@ -29,19 +31,33 @@ type clipOCRJob struct {
 	pngBytes []byte
 }
 
+type clipWebGIFJob struct {
+	id          int64
+	copiedSeq   uint32
+	imgURL      string
+	fallbackURL string
+	referer     string
+}
+
 // clipboard is the clipboard history part of App.
 type clipboard struct {
 	clip        *cliphist.Store    // nil when the database could not be opened
 	clipStop    context.CancelFunc // stops the watcher; nil when not watching
 	clipOCRStop context.CancelFunc // stops the background image OCR worker
 	clipOCRCh   chan clipOCRJob    // bounded queue for async image OCR indexing
+	clipGIFStop context.CancelFunc // stops the background web-GIF upgrade worker
+	clipGIFCh   chan clipWebGIFJob // bounded queue for browser-copied web GIF recovery
+	clipWriteMu sync.Mutex         // serializes SnipGlyph's own clipboard writes
 	clipPrev    win.HWND           // the window in front before the panel opened
 
-	// clipPaused is set while 划词 sends its own Ctrl+C; clipIgnore is the
-	// last clipboard sequence number that SnipGlyph itself caused.
-	clipPaused atomic.Bool
+	// clipPaused is > 0 while 划词 sends Ctrl+C or SnipGlyph writes to the clipboard;
+	// clipIgnore is the last clipboard sequence number that SnipGlyph itself caused.
+	clipPaused atomic.Int32
 	clipIgnore atomic.Uint32
 }
+
+func (a *App) pauseClipboard()  { a.clipPaused.Add(1) }
+func (a *App) resumeClipboard() { a.clipPaused.Add(-1) }
 
 // openClipboard opens the database and starts recording if enabled. It
 // returns a problem to report, or "".
@@ -53,6 +69,7 @@ func (a *App) openClipboard() string {
 	}
 	a.clip = st
 	a.startClipOCRWorker()
+	a.startClipGIFWorker()
 	return a.applyClipboard()
 }
 
@@ -92,6 +109,10 @@ func (a *App) closeClipboard() {
 		a.clipOCRStop()
 		a.clipOCRStop = nil
 	}
+	if a.clipGIFStop != nil {
+		a.clipGIFStop()
+		a.clipGIFStop = nil
+	}
 	if a.clip != nil {
 		a.clip.Close()
 	}
@@ -103,7 +124,7 @@ func (a *App) clipChanged() {
 	// Some programs open and close the clipboard several times while
 	// copying; read once they are done.
 	time.Sleep(40 * time.Millisecond)
-	if a.clipPaused.Load() || winclip.Sequence() <= a.clipIgnore.Load() {
+	if a.clipPaused.Load() > 0 || winclip.Sequence() <= a.clipIgnore.Load() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -114,6 +135,7 @@ func (a *App) clipChanged() {
 		slog.Warn("read clipboard", "err", err)
 		return
 	}
+	copiedSeq := winclip.Sequence()
 	if a.isIgnoredClipboardSource(snap.Source) {
 		slog.Debug("clipboard source ignored by process ignore list", "source", snap.Source)
 		return
@@ -135,6 +157,11 @@ func (a *App) clipChanged() {
 		return
 	}
 	if it.Kind == cliphist.Image && len(it.PNG) > 0 && id > 0 {
+		if !winclip.IsGIFBytes(it.PNG) && len(it.HTML) > 0 {
+			if imgURL, fallbackURL, referer, ok := cliphist.ExtractWebGIFCandidateURL(it.HTML); ok {
+				a.enqueueClipWebGIF(id, copiedSeq, imgURL, fallbackURL, referer)
+			}
+		}
 		a.enqueueClipImageOCR(id, it.PNG)
 	}
 	slog.Debug("clipboard recorded", "kind", it.Kind, "source", it.Source, "took", time.Since(began).Round(time.Millisecond))
@@ -234,6 +261,94 @@ func (a *App) runClipImageOCR(parent context.Context, job clipOCRJob) {
 		return
 	}
 	slog.Debug("clip image OCR indexed", "id", job.id, "chars", len([]rune(text)))
+	ui.Post(func() {
+		if a.workspace != nil {
+			a.workspace.RefreshClipboard()
+		}
+	})
+}
+
+func (a *App) startClipGIFWorker() {
+	if a.clipGIFStop != nil {
+		return
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	ch := make(chan clipWebGIFJob, 8)
+	a.clipGIFStop = stop
+	a.clipGIFCh = ch
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case job := <-ch:
+				a.runClipWebGIF(ctx, job)
+			}
+		}
+	}()
+}
+
+func (a *App) enqueueClipWebGIF(id int64, copiedSeq uint32, imgURL, fallbackURL, referer string) {
+	if a.clip == nil || a.clipGIFCh == nil || id <= 0 || imgURL == "" {
+		return
+	}
+	select {
+	case a.clipGIFCh <- clipWebGIFJob{
+		id:          id,
+		copiedSeq:   copiedSeq,
+		imgURL:      imgURL,
+		fallbackURL: fallbackURL,
+		referer:     referer,
+	}:
+	default:
+		slog.Debug("clip web GIF queue full, skipping", "id", id)
+	}
+}
+
+func (a *App) runClipWebGIF(parent context.Context, job clipWebGIFJob) {
+	if a.clip == nil || job.id <= 0 || job.imgURL == "" {
+		return
+	}
+	client, err := netx.Client(netx.System)
+	if err != nil {
+		slog.Debug("clip web GIF http client failed", "err", err)
+		return
+	}
+	fetchCtx, fetchCancel := context.WithTimeout(parent, 10*time.Second)
+	raw, err := cliphist.FetchAnimatedGIF(fetchCtx, client, job.imgURL, job.fallbackURL, job.referer)
+	fetchCancel()
+	if err != nil {
+		slog.Debug("clip web GIF fetch skipped", "id", job.id, "url", job.imgURL, "err", err)
+		return
+	}
+	saveCtx, saveCancel := context.WithTimeout(parent, 5*time.Second)
+	finalID, err := a.clip.UpgradeToGIF(saveCtx, job.id, raw)
+	saveCancel()
+	if err != nil {
+		slog.Warn("clip web GIF store upgrade failed", "id", job.id, "err", err)
+		return
+	}
+	if finalID <= 0 {
+		return
+	}
+
+	// If the user hasn't copied anything else since copying from the browser, also upgrade the
+	// live Windows clipboard from the browser's static 1-frame bitmap to the real animated GIF.
+	a.clipWriteMu.Lock()
+	if a.clipPaused.Load() == 0 && winclip.Sequence() == job.copiedSeq {
+		if items, err := winclip.GIFClipboardItems(raw, ""); err == nil && len(items) > 0 {
+			a.pauseClipboard()
+			wctx, wcancel := context.WithTimeout(parent, 2*time.Second)
+			if err := winclip.Write(wctx, items, winclip.WriteOptions{}); err == nil {
+				a.ownClipboardChange()
+			}
+			wcancel()
+			a.resumeClipboard()
+		}
+	}
+	a.clipWriteMu.Unlock()
+
+	slog.Debug("clip web GIF upgraded", "id", job.id, "finalID", finalID, "bytes", len(raw))
 	ui.Post(func() {
 		if a.workspace != nil {
 			a.workspace.RefreshClipboard()
@@ -347,12 +462,17 @@ func (a *App) putClip(id int64, plain bool, after func()) {
 			}
 			// Not recorded again: the item is already there, and a plain
 			// paste would strip its formatting.
-			a.clipPaused.Store(true)
-			defer a.clipPaused.Store(false)
-			if err := winclip.Write(ctx, formats, winclip.WriteOptions{}); err != nil {
+			a.clipWriteMu.Lock()
+			a.pauseClipboard()
+			err = winclip.Write(ctx, formats, winclip.WriteOptions{})
+			if err == nil {
+				a.ownClipboardChange()
+			}
+			a.resumeClipboard()
+			a.clipWriteMu.Unlock()
+			if err != nil {
 				return err
 			}
-			a.ownClipboardChange()
 			return st.Touch(ctx, id)
 		}()
 		if err != nil {

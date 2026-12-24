@@ -768,6 +768,11 @@ func (ws *Workspace) resumeActivePage(th *theme.Theme) {
 	ws.nav.Select(int(ws.page), th)
 	switch ws.page {
 	case PageClipboard:
+		var keepID int64
+		if sel, ok := ws.clipP.selected(); ok {
+			keepID = sel.ID
+		}
+		ws.clipP.reload(keepID)
 		ws.search.Focus(ws.win, true, th.ReducedMotion)
 	case PageTranslate:
 		ws.search.Focus(ws.win, false, true)

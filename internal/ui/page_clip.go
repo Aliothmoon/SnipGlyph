@@ -604,9 +604,13 @@ func (p *clipPage) loadSelectedDetail() {
 		return
 	}
 	if p.detailID == sel.ID && p.detailItem != nil && p.editing == 0 {
-		p.detailItem.Pinned = sel.Pinned
-		p.syncDetailButtons()
-		return
+		if sel.Animated && !winclip.IsGIFBytes(p.detailItem.PNG) {
+			// Item was upgraded asynchronously from static bitmap to animated GIF: reload full item.
+		} else {
+			p.detailItem.Pinned = sel.Pinned
+			p.syncDetailButtons()
+			return
+		}
 	}
 	if p.trOpen && p.trItemID != sel.ID {
 		p.clearInlineTranslate()

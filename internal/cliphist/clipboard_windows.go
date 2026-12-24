@@ -81,7 +81,7 @@ func Read(ctx context.Context) (Snapshot, error) {
 			s.Files, _ = winclip.DecodeDrop(data)
 		}
 	}
-	if s.Text == "" {
+	if strings.TrimSpace(s.Text) == "" {
 		switch {
 		case cfGIF != 0 && has[cfGIF]:
 			s.GIF, _ = c.Data(cfGIF)

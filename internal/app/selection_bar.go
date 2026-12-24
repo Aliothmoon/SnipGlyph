@@ -39,13 +39,13 @@ func (a *App) compileSelectionRules(cfg selbar.Config) *selbar.CompiledRules {
 func (a *App) selectionClipHooks() selbar.ClipboardHooks {
 	return selbar.ClipboardHooks{
 		Pause: func() {
-			a.clipPaused.Store(true)
+			a.pauseClipboard()
 		},
 		Resume: func(modified bool) {
 			if modified {
 				a.ownClipboardChange()
 			}
-			a.clipPaused.Store(false)
+			a.resumeClipboard()
 		},
 	}
 }
